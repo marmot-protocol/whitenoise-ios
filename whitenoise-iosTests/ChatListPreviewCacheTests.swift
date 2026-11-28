@@ -90,17 +90,18 @@ struct ChatListPreviewCacheTests {
         }
     }
 
-    @Test func longChatPreviewEndsOnAWholeEmoji() throws {
-        let couple: Character = "👩🏽‍❤️‍💋‍👨🏻"
-        let message = "x" + String(repeating: String(couple), count: 140)
+    @Test(arguments: [Character("😀"), Character("👩🏽‍❤️‍💋‍👨🏻")])
+    func longChatPreviewEndsOnAWholeEmoji(emoji: Character) throws {
+        let message = "x" + String(repeating: String(emoji), count: 140)
         let item = ChatsListViewModel.Item(
             row: row(lastMessage: preview(plaintext: message)), avatarURL: nil, title: "Room"
         )
         let text = try #require(item.previewText)
         #expect(text.first == "x")
-        #expect(text.last == couple)
-        #expect(text.dropFirst().allSatisfy { $0 == couple })
-        #expect(text.count < message.count)
+        #expect(text.last == emoji)
+        #expect(text.dropFirst().allSatisfy { $0 == emoji })
+        #expect(text.count <= 140)
+        #expect(text.unicodeScalars.count <= 1_120)
     }
 
     @Test func chatRowSubtitleDecoratesCachedPreviewTextOnly() {
