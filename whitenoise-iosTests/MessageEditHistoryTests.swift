@@ -178,6 +178,7 @@ struct EditHistoryVersionsTests {
     private let first = TimelineEditVersionFfi(messageIdHex: hex("21"), editedAt: 100, plaintext: "first")
     private let second = TimelineEditVersionFfi(messageIdHex: hex("22"), editedAt: 200, plaintext: "second")
     private let third = TimelineEditVersionFfi(messageIdHex: hex("23"), editedAt: 300, plaintext: "third\nline")
+    private let fourth = TimelineEditVersionFfi(messageIdHex: hex("24"), editedAt: 400, plaintext: "fourth")
 
     @Test func pagesListNewestFirstAndNumberDownFromTheEditCount() async {
         // MDK returns each page oldest first; a later page may repeat the boundary version.
@@ -198,6 +199,29 @@ struct EditHistoryVersionsTests {
         #expect(versions.rows.map(\.isCurrent) == [true, false, false])
         #expect(versions.rows.first?.body == "third line")
         #expect(!versions.hasMore)
+    }
+
+    @Test func repeatedBoundaryAndDuplicateVersionsDoNotShiftOlderVersionNumbers() async {
+        // Page 2 repeats the boundary (`third`) and duplicates `second` before `first`.
+        // Skipping duplicates must happen before numbering, otherwise `second` and `first`
+        // both collapse to Version 1.
+        let pages = EditPagesStub([
+            .success(TimelineEditHistoryPageFfi(versions: [third, fourth], hasMoreBefore: true)),
+            .success(TimelineEditHistoryPageFfi(versions: [first, second, second, third], hasMoreBefore: false)),
+        ])
+        let versions = EditHistoryVersions(editCount: 4, loadPage: pages.load)
+
+        await versions.loadNextPage()
+        await versions.loadNextPage()
+
+        #expect(versions.rows.map(\.id) == [
+            fourth.messageIdHex,
+            third.messageIdHex,
+            second.messageIdHex,
+            first.messageIdHex,
+        ])
+        #expect(versions.rows.map(\.versionNumber) == [4, 3, 2, 1])
+        #expect(versions.rows.map(\.isCurrent) == [true, false, false, false])
     }
 
     @Test func aFailedPageKeepsLoadedVersionsAndRetriesFromTheSameCursor() async {

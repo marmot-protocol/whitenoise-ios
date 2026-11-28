@@ -122,10 +122,10 @@ final class EditHistoryVersions {
             let page = try await loadPage(cursor)
             try Task.checkCancellation()
             let offset = rows.count
-            let known = Set(rows.map(\.id))
-            rows += page.versions.reversed().enumerated().compactMap { index, version in
-                guard !known.contains(version.messageIdHex) else { return nil }
-                return EditHistoryPresentation.Row(
+            var seen = Set(rows.map(\.id))
+            let newVersions = page.versions.reversed().filter { seen.insert($0.messageIdHex).inserted }
+            rows += newVersions.enumerated().map { index, version in
+                EditHistoryPresentation.Row(
                     id: version.messageIdHex,
                     versionNumber: max(1, Int(clamping: editCount) - offset - index),
                     body: ContentSanitizer.compactSingleLine(version.plaintext,
