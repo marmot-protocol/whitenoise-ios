@@ -230,6 +230,9 @@ final class ConversationViewModel {
     private(set) var groupMlsRefreshGeneration: UInt64 = 0
     private(set) var groupRosterRevision: UInt64?
     private(set) var managementState: GroupManagementStateFfi?
+    /// Whether an admin may let members' linked devices join this chat; nil until read.
+    private(set) var accountDevicesActivation: AccountDevicesActivationFfi?
+    private(set) var isEnablingAccountDevices = false
     private(set) var isLoadingOlder = false
     private(set) var isLoadingNewer = false
     private(set) var error: String?
@@ -1752,6 +1755,7 @@ final class ConversationViewModel {
         guard windowLifetime == retiringLifetime else { return }
         timelineStore.visibilityPerformance.reset()
         recovery.invalidate()
+        accountDevicesActivation = nil
         timelineTask?.cancel()
         timelineTask = nil
         groupStateTask?.cancel()
@@ -2125,6 +2129,7 @@ final class ConversationViewModel {
                         self?.applyGroupRecord(initial)
                     }
                     await self?.recovery.refresh(using: appState, groupID: groupIdHex)
+                    await self?.refreshAccountDevicesActivation()
                     for await record in SubscriptionDriver.groupState(groupSub) {
                         guard !Task.isCancelled,
                               appState.canUseRuntimeForForegroundWork
@@ -3151,6 +3156,92 @@ final class ConversationViewModel {
             appState?.present(.success(L10n.string("Group unarchived")))
         }
         await refreshMembers()
+        await refreshAccountDevicesActivation()
+    }
+
+    /// Reads whether an admin may let members' linked devices join this chat.
+    /// Advisory: `enableAccountDevices` checks again under the engine lock.
+    func refreshAccountDevicesActivation() async {
+        guard let appState, let accountRef = appState.activeAccountRef,
+              let client = try? appState.currentMarmotClient() else {
+            accountDevicesActivation = nil
+            return
+        }
+        let groupIdHex = group.groupIdHex
+        let generation = appState.runtimeGeneration
+        let activation = try? await groupCalls.accountDevicesActivation(client, accountRef, groupIdHex)
+        // A read from a replaced runtime or another profile is stale.
+        guard group.groupIdHex == groupIdHex, appState.runtimeGeneration == generation,
+              appState.activeAccountRef == accountRef else { return }
+        accountDevicesActivation = activation
+    }
+
+    /// Turns on linked devices for this chat (one irreversible admin commit),
+    /// routing advisory refusals through `prompter` on whichever view is on top.
+    /// Returns a user-facing error message when the call fails.
+    @discardableResult
+    func enableAccountDevices(
+        prompter: GroupChangeAdvisoryPrompter,
+        onGroupChanged: (AppGroupRecordFfi) -> Void = { _ in },
+        defaults: UserDefaults = .standard
+    ) async -> String? {
+        guard let appState, let accountRef = appState.activeAccountRef,
+              !isEnablingAccountDevices else { return nil }
+        isEnablingAccountDevices = true
+        defer { isEnablingAccountDevices = false }
+        let groupIdHex = group.groupIdHex
+        let accountIdHex = appState.activeAccount?.accountIdHex
+        do {
+            appState.present(.warning(
+                L10n.string("Turning on linked devices…"),
+                message: L10n.string("Publishing group update.")
+            ))
+            let result = try await GroupChangeAdvisoryRetry.perform(
+                prompter: prompter,
+                client: { try appState.currentMarmotClient() },
+                accountRef: accountRef,
+                groupIdHex: groupIdHex
+            ) { client in
+                try await self.groupCalls.enableAccountDevices(client, accountRef, groupIdHex)
+            }
+            applyGroupMutation(result)
+            onGroupChanged(group)
+            if let accountIdHex {
+                AccountDevicesNudgeCooldown.clear(
+                    accountIdHex: accountIdHex,
+                    groupIdHex: groupIdHex,
+                    defaults: defaults
+                )
+            }
+            await refreshAccountDevicesActivation()
+            Haptics.success()
+            appState.present(.success(
+                L10n.string("Linked devices turned on"),
+                message: L10n.string("Members’ linked devices can now join this chat.")
+            ))
+            return nil
+        } catch {
+            _ = await refreshGroupManagement()
+            await refreshAccountDevicesActivation()
+            let message = Self.accountDevicesActivationErrorMessage(for: error)
+            // Choosing Wait is not a failure.
+            if !(error is GroupChangeAdvisoryDeclined) {
+                Haptics.error()
+                appState.present(.error(
+                    L10n.string("Couldn’t turn on linked devices"),
+                    message: message
+                ))
+            }
+            return message
+        }
+    }
+
+    private static func accountDevicesActivationErrorMessage(for error: Error) -> String {
+        if case .AccountDevicesActivationRefused(_, let reason) = error as? MarmotKitError {
+            return AccountDevicesActivationPresentation.blocker(reason)
+                ?? L10n.string("Linked devices can’t be turned on for this chat right now.")
+        }
+        return UserFacingError.message(for: error)
     }
 
     /// Group-state subscriptions expose snapshots, not the source timeline

@@ -118,7 +118,7 @@ struct NewDeviceLinkView: View {
                 systemImage: "checkmark.circle.fill",
                 tint: .green,
                 title: L10n.string("Device Linked"),
-                message: L10n.string("Your chats appear here as your other device adds this one to them.")
+                message: L10n.string("Ready chats appear here as your other device adds this one. Older chats stay on your other device until everyone updates and a chat admin turns on linked devices.")
             )
             if let thisDevice = store.thisDevice {
                 NameThisDeviceField(device: thisDevice)

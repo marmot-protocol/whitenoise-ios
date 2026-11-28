@@ -469,4 +469,43 @@ extension DeviceLinkStoreTests {
             }
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func attentionBannerTransitionsFromSyncingChatsToDismissiblePostLinkNotice() async throws {
+        let suiteName = "DeviceLinkStoreTests.postLinkBanner.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            f.roster = [linkedDevice(slot: hex("b1"), isThisDevice: true)]
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                newDevice: .linked,
+                chatProgress: [LinkChatProgressFfi(slotIdHex: hex("b1"), onNewDevice: true, total: 3, remaining: 2)]
+            )
+            let store = f.makeStore(defaults: defaults)
+            await store.refresh(using: f.appState)
+
+            // Active joining progress wins over the post-link notice.
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: true)
+                    == .syncingChats(ChatSyncProgressBanner(done: 1, total: 3, onNewDevice: true, closedChats: 0))
+            )
+
+            // Once joining finishes, a linked new device with chats sees the dismissible notice;
+            // an empty list defers to the linked empty state instead of duplicating it.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .linked)
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == .postLinkChatsNotice)
+
+            store.dismissPostLinkChatsNotice()
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == nil)
+
+            // Dismissal persists across a fresh store on the same device slot.
+            let relaunched = f.makeStore(defaults: defaults)
+            await relaunched.refresh(using: f.appState)
+            #expect(relaunched.attentionBanner(using: f.appState, hasVisibleChats: true) == nil)
+        }
+    }
 }

@@ -90,17 +90,21 @@ final class DeviceLinkStore {
     private var tickets: [Part: UUID] = [:]
     /// The latest read of each other profile's requests; an older read that
     /// finishes later is dropped.
+    private var postLinkNoticeDismissalRevision = 0
     private var otherProfileTickets: [String: UUID] = [:]
     @ObservationIgnored private let calls: DeviceLinkCalls
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readDeviceLinkSnapshot: DeviceLinkSnapshotReader
 
     init(
         calls: DeviceLinkCalls = DeviceLinkCalls(),
+        defaults: UserDefaults = .standard,
         readDeviceLinkSnapshot: @escaping DeviceLinkSnapshotReader = { client, accountRef in
             try await client.marmot.deviceLinkSnapshot(accountRef: accountRef)
         }
     ) {
         self.calls = calls
+        self.defaults = defaults
         self.readDeviceLinkSnapshot = readDeviceLinkSnapshot
     }
 
@@ -130,16 +134,48 @@ final class DeviceLinkStore {
         devices.first { $0.slotIdHex == slotIdHex }
     }
 
-    func attentionBanner(using appState: AppState) -> DeviceAttentionBanner? {
+    func attentionBanner(using appState: AppState, hasVisibleChats: Bool = false) -> DeviceAttentionBanner? {
         guard isAvailable else { return nil }
+        _ = postLinkNoticeDismissalRevision
+        let syncProgress = LinkedDevicePresentation.activeChatProgress(
+            in: chatProgress,
+            closedChats: chatsClosedToLinkedDevices
+        )
+        let showsPostLinkNotice: Bool
+        if hasVisibleChats,
+           hasDeviceGroup,
+           newDeviceStep == .linked,
+           let accountIdHex = scope?.accountIdHex,
+           let slotIdHex = thisDevice?.slotIdHex {
+            showsPostLinkNotice = !PostLinkChatsNoticeDismissal.isDismissed(
+                accountIdHex: accountIdHex,
+                slotIdHex: slotIdHex,
+                defaults: defaults
+            )
+        } else {
+            showsPostLinkNotice = false
+        }
         return DeviceAttentionBanner.select(
             compromiseWarningCount: compromiseWarning.count,
             pendingPromptIDs: pendingPrompts.map(\.promptId),
             presentedPromptID: presentedPromptID,
             newDeviceStep: newDeviceStep,
             newDeviceFlowVisible: sheet == .linkThisDevice,
-            otherProfileRequest: otherProfileRequest(using: appState)
+            otherProfileRequest: otherProfileRequest(using: appState),
+            chatSyncProgress: syncProgress,
+            showsPostLinkChatsNotice: showsPostLinkNotice
         )
+    }
+
+    func dismissPostLinkChatsNotice() {
+        guard let accountIdHex = scope?.accountIdHex,
+              let slotIdHex = thisDevice?.slotIdHex else { return }
+        PostLinkChatsNoticeDismissal.dismiss(
+            accountIdHex: accountIdHex,
+            slotIdHex: slotIdHex,
+            defaults: defaults
+        )
+        postLinkNoticeDismissalRevision &+= 1
     }
 
     /// The first request for another signed-in profile, which comparing needs

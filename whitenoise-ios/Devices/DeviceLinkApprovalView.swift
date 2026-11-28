@@ -162,6 +162,12 @@ struct DeviceLinkApprovalView: View {
                     title: L10n.string("Device Linked"),
                     message: DeviceLinkPromptPresentation.summary(prompt.state)
                 ),
+                note: store.chatsClosedToLinkedDevices > 0
+                    ? L10n.plural(
+                        "%lld chats on this device can’t add linked devices yet.",
+                        Int64(store.chatsClosedToLinkedDevices)
+                    )
+                    : nil,
                 doneTitle: "Done"
             )
         case .addedElsewhere:
@@ -210,10 +216,16 @@ struct DeviceLinkApprovalView: View {
     private func statusSection(
         header: DeviceLinkStatusHeader,
         detail: String? = nil,
+        note: String? = nil,
         doneTitle: LocalizedStringKey? = "Close"
     ) -> some View {
         Section {
             header.padding(.vertical, 12)
+            if let note {
+                Label(note, systemImage: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             if let detail {
                 Text(verbatim: detail)
                     .font(.footnote.monospaced())

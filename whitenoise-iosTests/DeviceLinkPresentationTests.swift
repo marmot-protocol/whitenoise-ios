@@ -223,20 +223,139 @@ struct DeviceLinkPresentationTests {
     @Test func theChatsBannerShowsTheMostUrgentDeviceItem() {
         func select(
             warnings: Int = 0, pending: [String] = [], presented: String? = nil,
-            step: NewDeviceLinkStep = .intro, flowVisible: Bool = false
+            step: NewDeviceLinkStep = .intro, flowVisible: Bool = false,
+            syncing: ChatSyncProgressBanner? = nil, postLinkNotice: Bool = false
         ) -> DeviceAttentionBanner? {
             DeviceAttentionBanner.select(
                 compromiseWarningCount: warnings, pendingPromptIDs: pending, presentedPromptID: presented,
-                newDeviceStep: step, newDeviceFlowVisible: flowVisible
+                newDeviceStep: step, newDeviceFlowVisible: flowVisible,
+                chatSyncProgress: syncing, showsPostLinkChatsNotice: postLinkNotice
             )
         }
-        #expect(select(warnings: 1, pending: ["p"]) == .compromiseWarning)
-        #expect(select(pending: ["p"]) == .linkRequest(promptID: "p"))
-        // The request already on screen needs no banner.
+        let sync = ChatSyncProgressBanner(done: 1, total: 3, onNewDevice: true, closedChats: 0)
+        #expect(select(warnings: 1, pending: ["p"], syncing: sync, postLinkNotice: true) == .compromiseWarning)
+        #expect(select(pending: ["p"], syncing: sync, postLinkNotice: true) == .linkRequest(promptID: "p"))
+        // The request already on screen needs no banner, so lower-priority sync info still shows.
         #expect(select(pending: ["p"], presented: "p") == nil)
-        #expect(select(step: .joining) == .linkingThisDevice)
+        #expect(select(step: .joining, syncing: sync) == .linkingThisDevice)
         #expect(select(step: .joining, flowVisible: true) == nil)
+        #expect(select(syncing: sync, postLinkNotice: true) == .syncingChats(sync))
+        #expect(select(postLinkNotice: true) == .postLinkChatsNotice)
         #expect(select() == nil)
+    }
+
+    @Test func activeChatProgressPrefersThisDevicesJoiningProgressAndIgnoresCompletedOrInvalid() {
+        let approving = LinkChatProgressFfi(slotIdHex: hex("a"), onNewDevice: false, total: 8, remaining: 5)
+        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 4, remaining: 3)
+        let completed = LinkChatProgressFfi(slotIdHex: hex("c"), onNewDevice: true, total: 4, remaining: 0)
+        let invalid = LinkChatProgressFfi(slotIdHex: hex("d"), onNewDevice: true, total: 2, remaining: 5)
+
+        // New-device joining wins over approver progress and carries 0 closed chats (approver-local count).
+        #expect(
+            LinkedDevicePresentation.activeChatProgress(in: [approving, joining], closedChats: 12)
+                == ChatSyncProgressBanner(done: 1, total: 4, onNewDevice: true, closedChats: 0)
+        )
+        // Approver progress carries closed chats so the banner explains skipped chats.
+        #expect(
+            LinkedDevicePresentation.activeChatProgress(in: [completed, invalid, approving], closedChats: 12)
+                == ChatSyncProgressBanner(done: 3, total: 8, onNewDevice: false, closedChats: 12)
+        )
+        #expect(LinkedDevicePresentation.activeChatProgress(in: [completed, invalid], closedChats: 12) == nil)
+        #expect(LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(hasDeviceGroup: true, startedFresh: false))
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(hasDeviceGroup: false, startedFresh: false))
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(hasDeviceGroup: true, startedFresh: true))
+    }
+
+    @Test func postLinkChatsNoticeDismissalIsScopedToProfileAndDeviceSlot() throws {
+        let suiteName = "DeviceLinkPresentationTests.postLink.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a1"), slotIdHex: hex("b1"), defaults: defaults))
+        PostLinkChatsNoticeDismissal.dismiss(accountIdHex: hex("a1"), slotIdHex: hex("b1"), defaults: defaults)
+        #expect(PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a1"), slotIdHex: hex("b1"), defaults: defaults))
+        // A different profile or a new device slot after reset still sees the notice.
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a2"), slotIdHex: hex("b1"), defaults: defaults))
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a1"), slotIdHex: hex("b2"), defaults: defaults))
+        // Empty identifiers never persist.
+        PostLinkChatsNoticeDismissal.dismiss(accountIdHex: "", slotIdHex: hex("b1"), defaults: defaults)
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: "", slotIdHex: hex("b1"), defaults: defaults))
+    }
+
+    @Test func accountDevicesNudgeCooldownExpiresAfterCooldownAndClearsOnEnable() throws {
+        let suiteName = "DeviceLinkPresentationTests.nudgeCooldown.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let beforeExpiry = start.addingTimeInterval(AccountDevicesNudgeCooldown.cooldownInterval - 1)
+        let atExpiry = start.addingTimeInterval(AccountDevicesNudgeCooldown.cooldownInterval)
+
+        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
+            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: start, defaults: defaults
+        ))
+        AccountDevicesNudgeCooldown.dismiss(
+            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: start, defaults: defaults
+        )
+        #expect(AccountDevicesNudgeCooldown.isCoolingDown(
+            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: beforeExpiry, defaults: defaults
+        ))
+        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
+            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: atExpiry, defaults: defaults
+        ))
+        // Scoped per profile and group.
+        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
+            accountIdHex: hex("a2"), groupIdHex: hex("g1"), now: beforeExpiry, defaults: defaults
+        ))
+        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
+            accountIdHex: hex("a1"), groupIdHex: hex("g2"), now: beforeExpiry, defaults: defaults
+        ))
+
+        // Dismissing another chat after expiry prunes the expired entry.
+        AccountDevicesNudgeCooldown.dismiss(
+            accountIdHex: hex("a1"), groupIdHex: hex("g2"), now: atExpiry, defaults: defaults
+        )
+        let stored = defaults.dictionary(forKey: AccountDevicesNudgeCooldown.storageKey) as? [String: Double]
+        #expect(stored?.keys.contains("\(hex("a1")):\(hex("g1"))") == false)
+        #expect(stored?.keys.contains("\(hex("a1")):\(hex("g2"))") == true)
+
+        AccountDevicesNudgeCooldown.clear(accountIdHex: hex("a1"), groupIdHex: hex("g2"), defaults: defaults)
+        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
+            accountIdHex: hex("a1"), groupIdHex: hex("g2"), now: atExpiry, defaults: defaults
+        ))
+    }
+
+    @Test func accountDevicesConversationBannerRequiresEligibleActiveUnblockedChat() {
+        func shows(
+            activation: AccountDevicesActivationFfi? = .eligible,
+            pendingInvite: Bool = false,
+            active: Bool = true,
+            disbanding: Bool = false,
+            searching: Bool = false,
+            recovery: Bool = false,
+            coolingDown: Bool = false
+        ) -> Bool {
+            AccountDevicesNudgePolicy.shouldShowConversationBanner(
+                activation: activation,
+                hasPendingInvite: pendingInvite,
+                isActiveParticipant: active,
+                isDisbandingOrDisbanded: disbanding,
+                isSearchActive: searching,
+                hasRecoveryBanner: recovery,
+                isCoolingDown: coolingDown
+            )
+        }
+        #expect(shows())
+        #expect(!shows(activation: nil))
+        #expect(!shows(activation: .alreadyEnabled))
+        #expect(!shows(activation: .notAdmin))
+        #expect(!shows(activation: .membersNeedUpdate))
+        #expect(!shows(pendingInvite: true))
+        #expect(!shows(active: false))
+        #expect(!shows(disbanding: true))
+        #expect(!shows(searching: true))
+        #expect(!shows(recovery: true))
+        #expect(!shows(coolingDown: true))
     }
 
     @Test func onlyADeviceThatJustFinishedSetupIsOfferedToLinkItself() {
