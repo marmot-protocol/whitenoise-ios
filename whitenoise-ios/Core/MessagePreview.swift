@@ -256,7 +256,7 @@ enum MessagePreview {
     }
 
     static func pollTitle(question: String) -> String {
-        guard let line = ContentSanitizer.compactSingleLine(question, maxLength: 1_024) else {
+        guard let line = ContentSanitizer.messagePreviewLine(question, maxLength: 1_024) else {
             return L10n.string("Poll")
         }
         return L10n.formatted("Poll: %@", line)
