@@ -13,7 +13,7 @@ enum TestKeys {
     static func randomNsec() -> String {
         var rng = SystemRandomNumberGenerator()
         // Any 32-byte scalar with leading byte in 0x01...0xFE is strictly
-        // within 1 <= k < n for secp256k1 (n starts with 0xFF...FE).
+        // within 1 <= k < n for secp256k1 (n has leading byte 0xFF).
         var secret = [UInt8](repeating: 0, count: 32)
         secret[0] = UInt8.random(in: 1...254, using: &rng)
         for index in 1..<secret.count {
