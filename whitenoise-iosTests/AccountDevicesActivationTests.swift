@@ -52,16 +52,6 @@ struct AccountDevicesActivationTests {
             appState.activeAccountRef = primary.label
 
             let target = group(name: "Design Team", id: hex("42"))
-            AccountDevicesNudgeCooldown.dismiss(
-                accountIdHex: primary.accountIdHex,
-                groupIdHex: target.groupIdHex,
-                defaults: defaults
-            )
-            #expect(AccountDevicesNudgeCooldown.isCoolingDown(
-                accountIdHex: primary.accountIdHex,
-                groupIdHex: target.groupIdHex,
-                defaults: defaults
-            ))
 
             var activation: AccountDevicesActivationFfi = .eligible
             var enableCalls = 0
@@ -76,30 +66,7 @@ struct AccountDevicesActivationTests {
                 #expect(groupIdHex == target.groupIdHex)
                 enableCalls += 1
                 activation = .alreadyEnabled
-                return GroupMutationResultFfi(
-                    summary: SendSummaryFfi(published: 1, messageIds: ["enable"]),
-                    details: GroupDetailsFfi(group: target, members: []),
-                    managementState: GroupManagementStateFfi(
-                        myAccountIdHex: primary.accountIdHex,
-                        isSelfAdmin: true,
-                        isLastAdmin: true,
-                        canInvite: true,
-                        canLeave: false,
-                        requiresSelfDemoteBeforeLeave: false,
-                        leaveRequestPending: false,
-                        leaveRequestedAtMs: nil,
-                        leaveBlocked: false,
-                        canCancelLeave: false,
-                        lifecycleState: .stable,
-                        disbandingEnabled: false,
-                        disbanding: false,
-                        canEnableDisbanding: false,
-                        canDisband: false,
-                        disbandingBlockers: [],
-                        disbandRequest: nil,
-                        memberActions: []
-                    )
-                )
+                return Self.mutationResult(group: target, accountIdHex: primary.accountIdHex)
             }
 
             let viewModel = ConversationViewModel(
@@ -108,6 +75,9 @@ struct AccountDevicesActivationTests {
                 groupCalls: calls,
                 defaults: defaults
             )
+            viewModel.dismissAccountDevicesNudge()
+            #expect(viewModel.isAccountDevicesNudgeCoolingDown())
+
             await viewModel.refreshAccountDevicesActivation()
             #expect(viewModel.accountDevicesActivation == .eligible)
 
@@ -122,11 +92,7 @@ struct AccountDevicesActivationTests {
             #expect(notifiedGroupIds == [target.groupIdHex])
             #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
             #expect(!viewModel.isEnablingAccountDevices)
-            #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
-                accountIdHex: primary.accountIdHex,
-                groupIdHex: target.groupIdHex,
-                defaults: defaults
-            ))
+            #expect(!viewModel.isAccountDevicesNudgeCoolingDown())
         }
     }
 
@@ -187,5 +153,129 @@ struct AccountDevicesActivationTests {
 
             #expect(viewModel.accountDevicesActivation == nil)
         }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func outOfOrderActivationReadDoesNotOverwriteNewerRefresh() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("45"))
+            let firstReadCheckpoint = AsyncTestCheckpoint()
+            var readCount = 0
+            var calls = ConversationGroupCalls.live
+            calls.accountDevicesActivation = { _, _, _ in
+                readCount += 1
+                if readCount == 1 {
+                    await firstReadCheckpoint.pause()
+                    return .eligible
+                }
+                return .alreadyEnabled
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            let staleTask = Task { await viewModel.refreshAccountDevicesActivation() }
+            await firstReadCheckpoint.waitUntilPaused()
+
+            // A newer refresh completes while the older read is still in flight.
+            await viewModel.refreshAccountDevicesActivation()
+            #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
+
+            // When the older read returns `.eligible`, it must be discarded.
+            await firstReadCheckpoint.release()
+            await staleTask.value
+            #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesSkipsCrossAccountApplyWhenProfileSwitchesDuringCommit() async throws {
+        let suiteName = "AccountDevicesActivationTests.switch.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let secondary = accountSummary("secondary", byte: "a2")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary, secondary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("46"))
+            let updated = group(name: "Design Team Updated", id: hex("46"))
+            AccountDevicesNudgeCooldown.dismiss(
+                accountIdHex: primary.accountIdHex,
+                groupIdHex: target.groupIdHex,
+                defaults: defaults
+            )
+
+            let commitCheckpoint = AsyncTestCheckpoint()
+            var calls = ConversationGroupCalls.live
+            calls.accountDevicesActivation = { _, _, _ in .alreadyEnabled }
+            calls.enableAccountDevices = { _, _, _ in
+                await commitCheckpoint.pause()
+                return Self.mutationResult(group: updated, accountIdHex: primary.accountIdHex)
+            }
+
+            let viewModel = ConversationViewModel(
+                appState: appState,
+                group: target,
+                groupCalls: calls,
+                defaults: defaults
+            )
+            var notifiedGroupIds: [String] = []
+            let enableTask = Task {
+                await viewModel.enableAccountDevices(
+                    prompter: GroupChangeAdvisoryPrompter(),
+                    onGroupChanged: { notifiedGroupIds.append($0.groupIdHex) }
+                )
+            }
+
+            await commitCheckpoint.waitUntilPaused()
+            appState.activeAccountRef = secondary.label
+            appState.dismissToast()
+            await commitCheckpoint.release()
+
+            let message = await enableTask.value
+            #expect(message == nil)
+            #expect(notifiedGroupIds.isEmpty)
+            #expect(viewModel.group.name == target.name)
+            #expect(appState.activeToast == nil)
+            #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
+                accountIdHex: primary.accountIdHex,
+                groupIdHex: target.groupIdHex,
+                defaults: defaults
+            ))
+        }
+    }
+
+    private static func mutationResult(group: AppGroupRecordFfi, accountIdHex: String) -> GroupMutationResultFfi {
+        GroupMutationResultFfi(
+            summary: SendSummaryFfi(published: 1, messageIds: ["enable"]),
+            details: GroupDetailsFfi(group: group, members: []),
+            managementState: GroupManagementStateFfi(
+                myAccountIdHex: accountIdHex,
+                isSelfAdmin: true,
+                isLastAdmin: true,
+                canInvite: true,
+                canLeave: false,
+                requiresSelfDemoteBeforeLeave: false,
+                leaveRequestPending: false,
+                leaveRequestedAtMs: nil,
+                leaveBlocked: false,
+                canCancelLeave: false,
+                lifecycleState: .stable,
+                disbandingEnabled: false,
+                disbanding: false,
+                canEnableDisbanding: false,
+                canDisband: false,
+                disbandingBlockers: [],
+                disbandRequest: nil,
+                memberActions: []
+            )
+        )
     }
 }

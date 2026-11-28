@@ -1031,7 +1031,7 @@ struct ConversationView: View {
     @State private var showDetails = false
     @State private var openAddMembersOnDetails = false
     @State private var confirmsEnableAccountDevices = false
-    @State private var accountDevicesNudgeDismissalRevision = 0
+    @State private var enableAccountDevicesTask: Task<Void, Never>?
     @State private var accountDevicesAdvisoryPrompter = GroupChangeAdvisoryPrompter()
     @Environment(ConversationSpeech.self) private var speech
     @State private var actionsTarget: ActionsTarget?
@@ -1370,7 +1370,7 @@ struct ConversationView: View {
                                 isDirectMessage: viewModel.groupDisplay.isDirectMessage,
                                 isEnabling: viewModel.isEnablingAccountDevices,
                                 onTurnOn: { confirmsEnableAccountDevices = true },
-                                onDismiss: { dismissAccountDevicesReadyBanner(groupIdHex: viewModel.group.groupIdHex) }
+                                onDismiss: { viewModel.dismissAccountDevicesNudge() }
                             )
                             .padding(.horizontal, 12)
                             .padding(.bottom, 8)
@@ -1421,7 +1421,8 @@ struct ConversationView: View {
             .alert("Let Linked Devices Join?", isPresented: $confirmsEnableAccountDevices) {
                 Button("Turn On") {
                     guard let viewModel else { return }
-                    Task {
+                    enableAccountDevicesTask?.cancel()
+                    enableAccountDevicesTask = Task {
                         await viewModel.enableAccountDevices(
                             prompter: accountDevicesAdvisoryPrompter,
                             onGroupChanged: { onGroupChanged?($0) }
@@ -1433,36 +1434,23 @@ struct ConversationView: View {
                 Text("Members’ other devices can then join this chat and add each other without an admin. This can’t be turned off.")
             }
             .groupChangeAdvisoryAlert(accountDevicesAdvisoryPrompter, isEnabled: !showDetails)
-            .onDisappear { accountDevicesAdvisoryPrompter.cancelPending() }
+            .onDisappear {
+                enableAccountDevicesTask?.cancel()
+                enableAccountDevicesTask = nil
+                accountDevicesAdvisoryPrompter.cancelPending()
+            }
     }
 
     private func shouldShowAccountDevicesReadyBanner(viewModel: ConversationViewModel) -> Bool {
-        _ = accountDevicesNudgeDismissalRevision
-        let accountIdHex = appState.activeAccount?.accountIdHex ?? ""
-        let hasRecovery = GroupRecoveryModel.hasContent(
-            status: viewModel.recovery.status,
-            errorMessage: viewModel.recovery.errorMessage,
-            syncParked: viewModel.recovery.syncParked,
-            hasCommitRefusal: !viewModel.recovery.refusedRelays.isEmpty
-        )
-        return AccountDevicesNudgePolicy.shouldShowConversationBanner(
+        AccountDevicesNudgePolicy.shouldShowConversationBanner(
             activation: viewModel.accountDevicesActivation,
             hasPendingInvite: viewModel.hasPendingInvite,
             isActiveParticipant: viewModel.isActiveParticipant,
             isDisbandingOrDisbanded: viewModel.isGroupDisbandingOrDisbanded,
             isSearchActive: viewModel.search.isActive,
-            hasRecoveryBanner: hasRecovery,
-            isCoolingDown: AccountDevicesNudgeCooldown.isCoolingDown(
-                accountIdHex: accountIdHex,
-                groupIdHex: viewModel.group.groupIdHex
-            )
+            hasRecoveryBanner: viewModel.recovery.hasContent,
+            isCoolingDown: viewModel.isAccountDevicesNudgeCoolingDown()
         )
-    }
-
-    private func dismissAccountDevicesReadyBanner(groupIdHex: String) {
-        guard let accountIdHex = appState.activeAccount?.accountIdHex else { return }
-        AccountDevicesNudgeCooldown.dismiss(accountIdHex: accountIdHex, groupIdHex: groupIdHex)
-        accountDevicesNudgeDismissalRevision &+= 1
     }
 
     private var conversationMessageSheets: some View {
