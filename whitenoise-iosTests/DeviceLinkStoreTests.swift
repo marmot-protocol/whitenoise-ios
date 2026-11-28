@@ -40,7 +40,7 @@ struct DeviceLinkStoreTests {
             )]
             store.observe(.compromiseWarningChanged(accountIdHex: id, accountLabel: label), using: f.appState)
             try await eventually { store.compromiseWarning == f.warnings }
-            #expect(store.attentionBanner(using: f.appState) == .compromiseWarning)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .compromiseWarning)
 
             f.overdue = true
             store.observe(.keyPackageRefreshOverdueChanged(accountIdHex: id, accountLabel: label), using: f.appState)
@@ -164,7 +164,7 @@ struct DeviceLinkStoreTests {
             store.sheetDismissed()
             await store.refresh(using: f.appState)
             #expect(store.sheet == nil)
-            #expect(store.attentionBanner(using: f.appState) == .linkRequest(promptID: "first"))
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "first"))
             store.present(.approve(promptID: "first"))
             #expect(store.presentedPromptID == "first")
 
@@ -310,7 +310,7 @@ extension DeviceLinkStoreTests {
             f.snapshotRead = { _ in throw MarmotKitError.Runtime(details: "device group refused: pairing_unsupported") }
             await store.refresh(using: f.appState)
             #expect(!store.isAvailable)
-            #expect(store.attentionBanner(using: f.appState) == nil)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
         }
     }
 

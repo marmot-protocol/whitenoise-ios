@@ -196759,72 +196759,6 @@
         }
       }
     },
-    "Any new chat you start with updated contacts works across your linked devices from the start." : {
-      "comment" : "Reason description in the multi-device chat sync info sheet.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jeder neue Chat mit aktualisierten Kontakten funktioniert von Anfang an auf allen deinen verknüpften Geräten."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cualquier chat nuevo que inicies con contactos actualizados funciona en todos tus dispositivos vinculados desde el principio."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jokainen uusi keskustelu päivitettyjen yhteystietojen kanssa toimii kaikilla yhdistetyillä laitteillasi alusta alkaen."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Toute nouvelle discussion démarrée avec des contacts à jour fonctionne dès le départ sur vos appareils associés."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ogni nuova chat avviata con contatti aggiornati funziona fin da subito su tutti i tuoi dispositivi collegati."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Qualquer nova conversa iniciada com contatos atualizados funciona nos seus dispositivos vinculados desde o início."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Любой новый чат с обновившимися контактами сразу работает на всех ваших привязанных устройствах."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Güncel kişilerle başlattığınız her yeni sohbet baştan itibaren bağlı cihazlarınızda çalışır."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你与已更新联系人发起的任何新聊天，从一开始即可在所有关联设备上使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你與已更新聯絡人發起的任何新聊天，從一開始即可在所有連結裝置上使用。"
-          }
-        }
-      }
-    },
     "Both of you updated. Turn it on to sync this chat across your devices." : {
       "comment" : "Persistent conversation banner body in a direct chat when both peers support linked devices.",
       "extractionState" : "manual",
@@ -197221,72 +197155,6 @@
         }
       }
     },
-    "New chats sync right away" : {
-      "comment" : "Reason title in the multi-device chat sync info sheet.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Neue Chats synchronisieren sich sofort"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los nuevos chats se sincronizan al instante"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Uudet keskustelut synkronoituvat heti"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les nouvelles discussions se synchronisent immédiatement"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le nuove chat si sincronizzano subito"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Novas conversas sincronizam na hora"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Новые чаты синхронизируются сразу"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yeni sohbetler hemen senkronize olur"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新聊天会立即同步"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新聊天會立即同步"
-          }
-        }
-      }
-    },
     "No Multi-Device Chats Yet" : {
       "comment" : "Empty-state title on the Chats list for a linked device with no ready chats.",
       "extractionState" : "manual",
@@ -197485,72 +197353,6 @@
         }
       }
     },
-    "Once everyone updates, chat admins see a prompt to turn on linked devices. After that, your other devices join automatically." : {
-      "comment" : "Reason description in the multi-device chat sync info sheet.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sobald alle aktualisiert haben, sehen Chat-Admins einen Hinweis zum Aktivieren verknüpfter Geräte. Danach treten deine anderen Geräte automatisch bei."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cuando todos actualicen, los administradores del chat verán un aviso para activar los dispositivos vinculados. Después, tus otros dispositivos se unirán automáticamente."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kun kaikki ovat päivittäneet, keskustelun ylläpitäjät näkevät kehotteen ottaa yhdistetyt laitteet käyttöön. Sen jälkeen muut laitteesi liittyvät automaattisesti."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Une fois tout le monde à jour, les administrateurs voient une invite pour activer les appareils associés. Ensuite, vos autres appareils rejoignent automatiquement la discussion."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Quando tutti hanno aggiornato, gli amministratori della chat vedono un avviso per attivare i dispositivi collegati. Dopodiché i tuoi altri dispositivi si uniscono automaticamente."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Quando todos atualizarem, os administradores da conversa verão um aviso para ativar dispositivos vinculados. Depois disso, seus outros dispositivos entram automaticamente."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Когда все обновятся, администраторы чата увидят предложение включить привязанные устройства. После этого ваши другие устройства подключатся автоматически."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Herkes güncellediğinde sohbet yöneticileri bağlı cihazları açma istemi görür. Bundan sonra diğer cihazlarınız otomatik olarak katılır."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "所有人更新后，聊天管理员会看到开启关联设备的提示。开启后，你的其他设备会自动加入。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "所有人更新後，聊天管理員會看到開啟連結裝置的提示。開啟後，你的其他裝置會自動加入。"
-          }
-        }
-      }
-    },
     "Only chats with linked devices turned on appear here." : {
       "comment" : "Subtitle on the Chats list syncing banner for a newly linked device.",
       "extractionState" : "manual",
@@ -197745,72 +197547,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已就緒，可開啟連結裝置"
-          }
-        }
-      }
-    },
-    "This device is linked. Older chats appear here once everyone updates White Noise and a chat admin turns on linked devices. New chats sync automatically." : {
-      "comment" : "Empty-state description on the Chats list for a linked device with no ready chats.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dieses Gerät ist verknüpft. Ältere Chats erscheinen hier, sobald alle White Noise aktualisieren und ein Chat-Admin verknüpfte Geräte aktiviert. Neue Chats synchronisieren sich automatisch."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este dispositivo está vinculado. Los chats anteriores aparecerán aquí cuando todos actualicen White Noise y un administrador active los dispositivos vinculados. Los chats nuevos se sincronizan automáticamente."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tämä laite on yhdistetty. Vanhemmat keskustelut ilmestyvät tänne, kun kaikki päivittävät White Noisen ja keskustelun ylläpitäjä ottaa yhdistetyt laitteet käyttöön. Uudet keskustelut synkronoituvat automaattisesti."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cet appareil est associé. Les discussions plus anciennes apparaîtront ici dès que tout le monde aura mis à jour White Noise et qu’un administrateur aura activé les appareils associés. Les nouvelles discussions se synchronisent automatiquement."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Questo dispositivo è collegato. Le chat precedenti compariranno qui quando tutti aggiorneranno White Noise e un amministratore attiverà i dispositivi collegati. Le nuove chat si sincronizzano automaticamente."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este dispositivo está vinculado. Conversas antigas aparecerão aqui quando todos atualizarem o White Noise e um administrador ativar os dispositivos vinculados. Novas conversas sincronizam automaticamente."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Это устройство привязано. Старые чаты появятся здесь, когда все обновят White Noise и администратор чата включит привязанные устройства. Новые чаты синхронизируются автоматически."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu cihaz bağlı. Herkes White Noise’u güncelleyip bir sohbet yöneticisi bağlı cihazları açtığında eski sohbetler burada görünür. Yeni sohbetler otomatik olarak senkronize olur."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备已关联。当所有人更新 White Noise 且聊天管理员开启关联设备后，旧聊天会出现在这里。新聊天会自动同步。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置已連結。當所有人更新 White Noise 且聊天管理員開啟連結裝置後，舊聊天會出現在這裡。新聊天會自動同步。"
           }
         }
       }
@@ -198075,6 +197811,336 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "為什麼？"
+          }
+        }
+      }
+    },
+    "Chats Not Syncing" : {
+      "comment" : "Navigation title for the chat sync explanation sheet on a device that has closed chats.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht synchronisierte Chats"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chats que no se sincronizan"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synkronoimattomat keskustelut"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discussions non synchronisées"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat non sincronizzate"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversas sem sincronização"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Несинхронизированные чаты"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Senkronize Olmayan Sohbetler"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未同步的聊天"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未同步的聊天"
+          }
+        }
+      }
+    },
+    "New chats allow linked devices" : {
+      "comment" : "Reason title in the multi-device chat sync info sheet.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Chats erlauben verknüpfte Geräte"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los chats nuevos permiten dispositivos vinculados"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uudet keskustelut sallivat yhdistetyt laitteet"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les nouvelles discussions autorisent les appareils associés"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nuove chat consentono i dispositivi collegati"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Novas conversas permitem dispositivos vinculados"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новые чаты поддерживают привязанные устройства"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni sohbetler bağlı cihazlara izin verir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新聊天支持关联设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新聊天支援連結裝置"
+          }
+        }
+      }
+    },
+    "New chats you start with updated contacts allow your linked devices from the start when Add to All My Chats is on." : {
+      "comment" : "Reason description in the multi-device chat sync info sheet.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Chats mit aktualisierten Kontakten erlauben deine verknüpften Geräte von Anfang an, wenn „Zu allen meinen Chats hinzufügen“ aktiviert ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los chats nuevos que inicies con contactos actualizados permiten tus dispositivos vinculados desde el principio cuando «Añadir a todos mis chats» está activado."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uudet keskustelut päivitettyjen yhteystietojen kanssa sallivat yhdistetyt laitteesi alusta alkaen, kun Lisää kaikkiin keskusteluihini on päällä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les nouvelles discussions démarrées avec des contacts à jour autorisent vos appareils associés dès le départ lorsque Ajouter à toutes mes discussions est activé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nuove chat avviate con contatti aggiornati consentono i tuoi dispositivi collegati fin dall’inizio quando Aggiungi a tutte le mie chat è attivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Novas conversas iniciadas com contatos atualizados permitem seus dispositivos vinculados desde o início quando Adicionar a todas as minhas conversas está ativado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новые чаты с обновившимися контактами сразу поддерживают ваши привязанные устройства, если включено «Добавлять во все мои чаты»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Güncel kişilerle başlattığınız yeni sohbetler, Tüm Sohbetlerime Ekle açıkken baştan itibaren bağlı cihazlarınıza izin verir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启“添加到我的所有聊天”时，你与已更新联系人发起的新聊天从一开始即支持关联设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟「新增至我的所有聊天」時，你與已更新聯絡人發起的新聊天從一開始即支援連結裝置。"
+          }
+        }
+      }
+    },
+    "Once everyone updates, chat admins see a prompt to turn on linked devices so members’ linked devices can join the chat." : {
+      "comment" : "Reason description in the multi-device chat sync info sheet.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sobald alle aktualisiert haben, sehen Chat-Admins einen Hinweis zum Aktivieren verknüpfter Geräte, damit die verknüpften Geräte der Mitglieder dem Chat beitreten können."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuando todos actualicen, los administradores del chat verán un aviso para activar los dispositivos vinculados y permitir que se unan al chat."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kun kaikki ovat päivittäneet, keskustelun ylläpitäjät näkevät kehotteen ottaa yhdistetyt laitteet käyttöön, jotta jäsenten yhdistetyt laitteet voivat liittyä keskusteluun."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une fois tout le monde à jour, les administrateurs voient une invite pour activer les appareils associés afin que ceux des membres puissent rejoindre la discussion."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando tutti hanno aggiornato, gli amministratori della chat vedono un avviso per attivare i dispositivi collegati così che possano unirsi alla chat."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando todos atualizarem, os administradores da conversa verão um aviso para ativar dispositivos vinculados para que os dispositivos dos membros possam entrar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Когда все обновятся, администраторы чата увидят предложение включить привязанные устройства, чтобы устройства участников могли присоединиться к чату."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Herkes güncellediğinde sohbet yöneticileri, üyelerin bağlı cihazlarının sohbete katılabilmesi için bağlı cihazları açma istemi görür."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有人更新后，聊天管理员会看到开启关联设备的提示，以便成员的关联设备加入此聊天。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有人更新後，聊天管理員會看到開啟連結裝置的提示，以便成員的連結裝置加入此聊天。"
+          }
+        }
+      }
+    },
+    "This device is linked. Older chats can’t add this device until everyone updates White Noise and a chat admin turns on linked devices. New chats you start with updated contacts can sync across your linked devices." : {
+      "comment" : "Empty-state description on the Chats list for a newly linked device with no ready chats.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Gerät ist verknüpft. Ältere Chats können dieses Gerät erst hinzufügen, wenn alle White Noise aktualisieren und ein Chat-Admin verknüpfte Geräte aktiviert. Neue Chats mit aktualisierten Kontakten können auf deinen verknüpften Geräten synchronisiert werden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo está vinculado. Los chats anteriores no pueden añadir este dispositivo hasta que todos actualicen White Noise y un administrador active los dispositivos vinculados. Los chats nuevos con contactos actualizados pueden sincronizarse en tus dispositivos vinculados."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämä laite on yhdistetty. Vanhemmat keskustelut eivät voi lisätä tätä laitetta ennen kuin kaikki päivittävät White Noisen ja keskustelun ylläpitäjä ottaa yhdistetyt laitteet käyttöön. Uudet keskustelut päivitettyjen yhteystietojen kanssa voivat synkronoitua yhdistetyille laitteillesi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil est associé. Les discussions plus anciennes ne peuvent pas ajouter cet appareil tant que tout le monde n’a pas mis à jour White Noise et qu’un administrateur n’a pas activé les appareils associés. Les nouvelles discussions avec des contacts à jour peuvent se synchroniser sur vos appareils associés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo dispositivo è collegato. Le chat precedenti non possono aggiungere questo dispositivo finché tutti non aggiornano White Noise e un amministratore non attiva i dispositivi collegati. Le nuove chat con contatti aggiornati possono sincronizzarsi sui tuoi dispositivi collegati."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo está vinculado. Conversas antigas não podem adicionar este dispositivo até que todos atualizem o White Noise e um administrador ative os dispositivos vinculados. Novas conversas com contatos atualizados podem sincronizar entre seus dispositivos vinculados."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это устройство привязано. Старые чаты не смогут добавить это устройство, пока все не обновят White Noise и администратор чата не включит привязанные устройства. Новые чаты с обновившимися контактами могут синхронизироваться на ваших привязанных устройствах."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu cihaz bağlı. Herkes White Noise’u güncelleyip bir sohbet yöneticisi bağlı cihazları açana kadar eski sohbetler bu cihazı ekleyemez. Güncel kişilerle başlattığınız yeni sohbetler bağlı cihazlarınız arasında senkronize olabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备已关联。在所有人更新 White Noise 且聊天管理员开启关联设备之前，旧聊天无法添加此设备。你与已更新联系人发起的新聊天可以在关联设备间同步。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置已連結。在所有人更新 White Noise 且聊天管理員開啟連結裝置之前，舊聊天無法新增此裝置。你與已更新聯絡人發起的新聊天可以在連結裝置間同步。"
           }
         }
       }

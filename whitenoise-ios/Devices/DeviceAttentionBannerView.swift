@@ -56,7 +56,11 @@ struct DeviceAttentionBannerView: View {
                 )),
                 message: syncingChatsMessage(progress)
             ) {
-                Button("Why?", action: onShowChatSyncInfo)
+                if progress.onNewDevice {
+                    Button("Why?", action: onShowChatSyncInfo)
+                } else {
+                    Button("Devices", action: onOpenDevices)
+                }
             }
         case .postLinkChatsNotice:
             card(

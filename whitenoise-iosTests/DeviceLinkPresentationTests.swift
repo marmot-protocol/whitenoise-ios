@@ -261,9 +261,19 @@ struct DeviceLinkPresentationTests {
                 == ChatSyncProgressBanner(done: 3, total: 8, onNewDevice: false, closedChats: 12)
         )
         #expect(LinkedDevicePresentation.activeChatProgress(in: [completed, invalid], closedChats: 12) == nil)
-        #expect(LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(hasDeviceGroup: true, startedFresh: false))
-        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(hasDeviceGroup: false, startedFresh: false))
-        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(hasDeviceGroup: true, startedFresh: true))
+        #expect(LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: true, startedFresh: false, newDeviceStep: .linked
+        ))
+        // Approving devices (not linked as a new device) keep the ordinary empty state.
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: true, startedFresh: false, newDeviceStep: .intro
+        ))
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: false, startedFresh: false, newDeviceStep: .linked
+        ))
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: true, startedFresh: true, newDeviceStep: .linked
+        ))
     }
 
     @Test func postLinkChatsNoticeDismissalIsScopedToProfileAndDeviceSlot() throws {

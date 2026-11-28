@@ -918,12 +918,13 @@ struct ChatsListView: View {
             )
         } else if LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
             hasDeviceGroup: appState.deviceLinks.hasDeviceGroup,
-            startedFresh: appState.deviceLinks.startedFresh
+            startedFresh: appState.deviceLinks.startedFresh,
+            newDeviceStep: appState.deviceLinks.newDeviceStep
         ) {
             ContentUnavailableView {
                 Label("No Multi-Device Chats Yet", systemImage: "laptopcomputer.and.iphone")
             } description: {
-                Text("This device is linked. Older chats appear here once everyone updates White Noise and a chat admin turns on linked devices. New chats sync automatically.")
+                Text("This device is linked. Older chats can’t add this device until everyone updates White Noise and a chat admin turns on linked devices. New chats you start with updated contacts can sync across your linked devices.")
             } actions: {
                 Button("Why Aren’t My Chats Here?") { showChatSyncInfo = true }
                     .buttonStyle(.borderedProminent)

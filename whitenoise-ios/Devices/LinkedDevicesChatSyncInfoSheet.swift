@@ -35,18 +35,18 @@ struct LinkedDevicesChatSyncInfoSheet: View {
                     reasonRow(
                         systemImage: "person.badge.key",
                         title: L10n.string("A chat admin turns it on"),
-                        detail: L10n.string("Once everyone updates, chat admins see a prompt to turn on linked devices. After that, your other devices join automatically.")
+                        detail: L10n.string("Once everyone updates, chat admins see a prompt to turn on linked devices so members’ linked devices can join the chat.")
                     )
                     reasonRow(
                         systemImage: "bubble.left.and.bubble.right",
-                        title: L10n.string("New chats sync right away"),
-                        detail: L10n.string("Any new chat you start with updated contacts works across your linked devices from the start.")
+                        title: L10n.string("New chats allow linked devices"),
+                        detail: L10n.string("New chats you start with updated contacts allow your linked devices from the start when Add to All My Chats is on.")
                     )
                 } header: {
                     Text("How Multi-Device Chats Work")
                 }
             }
-            .localizedNavigationTitle("Why Aren’t All Chats Here?")
+            .localizedNavigationTitle(closedChats > 0 ? "Chats Not Syncing" : "Why Aren’t All Chats Here?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

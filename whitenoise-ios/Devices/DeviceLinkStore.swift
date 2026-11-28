@@ -88,9 +88,9 @@ final class DeviceLinkStore {
     private var dismissedPromptIDs: Set<String> = []
     private var scope: Scope?
     private var tickets: [Part: UUID] = [:]
+    private var postLinkNoticeDismissalRevision = 0
     /// The latest read of each other profile's requests; an older read that
     /// finishes later is dropped.
-    private var postLinkNoticeDismissalRevision = 0
     private var otherProfileTickets: [String: UUID] = [:]
     @ObservationIgnored private let calls: DeviceLinkCalls
     @ObservationIgnored private let defaults: UserDefaults
@@ -134,7 +134,7 @@ final class DeviceLinkStore {
         devices.first { $0.slotIdHex == slotIdHex }
     }
 
-    func attentionBanner(using appState: AppState, hasVisibleChats: Bool = false) -> DeviceAttentionBanner? {
+    func attentionBanner(using appState: AppState, hasVisibleChats: Bool) -> DeviceAttentionBanner? {
         guard isAvailable else { return nil }
         _ = postLinkNoticeDismissalRevision
         let syncProgress = LinkedDevicePresentation.activeChatProgress(

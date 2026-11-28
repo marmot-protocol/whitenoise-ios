@@ -1831,13 +1831,13 @@ struct ConversationView: View {
             .task(id: appState.groupRecoveryUpdate) {
                 guard let update = appState.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
-                await viewModel?.recovery.refresh(using: appState, groupID: chat.groupIdHex)
+                await viewModel?.handleGroupStateUpdated(using: appState)
             }
             .task(id: appState.groupMembershipUpdate) {
                 guard let update = appState.groupMembershipUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
                 _ = await viewModel?.refreshGroupManagement()
-                await viewModel?.recovery.refresh(using: appState, groupID: chat.groupIdHex)
+                await viewModel?.handleGroupStateUpdated(using: appState)
             }
     }
 
