@@ -56,6 +56,7 @@ struct ChatsListView: View {
     @State private var showNewChat = false
     @State private var showSettings = false
     @State private var showDevices = false
+    @State private var showChatSyncInfo = false
     @State private var showAddProfile = false
     @State private var dismissAddProfileAfterSettingsRemoval = false
     @State private var path: [ChatNavigationTarget] = []
@@ -275,13 +276,21 @@ struct ChatsListView: View {
                         .padding(.top, 6)
                     }
 
-                    if let banner = appState.deviceLinks.attentionBanner(using: appState) {
-                        DeviceAttentionBannerView(banner: banner) { showDevices = true }
-                            .padding(.horizontal, 16)
-                            .padding(.top, 6)
+                    let deviceBanner = appState.deviceLinks.attentionBanner(
+                        using: appState,
+                        hasVisibleChats: !visibleRows.isEmpty
+                    )
+                    if let banner = deviceBanner {
+                        DeviceAttentionBannerView(
+                            banner: banner,
+                            onOpenDevices: { showDevices = true },
+                            onShowChatSyncInfo: { showChatSyncInfo = true }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
                     }
 
-                    if !appState.historyNotices.accountNotices.isEmpty || appState.deviceLinks.attentionBanner(using: appState) != nil {
+                    if !appState.historyNotices.accountNotices.isEmpty || deviceBanner != nil {
                         Color.clear
                             .frame(height: 6)
                     }
@@ -393,6 +402,11 @@ struct ChatsListView: View {
             }
             .sheet(isPresented: $showNewChat, onDismiss: { secondarySheetVisible = false }) {
                 NewChatFlowView()
+                    .onAppear { secondarySheetVisible = true }
+                    .appAppearance()
+            }
+            .sheet(isPresented: $showChatSyncInfo, onDismiss: { secondarySheetVisible = false }) {
+                LinkedDevicesChatSyncInfoSheet(closedChats: appState.deviceLinks.chatsClosedToLinkedDevices)
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()
             }
@@ -518,6 +532,7 @@ struct ChatsListView: View {
         showAddProfile = false
         showSettings = false
         showDevices = false
+        showChatSyncInfo = false
         exitSearch()
         scope = .active
         path = []
@@ -901,6 +916,21 @@ struct ChatsListView: View {
                 systemImage: "rectangle.portrait.and.arrow.right",
                 description: Text("Chats you leave or are removed from will appear here.")
             )
+        } else if LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: appState.deviceLinks.hasDeviceGroup,
+            startedFresh: appState.deviceLinks.startedFresh,
+            newDeviceStep: appState.deviceLinks.newDeviceStep
+        ) {
+            ContentUnavailableView {
+                Label("No Multi-Device Chats Yet", systemImage: "laptopcomputer.and.iphone")
+            } description: {
+                Text("This device is linked. Older chats can’t add this device until everyone updates White Noise and a chat admin turns on linked devices. New chats you start with updated contacts can sync across your linked devices.")
+            } actions: {
+                Button("Why Aren’t My Chats Here?") { showChatSyncInfo = true }
+                    .buttonStyle(.borderedProminent)
+                Button("Devices") { showDevices = true }
+                    .buttonStyle(.bordered)
+            }
         } else {
             ContentUnavailableView(
                 "No Chats",

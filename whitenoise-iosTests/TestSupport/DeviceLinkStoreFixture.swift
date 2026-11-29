@@ -4,9 +4,16 @@ import MarmotKit
 
 func deviceLinkSnapshot(
     prompts: [DeviceLinkPromptFfi] = [],
-    newDevice: NewDeviceLinkStateFfi? = nil
+    newDevice: NewDeviceLinkStateFfi? = nil,
+    chatProgress: [LinkChatProgressFfi] = []
 ) -> DeviceLinkSnapshotFfi {
-    DeviceLinkSnapshotFfi(newDevice: newDevice, prompts: prompts, moves: [], deviceGroupStalled: false, chatProgress: [])
+    DeviceLinkSnapshotFfi(
+        newDevice: newDevice,
+        prompts: prompts,
+        moves: [],
+        deviceGroupStalled: false,
+        chatProgress: chatProgress
+    )
 }
 
 /// Only the MDK boundary is replaced. The real store still captures the runtime,
@@ -42,7 +49,7 @@ final class DeviceLinkStoreFixture {
         appState.activeAccountRef = primary.label
     }
 
-    func makeStore() -> DeviceLinkStore {
+    func makeStore(defaults: UserDefaults = .standard) -> DeviceLinkStore {
         var calls = DeviceLinkCalls()
         calls.linkedDevices = { _, _ in
             if let read = self.rosterRead { return try await read() }
@@ -78,7 +85,7 @@ final class DeviceLinkStoreFixture {
             if let switchAccount = self.switchAccount { await switchAccount(state, account) }
             else { state.activeAccountRef = account }
         }
-        return DeviceLinkStore(calls: calls) { _, account in
+        return DeviceLinkStore(calls: calls, defaults: defaults) { _, account in
             try await self.readSnapshot(account)
         }
     }

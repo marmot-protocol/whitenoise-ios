@@ -22,6 +22,7 @@ struct LinkedDevicesView: View {
     @State private var busyKey: String?
     @State private var errorMessage: String?
     @State private var confirmation: Confirmation?
+    @State private var showChatSyncInfo = false
 
     private var store: DeviceLinkStore { appState.deviceLinks }
 
@@ -49,6 +50,10 @@ struct LinkedDevicesView: View {
         .refreshable { await store.refresh(using: appState) }
         .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)") {
             await store.refresh(using: appState)
+        }
+        .sheet(isPresented: $showChatSyncInfo) {
+            LinkedDevicesChatSyncInfoSheet(closedChats: store.chatsClosedToLinkedDevices)
+                .appAppearance()
         }
         .alert(
             confirmationTitle,
@@ -196,6 +201,13 @@ struct LinkedDevicesView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(store.otherDevices, id: \.slotIdHex) { deviceRow($0) }
+                }
+                if store.chatsClosedToLinkedDevices > 0 {
+                    Button {
+                        showChatSyncInfo = true
+                    } label: {
+                        Label("Why can’t some chats sync?", systemImage: "info.circle")
+                    }
                 }
             } header: {
                 Text("Your Other Devices")

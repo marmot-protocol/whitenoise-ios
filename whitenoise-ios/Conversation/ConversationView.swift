@@ -1030,6 +1030,9 @@ struct ConversationView: View {
     @State private var composer = ConversationComposerState()
     @State private var showDetails = false
     @State private var openAddMembersOnDetails = false
+    @State private var confirmsEnableAccountDevices = false
+    @State private var enableAccountDevicesTask: Task<Void, Never>?
+    @State private var accountDevicesAdvisoryPrompter = GroupChangeAdvisoryPrompter()
     @Environment(ConversationSpeech.self) private var speech
     @State private var actionsTarget: ActionsTarget?
     @State private var emojiPickerTarget: ActionsTarget?
@@ -1362,6 +1365,16 @@ struct ConversationView: View {
                             _ = await viewModel.refreshGroupManagement()
                             await viewModel.refreshTimelineWindowAfterLocalPrune()
                         }
+                        if shouldShowAccountDevicesReadyBanner(viewModel: viewModel) {
+                            AccountDevicesReadyBanner(
+                                isDirectMessage: viewModel.groupDisplay.isDirectMessage,
+                                isEnabling: viewModel.isEnablingAccountDevices,
+                                onTurnOn: { confirmsEnableAccountDevices = true },
+                                onDismiss: { viewModel.dismissAccountDevicesNudge() }
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+                        }
                     }
                 }
             }
@@ -1375,6 +1388,7 @@ struct ConversationView: View {
             .onChange(of: appState.pendingChatId) { _, pending in
                 if pending != nil {
                     showDetails = false
+                    confirmsEnableAccountDevices = false
                     senderProfileTarget = nil
                     longMessageTarget = nil
                 }
@@ -1404,6 +1418,39 @@ struct ConversationView: View {
                     .onDisappear { openAddMembersOnDetails = false }
                 }
             }
+            .alert("Let Linked Devices Join?", isPresented: $confirmsEnableAccountDevices) {
+                Button("Turn On") {
+                    guard let viewModel else { return }
+                    enableAccountDevicesTask?.cancel()
+                    enableAccountDevicesTask = Task {
+                        await viewModel.enableAccountDevices(
+                            prompter: accountDevicesAdvisoryPrompter,
+                            onGroupChanged: { onGroupChanged?($0) }
+                        )
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Members’ other devices can then join this chat and add each other without an admin. This can’t be turned off.")
+            }
+            .groupChangeAdvisoryAlert(accountDevicesAdvisoryPrompter, isEnabled: !showDetails)
+            .onDisappear {
+                enableAccountDevicesTask?.cancel()
+                enableAccountDevicesTask = nil
+                accountDevicesAdvisoryPrompter.cancelPending()
+            }
+    }
+
+    private func shouldShowAccountDevicesReadyBanner(viewModel: ConversationViewModel) -> Bool {
+        AccountDevicesNudgePolicy.shouldShowConversationBanner(
+            activation: viewModel.accountDevicesActivation,
+            hasPendingInvite: viewModel.hasPendingInvite,
+            isActiveParticipant: viewModel.isActiveParticipant,
+            isDisbandingOrDisbanded: viewModel.isGroupDisbandingOrDisbanded,
+            isSearchActive: viewModel.search.isActive,
+            hasRecoveryBanner: viewModel.recovery.hasContent,
+            isCoolingDown: viewModel.isAccountDevicesNudgeCoolingDown()
+        )
     }
 
     private var conversationMessageSheets: some View {
@@ -1772,13 +1819,13 @@ struct ConversationView: View {
             .task(id: appState.groupRecoveryUpdate) {
                 guard let update = appState.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
-                await viewModel?.recovery.refresh(using: appState, groupID: chat.groupIdHex)
+                await viewModel?.handleGroupStateUpdated(using: appState)
             }
             .task(id: appState.groupMembershipUpdate) {
                 guard let update = appState.groupMembershipUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
                 _ = await viewModel?.refreshGroupManagement()
-                await viewModel?.recovery.refresh(using: appState, groupID: chat.groupIdHex)
+                await viewModel?.handleGroupStateUpdated(using: appState)
             }
     }
 

@@ -90,7 +90,7 @@ struct GroupDetailsView: View {
             }
             groupLifecycleSection
             // MDK answers `eligible` only to an admin, once every member's devices support it.
-            if model.accountDevicesActivation == .eligible {
+            if viewModel.accountDevicesActivation == .eligible {
                 linkedDevicesNudgeSection
             }
             if isDirectMessage {
@@ -301,7 +301,7 @@ struct GroupDetailsView: View {
             model.loadMuteState(using: appState)
         }
         .task(id: accountDevicesActivationKey) {
-            await model.loadAccountDevicesActivation(using: appState)
+            await viewModel.refreshAccountDevicesActivation()
         }
         .alert("Let Linked Devices Join?", isPresented: $model.confirmsEnableAccountDevices) {
             Button("Turn On") { Task { await model.enableAccountDevices(using: appState) } }
@@ -791,7 +791,7 @@ struct GroupDetailsView: View {
             }
             .padding(.vertical, 4)
             Button("Turn On Linked Devices") { model.confirmsEnableAccountDevices = true }
-                .disabled(model.membershipActionInFlight)
+                .disabled(model.membershipActionInFlight || viewModel.isEnablingAccountDevices)
         }
     }
 

@@ -279,11 +279,41 @@ nonisolated enum LinkedDevicePresentation {
     static func chatProgress(_ device: LinkedDeviceFfi, progress: [LinkChatProgressFfi]) -> String? {
         guard let entry = progress.first(where: { $0.slotIdHex == device.slotIdHex }),
               entry.remaining > 0, entry.total >= entry.remaining else { return nil }
-        let done = String(entry.total - entry.remaining)
-        let total = String(entry.total)
-        return entry.onNewDevice
-            ? L10n.formatted("Joining chats: %1$@ of %2$@", done, total)
-            : L10n.formatted("Adding to chats: %1$@ of %2$@", done, total)
+        return chatProgressText(done: entry.total - entry.remaining, total: entry.total, onNewDevice: entry.onNewDevice)
+    }
+
+    static func chatProgressText(done: UInt32, total: UInt32, onNewDevice: Bool) -> String {
+        let doneText = String(done)
+        let totalText = String(total)
+        return onNewDevice
+            ? L10n.formatted("Joining chats: %1$@ of %2$@", doneText, totalText)
+            : L10n.formatted("Adding to chats: %1$@ of %2$@", doneText, totalText)
+    }
+
+    /// The active chat-sync progress to surface on the Chats list, preferring
+    /// this device's own joining progress over an outgoing sibling add.
+    static func activeChatProgress(
+        in progress: [LinkChatProgressFfi],
+        closedChats: UInt32
+    ) -> ChatSyncProgressBanner? {
+        let active = progress.filter { $0.remaining > 0 && $0.total >= $0.remaining }
+        guard let chosen = active.first(where: \.onNewDevice) ?? active.first else { return nil }
+        return ChatSyncProgressBanner(
+            done: chosen.total - chosen.remaining,
+            total: chosen.total,
+            onNewDevice: chosen.onNewDevice,
+            closedChats: chosen.onNewDevice ? 0 : closedChats
+        )
+    }
+
+    /// Whether an empty active Chats list on a newly linked device should
+    /// explain why older chats on the approving device haven't appeared yet.
+    static func shouldShowLinkedEmptyChatsState(
+        hasDeviceGroup: Bool,
+        startedFresh: Bool,
+        newDeviceStep: NewDeviceLinkStep
+    ) -> Bool {
+        hasDeviceGroup && !startedFresh && newDeviceStep == .linked
     }
 
     /// "iOS · whitenoise", or nil before the device has announced either.
@@ -412,12 +442,22 @@ nonisolated enum DeviceTimePresentation {
     }
 }
 
+/// Active post-link chat transfer progress shown on the Chats list.
+nonisolated struct ChatSyncProgressBanner: Equatable {
+    let done: UInt32
+    let total: UInt32
+    let onNewDevice: Bool
+    let closedChats: UInt32
+}
+
 /// The one device item the Chats list shows above the chats, most urgent first.
 nonisolated enum DeviceAttentionBanner: Equatable {
     case compromiseWarning
     case linkRequest(promptID: String)
     case linkingThisDevice
     case otherProfileLinkRequest(OtherProfileLinkRequest)
+    case syncingChats(ChatSyncProgressBanner)
+    case postLinkChatsNotice
 
     static func select(
         compromiseWarningCount: Int,
@@ -425,7 +465,9 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         presentedPromptID: String?,
         newDeviceStep: NewDeviceLinkStep,
         newDeviceFlowVisible: Bool,
-        otherProfileRequest: OtherProfileLinkRequest? = nil
+        otherProfileRequest: OtherProfileLinkRequest? = nil,
+        chatSyncProgress: ChatSyncProgressBanner? = nil,
+        showsPostLinkChatsNotice: Bool = false
     ) -> DeviceAttentionBanner? {
         if compromiseWarningCount > 0 { return .compromiseWarning }
         if let promptID = pendingPromptIDs.first(where: { $0 != presentedPromptID }) {
@@ -433,7 +475,31 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         }
         if newDeviceStep.isInProgress, !newDeviceFlowVisible { return .linkingThisDevice }
         if let otherProfileRequest { return .otherProfileLinkRequest(otherProfileRequest) }
+        if let chatSyncProgress { return .syncingChats(chatSyncProgress) }
+        if showsPostLinkChatsNotice { return .postLinkChatsNotice }
         return nil
+    }
+}
+
+/// Decides when the persistent admin "Ready for linked devices" bar appears at
+/// the top of a conversation.
+nonisolated enum AccountDevicesNudgePolicy {
+    static func shouldShowConversationBanner(
+        activation: AccountDevicesActivationFfi?,
+        hasPendingInvite: Bool,
+        isActiveParticipant: Bool,
+        isDisbandingOrDisbanded: Bool,
+        isSearchActive: Bool,
+        hasRecoveryBanner: Bool,
+        isCoolingDown: Bool
+    ) -> Bool {
+        activation == .eligible
+            && !hasPendingInvite
+            && isActiveParticipant
+            && !isDisbandingOrDisbanded
+            && !isSearchActive
+            && !hasRecoveryBanner
+            && !isCoolingDown
     }
 }
 

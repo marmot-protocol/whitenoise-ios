@@ -4,6 +4,7 @@ import SwiftUI
 struct DeviceAttentionBannerView: View {
     let banner: DeviceAttentionBanner
     let onOpenDevices: () -> Void
+    var onShowChatSyncInfo: () -> Void = {}
 
     @Environment(AppState.self) private var appState
 
@@ -47,7 +48,54 @@ struct DeviceAttentionBannerView: View {
             ) {
                 Button("Show") { store.present(.linkThisDevice) }
             }
+        case .syncingChats(let progress):
+            card(
+                systemImage: "arrow.triangle.2.circlepath", tint: .accentColor,
+                title: Text(verbatim: LinkedDevicePresentation.chatProgressText(
+                    done: progress.done, total: progress.total, onNewDevice: progress.onNewDevice
+                )),
+                message: syncingChatsMessage(progress)
+            ) {
+                if progress.onNewDevice {
+                    Button("Why?", action: onShowChatSyncInfo)
+                } else {
+                    Button("Devices", action: onOpenDevices)
+                }
+            }
+        case .postLinkChatsNotice:
+            card(
+                systemImage: "laptopcomputer.and.iphone", tint: .accentColor,
+                title: Text("Missing older chats?"),
+                message: Text("Older chats stay on your other device until everyone updates and a chat admin turns on linked devices.")
+            ) {
+                Button("Why?", action: onShowChatSyncInfo)
+                Button {
+                    store.dismissPostLinkChatsNotice()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, -10)
+                .padding(.trailing, -10)
+                .accessibilityLabel(Text("Dismiss"))
+            }
         }
+    }
+
+    private func syncingChatsMessage(_ progress: ChatSyncProgressBanner) -> Text {
+        if progress.onNewDevice {
+            return Text("Only chats with linked devices turned on appear here.")
+        }
+        if progress.closedChats > 0 {
+            return Text(verbatim: L10n.plural(
+                "%lld chats can’t add your other devices.", Int64(progress.closedChats)
+            ))
+        }
+        return Text("Keep White Noise open while your chats sync.")
     }
 
     private func card(
