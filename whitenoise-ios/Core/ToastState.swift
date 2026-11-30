@@ -7,13 +7,100 @@ final class ToastState {
 
     @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
     @ObservationIgnored private var expandedToastID: UUID?
+    @ObservationIgnored private var queued: [QueuedToast] = []
+    @ObservationIgnored private var activeEntry: QueuedToast?
+    @ObservationIgnored private var isVisible = true
+    @ObservationIgnored private let sleep: @MainActor (UInt64) async throws -> Void
+
+    init(sleep: @escaping @MainActor (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }) {
+        self.sleep = sleep
+    }
+
+    struct DiscardedChange: Equatable {
+        let groupID: String
+        let commitID: String
+    }
+
+    private struct QueuedToast {
+        let toast: Toast
+        let accountID: String
+        let change: DiscardedChange
+        let onSeen: @MainActor () -> Void
+    }
 
     @MainActor
     func present(_ toast: Toast) {
+        if let activeEntry {
+            queued.insert(activeEntry, at: 0)
+        }
+        show(toast, entry: nil)
+    }
+
+    @MainActor
+    func enqueue(
+        _ toast: Toast,
+        accountID: String,
+        groupID: String,
+        commitID: String,
+        onSeen: @escaping @MainActor () -> Void
+    ) {
+        let change = DiscardedChange(groupID: groupID, commitID: commitID)
+        queued.append(QueuedToast(toast: toast, accountID: accountID, change: change, onSeen: onSeen))
+        if activeToast == nil { showNext() }
+    }
+
+    @MainActor
+    @discardableResult
+    func discardQueued(forAccount accountID: String) -> [DiscardedChange] {
+        var discarded: [DiscardedChange] = []
+        if let activeEntry, activeEntry.accountID == accountID {
+            discarded.append(activeEntry.change)
+        }
+        discarded += queued.filter { $0.accountID == accountID }.map(\.change)
+        queued.removeAll { $0.accountID == accountID }
+        guard activeEntry?.accountID == accountID else { return discarded }
+        toastDismissTask?.cancel()
+        activeEntry = nil
+        expandedToastID = nil
+        activeToast = nil
+        showNext()
+        return discarded
+    }
+
+    @MainActor
+    func discardAllQueued() {
+        queued.removeAll()
+        guard activeEntry != nil else { return }
+        toastDismissTask?.cancel()
+        activeEntry = nil
+        expandedToastID = nil
+        activeToast = nil
+    }
+
+    @MainActor
+    private func show(_ toast: Toast, entry: QueuedToast?) {
         toastDismissTask?.cancel()
         activeToast = toast
+        activeEntry = entry
         expandedToastID = nil
         scheduleDismissal(for: toast)
+    }
+
+    @MainActor
+    private func showNext() {
+        guard !queued.isEmpty else { return }
+        let next = queued.removeFirst()
+        show(next.toast, entry: next)
+    }
+
+    @MainActor
+    private func finishActive() {
+        let onSeen = activeEntry?.onSeen
+        activeEntry = nil
+        expandedToastID = nil
+        activeToast = nil
+        onSeen?()
+        if activeToast == nil { showNext() }
     }
 
     @MainActor
@@ -27,15 +114,27 @@ final class ToastState {
     }
 
     @MainActor
+    func setVisible(_ isVisible: Bool) {
+        guard isVisible != self.isVisible else { return }
+        self.isVisible = isVisible
+        toastDismissTask?.cancel()
+        if isVisible, expandedToastID == nil, let activeToast {
+            scheduleDismissal(for: activeToast)
+        }
+    }
+
+    @MainActor
     private func scheduleDismissal(for toast: Toast) {
+        guard isVisible else { return }
         let id = toast.id
+        let sleep = sleep
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: Self.sleepNanoseconds(forDuration: toast.duration))
+            try? await sleep(Self.sleepNanoseconds(forDuration: toast.duration))
             await MainActor.run {
                 guard !Task.isCancelled,
                       let self,
                       self.activeToast?.id == id else { return }
-                self.activeToast = nil
+                self.finishActive()
             }
         }
     }
@@ -43,8 +142,7 @@ final class ToastState {
     @MainActor
     func dismiss() {
         toastDismissTask?.cancel()
-        expandedToastID = nil
-        activeToast = nil
+        finishActive()
     }
 
     deinit {

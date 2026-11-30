@@ -168,6 +168,7 @@ struct whitenoise_iosApp: App {
                         MediaAutoDownloadStore.shared.setActiveAccount(accountIdHex)
                     }
                     .onChange(of: appState.appLock.shield) { _, shield in
+                        appState.toastState.setVisible(scenePhase == .active && shield == .hidden)
                         appLockOverlay.update(
                             for: shield,
                             controller: appState.appLock,
@@ -200,6 +201,7 @@ struct whitenoise_iosApp: App {
             appState.appLock.handleScenePhaseBackground()
             beginBackgroundRuntimeSuspension()
         }
+        appState.toastState.setVisible(phase == .active && appState.appLock.shield == .hidden)
     }
 
     @MainActor
