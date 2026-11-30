@@ -12,6 +12,10 @@ sync-rc *args:
 promote-stable *args:
     @./scripts/promote-stable.sh {{args}}
 
+# Create an immutable annotated release tag on origin/master (prints push command).
+tag-release *args:
+    @./scripts/tag-release.sh {{args}}
+
 # Install a published formal release or immutable master snapshot.
 sync-bindings release:
     @./scripts/sync-bindings.sh {{release}}

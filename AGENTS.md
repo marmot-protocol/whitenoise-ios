@@ -7,23 +7,36 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
 ## Branches, pull requests and releases
 
 - **Work branches from `develop`, and pull requests target `develop`.** `master` is production:
-  it changes only through a `release/X.Y.Z` pull request (a staging tag plus the Stable
-  MarmotKit pin) or a hotfix. Never open a feature pull request into `master`, and never merge
-  `develop` into it wholesale.
+  it changes only through a `release/YYYY.MM.DD` pull request (branched from a soaked `develop`
+  commit/tag with the Stable MarmotKit pin, CalVer version/build bump, and `CHANGELOG.md`
+  update) merged via a **regular merge commit**, or a production hotfix. Never open a feature
+  pull request into `master`, and never merge `develop` into it wholesale.
+- **Never commit version bumps, build-code bumps, or changelogs on `develop`.** Staging builds
+  stamp `CURRENT_PROJECT_VERSION` at build time only. Retire `testflight/*` tags; use
+  `staging/YYYY.MM.DD` bookmark tags on `develop` and annotated `vYYYY.MM.DD` (or
+  `vYYYY.MM.DD-build.<N>`) tags on `master`.
 - **MarmotKit channel follows the branch.** `develop` pins the daily Release Candidate
   (`just sync-rc`); `master` pins Stable only (`just promote-stable`), and the CI check
   "MarmotKit release channel" (`scripts/ci/check-marmotkit-channel.sh`) fails a pull request
   into `master` that pins anything else. Do not move the pin as a side effect of other work;
   never hand-edit `Packages/MarmotKit`, rerun the script instead.
+- **Production release is build-once, soak, promote-without-rebuild.** Merging `release/YYYY.MM.DD`
+  into `master` triggers `.github/workflows/ios-production-release.yml` (gated by the
+  `apple-production-signing` environment) to upload `Whitenoise (Production)` to Production
+  TestFlight for internal soak. Once soak passes, run `just tag-release` on `origin/master`
+  and push the annotated `v*` tag to trigger `.github/workflows/ios-appstore-publish.yml`,
+  which promotes that exact already-uploaded TestFlight build in App Store Connect (no rebuild)
+  and creates the GitHub Release, then merge `master` back into `develop` (keeping `develop`'s
+  RC pin).
 - **The daily bump PR** (`automation/marmotkit-rc`, from the "MarmotKit RC bump" workflow) is
   the place to fix call sites a `minor` RC breaks: read `rc/integration-notes.md` and the PR's
   list of breaking UniFFI changes, push fixes to that branch. The workflow stops replacing the
   branch once it holds commits by anyone else.
 - **Before handing work off**, run `just precommit` (or at least `./scripts/lint.sh`,
   `just check-marmotkit`, and `./scripts/test.sh`) and report what failed rather than calling
-  it done. CI's required statuses are `Lint result` and `Tests result`.
-- The whole flow, with staging tags, promotion and hotfixes:
-  [docs/release-flow.md](docs/release-flow.md).
+  it done. CI's required statuses are `Lint result` and `Tests result` (both stay credential-free).
+- The whole flow, GitHub Environments, secrets, and hotfixes:
+  [docs/release-flow.md](docs/release-flow.md) and [docs/releases.md](docs/releases.md).
 
 ## Start Here
 
@@ -750,9 +763,9 @@ Commit related work as one clear checkpoint when asked. Leave unrelated cleanup 
 
 ## Release Versioning and Tags
 
-- Follow `docs/releases.md` for every release version/build bump.
-- Preserve the user's chosen marketing version. Keep app and notification extension versions/build numbers aligned in production and staging configurations, and increment the build number for each shipment.
-- Every release version/build bump committed to `master` must have an annotated Git tag on that exact commit, pushed to GitHub along with master. Do not leave a release bump published without its tag.
-- Use `v<MARKETING_VERSION>` for the first build of a version, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>` for a subsequent shipment with the same marketing version. Never move or overwrite a published tag.
-- Record the app version, build number, MarmotKit version, and validation results in the tag annotation. Distinguish automated checks from pending signed-device/manual checks; a tag alone does not establish App Store/TestFlight publication.
+- Follow `docs/releases.md` and `docs/release-flow.md` for every release version/build bump.
+- Never commit version bumps, build-number bumps, or release changelogs on `develop`.
+- Keep app and notification extension `MARKETING_VERSION` (CalVer `YYYY.MM.DD`) and `CURRENT_PROJECT_VERSION` aligned in `Release-Production` and `Release-Staging`, and increment `CURRENT_PROJECT_VERSION` for each TestFlight upload on `master`.
+- Tag `origin/master` with `just tag-release` **after** internal Production TestFlight soak passes (never tag before soak, because pushing `v*` triggers App Store promotion and GitHub Release creation).
+- Use `v<MARKETING_VERSION>` for the first release of a marketing version, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>` for a same-day rebuild before App Store release. Never move or overwrite a published tag.
 - Keep `CLAUDE.md` as a symlink to this canonical file.

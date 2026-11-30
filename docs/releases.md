@@ -1,66 +1,63 @@
-# Release workflow
+# Release checklist
 
-Each shipped app version/build must map to an immutable annotated Git tag on
-its exact `master` commit. Build the distribution archive from that commit so
-the tag identifies the source that shipped. See [docs/release-flow.md](release-flow.md)
-for the `develop` RC → staging tag → `release/X.Y.Z` → Stable promotion flow.
+Each shipped app version/build maps to an immutable annotated Git tag on its exact `master`
+commit. Production builds are archived once on `master` for Production TestFlight soak, then
+promoted without rebuilding when the annotated `v*` tag is pushed. See
+[docs/release-flow.md](release-flow.md) for the full channel, environment, and workflow design.
 
-## Prepare the commit
+## 1. Prepare the release branch
 
-1. Choose the tested staging tag from `develop` and branch `release/X.Y.Z` from
-   it (or branch from the `v` tag on `master` for a production hotfix). Inspect
-   the worktree and preserve unrelated edits and the user's chosen marketing
-   version.
-2. Set `MARKETING_VERSION` and increment `CURRENT_PROJECT_VERSION` consistently
-   for the app and Notification Service Extension, in production and staging.
-   Unit-test target versions are independent.
-3. For an RC-based release branched from a staging tag, swap the staging RC pin
-   for the Stable MarmotKit release MDK promoted from it using
-   `just promote-stable` (`./scripts/promote-stable.sh`), and commit its
-   generated Swift source, package binary pin/checksum, and provenance together.
-   `promote-stable` refuses any Stable release not promoted from the tested RC.
-   (For a hotfix branched from a Stable `master` tag, keep the existing Stable
-   pin and skip `promote-stable`.) If the release advances the account storage
-   schema (see the release's MDK integration guide), run "In-place MarmotKit
-   upgrade" in `docs/manual-tests.md` on a device before release, and record its
-   results in the release issue or PR.
-4. Run `just precommit` (lint, MarmotKit provenance and channel checks, and the
-   simulator test suite), a production Release device build, and
-   `git diff --check` as described in `AGENTS.md`. Record results and whether
-   code signing was enabled. Review `docs/manual-tests.md`; record pending
-   checks explicitly and complete the relevant device checks before shipping.
-5. Open a PR from `release/X.Y.Z` into `master`. CI enforces that `master` pins
-   Stable MarmotKit only. After merging into `master`, create the annotated tag
-   below and merge `master` back into `develop`. Do not tag an unmerged
-   feature-branch commit.
+1. Choose a soaked `develop` commit or `staging/YYYY.MM.DD` bookmark tag and branch
+   `release/YYYY.MM.DD` from it (or branch from the `v*` tag on `master` for a production hotfix).
+   Never commit version bumps, build-number bumps, or release changelogs on `develop`.
+2. Swap the staging RC pin for the Stable MarmotKit release MDK promoted from it using
+   `just promote-stable` (`./scripts/promote-stable.sh`), and commit its generated Swift source,
+   package binary pin/checksum, and provenance together. (`promote-stable` refuses any Stable
+   release not promoted from the tested RC; skip it on a hotfix branched from `master`.)
+   If the release advances the account storage schema (see the release's MDK integration guide),
+   run "In-place MarmotKit upgrade" in `docs/manual-tests.md` on a device before shipping.
+3. Bump `MARKETING_VERSION` (CalVer `YYYY.MM.DD`) and increment `CURRENT_PROJECT_VERSION`
+   consistently across both `whitenoise-ios` and `NotificationServiceExtension` (`Release-Production`
+   and `Release-Staging`). Unit-test target versions are independent.
+   Verify agreement with:
+   ```sh
+   python3 scripts/ci/read-app-version.py
+   ```
+4. Add a `## YYYY.MM.DD` section to `CHANGELOG.md` (used for both App Store "What's New" and the
+   GitHub Release notes).
+5. Run `just precommit` and `git diff --check`, then open a PR from `release/YYYY.MM.DD` into
+   `master`.
 
-## Publish the source checkpoint
+## 2. Merge to `master` and soak in Production TestFlight
 
-- First shipment of a marketing version: `v<MARKETING_VERSION>` (for example,
-  `v2026.9.5`).
-- Later shipment with the same marketing version:
-  `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>`.
-- Create an annotated tag on the exact release commit. Its annotation records
-  the app version/build, MarmotKit version, automated validation, and any pending
-  signed-device/manual checks.
-- Never move, delete, or overwrite a published release tag to point at a new
-  build. Increment the build number and create a new tag instead.
-- Push master and the specific tag, preferably with
-  `git push --atomic origin master <tag>` so both refs publish together. Avoid
-  `git push --tags`, which can publish unrelated local tags.
-- Verify GitHub's master SHA and the annotated tag's peeled commit SHA match
-  the intended release commit. A release bump is not finished until its tag
-  is present on GitHub.
+1. Merge the release PR into `master` using a **regular merge commit** (not squash or rebase).
+2. Merging to `master` triggers `.github/workflows/ios-production-release.yml`. Approve the
+   `apple-production-signing` environment gate so CI builds `Whitenoise (Production)` once and
+   uploads it to Production TestFlight.
+3. Run a 2–4 day internal soak on that exact TestFlight build (including relevant checks from
+   `docs/manual-tests.md`).
+4. If QA finds a bug, land a fix PR on `master` with `CURRENT_PROJECT_VERSION + 1` (keeping the
+   same `MARKETING_VERSION` unless the date changes) and repeat soak on the new TestFlight build.
 
-## Ship the tagged build
+## 3. Tag and promote to App Store Connect (no rebuild)
 
-Archive and upload from the tagged source with the production signing settings.
-For Ad Hoc device validation, use the production app and NSE provisioning
-profiles. Check the archive's version/build and complete the relevant manual
-checks before distributing it.
-
-A source tag is a reproducibility checkpoint, not proof of upload or approval.
-When publishing a GitHub Release or recording a TestFlight/App Store shipment,
-reference the tag and record the actual distribution status, build number, and
-device validation. Creating a tag does not itself require creating a GitHub
-Release or uploading an app binary.
+1. Once internal soak passes, check out `origin/master` with a clean working tree and run:
+   ```sh
+   just tag-release
+   ```
+   This verifies `HEAD == origin/master`, verifies Stable MarmotKit, validates that the app and
+   NSE targets agree on `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, creates an immutable
+   annotated tag (`v<MARKETING_VERSION>`, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>`
+   for a same-day rebuild before App Store release if `v<MARKETING_VERSION>` already exists), and
+   prints the exact push command.
+2. Never move, delete, or overwrite a published release tag. Avoid `git push --tags`. Push only
+   the created tag:
+   ```sh
+   git push origin <tag>
+   ```
+3. Pushing the `v*` tag triggers `.github/workflows/ios-appstore-publish.yml`. After approving the
+   `apple-production-signing` gate, it locates that exact already-uploaded TestFlight build via
+   the App Store Connect API (no rebuild), attaches it + `CHANGELOG.md` notes to the App Store
+   version, and creates the GitHub Release. Final submission for App Store Review remains a manual
+   click in App Store Connect.
+4. Merge `master` back into `develop` with a regular merge commit (keeping `develop`'s RC pin).

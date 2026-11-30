@@ -1,0 +1,108 @@
+name: iOS Staging Nightly
+
+on:
+  schedule:
+    # Nightly at 06:00 UTC. Skips automatically if develop HEAD already has a staging/* tag.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag_staging:
+        description: "Create a lightweight staging/YYYY.MM.DD bookmark tag on this develop commit"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-staging-nightly
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload:
+    name: Build & upload Staging TestFlight
+    if: github.ref == 'refs/heads/develop'
+    runs-on: xcode-27
+    environment: apple-staging-signing
+    timeout-minutes: 65
+    permissions:
+      contents: write
+
+    env:
+      WN_SOURCE_PACKAGES: ${{ github.workspace }}/build/SourcePackages
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check if scheduled build is needed
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ] && [ -n "$(git tag --points-at HEAD 'staging/*')" ]; then
+            echo "HEAD already has a staging/* tag; skipping scheduled nightly build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Select Xcode
+        if: steps.check.outputs.should_build == 'true'
+        id: xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: "27"
+
+      - name: Verify MarmotKit provenance and channel
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          python3 scripts/check-marmotkit-bindings.py
+          scripts/ci/check-marmotkit-channel.sh develop
+
+      - name: Cache Swift package artifacts
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build/SourcePackages
+          key: spm-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('Packages/MarmotKit/Package.swift', 'whitenoise-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-
+
+      - name: Archive, verify, and upload Staging TestFlight
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          OTLP_TOKEN_WHITENOISE_IOS: ${{ secrets.OTLP_TOKEN_WHITENOISE_IOS }}
+          AUDIT_LOG_TOKEN_WHITENOISE_IOS: ${{ secrets.AUDIT_LOG_TOKEN_WHITENOISE_IOS }}
+          GIPHY_API_KEY_WHITENOISE_IOS: ${{ secrets.GIPHY_API_KEY_WHITENOISE_IOS }}
+          STAGING_APTABASE_KEY_WHITENOISE_IOS: ${{ secrets.STAGING_APTABASE_KEY_WHITENOISE_IOS }}
+          APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS: ${{ secrets.APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS }}
+          APTABASE_RETENTION_WHITENOISE_IOS: ${{ secrets.APTABASE_RETENTION_WHITENOISE_IOS }}
+        run: |
+          # Build-time only (never committed to develop). Monotonic YYYYMMDD.<run_number>.
+          STAMP="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+          echo "Staging build number: $STAMP"
+          scripts/ci/archive-and-upload.sh staging "$STAMP"
+
+      - name: Create staging bookmark tag
+        if: ${{ steps.check.outputs.should_build == 'true' && (github.event_name == 'schedule' || inputs.tag_staging) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BASE_TAG="staging/$(date -u +%Y.%m.%d)"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${BASE_TAG}" >/dev/null 2>&1; then
+            TAG="${BASE_TAG}-${GITHUB_RUN_NUMBER}"
+          else
+            TAG="${BASE_TAG}"
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${TAG}" \
+            -f sha="${GITHUB_SHA}" >/dev/null
+          echo "Created bookmark tag: ${TAG} -> ${GITHUB_SHA}"

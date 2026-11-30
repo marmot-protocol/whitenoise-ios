@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Archive, verify entitlements/analytics, cloud-sign export, and upload an iOS
+# release build (staging or production) to TestFlight.
+#
+# Usage: scripts/ci/archive-and-upload.sh <staging|production> [build-number]
+
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+
+FLAVOR="${1:-}"
+BUILD_NUMBER_OVERRIDE="${2:-}"
+
+case "$FLAVOR" in
+  staging)
+    SCHEME="Whitenoise (Staging)"
+    CONFIGURATION="Release-Staging"
+    EXPECTED_APP_GROUP="group.dev.ipf.whitenoise.ios.staging"
+    APTABASE_KEY_VAR="STAGING_APTABASE_KEY_WHITENOISE_IOS"
+    ;;
+  production)
+    SCHEME="Whitenoise (Production)"
+    CONFIGURATION="Release-Production"
+    EXPECTED_APP_GROUP="group.dev.ipf.whitenoise.ios"
+    APTABASE_KEY_VAR="PRODUCTION_APTABASE_KEY_WHITENOISE_IOS"
+    ;;
+  *)
+    echo "Usage: $0 <staging|production> [build-number]" >&2
+    exit 1
+    ;;
+esac
+
+: "${APPLE_TEAM_ID:?APPLE_TEAM_ID must be set}"
+: "${ASC_API_KEY_P8_BASE64:?ASC_API_KEY_P8_BASE64 must be set}"
+: "${ASC_API_KEY_ID:?ASC_API_KEY_ID must be set}"
+: "${ASC_API_ISSUER_ID:?ASC_API_ISSUER_ID must be set}"
+: "${OTLP_TOKEN_WHITENOISE_IOS:?OTLP_TOKEN_WHITENOISE_IOS must be set}"
+: "${AUDIT_LOG_TOKEN_WHITENOISE_IOS:?AUDIT_LOG_TOKEN_WHITENOISE_IOS must be set}"
+: "${GIPHY_API_KEY_WHITENOISE_IOS:?GIPHY_API_KEY_WHITENOISE_IOS must be set}"
+: "${APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS:?APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS must be set}"
+: "${APTABASE_RETENTION_WHITENOISE_IOS:?APTABASE_RETENTION_WHITENOISE_IOS must be set}"
+: "${!APTABASE_KEY_VAR:?${APTABASE_KEY_VAR} must be set}"
+
+SOURCE_PACKAGES="${WN_SOURCE_PACKAGES:-$PWD/build/SourcePackages}"
+ARCHIVE_PATH="${WN_ARCHIVE_PATH:-$PWD/build/Whitenoise-${FLAVOR}.xcarchive}"
+EXPORT_PATH="${WN_EXPORT_PATH:-$PWD/build/export-${FLAVOR}}"
+WORK_TMP="$(mktemp -d "${RUNNER_TEMP:-/tmp}/wn-ios-release.XXXXXX")"
+KEY_DIR="${HOME}/.appstoreconnect/private_keys"
+KEY_PATH="${KEY_DIR}/AuthKey_${ASC_API_KEY_ID}.p8"
+
+cleanup() {
+  rm -rf "$WORK_TMP"
+  rm -f Config/TelemetrySecrets.xcconfig "$KEY_PATH"
+}
+trap cleanup EXIT
+
+# Escape `//` in xcconfig URLs so Xcode does not treat `//` as a comment.
+# Idempotent if the secret already uses `https:/$()/`.
+ESCAPED_ENDPOINT="${APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS//https:\/\//https:\/\$()\/}"
+
+umask 077
+{
+  printf 'OTLP_TOKEN_WHITENOISE_IOS = %s\n' "$OTLP_TOKEN_WHITENOISE_IOS"
+  printf 'AUDIT_LOG_TOKEN_WHITENOISE_IOS = %s\n' "$AUDIT_LOG_TOKEN_WHITENOISE_IOS"
+  printf 'GIPHY_API_KEY_WHITENOISE_IOS = %s\n' "$GIPHY_API_KEY_WHITENOISE_IOS"
+  printf '%s = %s\n' "$APTABASE_KEY_VAR" "${!APTABASE_KEY_VAR}"
+  printf 'APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS = %s\n' "$ESCAPED_ENDPOINT"
+  printf 'APTABASE_RETENTION_WHITENOISE_IOS = %s\n' "$APTABASE_RETENTION_WHITENOISE_IOS"
+} > Config/TelemetrySecrets.xcconfig
+
+mkdir -p "$KEY_DIR"
+printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+chmod 600 "$KEY_PATH"
+
+rm -rf "$ARCHIVE_PATH" "$EXPORT_PATH"
+
+ARCHIVE_ARGS=(
+  -project whitenoise-ios.xcodeproj
+  -scheme "$SCHEME"
+  -configuration "$CONFIGURATION"
+  -destination "generic/platform=iOS"
+  -archivePath "$ARCHIVE_PATH"
+  -clonedSourcePackagesDirPath "$SOURCE_PACKAGES"
+  # Ad-hoc sign during archive so entitlements are embedded in the app and NSE
+  # binaries without requiring or minting an Apple Development certificate.
+  CODE_SIGN_STYLE=Manual
+  CODE_SIGN_IDENTITY=-
+  PROVISIONING_PROFILE_SPECIFIER=
+  CODE_SIGNING_REQUIRED=NO
+)
+if [[ -n "$BUILD_NUMBER_OVERRIDE" ]]; then
+  ARCHIVE_ARGS+=(CURRENT_PROJECT_VERSION="$BUILD_NUMBER_OVERRIDE")
+fi
+
+xcodebuild archive "${ARCHIVE_ARGS[@]}"
+
+ARCHIVED_APP="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)"
+if [[ -z "$ARCHIVED_APP" ]]; then
+  echo "error: archived .app bundle not found under $ARCHIVE_PATH/Products/Applications" >&2
+  exit 1
+fi
+
+echo "==> Verifying analytics configuration on archived app"
+python3 scripts/check-analytics-release-config.py "$ARCHIVED_APP/Info.plist"
+
+EXPORT_PLIST="$WORK_TMP/ExportOptions.plist"
+cat > "$EXPORT_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>destination</key>
+  <string>export</string>
+  <key>manageAppVersionAndBuildNumber</key>
+  <false/>
+  <key>method</key>
+  <string>app-store-connect</string>
+  <key>signingStyle</key>
+  <string>automatic</string>
+  <key>teamID</key>
+  <string>${APPLE_TEAM_ID}</string>
+  <key>uploadSymbols</key>
+  <true/>
+</dict>
+</plist>
+EOF
+
+xcodebuild -exportArchive \
+  -archivePath "$ARCHIVE_PATH" \
+  -exportPath "$EXPORT_PATH" \
+  -exportOptionsPlist "$EXPORT_PLIST" \
+  -allowProvisioningUpdates \
+  -authenticationKeyPath "$KEY_PATH" \
+  -authenticationKeyID "$ASC_API_KEY_ID" \
+  -authenticationKeyIssuerID "$ASC_API_ISSUER_ID"
+
+IPA_PATH="$(find "$EXPORT_PATH" -maxdepth 1 -name '*.ipa' -print -quit)"
+if [[ -z "$IPA_PATH" ]]; then
+  echo "error: exported .ipa not found under $EXPORT_PATH" >&2
+  exit 1
+fi
+
+echo "==> Verifying signed entitlements in exported IPA"
+UNZIP_DIR="$WORK_TMP/ipa"
+unzip -q "$IPA_PATH" -d "$UNZIP_DIR"
+EXPORTED_APP="$(find "$UNZIP_DIR/Payload" -maxdepth 1 -name '*.app' -print -quit)"
+if [[ -z "$EXPORTED_APP" ]]; then
+  echo "error: Payload/*.app not found in $IPA_PATH" >&2
+  exit 1
+fi
+
+APP_ENTITLEMENTS="$(codesign -d --entitlements :- "$EXPORTED_APP" 2>/dev/null)"
+if ! grep -Fq "$EXPECTED_APP_GROUP" <<<"$APP_ENTITLEMENTS"; then
+  echo "error: exported app is missing App Group entitlement '${EXPECTED_APP_GROUP}'." >&2
+  exit 1
+fi
+if ! grep -Fq "aps-environment" <<<"$APP_ENTITLEMENTS"; then
+  echo "error: exported app is missing aps-environment entitlement." >&2
+  exit 1
+fi
+
+EXPORTED_NSE="$(find "$EXPORTED_APP/PlugIns" -maxdepth 1 -name '*.appex' -print -quit)"
+if [[ -z "$EXPORTED_NSE" ]]; then
+  echo "error: Notification Service Extension (.appex) not found in exported app." >&2
+  exit 1
+fi
+NSE_ENTITLEMENTS="$(codesign -d --entitlements :- "$EXPORTED_NSE" 2>/dev/null)"
+if ! grep -Fq "$EXPECTED_APP_GROUP" <<<"$NSE_ENTITLEMENTS"; then
+  echo "error: exported NSE is missing App Group entitlement '${EXPECTED_APP_GROUP}'." >&2
+  exit 1
+fi
+echo "✓ Verified app and NSE entitlements (${EXPECTED_APP_GROUP}, aps-environment)"
+
+echo "==> Uploading verified IPA to TestFlight"
+xcrun altool --upload-app \
+  -f "$IPA_PATH" \
+  -t ios \
+  --apiKey "$ASC_API_KEY_ID" \
+  --apiIssuer "$ASC_API_ISSUER_ID"
