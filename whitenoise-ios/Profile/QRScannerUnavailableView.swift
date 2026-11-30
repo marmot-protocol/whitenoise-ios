@@ -46,6 +46,8 @@ struct QRScannerUnavailableView: View {
                         emphasis: .primary, colorScheme: colorScheme, isEnabled: isEnabled
                     ))
             }
+            // The label above takes WNButton's content colour for this appearance.
+            // swiftlint:disable:next no_raw_prominent_button_style
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
         } else {

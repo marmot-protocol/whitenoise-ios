@@ -44,6 +44,11 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
 - Prefer native SwiftUI/UIKit patterns and reuse the existing `WN` components.
 - Work on one selected screen or bounded flow at a time. Preserve production
   behavior; flag any required backend, persistence, or lifecycle change separately.
+- Filled buttons are `WNButton`, never a raw `.borderedProminent` or
+  `.glassProminent`: the accent is white in dark mode, so the system's white
+  label vanishes (lint enforces this). Labels on an accent or `Color.primary`
+  fill use `WNNeutralAccent.foreground`. Check every new control in light and
+  dark mode.
 - Verify visual changes in the current build. The user is the final visual and
   product acceptance authority.
 

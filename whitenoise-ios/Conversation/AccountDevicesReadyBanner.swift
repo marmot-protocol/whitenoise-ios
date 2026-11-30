@@ -27,19 +27,9 @@ struct AccountDevicesReadyBanner: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                Button(action: onTurnOn) {
-                    if isEnabling {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel(Text("Turning on linked devices…"))
-                    } else {
-                        Text("Turn On")
-                            .font(.footnote.weight(.semibold))
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(isEnabling)
+                WNButton(title: "Turn On", size: .compact, isLoading: isEnabling, action: onTurnOn)
+                    .disabled(isEnabling)
+                    .accessibilityLabel(isEnabling ? Text("Turning on linked devices…") : Text("Turn On"))
             }
             Spacer(minLength: 4)
             Button(action: onDismiss) {
