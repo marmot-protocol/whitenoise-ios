@@ -63,19 +63,22 @@ trap cleanup EXIT
 # Idempotent if the secret already uses `https:/$()/`.
 ESCAPED_ENDPOINT="${APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS//https:\/\//https:\/\$()\/}"
 
-umask 077
-{
-  printf 'OTLP_TOKEN_WHITENOISE_IOS = %s\n' "$OTLP_TOKEN_WHITENOISE_IOS"
-  printf 'AUDIT_LOG_TOKEN_WHITENOISE_IOS = %s\n' "$AUDIT_LOG_TOKEN_WHITENOISE_IOS"
-  printf 'GIPHY_API_KEY_WHITENOISE_IOS = %s\n' "$GIPHY_API_KEY_WHITENOISE_IOS"
-  printf '%s = %s\n' "$APTABASE_KEY_VAR" "${!APTABASE_KEY_VAR}"
-  printf 'APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS = %s\n' "$ESCAPED_ENDPOINT"
-  printf 'APTABASE_RETENTION_WHITENOISE_IOS = %s\n' "$APTABASE_RETENTION_WHITENOISE_IOS"
-} > Config/TelemetrySecrets.xcconfig
+# Scope umask 077 to secret files only so xcodebuild produces normal 0644/0755 files.
+(
+  umask 077
+  {
+    printf 'OTLP_TOKEN_WHITENOISE_IOS = %s\n' "$OTLP_TOKEN_WHITENOISE_IOS"
+    printf 'AUDIT_LOG_TOKEN_WHITENOISE_IOS = %s\n' "$AUDIT_LOG_TOKEN_WHITENOISE_IOS"
+    printf 'GIPHY_API_KEY_WHITENOISE_IOS = %s\n' "$GIPHY_API_KEY_WHITENOISE_IOS"
+    printf '%s = %s\n' "$APTABASE_KEY_VAR" "${!APTABASE_KEY_VAR}"
+    printf 'APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS = %s\n' "$ESCAPED_ENDPOINT"
+    printf 'APTABASE_RETENTION_WHITENOISE_IOS = %s\n' "$APTABASE_RETENTION_WHITENOISE_IOS"
+  } > Config/TelemetrySecrets.xcconfig
 
-mkdir -p "$KEY_DIR"
-printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
-chmod 600 "$KEY_PATH"
+  mkdir -p "$KEY_DIR"
+  printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+  chmod 600 "$KEY_PATH"
+)
 
 rm -rf "$ARCHIVE_PATH" "$EXPORT_PATH"
 
