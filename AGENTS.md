@@ -71,6 +71,11 @@ grid metadata should be precomputed outside `body`.
 Conversation initial positioning may hide timeline content until the first
 layout-driven scroll to the bottom or targeted message has settled. Keep that
 path cancellable and tied to scroll/layout callbacks, not fixed delay chains.
+The one exception is the reveal watchdog: each re-aim restarts it, and it shows
+the timeline if no callback settles it, so a missed callback never leaves the
+spinner up. Until it settles, window replacements do not restore the reader's
+place (an unread chat opens in history mode), a target the window dropped is
+aimed again, and a position that settles past the end returns to the bottom.
 
 The conversation timeline is a `LazyVStack`, so only the rows around the
 viewport are laid out and the rest have estimated positions. Keep each
