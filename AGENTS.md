@@ -763,9 +763,9 @@ Commit related work as one clear checkpoint when asked. Leave unrelated cleanup 
 
 ## Release Versioning and Tags
 
-- Follow `docs/releases.md` for every release version/build bump.
-- Preserve the user's chosen marketing version. Keep app and notification extension versions/build numbers aligned in production and staging configurations, and increment the build number for each shipment.
-- Every release version/build bump committed to `master` must have an annotated Git tag on that exact commit, pushed to GitHub along with master. Do not leave a release bump published without its tag.
-- Use `v<MARKETING_VERSION>` for the first build of a version, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>` for a subsequent shipment with the same marketing version. Never move or overwrite a published tag.
-- Record the app version, build number, MarmotKit version, and validation results in the tag annotation. Distinguish automated checks from pending signed-device/manual checks; a tag alone does not establish App Store/TestFlight publication.
+- Follow `docs/releases.md` and `docs/release-flow.md` for every release version/build bump.
+- Never commit version bumps, build-number bumps, or release changelogs on `develop`.
+- Keep app and notification extension `MARKETING_VERSION` (CalVer `YYYY.MM.DD`) and `CURRENT_PROJECT_VERSION` aligned in `Release-Production` and `Release-Staging`, and increment `CURRENT_PROJECT_VERSION` for each TestFlight upload on `master`.
+- Tag `origin/master` with `just tag-release` **after** internal Production TestFlight soak passes (never tag before soak, because pushing `v*` triggers App Store promotion and GitHub Release creation).
+- Use `v<MARKETING_VERSION>` for the first release of a marketing version, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>` for a same-day rebuild before App Store release. Never move or overwrite a published tag.
 - Keep `CLAUDE.md` as a symlink to this canonical file.

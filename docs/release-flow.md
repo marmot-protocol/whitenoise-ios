@@ -105,11 +105,21 @@ a database with a Stable release.
 
 ## GitHub Environments, secrets, and rulesets
 
-`lint.yml` and `tests.yml` stay completely credential-free. Release workflows use Xcode Cloud
-Signing (`CODE_SIGNING_ALLOWED=NO` during `archive`, then `xcodebuild -exportArchive` with
-`signingStyle=automatic`, `destination=upload`, `manageAppVersionAndBuildNumber=false`, and
-`-allowProvisioningUpdates` authenticated via the App Store Connect API key — no `.p12`
-certificates or `.mobileprovision` files required).
+`lint.yml` and `tests.yml` stay completely credential-free. Release workflows run
+`scripts/ci/archive-and-upload.sh`: they archive with ad-hoc signing (`CODE_SIGN_STYLE=Manual
+CODE_SIGN_IDENTITY=-`) so app and NSE entitlements are embedded without minting ephemeral
+Development certificates, verify analytics configuration (`scripts/check-analytics-release-config.py`),
+export via Xcode Cloud Signing (`method=app-store-connect`, `destination=export`,
+`signingStyle=automatic`, `manageAppVersionAndBuildNumber=false`, `-allowProvisioningUpdates`,
+authenticated with an Admin/App Manager App Store Connect API key — no `.p12` certificates or
+`.mobileprovision` files required), verify the exported app and NSE entitlements with `codesign`,
+and upload the verified `.ipa` with `xcrun altool`.
+
+> **Security note on `ASC_API_KEY_*` scope:** These three secrets are currently provisioned as
+> `marmot-protocol` org secrets scoped to `whitenoise-ios` and `whitenoise-mac`. Because GitHub
+> org secrets are readable by any branch workflow in those repos (outside environment protection),
+> moving them into `apple-staging-signing` and `apple-production-signing` environment secrets
+> (ideally with separate revocable keys) provides stricter branch and reviewer isolation.
 
 ### GitHub Environments
 

@@ -48,7 +48,8 @@ promoted without rebuilding when the annotated `v*` tag is pushed. See
    This verifies `HEAD == origin/master`, verifies Stable MarmotKit, validates that the app and
    NSE targets agree on `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, creates an immutable
    annotated tag (`v<MARKETING_VERSION>`, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>`
-   if `v<MARKETING_VERSION>` already exists), and prints the exact push command.
+   for a same-day rebuild before App Store release if `v<MARKETING_VERSION>` already exists), and
+   prints the exact push command.
 2. Never move, delete, or overwrite a published release tag. Avoid `git push --tags`. Push only
    the created tag:
    ```sh
@@ -57,5 +58,6 @@ promoted without rebuilding when the annotated `v*` tag is pushed. See
 3. Pushing the `v*` tag triggers `.github/workflows/ios-appstore-publish.yml`. After approving the
    `apple-production-signing` gate, it locates that exact already-uploaded TestFlight build via
    the App Store Connect API (no rebuild), attaches it + `CHANGELOG.md` notes to the App Store
-   version, and creates the GitHub Release.
+   version, and creates the GitHub Release. Final submission for App Store Review remains a manual
+   click in App Store Connect.
 4. Merge `master` back into `develop` with a regular merge commit (keeping `develop`'s RC pin).

@@ -18,11 +18,8 @@ jobs:
   verify-channel:
     name: Verify Stable MarmotKit channel
     if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      marketing_version: ${{ steps.version.outputs.marketing_version }}
-      build_number: ${{ steps.version.outputs.build_number }}
+    runs-on: macos-15
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -35,13 +32,8 @@ jobs:
       - name: Verify Stable MarmotKit channel on master
         run: scripts/ci/check-marmotkit-channel.sh master
 
-      - name: Read committed version and build number
-        id: version
-        run: |
-          eval "$(python3 scripts/ci/read-app-version.py --format shell)"
-          echo "marketing_version=${MARKETING_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "build_number=${CURRENT_PROJECT_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Production version: ${MARKETING_VERSION} (build ${CURRENT_PROJECT_VERSION})"
+      - name: Verify app and NSE version agreement
+        run: python3 scripts/ci/read-app-version.py
 
   build-and-upload:
     name: Build & upload Production TestFlight
@@ -53,8 +45,6 @@ jobs:
 
     env:
       WN_SOURCE_PACKAGES: ${{ github.workspace }}/build/SourcePackages
-      WN_ARCHIVE_PATH: ${{ github.workspace }}/build/Whitenoise-Production.xcarchive
-      WN_EXPORT_PATH: ${{ github.workspace }}/build/export
 
     steps:
       - name: Checkout
@@ -76,85 +66,16 @@ jobs:
           restore-keys: |
             spm-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-
 
-      - name: Write Config/TelemetrySecrets.xcconfig
+      - name: Archive, verify, and upload Production TestFlight
         env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           OTLP_TOKEN_WHITENOISE_IOS: ${{ secrets.OTLP_TOKEN_WHITENOISE_IOS }}
           AUDIT_LOG_TOKEN_WHITENOISE_IOS: ${{ secrets.AUDIT_LOG_TOKEN_WHITENOISE_IOS }}
           GIPHY_API_KEY_WHITENOISE_IOS: ${{ secrets.GIPHY_API_KEY_WHITENOISE_IOS }}
           PRODUCTION_APTABASE_KEY_WHITENOISE_IOS: ${{ secrets.PRODUCTION_APTABASE_KEY_WHITENOISE_IOS }}
           APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS: ${{ secrets.APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS }}
           APTABASE_RETENTION_WHITENOISE_IOS: ${{ secrets.APTABASE_RETENTION_WHITENOISE_IOS }}
-        run: |
-          umask 077
-          {
-            printf 'OTLP_TOKEN_WHITENOISE_IOS = %s\n' "$OTLP_TOKEN_WHITENOISE_IOS"
-            printf 'AUDIT_LOG_TOKEN_WHITENOISE_IOS = %s\n' "$AUDIT_LOG_TOKEN_WHITENOISE_IOS"
-            printf 'GIPHY_API_KEY_WHITENOISE_IOS = %s\n' "$GIPHY_API_KEY_WHITENOISE_IOS"
-            printf 'PRODUCTION_APTABASE_KEY_WHITENOISE_IOS = %s\n' "$PRODUCTION_APTABASE_KEY_WHITENOISE_IOS"
-            printf 'APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS = %s\n' "$APTABASE_EVENTS_ENDPOINT_WHITENOISE_IOS"
-            printf 'APTABASE_RETENTION_WHITENOISE_IOS = %s\n' "$APTABASE_RETENTION_WHITENOISE_IOS"
-          } > Config/TelemetrySecrets.xcconfig
-
-      - name: Prepare App Store Connect API key
-        env:
-          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
-          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-        run: |
-          umask 077
-          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_API_KEY_ID}.p8"
-          printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
-          chmod 600 "$KEY_PATH"
-          echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
-
-      - name: Archive Whitenoise (Production)
-        run: |
-          xcodebuild archive \
-            -project whitenoise-ios.xcodeproj \
-            -scheme "Whitenoise (Production)" \
-            -configuration Release-Production \
-            -destination "generic/platform=iOS" \
-            -archivePath "$WN_ARCHIVE_PATH" \
-            -clonedSourcePackagesDirPath "$WN_SOURCE_PACKAGES" \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Export and upload to Production TestFlight (Cloud Signing)
-        env:
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: |
-          EXPORT_PLIST="$RUNNER_TEMP/ExportOptions-Production.plist"
-          cat > "$EXPORT_PLIST" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>destination</key>
-            <string>upload</string>
-            <key>manageAppVersionAndBuildNumber</key>
-            <false/>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>signingStyle</key>
-            <string>automatic</string>
-            <key>teamID</key>
-            <string>${APPLE_TEAM_ID}</string>
-            <key>uploadSymbols</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
-
-          xcodebuild -exportArchive \
-            -archivePath "$WN_ARCHIVE_PATH" \
-            -exportPath "$WN_EXPORT_PATH" \
-            -exportOptionsPlist "$EXPORT_PLIST" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$ASC_KEY_PATH" \
-            -authenticationKeyID "$ASC_API_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_API_ISSUER_ID"
-
-      - name: Clean up secrets
-        if: always()
-        run: |
-          rm -f Config/TelemetrySecrets.xcconfig "${ASC_KEY_PATH:-}" "$RUNNER_TEMP/ExportOptions-Production.plist"
+        run: scripts/ci/archive-and-upload.sh production

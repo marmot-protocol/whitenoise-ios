@@ -23,8 +23,8 @@ jobs:
   # MarmotKit pin, and committed version/build before touching production secrets.
   verify-tag:
     name: Verify release tag
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: macos-15
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.check.outputs.tag }}
       marketing_version: ${{ steps.check.outputs.marketing_version }}
@@ -61,7 +61,7 @@ jobs:
           fi
 
           TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{commit}")"
-          git fetch origin master
+          git rev-parse -q --verify origin/master >/dev/null || git fetch origin master
           if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/master; then
             echo "error: tagged commit ${TAG_COMMIT} is not an ancestor of origin/master." >&2
             exit 1
@@ -78,7 +78,7 @@ jobs:
             --version "$MARKETING_VERSION" \
             --build-number "$CURRENT_PROJECT_VERSION" \
             --tag "$TAG" \
-            --extract-notes-only >/dev/null
+            --validate-tag-only
 
           MARMOTKIT_TAG="$(sed -nE 's/^mdk-tag: (.*)$/\1/p' Packages/MarmotKit/MARMOT_VERSION)"
 
