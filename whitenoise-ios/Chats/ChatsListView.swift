@@ -926,8 +926,7 @@ struct ChatsListView: View {
             } description: {
                 Text("This device is linked. Older chats can’t add this device until everyone updates White Noise and a chat admin turns on linked devices. New chats you start with updated contacts can sync across your linked devices.")
             } actions: {
-                Button("Why Aren’t My Chats Here?") { showChatSyncInfo = true }
-                    .buttonStyle(.borderedProminent)
+                WNButton(title: "Why Aren’t My Chats Here?", size: .compact) { showChatSyncInfo = true }
                 Button("Devices") { showDevices = true }
                     .buttonStyle(.bordered)
             }
