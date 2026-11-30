@@ -106,12 +106,12 @@ a database with a Stable release.
 ## GitHub Environments, secrets, and rulesets
 
 `lint.yml` and `tests.yml` stay completely credential-free. Release workflows run
-`scripts/ci/archive-and-upload.sh`: they archive with ad-hoc signing (`CODE_SIGN_STYLE=Manual
-CODE_SIGN_IDENTITY=-`) so app and NSE entitlements are embedded without minting ephemeral
-Development certificates, verify analytics configuration (`scripts/check-analytics-release-config.py`),
+`scripts/ci/archive-and-upload.sh`: they archive unsigned (`CODE_SIGNING_ALLOWED=NO`, because
+the iOS SDK forbids ad-hoc signing and unsigned archives avoid minting ephemeral Development
+certificates), verify analytics configuration (`scripts/check-analytics-release-config.py`),
 export via Xcode Cloud Signing (`method=app-store-connect`, `destination=export`,
 `signingStyle=automatic`, `manageAppVersionAndBuildNumber=false`, `-allowProvisioningUpdates`,
-authenticated with an Admin/App Manager App Store Connect API key — no `.p12` certificates or
+authenticated with an **Admin**-role App Store Connect API key — no `.p12` certificates or
 `.mobileprovision` files required), verify the exported app and NSE entitlements with `codesign`,
 and upload the verified `.ipa` with `xcrun altool`.
 
