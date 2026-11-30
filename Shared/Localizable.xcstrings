@@ -197749,68 +197749,68 @@
         }
       }
     },
-    "Why?" : {
+    "More info" : {
       "comment" : "Short action button opening the multi-device chat sync explanation sheet.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Warum?"
+            "value" : "Mehr Infos"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Por qué?"
+            "value" : "Más información"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Miksi?"
+            "value" : "Lisätietoja"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pourquoi ?"
+            "value" : "Plus d’infos"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Perché?"
+            "value" : "Altre informazioni"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Por quê?"
+            "value" : "Mais informações"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Почему?"
+            "value" : "Подробнее"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Neden?"
+            "value" : "Daha fazla bilgi"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "为什么？"
+            "value" : "更多信息"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "為什麼？"
+            "value" : "更多資訊"
           }
         }
       }

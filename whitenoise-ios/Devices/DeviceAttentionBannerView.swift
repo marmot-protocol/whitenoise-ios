@@ -54,11 +54,10 @@ struct DeviceAttentionBannerView: View {
                 title: Text(verbatim: LinkedDevicePresentation.chatProgressText(
                     done: progress.done, total: progress.total, onNewDevice: progress.onNewDevice
                 )),
-                message: syncingChatsMessage(progress)
+                message: syncingChatsMessage(progress),
+                showsMoreInfo: progress.onNewDevice
             ) {
-                if progress.onNewDevice {
-                    Button("Why?", action: onShowChatSyncInfo)
-                } else {
+                if !progress.onNewDevice {
                     Button("Devices", action: onOpenDevices)
                 }
             }
@@ -66,24 +65,29 @@ struct DeviceAttentionBannerView: View {
             card(
                 systemImage: "laptopcomputer.and.iphone", tint: .accentColor,
                 title: Text("Missing older chats?"),
-                message: Text("Older chats stay on your other device until everyone updates and a chat admin turns on linked devices.")
+                message: Text("Older chats stay on your other device until everyone updates and a chat admin turns on linked devices."),
+                showsMoreInfo: true
             ) {
-                Button("Why?", action: onShowChatSyncInfo)
-                Button {
-                    store.dismissPostLinkChatsNotice()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .padding(.vertical, -10)
-                .padding(.trailing, -10)
-                .accessibilityLabel(Text("Dismiss"))
+                dismissPostLinkNoticeButton
             }
         }
+    }
+
+    private var dismissPostLinkNoticeButton: some View {
+        Button {
+            store.dismissPostLinkChatsNotice()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.top, -10)
+        .padding(.trailing, -10)
+        .padding(.leading, -10)
+        .accessibilityLabel(Text("Dismiss"))
     }
 
     private func syncingChatsMessage(_ progress: ChatSyncProgressBanner) -> Text {
@@ -103,22 +107,30 @@ struct DeviceAttentionBannerView: View {
         tint: Color,
         title: Text,
         message: Text,
+        showsMoreInfo: Bool = false,
         @ViewBuilder actions: () -> some View
     ) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: systemImage)
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                title
-                    .font(.subheadline.weight(.semibold))
-                message
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                        .font(.subheadline.weight(.semibold))
+                    message
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if showsMoreInfo {
+                    Button("More info", action: onShowChatSyncInfo)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 12) { actions() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            actions()
                 .font(.footnote.weight(.semibold))
         }
         .padding(12)
