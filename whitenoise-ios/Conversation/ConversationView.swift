@@ -1103,8 +1103,7 @@ struct ConversationView: View {
     // With the 16 pt timeline margin, received bubbles begin at 56 pt in selection.
     private static let receivedSelectionInset: CGFloat = 40
     @State private var isSelectingMessages = false
-    private enum ActionsPhase { case source, presented, returning }
-    @State private var actionsPhase: ActionsPhase = .source
+    @State private var actionsPhase: MessageActionsMenu.Phase = .source
     @State private var actionsCrossfadeExcerpt = false
     @State private var actionsReturnGeometry: (row: CGRect, body: CGSize?, documents: [String: LiftedDocumentDetails])?
     @State private var mediaOpenIntent = MediaOpenIntent()
@@ -5154,6 +5153,18 @@ struct ConversationView: View {
                 let menuCenterX = MessageActionsPresentation.menuCenterX(
                     bubbleEdge: liftedEdge, alignsRight: alignsRight,
                     surfaceWidth: surfaceWidth, containerWidth: proxy.size.width)
+                let surfaceCenterX = layoutDirection == .rightToLeft ? proxy.size.width - menuCenterX : menuCenterX
+                let previewOffsetY = usesPreviewPosition ? 0 : rowFrame.midY - layout.previewCenterY
+                let actionPanelCenterY = layout.groupTop + layout.groupHeight - actionMenuHeight / 2 + previewOffsetY
+                let menu = actionsMenu(
+                    for: target.record,
+                    status: target.status,
+                    rowId: rowId,
+                    alignsTrailing: outgoing,
+                    surfaceWidth: surfaceWidth,
+                    maximumActionHeight: actionMenuHeight, onOpenGIF: openGIF,
+                    viewModel: viewModel
+                )
                 ZStack {
                     Rectangle()
                         .fill(.regularMaterial)
@@ -5163,6 +5174,14 @@ struct ConversationView: View {
                         .ignoresSafeArea()
                         .contentShape(.rect)
                         .onTapGesture { dismissActions(resumingComposerFocus: true) }
+
+                    if canInteract {
+                        menu.reactionRow
+                            .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                            .frame(width: surfaceWidth, alignment: outgoing ? .trailing : .leading)
+                            .position(x: surfaceCenterX, y: layout.groupTop + MessageActionsPresentation.reactionHeight / 2)
+                            .allowsHitTesting(presented)
+                    }
 
                     messageBubble(
                         for: item,
@@ -5194,23 +5213,9 @@ struct ConversationView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                    actionsMenu(
-                        for: target.record,
-                        status: target.status,
-                        rowId: rowId,
-                        previewHeight: layout.previewHeight, bubbleWidth: bubbleGlobalFrame.width,
-                        alignsTrailing: outgoing,
-                        surfaceWidth: surfaceWidth,
-                        maximumActionHeight: actionMenuHeight, onOpenGIF: openGIF,
-                        viewModel: viewModel
-                    )
-                    .frame(
-                        width: surfaceWidth,
-                        height: layout.groupHeight
-                    )
-                    .position(x: layoutDirection == .rightToLeft ? proxy.size.width - menuCenterX : menuCenterX,
-                              y: layout.groupCenterY + (usesPreviewPosition ? 0 : rowFrame.midY - layout.previewCenterY))
-                    .allowsHitTesting(presented)
+                    menu
+                        .position(x: surfaceCenterX, y: actionPanelCenterY)
+                        .allowsHitTesting(presented)
                 }
                 .onChange(of: proxy.size.width) {
                     // A held message is anchored to a snapshot of the row and bubble before the lift.
@@ -5558,17 +5563,15 @@ struct ConversationView: View {
         for record: AppMessageRecordFfi,
         status: MessageStatus,
         rowId: String? = nil,
-        previewHeight: CGFloat,
-        bubbleWidth: CGFloat,
         alignsTrailing: Bool,
         surfaceWidth: CGFloat,
         maximumActionHeight: CGFloat,
         onOpenGIF: (() -> Void)?,
         viewModel: ConversationViewModel
-    ) -> some View {
+    ) -> MessageActionsMenu {
         let selectedReaction = viewModel.reactions(for: record.messageIdHex).first(where: \.mine)
         return MessageActionsMenu(
-            presented: actionsPhase == .presented, bubbleWidth: bubbleWidth,
+            phase: actionsPhase,
             canRetry: rowId.map {
                 MessageRetryPresentation.isAvailable(
                     status: status,
@@ -5599,7 +5602,6 @@ struct ConversationView: View {
             quickReactions: appState.quickReactions,
             selectedReaction: selectedReaction?.emoji,
             selectedReactionMessageId: selectedReaction?.reactionMessageIdHex,
-            previewHeight: previewHeight,
             alignsTrailing: alignsTrailing,
             surfaceWidth: surfaceWidth,
             maximumActionHeight: maximumActionHeight,
@@ -5672,7 +5674,6 @@ struct ConversationView: View {
                 openPollVotes(for: record, viewModel: viewModel)
             }
         )
-        .environment(\.customEmojiStore, viewModel.customEmojiStore)
     }
 
 }
