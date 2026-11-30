@@ -21,12 +21,14 @@ case "$FLAVOR" in
     SCHEME="Whitenoise (Staging)"
     CONFIGURATION="Release-Staging"
     EXPECTED_APP_GROUP="group.dev.ipf.whitenoise.ios.staging"
+    EXPECTED_KEYCHAIN_SUFFIX="dev.ipf.whitenoise.ios.staging"
     APTABASE_KEY_VAR="STAGING_APTABASE_KEY_WHITENOISE_IOS"
     ;;
   production)
     SCHEME="Whitenoise (Production)"
     CONFIGURATION="Release-Production"
     EXPECTED_APP_GROUP="group.dev.ipf.whitenoise.ios"
+    EXPECTED_KEYCHAIN_SUFFIX="dev.ipf.whitenoise.ios"
     APTABASE_KEY_VAR="PRODUCTION_APTABASE_KEY_WHITENOISE_IOS"
     ;;
   *)
@@ -110,6 +112,59 @@ fi
 echo "==> Verifying analytics configuration on archived app"
 python3 scripts/check-analytics-release-config.py "$ARCHIVED_APP/Info.plist"
 
+echo "==> Embedding resolved entitlements on archived app and NSE before cloud-signed export"
+BUILD_SETTINGS_FILE="$WORK_TMP/build-settings.txt"
+xcodebuild -showBuildSettings \
+  -project whitenoise-ios.xcodeproj \
+  -scheme "$SCHEME" \
+  -configuration "$CONFIGURATION" > "$BUILD_SETTINGS_FILE"
+
+APP_ENTITLEMENTS_FILE="$WORK_TMP/app.entitlements"
+NSE_ENTITLEMENTS_FILE="$WORK_TMP/nse.entitlements"
+python3 - "$BUILD_SETTINGS_FILE" "$APPLE_TEAM_ID" \
+  "whitenoise-ios/whitenoise-ios.entitlements" "$APP_ENTITLEMENTS_FILE" \
+  "NotificationServiceExtension/NotificationServiceExtension.entitlements" "$NSE_ENTITLEMENTS_FILE" <<'PY'
+import pathlib, re, sys
+
+settings_path, team_id, app_in, app_out, nse_in, nse_out = sys.argv[1:]
+settings = {"AppIdentifierPrefix": f"{team_id}."}
+for line in pathlib.Path(settings_path).read_text(encoding="utf-8").splitlines():
+    if " = " in line:
+        k, v = line.split(" = ", 1)
+        k = k.strip()
+        if k not in settings:
+            settings[k] = v.strip()
+
+# xcodebuild -showBuildSettings expands $(AppIdentifierPrefix) to empty without a profile.
+kag = settings.get("KEYCHAIN_ACCESS_GROUP", "")
+if kag and not kag.startswith(f"{team_id}."):
+    settings["KEYCHAIN_ACCESS_GROUP"] = f"{team_id}.{kag}"
+
+def render(src: str, dst: str) -> None:
+    text = pathlib.Path(src).read_text(encoding="utf-8")
+    for _ in range(3):
+        text = re.sub(
+            r"\$\(([^)]+)\)",
+            lambda m: settings.get(m.group(1), m.group(0)),
+            text,
+        )
+    unresolved = re.findall(r"\$\([^)]+\)", text)
+    if unresolved:
+        raise SystemExit(f"error: unresolved build settings in {src}: {unresolved}")
+    pathlib.Path(dst).write_text(text, encoding="utf-8")
+
+render(app_in, app_out)
+render(nse_in, nse_out)
+PY
+
+ARCHIVED_NSE="$(find "$ARCHIVED_APP/PlugIns" -maxdepth 1 -name '*.appex' -print -quit)"
+if [[ -z "$ARCHIVED_NSE" ]]; then
+  echo "error: archived Notification Service Extension (.appex) not found under $ARCHIVED_APP/PlugIns" >&2
+  exit 1
+fi
+codesign --force --sign - --entitlements "$NSE_ENTITLEMENTS_FILE" "$ARCHIVED_NSE"
+codesign --force --sign - --entitlements "$APP_ENTITLEMENTS_FILE" "$ARCHIVED_APP"
+
 EXPORT_PLIST="$WORK_TMP/ExportOptions.plist"
 cat > "$EXPORT_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -156,9 +211,14 @@ if [[ -z "$EXPORTED_APP" ]]; then
   exit 1
 fi
 
+EXPECTED_KEYCHAIN_GROUP="${APPLE_TEAM_ID}.${EXPECTED_KEYCHAIN_SUFFIX}"
 APP_ENTITLEMENTS="$(codesign -d --entitlements :- "$EXPORTED_APP" 2>/dev/null)"
 if ! grep -Fq "$EXPECTED_APP_GROUP" <<<"$APP_ENTITLEMENTS"; then
   echo "error: exported app is missing App Group entitlement '${EXPECTED_APP_GROUP}'." >&2
+  exit 1
+fi
+if ! grep -Fq "$EXPECTED_KEYCHAIN_GROUP" <<<"$APP_ENTITLEMENTS"; then
+  echo "error: exported app is missing keychain-access-groups entitlement '${EXPECTED_KEYCHAIN_GROUP}'." >&2
   exit 1
 fi
 if ! grep -Fq "aps-environment" <<<"$APP_ENTITLEMENTS"; then
@@ -176,7 +236,11 @@ if ! grep -Fq "$EXPECTED_APP_GROUP" <<<"$NSE_ENTITLEMENTS"; then
   echo "error: exported NSE is missing App Group entitlement '${EXPECTED_APP_GROUP}'." >&2
   exit 1
 fi
-echo "✓ Verified app and NSE entitlements (${EXPECTED_APP_GROUP}, aps-environment)"
+if ! grep -Fq "$EXPECTED_KEYCHAIN_GROUP" <<<"$NSE_ENTITLEMENTS"; then
+  echo "error: exported NSE is missing keychain-access-groups entitlement '${EXPECTED_KEYCHAIN_GROUP}'." >&2
+  exit 1
+fi
+echo "✓ Verified app and NSE entitlements (${EXPECTED_APP_GROUP}, ${EXPECTED_KEYCHAIN_GROUP}, aps-environment)"
 
 echo "==> Uploading verified IPA to TestFlight"
 xcrun altool --upload-app \
