@@ -8,6 +8,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+if [[ -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" ]]; then
+  echo "error: archive-and-upload.sh overwrites and deletes Config/TelemetrySecrets.xcconfig; run in CI only." >&2
+  exit 1
+fi
+
 FLAVOR="${1:-}"
 BUILD_NUMBER_OVERRIDE="${2:-}"
 
@@ -81,12 +86,11 @@ ARCHIVE_ARGS=(
   -destination "generic/platform=iOS"
   -archivePath "$ARCHIVE_PATH"
   -clonedSourcePackagesDirPath "$SOURCE_PACKAGES"
-  # Ad-hoc sign during archive so entitlements are embedded in the app and NSE
-  # binaries without requiring or minting an Apple Development certificate.
-  CODE_SIGN_STYLE=Manual
-  CODE_SIGN_IDENTITY=-
-  PROVISIONING_PROFILE_SPECIFIER=
-  CODE_SIGNING_REQUIRED=NO
+  # iOS SDK forbids ad-hoc signing (`CODE_SIGN_IDENTITY=-`). Archive unsigned
+  # so ephemeral runners do not mint Development certificates; exportArchive
+  # then cloud-signs with the Admin ASC API key, and the post-export codesign
+  # checks below verify app and NSE entitlements before upload.
+  CODE_SIGNING_ALLOWED=NO
 )
 if [[ -n "$BUILD_NUMBER_OVERRIDE" ]]; then
   ARCHIVE_ARGS+=(CURRENT_PROJECT_VERSION="$BUILD_NUMBER_OVERRIDE")
