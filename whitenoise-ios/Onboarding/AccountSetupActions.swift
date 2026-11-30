@@ -19,6 +19,7 @@ struct AccountSetupActions: View {
     var body: some View {
         if selectedStep == .profile {
             AccountSetupProfileView(model: model, cancelSignIn: cancelSignIn)
+                .onAppear { model.profileFormDidAppear() }
         } else if selectedStep == .relays || selectedStep == .inboxRelays {
             AccountSetupRelayStepView(model: model, selectedStep: selectedStep, cancelSignIn: cancelSignIn)
         } else if selectedStep == .singleDevice {
