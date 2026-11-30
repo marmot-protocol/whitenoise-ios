@@ -176,6 +176,43 @@ enum TimelineInitialTargetScrollPolicy {
         }
     }
 
+    /// A window replacement can drop the row the opening scroll aims at.
+    /// Scrolling to a missing row does nothing, so nothing would ever settle.
+    static func isTargetInTimeline(
+        _ target: TimelineInitialPositionTarget,
+        timelineIDs: some Sequence<String>
+    ) -> Bool {
+        switch target {
+        case .latest: true
+        case .item(let id, _): timelineIDs.contains(id)
+        }
+    }
+
+    /// Restoring the reader's place across a window replacement moves the
+    /// offset away from the opening scroll's target. Before the opening
+    /// position settles there is no place to keep; the opening scroll re-aims.
+    static func restoresPlaceAcrossWindowReplacement(
+        isFollowingLatest: Bool,
+        didFinishPositioning: Bool
+    ) -> Bool {
+        !isFollowingLatest && didFinishPositioning
+    }
+
+    /// How long the opening scroll may go without re-aiming or settling before
+    /// the timeline is shown where it is. Every re-aim restarts it, so it only
+    /// fires once the scroll callbacks have stopped arriving.
+    static let unsettledRevealDelay: Duration = .seconds(1)
+
+    /// Settling reveals the timeline. A viewport left below the end of the
+    /// content (rows above it measured shorter while positioning) still shows
+    /// the bottom sentinel, so it settles there and must be brought back.
+    static func shouldReturnFromOverscrollOnSettle(
+        overscrollPastBottom: CGFloat,
+        isUserScrolling: Bool
+    ) -> Bool {
+        overscrollPastBottom > TimelineBottomScrollCoordinator.overscrollTolerance && !isUserScrolling
+    }
+
 }
 
 struct TimelineBottomScrollRequest: Equatable {
@@ -1106,6 +1143,7 @@ struct ConversationView: View {
     @State private var isInitialTimelinePositionSettled = false
     @State private var pendingInitialPositionTarget: TimelineInitialPositionTarget?
     @State private var timelineTargetVisibility = TimelineTargetVisibilityStore()
+    @State private var timelineOverscroll = TimelineOverscrollStore()
     @State private var initialTimelinePositionRequestGeneration = 0
     @State private var appliedInitialPositionGeneration: Int?
     @State private var pendingBottomScrollRequest: TimelineBottomScrollRequest?
@@ -1779,7 +1817,10 @@ struct ConversationView: View {
                 viewModel?.openingMessageId = initialTargetMessageIdHex == initialUnreadMessageIdHex ? nil : initialTargetMessageIdHex
                 let viewport = conversationViewport
                 viewModel?.windowWillChange = { [weak model = viewModel] snapshot in
-                    guard let model, model.viewportIntent != .followingLatest else {
+                    guard let model, TimelineInitialTargetScrollPolicy.restoresPlaceAcrossWindowReplacement(
+                        isFollowingLatest: model.viewportIntent == .followingLatest,
+                        didFinishPositioning: isInitialTimelinePositionSettled
+                    ) else {
                         viewport.cancelRestoration()
                         return
                     }
@@ -2502,6 +2543,21 @@ struct ConversationView: View {
                             scrollToInitialTimelineTarget(target, proxy: proxy)
                             appliedInitialPositionGeneration = initialTimelinePositionRequestGeneration
                             settleInitialTimelinePositionIfTargetVisible(viewModel: viewModel)
+                            // A re-aim cancels this. If no callback re-aims or
+                            // settles, never leave the timeline hidden behind a spinner.
+                            try? await Task.sleep(for: TimelineInitialTargetScrollPolicy.unsettledRevealDelay)
+                            guard !Task.isCancelled, isInitialTimelinePositioning,
+                                  pendingInitialPositionTarget == target
+                            else { return }
+                            scrollToInitialTimelineTarget(target, proxy: proxy)
+                            settleInitialTimelinePosition(viewModel: viewModel)
+                        }
+                        .onChange(of: isInitialTimelinePositionSettled) { _, settled in
+                            guard settled, TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
+                                overscrollPastBottom: timelineOverscroll.pastBottom,
+                                isUserScrolling: isUserScrollingTimeline
+                            ) else { return }
+                            scrollTo(Self.timelineBottomID, proxy: proxy, anchor: .bottom)
                         }
                         // Only scroll/bounce when the messages actually exceed
                         // the viewport; with a few messages the timeline stays put.
@@ -2584,6 +2640,7 @@ struct ConversationView: View {
                                 bottomContentInset: geometry.contentInsets.bottom
                             )
                         } action: { _, overscroll in
+                            timelineOverscroll.pastBottom = overscroll
                             guard TimelineBottomScrollCoordinator.shouldReturnFromOverscroll(
                                 overscrollPastBottom: overscroll,
                                 didFinishInitialPositioning: isInitialTimelinePositionSettled,
@@ -3474,6 +3531,13 @@ struct ConversationView: View {
 
     private func maintainInitialTimelinePosition(viewModel: ConversationViewModel) {
         guard let target = pendingInitialPositionTarget else { return }
+        guard TimelineInitialTargetScrollPolicy.isTargetInTimeline(
+            target, timelineIDs: viewModel.timeline.lazy.map(\.id)
+        ) else {
+            didRequestInitialTimelinePosition = false
+            _ = performInitialScrollIfNeeded(viewModel: viewModel)
+            return
+        }
         if TimelineInitialTargetScrollPolicy.shouldSettle(
             target: target,
             visibleTargetIDs: onScreenInitialTargetIDs(viewModel: viewModel),
@@ -5675,6 +5739,12 @@ final class TimelineTargetVisibilityStore {
         guard self.visibleTargetIDs != visibleTargetIDs else { return }
         self.visibleTargetIDs = visibleTargetIDs
     }
+}
+
+/// The latest overscroll past the bottom, read when the opening position
+/// settles. Kept out of SwiftUI state for the same reason as target visibility.
+final class TimelineOverscrollStore {
+    var pastBottom: CGFloat = 0
 }
 
 private struct UnreadMessagesDivider: View {
