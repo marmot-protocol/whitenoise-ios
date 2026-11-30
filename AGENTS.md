@@ -7,23 +7,36 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
 ## Branches, pull requests and releases
 
 - **Work branches from `develop`, and pull requests target `develop`.** `master` is production:
-  it changes only through a `release/X.Y.Z` pull request (a staging tag plus the Stable
-  MarmotKit pin) or a hotfix. Never open a feature pull request into `master`, and never merge
-  `develop` into it wholesale.
+  it changes only through a `release/YYYY.MM.DD` pull request (branched from a soaked `develop`
+  commit/tag with the Stable MarmotKit pin, CalVer version/build bump, and `CHANGELOG.md`
+  update) merged via a **regular merge commit**, or a production hotfix. Never open a feature
+  pull request into `master`, and never merge `develop` into it wholesale.
+- **Never commit version bumps, build-code bumps, or changelogs on `develop`.** Staging builds
+  stamp `CURRENT_PROJECT_VERSION` at build time only. Retire `testflight/*` tags; use
+  `staging/YYYY.MM.DD` bookmark tags on `develop` and annotated `vYYYY.MM.DD` (or
+  `vYYYY.MM.DD-build.<N>`) tags on `master`.
 - **MarmotKit channel follows the branch.** `develop` pins the daily Release Candidate
   (`just sync-rc`); `master` pins Stable only (`just promote-stable`), and the CI check
   "MarmotKit release channel" (`scripts/ci/check-marmotkit-channel.sh`) fails a pull request
   into `master` that pins anything else. Do not move the pin as a side effect of other work;
   never hand-edit `Packages/MarmotKit`, rerun the script instead.
+- **Production release is build-once, soak, promote-without-rebuild.** Merging `release/YYYY.MM.DD`
+  into `master` triggers `.github/workflows/ios-production-release.yml` (gated by the
+  `apple-production-signing` environment) to upload `Whitenoise (Production)` to Production
+  TestFlight for internal soak. Once soak passes, run `just tag-release` on `origin/master`
+  and push the annotated `v*` tag to trigger `.github/workflows/ios-appstore-publish.yml`,
+  which promotes that exact already-uploaded TestFlight build in App Store Connect (no rebuild)
+  and creates the GitHub Release, then merge `master` back into `develop` (keeping `develop`'s
+  RC pin).
 - **The daily bump PR** (`automation/marmotkit-rc`, from the "MarmotKit RC bump" workflow) is
   the place to fix call sites a `minor` RC breaks: read `rc/integration-notes.md` and the PR's
   list of breaking UniFFI changes, push fixes to that branch. The workflow stops replacing the
   branch once it holds commits by anyone else.
 - **Before handing work off**, run `just precommit` (or at least `./scripts/lint.sh`,
   `just check-marmotkit`, and `./scripts/test.sh`) and report what failed rather than calling
-  it done. CI's required statuses are `Lint result` and `Tests result`.
-- The whole flow, with staging tags, promotion and hotfixes:
-  [docs/release-flow.md](docs/release-flow.md).
+  it done. CI's required statuses are `Lint result` and `Tests result` (both stay credential-free).
+- The whole flow, GitHub Environments, secrets, and hotfixes:
+  [docs/release-flow.md](docs/release-flow.md) and [docs/releases.md](docs/releases.md).
 
 ## Start Here
 
