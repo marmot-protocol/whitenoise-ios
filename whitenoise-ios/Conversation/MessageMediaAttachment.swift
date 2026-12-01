@@ -2031,6 +2031,10 @@ nonisolated enum MediaVideoMetadataStripper {
 
     /// The AVFoundation objects for one sample copy. Only the copy's serial queue
     /// touches them, so its closures capture this box rather than the objects.
+    // Unchecked: AVAssetReader/Writer and their track I/O aren't Sendable. Every
+    // access through this box runs on the copy's serial queue (including onCancel,
+    // which hops there), and the caller doesn't touch them until the await returns.
+    // swiftlint:disable:next no_unchecked_sendable
     nonisolated private struct SampleCopyMedia: @unchecked Sendable {
         let reader: AVAssetReader
         let writer: AVAssetWriter
