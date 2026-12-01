@@ -23,12 +23,16 @@ nonisolated enum ContentSanitizer {
     /// Returns nil when nothing renderable remains.
     static func singleLine(_ raw: String?, maxLength: Int) -> String? {
         guard let raw else { return nil }
-        let collapsed = stripUnsafe(raw)
+        let collapsed = collapsedSingleLine(raw)
+        guard !collapsed.isEmpty else { return nil }
+        return boundedPrefix(collapsed, maxGraphemes: maxLength)
+    }
+
+    private static func collapsedSingleLine(_ raw: String) -> String {
+        stripUnsafe(raw)
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        guard !collapsed.isEmpty else { return nil }
-        return boundedPrefix(collapsed, maxGraphemes: maxLength)
     }
 
     /// Compact peer-controlled text used in previews, filenames, and other
@@ -37,6 +41,35 @@ nonisolated enum ContentSanitizer {
     /// apparently empty or misleading row.
     static func compactSingleLine(_ raw: String?, maxLength: Int) -> String? {
         visibleSingleLine(raw, maxLength: maxLength)
+    }
+
+    // Keep format scalars only inside pictographic ZWJ sequences or subdivision flags.
+    private static let previewFormatRegex: NSRegularExpression = {
+        let pictograph = #"\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?"#
+        let joined = "\(pictograph)(?:\\u200D\(pictograph))+"
+        // Unicode subdivision flags in the emoji repertoire are gbeng, gbsct and gbwls.
+        let flags = ["gbeng", "gbsct", "gbwls"].map { region in
+            let tags = region.utf8.map { UnicodeScalar(0xE0000 + UInt32($0))! }
+            return "🏴" + String(String.UnicodeScalarView(tags)) + "\u{E007F}"
+        }
+        let sequences = ([joined] + flags).joined(separator: "|")
+        return try! NSRegularExpression(pattern: "(\(sequences))|\\p{Cf}")
+    }()
+
+    static func messagePreviewLine(_ raw: String, maxLength: Int) -> String? {
+        var remainingScalars = maxLength * scalarBudgetMultiplier
+        let prefix = collapsedSingleLine(raw).prefix(maxLength).prefix { character in
+            remainingScalars -= character.unicodeScalars.count
+            return remainingScalars >= 0
+        }
+        guard !prefix.isEmpty else { return nil }
+        let line = String(prefix)
+        guard line.unicodeScalars.contains(where: isInvisibleFormat) else { return line }
+        let text = String(String.UnicodeScalarView(line.unicodeScalars.filter { !isInvisibleBlank($0) }))
+        let visible = previewFormatRegex.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1"
+        )
+        return visible.isEmpty ? nil : boundedPrefix(visible, maxGraphemes: maxLength)
     }
 
     /// Relay / URL-like single-line display: everything `singleLine` does, plus
@@ -66,7 +99,10 @@ nonisolated enum ContentSanitizer {
     /// always-invisible letter/blank scalars that are not classified as format.
     /// Whitespace is already collapsed away by `singleLine` before this runs.
     private static func isInvisibleFormat(_ scalar: UnicodeScalar) -> Bool {
-        if scalar.properties.generalCategory == .format { return true }
+        scalar.properties.generalCategory == .format || isInvisibleBlank(scalar)
+    }
+
+    private static func isInvisibleBlank(_ scalar: UnicodeScalar) -> Bool {
         switch scalar.value {
         case 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800:
             return true
