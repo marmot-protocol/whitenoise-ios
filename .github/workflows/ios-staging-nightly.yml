@@ -2,8 +2,8 @@ name: iOS Staging Nightly
 
 on:
   schedule:
-    # Nightly at 06:00 UTC. Skips automatically if develop HEAD already has a staging/* tag.
-    - cron: "0 6 * * *"
+    # Nightly at 03:17 UTC (04:17 CET). Skips automatically if develop HEAD already has a staging/* tag.
+    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       tag_staging:
