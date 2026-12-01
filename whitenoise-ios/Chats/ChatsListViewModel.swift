@@ -261,7 +261,7 @@ final class ChatsListViewModel {
             systemEventNaming: GroupSystemEventNaming
         ) -> String? {
             preview.flatMap {
-                ContentSanitizer.compactSingleLine(
+                ContentSanitizer.messagePreviewLine(
                     MessagePreview.body(
                         $0,
                         mentionDisplayName: mentionDisplayName,

@@ -22,6 +22,7 @@ struct LinkedDevicesView: View {
     @State private var busyKey: String?
     @State private var errorMessage: String?
     @State private var confirmation: Confirmation?
+    @State private var showChatSyncInfo = false
 
     private var store: DeviceLinkStore { appState.deviceLinks }
 
@@ -49,6 +50,14 @@ struct LinkedDevicesView: View {
         .refreshable { await store.refresh(using: appState) }
         .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)") {
             await store.refresh(using: appState)
+        }
+        .sheet(isPresented: $showChatSyncInfo) {
+            let closedInfo = store.infoSheetClosedChats
+            LinkedDevicesChatSyncInfoSheet(
+                closedChats: closedInfo.count,
+                isFromOtherDevice: closedInfo.isFromOtherDevice
+            )
+            .appAppearance()
         }
         .alert(
             confirmationTitle,
@@ -196,6 +205,43 @@ struct LinkedDevicesView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(store.otherDevices, id: \.slotIdHex) { deviceRow($0) }
+                }
+                if !store.closedLinkedDeviceChats.isEmpty {
+                    let turningOnCount = ClosedLinkedDeviceChatPresentation.turningOnCount(
+                        in: store.closedLinkedDeviceChats
+                    )
+                    NavigationLink {
+                        ClosedLinkedDeviceChatsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                                .font(.title3)
+                                .frame(width: 32)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Chats Not Ready for Linked Devices")
+                                if turningOnCount > 0 {
+                                    Text(L10n.plural("%lld turning on automatically", Int64(turningOnCount)))
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Text(String(store.closedLinkedDeviceChats.count))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                } else if store.newDeviceClosedChatsCount > 0 {
+                    Button {
+                        showChatSyncInfo = true
+                    } label: {
+                        Label(
+                            L10n.plural("%lld chats on your other device aren’t ready yet", Int64(store.newDeviceClosedChatsCount)),
+                            systemImage: "info.circle"
+                        )
+                    }
                 }
             } header: {
                 Text("Your Other Devices")

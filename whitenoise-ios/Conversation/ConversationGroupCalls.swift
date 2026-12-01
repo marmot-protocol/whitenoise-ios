@@ -2,7 +2,8 @@ import Foundation
 import MarmotKit
 
 /// The Marmot calls a conversation makes about its group: accepting an
-/// invitation, and reading the group's current conversation snapshot.
+/// invitation, reading the group's current conversation snapshot, and
+/// checking or enabling account-devices activation.
 nonisolated struct ConversationGroupCalls: Sendable {
     var acceptInvite: @MainActor (
         AppState, _ accountRef: String, _ groupIdHex: String
@@ -10,6 +11,16 @@ nonisolated struct ConversationGroupCalls: Sendable {
     var conversationSnapshot: @MainActor (
         AppState, _ accountRef: String, _ groupIdHex: String
     ) async throws -> GroupConversationSnapshotFfi
+    var accountDevicesActivation: @MainActor (
+        MarmotClient, _ accountRef: String, _ groupIdHex: String
+    ) async throws -> AccountDevicesReadinessFfi = { client, accountRef, groupIdHex in
+        try await client.marmot.accountDevicesActivation(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+    var enableAccountDevices: @MainActor (
+        MarmotClient, _ accountRef: String, _ groupIdHex: String
+    ) async throws -> GroupMutationResultFfi = { client, accountRef, groupIdHex in
+        try await client.marmot.enableAccountDevices(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
 
     static let live = ConversationGroupCalls(
         acceptInvite: { appState, accountRef, groupIdHex in

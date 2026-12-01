@@ -144,11 +144,14 @@ struct DeviceLinkPresentationTests {
         func progress(_ entries: [LinkChatProgressFfi]) -> String? {
             LinkedDevicePresentation.chatProgress(newDevice, progress: entries)
         }
-        let approving = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: false, total: 10, remaining: 3)
-        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 10, remaining: 3)
+        let approving = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: false, total: 10, remaining: 3, closed: 0)
+        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 10, remaining: 3, closed: 0)
+        let joiningWithClosed = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 10, remaining: 3, closed: 4)
         #expect(progress([approving]) != nil)
         #expect(progress([joining]) != nil)
         #expect(progress([approving]) != progress([joining]))
+        #expect(progress([joiningWithClosed]) != progress([joining]))
+        #expect(progress([joiningWithClosed])?.contains("4") == true)
         #expect(progress([]) == nil)
         #expect(progress([LinkChatProgressFfi(slotIdHex: hex("c"), onNewDevice: false, total: 10, remaining: 3)]) == nil)
         #expect(progress([LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: false, total: 10, remaining: 0)]) == nil)
@@ -169,6 +172,17 @@ struct DeviceLinkPresentationTests {
         ))
     }
 
+    @Test func removalPendingTakesPrecedenceOverInactiveChoicesAndStatus() {
+        let pending = linkedDevice(slot: hex("a"), status: .inactive, removalPending: true)
+        #expect(!LinkedDevicePresentation.offersInactiveChoice(pending))
+        #expect(LinkedDevicePresentation.status(pending) == LinkedDevicePresentation.status(
+            linkedDevice(slot: hex("b"), removalPending: true)
+        ))
+        #expect(LinkedDevicePresentation.status(pending) != LinkedDevicePresentation.status(
+            linkedDevice(slot: hex("a"), status: .inactive)
+        ))
+    }
+
     @Test func thisDeviceAndOnesAlreadyLeavingCantBeRemoved() {
         #expect(LinkedDevicePresentation.canRemove(linkedDevice(slot: hex("a"))))
         #expect(!LinkedDevicePresentation.canRemove(linkedDevice(slot: hex("a"), isThisDevice: true)))
@@ -177,6 +191,15 @@ struct DeviceLinkPresentationTests {
     }
 
     // MARK: Sign-ins
+
+    @Test func onlySignInsAnsweredByAnotherDeviceCanBeDismissedAsResolved() {
+        for state: UnrecognizedSignInStateFfi in [.linkedElsewhere, .rejectedElsewhere] {
+            #expect(UnrecognizedSignInPresentation.answeredElsewhere(unrecognizedSignIn(slot: hex("a"), state: state)))
+        }
+        for state: UnrecognizedSignInStateFfi in [.prompt, .notNow] {
+            #expect(!UnrecognizedSignInPresentation.answeredElsewhere(unrecognizedSignIn(slot: hex("a"), state: state)))
+        }
+    }
 
     @Test func startFreshAppliesOnlyToAnUnlinkedDeviceWithEarlierSignIns() {
         let earlier = [unrecognizedSignIn(slot: hex("a"), beforeThisDevice: true)]
@@ -203,20 +226,75 @@ struct DeviceLinkPresentationTests {
     @Test func theChatsBannerShowsTheMostUrgentDeviceItem() {
         func select(
             warnings: Int = 0, pending: [String] = [], presented: String? = nil,
-            step: NewDeviceLinkStep = .intro, flowVisible: Bool = false
+            step: NewDeviceLinkStep = .intro, flowVisible: Bool = false,
+            syncing: ChatSyncProgressBanner? = nil, postLinkNotice: Bool = false
         ) -> DeviceAttentionBanner? {
             DeviceAttentionBanner.select(
                 compromiseWarningCount: warnings, pendingPromptIDs: pending, presentedPromptID: presented,
-                newDeviceStep: step, newDeviceFlowVisible: flowVisible
+                newDeviceStep: step, newDeviceFlowVisible: flowVisible,
+                chatSyncProgress: syncing, showsPostLinkChatsNotice: postLinkNotice
             )
         }
-        #expect(select(warnings: 1, pending: ["p"]) == .compromiseWarning)
-        #expect(select(pending: ["p"]) == .linkRequest(promptID: "p"))
-        // The request already on screen needs no banner.
+        let sync = ChatSyncProgressBanner(done: 1, total: 3, onNewDevice: true, closedChats: 0)
+        #expect(select(warnings: 1, pending: ["p"], syncing: sync, postLinkNotice: true) == .compromiseWarning)
+        #expect(select(pending: ["p"], syncing: sync, postLinkNotice: true) == .linkRequest(promptID: "p"))
+        // The request already on screen needs no banner, so lower-priority sync info still shows.
         #expect(select(pending: ["p"], presented: "p") == nil)
-        #expect(select(step: .joining) == .linkingThisDevice)
+        #expect(select(step: .joining, syncing: sync) == .linkingThisDevice)
         #expect(select(step: .joining, flowVisible: true) == nil)
+        #expect(select(syncing: sync, postLinkNotice: true) == .syncingChats(sync))
+        #expect(select(postLinkNotice: true) == .postLinkChatsNotice(closedChats: 0))
         #expect(select() == nil)
+    }
+
+    @Test func activeChatProgressPrefersThisDevicesJoiningProgressAndCarriesClosedCountOnBothSides() {
+        let approving = LinkChatProgressFfi(slotIdHex: hex("a"), onNewDevice: false, total: 8, remaining: 5, closed: 12)
+        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 4, remaining: 3, closed: 9)
+        let completed = LinkChatProgressFfi(slotIdHex: hex("c"), onNewDevice: true, total: 4, remaining: 0, closed: 6)
+        let invalid = LinkChatProgressFfi(slotIdHex: hex("d"), onNewDevice: true, total: 2, remaining: 5, closed: 3)
+
+        // New-device joining wins over approver progress and preserves MDK's closed count.
+        #expect(
+            LinkedDevicePresentation.activeChatProgress(in: [approving, joining])
+                == ChatSyncProgressBanner(done: 1, total: 4, onNewDevice: true, closedChats: 9)
+        )
+        // Approver progress also carries its own closed count from MDK.
+        #expect(
+            LinkedDevicePresentation.activeChatProgress(in: [completed, invalid, approving])
+                == ChatSyncProgressBanner(done: 3, total: 8, onNewDevice: false, closedChats: 12)
+        )
+        #expect(LinkedDevicePresentation.activeChatProgress(in: [completed, invalid]) == nil)
+        #expect(LinkedDevicePresentation.newDeviceClosedChats(in: [approving, completed]) == 6)
+        #expect(LinkedDevicePresentation.newDeviceClosedChats(in: [approving]) == 0)
+        #expect(LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: true, startedFresh: false, newDeviceStep: .linked
+        ))
+        // Approving devices (not linked as a new device) keep the ordinary empty state.
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: true, startedFresh: false, newDeviceStep: .intro
+        ))
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: false, startedFresh: false, newDeviceStep: .linked
+        ))
+        #expect(!LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
+            hasDeviceGroup: true, startedFresh: true, newDeviceStep: .linked
+        ))
+    }
+
+    @Test func postLinkChatsNoticeDismissalIsScopedToProfileAndDeviceSlot() throws {
+        let suiteName = "DeviceLinkPresentationTests.postLink.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a1"), slotIdHex: hex("b1"), defaults: defaults))
+        PostLinkChatsNoticeDismissal.dismiss(accountIdHex: hex("a1"), slotIdHex: hex("b1"), defaults: defaults)
+        #expect(PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a1"), slotIdHex: hex("b1"), defaults: defaults))
+        // A different profile or a new device slot after reset still sees the notice.
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a2"), slotIdHex: hex("b1"), defaults: defaults))
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: hex("a1"), slotIdHex: hex("b2"), defaults: defaults))
+        // Empty identifiers never persist.
+        PostLinkChatsNoticeDismissal.dismiss(accountIdHex: "", slotIdHex: hex("b1"), defaults: defaults)
+        #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: "", slotIdHex: hex("b1"), defaults: defaults))
     }
 
     @Test func onlyADeviceThatJustFinishedSetupIsOfferedToLinkItself() {
@@ -250,7 +328,150 @@ struct DeviceLinkPresentationTests {
         for activation in all {
             let explained = AccountDevicesActivationPresentation.blocker(activation) != nil
             #expect(explained == (activation != .eligible && activation != .alreadyEnabled))
+            #expect(!AccountDevicesActivationPresentation.statusTitle(for: activation).isEmpty)
+            #expect(!AccountDevicesActivationPresentation.statusDetail(for: activation, isDirectMessage: false).isEmpty)
+            #expect(!AccountDevicesActivationPresentation.statusDetail(for: activation, isDirectMessage: true).isEmpty)
         }
+        // Eligible and notAdmin both indicate automatic activation is pending.
+        #expect(
+            AccountDevicesActivationPresentation.statusTitle(for: .eligible)
+                == AccountDevicesActivationPresentation.statusTitle(for: .notAdmin)
+        )
+        #expect(
+            AccountDevicesActivationPresentation.statusDetail(for: .eligible, isDirectMessage: false)
+                == AccountDevicesActivationPresentation.statusDetail(for: .notAdmin, isDirectMessage: false)
+        )
+    }
+
+    @Test func blockingAccountsPlaceSelfFirstThenSortAlphabeticallyByDisplayName() {
+        let selfId = hex("a1")
+        let bobId = hex("b2")
+        let aliceId = hex("c3")
+        let names = [selfId: "Zoe", bobId: "Bob", aliceId: "alice"]
+        let blockers = [
+            AccountDevicesBlockerFfi(accountIdHex: bobId, block: .deviceLimitExceeded),
+            AccountDevicesBlockerFfi(accountIdHex: selfId, block: .needsUpdate),
+            AccountDevicesBlockerFfi(accountIdHex: aliceId, block: .needsReplacement),
+        ]
+
+        let ordered = AccountDevicesActivationPresentation.orderedBlockers(
+            blockers,
+            myAccountIdHex: selfId.uppercased(),
+            resolveName: { names[$0] ?? "" }
+        )
+
+        #expect(ordered.map(\.accountIdHex) == [selfId, aliceId, bobId])
+        #expect(ordered.map(\.isSelf) == [true, false, false])
+    }
+
+    @Test func closedLinkedDeviceChatsGroupIntoOrderedActionableBuckets() {
+        let chats = [
+            closedLinkedDeviceChat(groupIdHex: hex("1"), reason: .chatRelays, activation: .alreadyEnabled),
+            closedLinkedDeviceChat(groupIdHex: hex("2"), reason: .accountDevicesOff, activation: .eligible),
+            closedLinkedDeviceChat(groupIdHex: hex("3"), reason: .accountDevicesOff, activation: .notAdmin),
+            closedLinkedDeviceChat(groupIdHex: hex("4"), reason: .accountDevicesOff, activation: .membersNeedUpdate),
+            closedLinkedDeviceChat(groupIdHex: hex("5"), reason: .accountDevicesOff, activation: .eligible),
+            closedLinkedDeviceChat(groupIdHex: hex("6"), reason: .deviceLimitReached, activation: .alreadyEnabled),
+            closedLinkedDeviceChat(groupIdHex: hex("7"), reason: .accountDevicesOff, activation: .legacyGroup),
+        ]
+        let titles = [
+            hex("1"): "Relays Chat",
+            hex("2"): "Zeta Team",
+            hex("3"): "Admin Needed",
+            hex("4"): "   ",
+            hex("5"): "Alpha Team",
+            hex("6"): "Full Devices",
+            hex("7"): "Old Group",
+        ]
+
+        let sections = ClosedLinkedDeviceChatPresentation.sections(
+            from: chats,
+            titlesByGroupId: titles,
+            archivedGroupIds: [hex("5")]
+        )
+
+        #expect(ClosedLinkedDeviceChatPresentation.turningOnCount(in: chats) == 3)
+        #expect(sections.map(\.bucket) == [
+            .turningOnAutomatically,
+            .waitingOnMembers,
+            .deviceLimitReached,
+            .cannotSync,
+        ])
+        // Turning-on bucket merges eligible and notAdmin alphabetically, preserves archive mark,
+        // and offers the optional admin shortcut only for eligible chats.
+        #expect(sections[0].rows.map(\.groupIdHex) == [hex("3"), hex("5"), hex("2")])
+        #expect(sections[0].rows.map(\.isArchived) == [false, true, false])
+        #expect(sections[0].rows.map(\.canTurnOnDirectly) == [false, true, true])
+        #expect(sections.dropFirst().flatMap(\.rows).allSatisfy { !$0.canTurnOnDirectly })
+        // Missing/blank title falls back safely instead of exposing raw hex.
+        #expect(sections[1].rows.first?.title == L10n.string("Chat"))
+        #expect(sections[3].rows.map(\.groupIdHex) == [hex("7"), hex("1")])
+    }
+
+    @MainActor
+    @Test func closedLinkedDeviceChatMetadataUsesPresentedTitlesAndDirectNicknames() {
+        let dmID = hex("d1")
+        let dmPeer = hex("a1")
+        let nicknamedDMID = hex("d2")
+        let nicknamedPeer = hex("a2")
+        let namedGroupID = hex("d3")
+        let unnamedArchivedID = hex("d4")
+
+        let rows: [PresentedChatRowFfi] = [
+            // Durable row.title is the raw MLS group ID hex; presented peer title must win.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: dmID, title: dmID, conversationKind: .direct),
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: "Alice"),
+                    avatar: .placeholder(stableSeed: dmPeer, source: .peerFallback),
+                    titleSource: .peerProfile, avatarSource: .peerFallback,
+                    peerId: dmPeer, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+            // Local nickname overrides a direct chat's peer title.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: nicknamedDMID, title: nicknamedDMID, conversationKind: .direct),
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: "Bob"),
+                    avatar: .placeholder(stableSeed: nicknamedPeer, source: .peerFallback),
+                    titleSource: .peerProfile, avatarSource: .peerFallback,
+                    peerId: nicknamedPeer, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+            // A named group keeps its own title even when MDK reports a peerId.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: namedGroupID, title: "Core Team", conversationKind: .group),
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: "Core Team"),
+                    avatar: .placeholder(stableSeed: namedGroupID, source: .groupFallback),
+                    titleSource: .group, avatarSource: .groupFallback,
+                    peerId: nicknamedPeer, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+            // Unnamed archived group uses the localized fallback and preserves archived state.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: unnamedArchivedID, archived: true, title: unnamedArchivedID, conversationKind: .group),
+                presentation: ConversationPresentationFfi(
+                    title: .unnamedGroup(memberCount: nil),
+                    avatar: .placeholder(stableSeed: unnamedArchivedID, source: .groupFallback),
+                    titleSource: .groupFallback, avatarSource: .groupFallback,
+                    peerId: nil, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+        ]
+
+        let nicknames = [nicknamedPeer: "Bestie"]
+        let metadata = ClosedLinkedDeviceChatPresentation.chatMetadata(from: rows) { nicknames[$0] }
+
+        #expect(metadata.titlesByGroupId[dmID] == "Alice")
+        #expect(metadata.titlesByGroupId[nicknamedDMID] == "Bestie")
+        #expect(metadata.titlesByGroupId[namedGroupID] == "Core Team")
+        #expect(metadata.titlesByGroupId[unnamedArchivedID] == L10n.string("Unnamed group"))
+        #expect(metadata.archivedGroupIds == [unnamedArchivedID])
     }
 }
 

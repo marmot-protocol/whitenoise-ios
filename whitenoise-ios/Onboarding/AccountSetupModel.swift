@@ -152,6 +152,7 @@ final class AccountSetupModel {
     private(set) var isConnected = false
     private(set) var hasConnectionFailure = false
     private(set) var cancelled = false
+    private(set) var hasShownProfileForm = false
     var failure: AccountSetupFailure?
     var errorMessage: String? { failure?.message }
     @ObservationIgnored private var client: (any AccountSetupClient)?
@@ -185,6 +186,8 @@ final class AccountSetupModel {
     /// Acknowledges the single-device step automatically: the user links
     /// devices after setup instead. Sign-in turns it on.
     var acknowledgesSingleDevice = false
+
+    func profileFormDidAppear() { hasShownProfileForm = true }
 
     func apply(_ next: OnboardingSnapshotFfi) {
         guard next.accountIdHex == accountID, next.recoveryEpoch == snapshot.recoveryEpoch,

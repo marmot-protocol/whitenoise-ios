@@ -379,6 +379,7 @@ extension MessageBubble: Equatable {
             && lhs.hasReports == rhs.hasReports
             && lhs.usesReviewLayout == rhs.usesReviewLayout
             && lhs.agentActivity == rhs.agentActivity
+            && lhs.isAgentCommentary == rhs.isAgentCommentary
             && lhs.voiceTranscript == rhs.voiceTranscript
             && lhs.readingSpeech === rhs.readingSpeech
             && lhs.displaysReader == rhs.displaysReader
@@ -466,6 +467,7 @@ struct MessageBubble: View {
     var hasReports: Bool = false
     var usesReviewLayout: Bool = false
     var agentActivity: AgentEventPresentation.Display?
+    var isAgentCommentary: Bool = false
     var clusterPresentation: MessageClusterPresentation = .none
     var showsSenderIdentity = true
     var replyPreview: ConversationReplyPreview? = nil
@@ -1123,13 +1125,7 @@ struct MessageBubble: View {
     private var deletedBubble: some View {
         HStack(spacing: 6) {
             Image(systemName: "trash")
-            Text(
-                deletionSource == .admin
-                    ? L10n.string("This message was deleted by an admin.")
-                    : deletionSource == .author && isFromMe
-                        ? L10n.string("You deleted this message.")
-                        : L10n.string("This message was deleted.")
-            )
+            Text(MessageDeletionPresentation.bubbleText(source: deletionSource, isFromMe: isFromMe))
         }
         .font(.subheadline)
         .foregroundStyle(MessageBubblePalette.secondaryForeground(isFromMe: isFromMe).opacity(0.8))
@@ -1217,9 +1213,10 @@ struct MessageBubble: View {
                 }
             }
         }
-        .font(.body)
+        .font(isAgentCommentary ? .subheadline : .body)
         .background { bubbleBackground }
         .clipShape(.rect(cornerRadius: ChatBubbleMetrics.cornerRadius, style: .continuous))
+        .opacity(isAgentCommentary ? 0.82 : 1)
         .overlay {
             if let debugStyle {
                 RoundedRectangle(cornerRadius: ChatBubbleMetrics.cornerRadius, style: .continuous)
@@ -4373,7 +4370,6 @@ private struct FullscreenMediaPrepared: Identifiable {
     let id: String
     let item: MessageMediaAttachment
     let data: Data?
-    let contentType: UTType
     var pendingSelection: MessageMediaGallery.PendingSelection? = nil
 }
 
@@ -4382,24 +4378,6 @@ private struct ForwardMediaPayload: Identifiable {
     let item: MessageMediaAttachment
     let data: Data
     var pendingSelection: MessageMediaGallery.PendingSelection? = nil
-}
-
-private struct DecryptedMediaExportDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.data] }
-
-    let data: Data
-
-    init(data: Data) {
-        self.data = data
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        data = configuration.file.regularFileContents ?? Data()
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
-    }
 }
 
 enum MessageMediaFullscreenPresentation {
@@ -4531,14 +4509,14 @@ struct MessageMediaFullscreenGalleryView: View {
     @State private var handoffControl: MediaFileTransferControlFfi?
     @State private var mediaActionTask: Task<Void, Never>?
     @State private var mediaActionTaskID: UUID?
-    @State private var exportDocument: DecryptedMediaExportDocument?
-    @State private var saveProductTicket: ProductAnalyticsRecorder.Ticket?
-    @State private var isExporting = false
+    @State private var saveFailure: MediaSaveFailure?
+    @State private var isShowingSaveFailure = false
     @State private var actionError: String?
     @State private var forwardMedia: ForwardMediaPayload?
     @State private var chrome = MediaViewerChrome()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     init(
         gallery: MessageMediaGallery,
@@ -4590,8 +4568,7 @@ struct MessageMediaFullscreenGalleryView: View {
             case .unavailable: onDismiss(); return
             case .confirmed(let item): replacement = item
             }
-            preparedMedia = FullscreenMediaPrepared(id: replacement.id, item: replacement, data: pendingSelection.data,
-                contentType: UTType(mimeType: replacement.mediaType) ?? .data)
+            preparedMedia = FullscreenMediaPrepared(id: replacement.id, item: replacement, data: pendingSelection.data)
             let wasPlaying = pendingVideo.wantsPlayback ?? selection.demand(for: pendingSelection.id,
                 allowsOpeningDemand: !restored && transcriptHistory?.allowsOpeningDemand != false).isUserInitiated
             selection.confirm(replacement.id, resumeVideo: replacement.isVideo && wasPlaying)
@@ -4634,21 +4611,26 @@ struct MessageMediaFullscreenGalleryView: View {
                 .appAppearance()
             }
         }
-        .fileExporter(
-            isPresented: $isExporting,
-            document: exportDocument,
-            contentType: preparedMedia?.contentType ?? .data,
-            defaultFilename: preparedMedia?.item.fileName ?? "Media"
-        ) { result in
-            let outcome: ProductOutcome
-            switch result {
-            case .success: outcome = .success
-            case .failure(let error): outcome = (error as NSError).code == NSUserCancelledError ? .cancelled : .failure
+        .alert(
+            saveFailure == .photosAccessDenied
+                ? L10n.string("Allow Access to Photos") : L10n.string("Couldn't Save to Photos"),
+            isPresented: $isShowingSaveFailure,
+            presenting: saveFailure
+        ) { failure in
+            if failure == .photosAccessDenied {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
             }
-            appState.productAnalytics.record(.attachment(.save, outcome), ticket: saveProductTicket)
-            saveProductTicket = nil
-            if case .failure = result {
-                actionError = L10n.string("Couldn't save media.")
+            Button("OK", role: .cancel) {}
+        } message: { failure in
+            switch failure {
+            case .photosAccessDenied:
+                Text("To save photos and videos, allow White Noise to add to your photo library in Settings.")
+            case .notEnoughSpace:
+                Text("This device is out of storage. Free up some space and try again.")
+            case .unsupported:
+                Text("Photos can't save this file. Use Share, then Save to Files.")
             }
         }
         .alert(
@@ -4696,7 +4678,7 @@ struct MessageMediaFullscreenGalleryView: View {
             onData: { data in
                 guard selectedItemID == item.id, selectedItem != nil else { return }
                 preparedMedia = FullscreenMediaPrepared(id: item.id, item: item, data: data,
-                    contentType: UTType(mimeType: item.mediaType) ?? .data, pendingSelection: gallery.pendingSelection(for: item.id))
+                    pendingSelection: gallery.pendingSelection(for: item.id))
             },
             onToggleChrome: toggleChrome,
             onSourceReplaced: {
@@ -4750,7 +4732,7 @@ struct MessageMediaFullscreenGalleryView: View {
     private var currentPreparedMedia: FullscreenMediaPrepared? {
         guard let selectedItem, let preparedMedia, selectedItem.canUseBytesPrepared(for: preparedMedia.item) else { return nil }
         return FullscreenMediaPrepared(id: selectedItem.id, item: selectedItem, data: preparedMedia.data,
-            contentType: preparedMedia.contentType, pendingSelection: preparedMedia.pendingSelection)
+            pendingSelection: preparedMedia.pendingSelection)
     }
 
 
@@ -4785,36 +4767,53 @@ struct MessageMediaFullscreenGalleryView: View {
     }
 
     private func saveSelectedMedia() {
-        guard let prepared = currentPreparedMedia else { return }
-        if let data = prepared.data {
-            saveProductTicket = appState.productAnalytics.ticket()
-            exportDocument = DecryptedMediaExportDocument(data: data)
-            isExporting = true
+        guard let item = currentPreparedMedia?.item, handoffControl == nil else { return }
+        let ticket = appState.productAnalytics.ticket()
+        guard let destination = MediaSaveDestination.resource(forMIMEType: item.mediaType) else {
+            appState.productAnalytics.record(.attachment(.save, .failure), ticket: ticket)
+            presentSaveFailure(.unsupported)
             return
         }
-        guard mediaActionTask == nil else { return }
-        let item = prepared.item
-        let taskID = UUID()
-        mediaActionTaskID = taskID
-        mediaActionTask = Task {
-            defer {
-                if mediaActionTaskID == taskID {
-                    mediaActionTask = nil
-                    mediaActionTaskID = nil
-                }
-            }
-            do {
-                let data = try await onLoadMedia.data(for: item, demand: .explicit)
-                guard !Task.isCancelled, selectedItemID == item.id else { return }
-                saveProductTicket = appState.productAnalytics.ticket()
-                exportDocument = DecryptedMediaExportDocument(data: data)
-                isExporting = true
-            } catch {
-                if !Task.isCancelled, selectedItemID == item.id {
-                    actionError = L10n.string("Couldn't prepare media.")
-                }
-            }
+        let control = MediaFileTransferControlFfi()
+        handoffControl = control
+        Task {
+            defer { if handoffControl === control { handoffControl = nil } }
+            let outcome = await saveToPhotos(item, as: destination, control: control)
+            appState.productAnalytics.record(.attachment(.save, outcome), ticket: ticket)
         }
+    }
+
+    private func presentSaveFailure(_ failure: MediaSaveFailure) {
+        saveFailure = failure
+        isShowingSaveFailure = true
+    }
+
+    private func saveToPhotos(_ item: MessageMediaAttachment, as destination: MediaSaveDestination,
+                              control: MediaFileTransferControlFfi) async -> ProductOutcome {
+        guard await PhotoLibrarySaver.requestAddAccess() else {
+            presentSaveFailure(.photosAccessDenied)
+            return .cancelled
+        }
+        let file: AttachmentShareFile
+        do {
+            file = try await gallery.shareFile(for: item, using: onLoadMedia, control: control,
+                verify: transcriptHistory?.verify)
+        } catch AttachmentHandoffFailure.storageFull {
+            return .failure
+        } catch {
+            if control.isCancelled() { return .cancelled }
+            actionError = L10n.string("Couldn't prepare media.")
+            return .failure
+        }
+        defer { file.finish() }
+        do {
+            try await PhotoLibrarySaver.save(fileURL: file.url, as: destination, mimeType: item.mediaType)
+        } catch {
+            presentSaveFailure(MediaSaveFailure(photosError: error))
+            return .failure
+        }
+        appState.present(.success(L10n.string("Saved to Photos")))
+        return .success
     }
 
     private func forwardSelectedMedia() {

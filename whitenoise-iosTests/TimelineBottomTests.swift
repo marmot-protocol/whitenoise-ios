@@ -286,6 +286,52 @@ struct TimelineBottomTests {
         ))
     }
 
+    /// An unread chat opens on its first unread row, so MDK's next window
+    /// update arrives in history mode. Restoring the reader's place then would
+    /// move the hidden timeline off the opening target and leave the spinner up.
+    @Test func windowReplacementsKeepTheReaderPlaceOnlyOnceTheOpeningPositionSettles() {
+        func restores(followingLatest: Bool, settled: Bool) -> Bool {
+            TimelineInitialTargetScrollPolicy.restoresPlaceAcrossWindowReplacement(
+                isFollowingLatest: followingLatest, didFinishPositioning: settled)
+        }
+
+        #expect(restores(followingLatest: false, settled: true))
+        #expect(!restores(followingLatest: false, settled: false))
+        #expect(!restores(followingLatest: true, settled: true))
+        #expect(!restores(followingLatest: true, settled: false))
+    }
+
+    /// Scrolling to a row the window no longer holds does nothing, so the
+    /// opening scroll would wait for it forever.
+    @Test func anOpeningTargetDroppedFromTheWindowIsAimedAgain() {
+        let rows = ["msg:a", "msg:b"]
+
+        #expect(TimelineInitialTargetScrollPolicy.isTargetInTimeline(
+            .item(id: "msg:b", anchor: .top), timelineIDs: rows))
+        #expect(!TimelineInitialTargetScrollPolicy.isTargetInTimeline(
+            .item(id: "msg:gone", anchor: .top), timelineIDs: rows))
+        // The bottom sentinel is not a timeline row and is always there.
+        #expect(TimelineInitialTargetScrollPolicy.isTargetInTimeline(
+            .latest(id: "bottom"), timelineIDs: rows))
+    }
+
+    /// A viewport that slid below the content while hidden still shows the
+    /// bottom sentinel, so it settles there; revealing it must bring it back.
+    @Test func anOpeningPositionThatSettlesPastTheEndReturnsToTheBottom() {
+        let strandedBelowContent = TimelineBottomViewport(
+            contentHeight: 4_850,
+            visibleBottomY: 5_533,
+            bottomContentInset: 384
+        ).overscrollPastBottom
+
+        #expect(TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
+            overscrollPastBottom: strandedBelowContent, isUserScrolling: false))
+        #expect(!TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
+            overscrollPastBottom: TimelineBottomScrollCoordinator.overscrollTolerance, isUserScrolling: false))
+        #expect(!TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
+            overscrollPastBottom: strandedBelowContent, isUserScrolling: true))
+    }
+
     @Test func timelineVisibilityStorePublishesOnlyVisibilityEdges() {
         let visibility = TimelineVisibilityStore()
 

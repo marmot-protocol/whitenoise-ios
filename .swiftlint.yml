@@ -144,3 +144,17 @@ custom_rules:
     - string
     message: "Don't add test-only hooks to app code. Take the dependency as an init parameter with the production default, and inject a test double from the test (#1241)."
     severity: error
+  # The app's accent is black in light mode and white in dark mode, and the
+  # system's prominent styles draw a white label on it: white on white in dark
+  # mode. WNButton picks a label colour for each appearance.
+  no_raw_prominent_button_style:
+    name: "Prominent button style outside WNButton"
+    regex: '\.(?:borderedProminent|glassProminent)\b'
+    excluded:
+    - '(^|/)Components/WNButton\.swift$'
+    excluded_match_kinds:
+    - comment
+    - doccomment
+    - string
+    message: "Use WNButton (size: .compact for an inline action). A system prominent style draws its white label on the app's white dark-mode accent."
+    severity: error

@@ -279,11 +279,59 @@ nonisolated enum LinkedDevicePresentation {
     static func chatProgress(_ device: LinkedDeviceFfi, progress: [LinkChatProgressFfi]) -> String? {
         guard let entry = progress.first(where: { $0.slotIdHex == device.slotIdHex }),
               entry.remaining > 0, entry.total >= entry.remaining else { return nil }
-        let done = String(entry.total - entry.remaining)
-        let total = String(entry.total)
-        return entry.onNewDevice
-            ? L10n.formatted("Joining chats: %1$@ of %2$@", done, total)
-            : L10n.formatted("Adding to chats: %1$@ of %2$@", done, total)
+        return chatProgressText(
+            done: entry.total - entry.remaining,
+            total: entry.total,
+            onNewDevice: entry.onNewDevice,
+            closed: entry.closed
+        )
+    }
+
+    static func chatProgressText(
+        done: UInt32,
+        total: UInt32,
+        onNewDevice: Bool,
+        closed: UInt32 = 0
+    ) -> String {
+        let doneText = String(done)
+        let totalText = String(total)
+        let base = onNewDevice
+            ? L10n.formatted("Joining chats: %1$@ of %2$@", doneText, totalText)
+            : L10n.formatted("Adding to chats: %1$@ of %2$@", doneText, totalText)
+        guard closed > 0 else { return base }
+        let closedText = L10n.plural("%lld not ready yet", Int64(closed))
+        return "\(base) · \(closedText)"
+    }
+
+    /// The active chat-sync progress to surface on the Chats list, preferring
+    /// this device's own joining progress over an outgoing sibling add.
+    static func activeChatProgress(
+        in progress: [LinkChatProgressFfi]
+    ) -> ChatSyncProgressBanner? {
+        let active = progress.filter { $0.remaining > 0 && $0.total >= $0.remaining }
+        guard let chosen = active.first(where: \.onNewDevice) ?? active.first else { return nil }
+        return ChatSyncProgressBanner(
+            done: chosen.total - chosen.remaining,
+            total: chosen.total,
+            onNewDevice: chosen.onNewDevice,
+            closedChats: chosen.closed
+        )
+    }
+
+    /// How many chats on the approving device stayed behind because they can't
+    /// take a linked device yet, as reported in the new device's link progress.
+    static func newDeviceClosedChats(in progress: [LinkChatProgressFfi]) -> UInt32 {
+        progress.first(where: \.onNewDevice)?.closed ?? 0
+    }
+
+    /// Whether an empty active Chats list on a newly linked device should
+    /// explain why older chats on the approving device haven't appeared yet.
+    static func shouldShowLinkedEmptyChatsState(
+        hasDeviceGroup: Bool,
+        startedFresh: Bool,
+        newDeviceStep: NewDeviceLinkStep
+    ) -> Bool {
+        hasDeviceGroup && !startedFresh && newDeviceStep == .linked
     }
 
     /// "iOS · whitenoise", or nil before the device has announced either.
@@ -412,12 +460,22 @@ nonisolated enum DeviceTimePresentation {
     }
 }
 
+/// Active post-link chat transfer progress shown on the Chats list.
+nonisolated struct ChatSyncProgressBanner: Equatable {
+    let done: UInt32
+    let total: UInt32
+    let onNewDevice: Bool
+    let closedChats: UInt32
+}
+
 /// The one device item the Chats list shows above the chats, most urgent first.
 nonisolated enum DeviceAttentionBanner: Equatable {
     case compromiseWarning
     case linkRequest(promptID: String)
     case linkingThisDevice
     case otherProfileLinkRequest(OtherProfileLinkRequest)
+    case syncingChats(ChatSyncProgressBanner)
+    case postLinkChatsNotice(closedChats: UInt32)
 
     static func select(
         compromiseWarningCount: Int,
@@ -425,7 +483,10 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         presentedPromptID: String?,
         newDeviceStep: NewDeviceLinkStep,
         newDeviceFlowVisible: Bool,
-        otherProfileRequest: OtherProfileLinkRequest? = nil
+        otherProfileRequest: OtherProfileLinkRequest? = nil,
+        chatSyncProgress: ChatSyncProgressBanner? = nil,
+        showsPostLinkChatsNotice: Bool = false,
+        postLinkClosedChats: UInt32 = 0
     ) -> DeviceAttentionBanner? {
         if compromiseWarningCount > 0 { return .compromiseWarning }
         if let promptID = pendingPromptIDs.first(where: { $0 != presentedPromptID }) {
@@ -433,6 +494,8 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         }
         if newDeviceStep.isInProgress, !newDeviceFlowVisible { return .linkingThisDevice }
         if let otherProfileRequest { return .otherProfileLinkRequest(otherProfileRequest) }
+        if let chatSyncProgress { return .syncingChats(chatSyncProgress) }
+        if showsPostLinkChatsNotice { return .postLinkChatsNotice(closedChats: postLinkClosedChats) }
         return nil
     }
 }
@@ -457,6 +520,15 @@ nonisolated enum NewDeviceLinkOffer {
     }
 }
 
+nonisolated struct AccountDevicesBlockerRow: Identifiable, Equatable {
+    let accountIdHex: String
+    let displayName: String
+    let isSelf: Bool
+    let block: AccountDevicesBlockFfi
+
+    var id: String { accountIdHex }
+}
+
 nonisolated enum AccountDevicesActivationPresentation {
     /// Why MDK refused to turn it on. Group details offers the action only on
     /// `eligible`, so this words a refusal that raced a membership change.
@@ -469,6 +541,271 @@ nonisolated enum AccountDevicesActivationPresentation {
         case .devicesNeedReplacement:
             L10n.string("A member’s device needs to leave and be added again first.")
         case .deviceLimitExceeded: L10n.string("A member has too many devices in this chat.")
+        }
+    }
+
+    static func statusTitle(for activation: AccountDevicesActivationFfi) -> String {
+        switch activation {
+        case .eligible, .notAdmin: L10n.string("Turning On Automatically")
+        case .alreadyEnabled: L10n.string("Linked Devices")
+        case .membersNeedUpdate: L10n.string("Waiting on App Updates")
+        case .devicesNeedReplacement: L10n.string("A Device Needs to Rejoin")
+        case .deviceLimitExceeded: L10n.string("Device Limit Reached")
+        case .legacyGroup: L10n.string("Linked Devices Unavailable")
+        }
+    }
+
+    static func statusDetail(for activation: AccountDevicesActivationFfi, isDirectMessage: Bool) -> String {
+        switch activation {
+        case .eligible, .notAdmin:
+            return isDirectMessage
+                ? L10n.string("Both of you updated. Linked devices will turn on automatically soon.")
+                : L10n.string("Everyone’s app is ready. Linked devices will turn on automatically soon.")
+        case .alreadyEnabled:
+            return isDirectMessage
+                ? L10n.string("Your linked devices can join this chat.")
+                : L10n.string("Members can add their other devices to this chat.")
+        case .membersNeedUpdate:
+            return isDirectMessage
+                ? L10n.string("Both of you need an updated version of White Noise before linked devices can turn on.")
+                : L10n.string("Some members need to update White Noise before linked devices can turn on.")
+        case .devicesNeedReplacement:
+            return L10n.string("A device in this chat needs to leave and be added again before linked devices can turn on.")
+        case .deviceLimitExceeded:
+            return L10n.string("A member has reached the device limit in this chat. Removing an extra device will allow linked devices to turn on.")
+        case .legacyGroup:
+            return L10n.string("This older chat can’t use linked devices. Start a new chat with updated contacts to sync across devices.")
+        }
+    }
+
+    static func ownAccountMessage(for block: AccountDevicesBlockFfi) -> String {
+        switch block {
+        case .needsUpdate:
+            return L10n.string("One of your devices needs to update White Noise.")
+        case .needsReplacement:
+            return L10n.string("One of your devices needs to leave this chat and be added again.")
+        case .deviceLimitExceeded:
+            return L10n.string("Your account has too many devices in this chat. Remove an unused device in Settings → Devices.")
+        }
+    }
+
+    static func memberBlockReason(for block: AccountDevicesBlockFfi) -> String {
+        switch block {
+        case .needsUpdate: L10n.string("Needs to update White Noise")
+        case .needsReplacement: L10n.string("A device needs to rejoin")
+        case .deviceLimitExceeded: L10n.string("Too many devices in this chat")
+        }
+    }
+
+    /// Orders blocking accounts for an active admin: this account first when
+    /// present, then remaining accounts alphabetically by display name.
+    static func orderedBlockers(
+        _ blockers: [AccountDevicesBlockerFfi],
+        myAccountIdHex: String?,
+        resolveName: (String) -> String
+    ) -> [AccountDevicesBlockerRow] {
+        let rows = blockers.map { blocker in
+            let isSelf = myAccountIdHex.map { $0.caseInsensitiveCompare(blocker.accountIdHex) == .orderedSame } ?? false
+            return AccountDevicesBlockerRow(
+                accountIdHex: blocker.accountIdHex,
+                displayName: resolveName(blocker.accountIdHex),
+                isSelf: isSelf,
+                block: blocker.block
+            )
+        }
+        return rows.sorted { lhs, rhs in
+            isBlockerOrderedBefore(
+                lhs: (lhs.accountIdHex, lhs.displayName, lhs.isSelf),
+                rhs: (rhs.accountIdHex, rhs.displayName, rhs.isSelf)
+            )
+        }
+    }
+
+    /// Canonical sort order for admin-only blocker lists: this account first,
+    /// then alphabetically by resolved name, then by hex ID.
+    static func isBlockerOrderedBefore(
+        lhs: (accountIdHex: String, displayName: String, isSelf: Bool),
+        rhs: (accountIdHex: String, displayName: String, isSelf: Bool)
+    ) -> Bool {
+        if lhs.isSelf != rhs.isSelf { return lhs.isSelf }
+        let nameOrder = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+        return lhs.accountIdHex < rhs.accountIdHex
+    }
+
+    static func errorMessage(for error: Error) -> String {
+        guard let marmotError = error as? MarmotKitError else {
+            return UserFacingError.message(for: error)
+        }
+        switch marmotError {
+        case .AccountDevicesActivationRefused(_, let reason):
+            return blocker(reason)
+                ?? L10n.string("Linked devices can’t be turned on for this chat right now.")
+        case .NotGroupAdmin:
+            return L10n.string("Only admins can manage group members.")
+        case .GroupDisbanding:
+            return GroupManagementPresentation.disbandingComposerMessage
+        default:
+            return UserFacingError.message(for: marmotError)
+        }
+    }
+}
+
+/// Grouping and wording for `chatsClosedToLinkedDevices` in Settings → Devices.
+nonisolated enum ClosedLinkedDeviceChatBucket: Int, CaseIterable, Identifiable {
+    case turningOnAutomatically
+    case waitingOnMembers
+    case deviceLimitReached
+    case cannotSync
+
+    var id: Int { rawValue }
+
+    var header: String {
+        switch self {
+        case .turningOnAutomatically: L10n.string("Turning On Automatically")
+        case .waitingOnMembers: L10n.string("Waiting on Member Updates")
+        case .deviceLimitReached: L10n.string("Device Limit Reached")
+        case .cannotSync: L10n.string("Can’t Add Linked Devices")
+        }
+    }
+
+    var footer: String {
+        switch self {
+        case .turningOnAutomatically:
+            return L10n.string("Everyone in these chats has updated. Linked devices will turn on automatically soon.")
+        case .waitingOnMembers:
+            return L10n.string("Open a chat’s details to check its status. Admins can see which members still need to update.")
+        case .deviceLimitReached:
+            return L10n.string("These chats already hold your account’s maximum of 20 devices. Remove an unused device to free a slot.")
+        case .cannotSync:
+            return L10n.string("Older chats or chats without compatible relays can’t add linked devices. Start a new chat to sync across devices.")
+        }
+    }
+}
+
+nonisolated struct ClosedLinkedDeviceChatRow: Identifiable, Equatable {
+    let groupIdHex: String
+    let title: String
+    let isArchived: Bool
+    let reason: ChatClosedToLinkedDevicesReasonFfi
+    let activation: AccountDevicesActivationFfi
+    let bucket: ClosedLinkedDeviceChatBucket
+    let subtitle: String
+
+    var id: String { groupIdHex }
+    var canTurnOnDirectly: Bool { reason == .accountDevicesOff && activation == .eligible }
+}
+
+nonisolated struct ClosedLinkedDeviceChatSection: Identifiable, Equatable {
+    let bucket: ClosedLinkedDeviceChatBucket
+    let rows: [ClosedLinkedDeviceChatRow]
+
+    var id: ClosedLinkedDeviceChatBucket { bucket }
+}
+
+nonisolated enum ClosedLinkedDeviceChatPresentation {
+    static func bucket(for chat: ChatClosedToLinkedDevicesFfi) -> ClosedLinkedDeviceChatBucket {
+        switch chat.reason {
+        case .deviceLimitReached:
+            return .deviceLimitReached
+        case .chatRelays:
+            return .cannotSync
+        case .accountDevicesOff:
+            switch chat.activation {
+            case .eligible, .notAdmin:
+                return .turningOnAutomatically
+            case .membersNeedUpdate, .devicesNeedReplacement, .deviceLimitExceeded:
+                return .waitingOnMembers
+            case .legacyGroup, .alreadyEnabled:
+                return .cannotSync
+            }
+        }
+    }
+
+    static func subtitle(for chat: ChatClosedToLinkedDevicesFfi) -> String {
+        switch chat.reason {
+        case .deviceLimitReached:
+            return L10n.string("20-device limit reached")
+        case .chatRelays:
+            return L10n.string("No compatible chat relays")
+        case .accountDevicesOff:
+            switch chat.activation {
+            case .eligible, .notAdmin:
+                return L10n.string("Turning on automatically")
+            case .membersNeedUpdate:
+                return L10n.string("Members need to update White Noise")
+            case .devicesNeedReplacement:
+                return L10n.string("A device needs to rejoin")
+            case .deviceLimitExceeded:
+                return L10n.string("A member reached the device limit")
+            case .legacyGroup:
+                return L10n.string("Older chat format")
+            case .alreadyEnabled:
+                return L10n.string("Can’t add linked devices")
+            }
+        }
+    }
+
+    static func turningOnCount(in chats: [ChatClosedToLinkedDevicesFfi]) -> Int {
+        chats.count { bucket(for: $0) == .turningOnAutomatically }
+    }
+
+    /// Resolves presented chat titles and archived flags from MDK's presented
+    /// chat-list rows, applying local contact nicknames for direct chats.
+    @MainActor
+    static func chatMetadata(
+        from rows: [PresentedChatRowFfi],
+        nicknameForAccount: (String) -> String?
+    ) -> (titlesByGroupId: [String: String], archivedGroupIds: Set<String>) {
+        var titles: [String: String] = [:]
+        var archived: Set<String> = []
+        for prepared in rows {
+            let nickname = prepared.row.conversationKind == .direct
+                ? prepared.presentation.peerId.flatMap(nicknameForAccount)
+                : nil
+            let display = SelectedChatPresentation.display(
+                prepared.presentation,
+                row: prepared.row,
+                nickname: nickname
+            )
+            titles[prepared.row.groupIdHex] = display.title
+            if prepared.row.archived {
+                archived.insert(prepared.row.groupIdHex)
+            }
+        }
+        return (titles, archived)
+    }
+
+    static func sections(
+        from chats: [ChatClosedToLinkedDevicesFfi],
+        titlesByGroupId: [String: String],
+        archivedGroupIds: Set<String> = []
+    ) -> [ClosedLinkedDeviceChatSection] {
+        var grouped: [ClosedLinkedDeviceChatBucket: [ClosedLinkedDeviceChatRow]] = [:]
+        for chat in chats {
+            let bucket = bucket(for: chat)
+            let rawTitle = titlesByGroupId[chat.groupIdHex]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = (rawTitle?.isEmpty == false ? rawTitle : nil) ?? L10n.string("Chat")
+            let row = ClosedLinkedDeviceChatRow(
+                groupIdHex: chat.groupIdHex,
+                title: title,
+                isArchived: archivedGroupIds.contains(chat.groupIdHex),
+                reason: chat.reason,
+                activation: chat.activation,
+                bucket: bucket,
+                subtitle: subtitle(for: chat)
+            )
+            grouped[bucket, default: []].append(row)
+        }
+
+        return ClosedLinkedDeviceChatBucket.allCases.compactMap { bucket in
+            guard let rows = grouped[bucket], !rows.isEmpty else { return nil }
+            let sorted = rows.sorted { lhs, rhs in
+                let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+                return lhs.groupIdHex < rhs.groupIdHex
+            }
+            return ClosedLinkedDeviceChatSection(bucket: bucket, rows: sorted)
         }
     }
 }

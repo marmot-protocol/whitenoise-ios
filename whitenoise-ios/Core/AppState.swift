@@ -543,7 +543,8 @@ final class AppState {
 
     /// A change MDK gave up while no subscription was listening (before
     /// launch) only notifies once, so read MDK's retained records, once per
-    /// launch, and raise the newest; acknowledging it lets the next one show.
+    /// launch, and raise the newest; once its toast is seen it is acknowledged,
+    /// so the next launch raises the next one.
     private func announceRetainedUndeliveredChange(client: MarmotClient, generation: Int) async {
         guard !checkedRetainedUndeliveredChanges else { return }
         var newest: (event: MarmotEventFfi, at: UInt64)?
@@ -567,7 +568,7 @@ final class AppState {
             }
         }
         // An interrupted scan, or one with a failed read, runs again with the
-        // next runtime; raising the newest acknowledges it, so it won't repeat.
+        // next runtime; the newest is acknowledged once its toast has been seen.
         guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
         checkedRetainedUndeliveredChanges = readEverything
         if let newest { handleRuntimeEvent(newest.event, generation: generation) }
@@ -650,10 +651,14 @@ final class AppState {
               accounts.contains(where: { $0.accountIdHex == noticeAccountID && !$0.signedOut }),
               let notice = GroupChangeNotice.toast(for: event),
               refusedIntentAnnouncements.admit(event) else { return }
-        present(notice)
         // MDK keeps a given-up change until the user has seen it.
-        if case .groupEvent(let accountID, _, let groupID, .groupChangeNotDelivered(let commitID, _, _)) = event,
-           let client = try? currentMarmotClient() {
+        guard case .groupEvent(let accountID, _, let groupID, .groupChangeNotDelivered(let commitID, _, _)) = event
+        else {
+            present(notice)
+            return
+        }
+        toastState.enqueue(notice, accountID: accountID, groupID: groupID, commitID: commitID) { [weak self] in
+            guard let client = try? self?.currentMarmotClient() else { return }
             Task {
                 _ = try? await client.marmot.acknowledgeChangeNotDelivered(
                     accountRef: accountID, groupIdHex: groupID, commitIdHex: commitID
@@ -704,6 +709,7 @@ final class AppState {
     init(
         client: MarmotClient?,
         notifications: AppNotifications,
+        attachmentPolicyBridge: AttachmentPolicyBridge? = nil,
         conversationDraftStore: ConversationDraftStore? = nil,
         signUpDraftStore: SignUpDraftStore? = nil,
         accountDefaults: UserDefaults = .standard,
@@ -739,6 +745,7 @@ final class AppState {
         self.runtimeLifecycle = RuntimeLifecycle(
             client: client,
             suspendedRuntimeTelemetryBuildConfig: suspendedRuntimeTelemetryBuildConfig,
+            attachmentPolicyBridge: attachmentPolicyBridge,
             runtimeClientFactory: runtimeClientFactory,
             runtimeStarter: runtimeStarter,
             runtimeCloser: runtimeCloser,
@@ -1079,6 +1086,13 @@ final class AppState {
         if nativePushWasEnabled { nativePushRestoreIntents.mark(signingOut) }
         _ = try? await exitingClient.marmot.clearPushRegistration(accountRef: signingOut)
         _ = try? await exitingClient.marmot.setNativePushEnabled(accountRef: signingOut, enabled: false)
+        if let signingOutAccountIdHex {
+            for change in toastState.discardQueued(forAccount: signingOutAccountIdHex) {
+                _ = try? await exitingClient.marmot.acknowledgeChangeNotDelivered(
+                    accountRef: signingOutAccountIdHex, groupIdHex: change.groupID, commitIdHex: change.commitID
+                )
+            }
+        }
 
         do {
             let outcome = try await exitingClient.signOut(accountRef: signingOut)
@@ -1129,6 +1143,7 @@ final class AppState {
         routesAway: Bool = true
     ) async -> [WipeFailureItem] {
         var localCleanupFailures: [WipeFailureItem] = []
+        if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
         // Hold the avatar-cache erasure gate across disk cleanup, account
         // refresh, and routing so a still-displayed departing profile cannot
         // repopulate the cleared avatar cache while `refreshAccounts()` awaits.
@@ -1378,6 +1393,9 @@ final class AppState {
     }
 
     @MainActor
+    var attachmentPolicyBridge: AttachmentPolicyBridge { runtimeLifecycle.attachmentPolicyBridge }
+
+    @MainActor
     var allowsAutomaticAttachmentPolicySync: Bool {
         canUseLiveRuntime && isCurrentClientStarted && !blocksAccountWork
     }
@@ -1388,7 +1406,7 @@ final class AppState {
     ) async throws {
         guard allowsAutomaticAttachmentPolicySync,
               let client = try? currentMarmotClient() else { return }
-        try await (bridge ?? .shared).synchronize(client)
+        try await (bridge ?? attachmentPolicyBridge).synchronize(client)
     }
 
     func eraseAppData() async throws {
@@ -1401,7 +1419,7 @@ final class AppState {
         isSigningOut = true
         // Detach the attachment bridge synchronously before the first `await` so
         // `NWPathMonitor` network changes cannot grant permissions mid-drain.
-        let attachmentPolicyTail = AttachmentPolicyBridge.shared.detach(client: erasingClient)
+        let attachmentPolicyTail = attachmentPolicyBridge.detach(client: erasingClient)
         AvatarCacheErasure.begin()
         defer {
             AvatarCacheErasure.end()
@@ -1416,7 +1434,7 @@ final class AppState {
             await appReviewDemo.resetForErasure()
             await runtimeLifecycle.prepareForAppErasure()
             _ = try? await attachmentPolicyTail?.value
-            await AttachmentPolicyBridge.shared.revokeAndDetach(client: erasingClient)
+            await attachmentPolicyBridge.revokeAndDetach(client: erasingClient)
             let stored = try await erasingClient.listAccounts()
             for account in stored {
                 _ = try? await erasingClient.marmot.clearPushRegistration(accountRef: account.label)
@@ -1507,6 +1525,7 @@ final class AppState {
         latestAccountAttention = nil
         accountExitIntent = nil
         checkedRetainedUndeliveredChanges = false
+        toastState.discardAllQueued()
     }
 
     private func finishErasureRuntimeTransition() async {

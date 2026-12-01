@@ -85,7 +85,6 @@ nonisolated struct MessageActionsOverlayLayout: Equatable {
     let excerptBodyHeight: CGFloat?
     let previewIsTruncated: Bool
     let previewCenterY: CGFloat
-    let groupCenterY: CGFloat
     let groupHeight: CGFloat
 
     static func resolve(
@@ -139,19 +138,18 @@ nonisolated struct MessageActionsOverlayLayout: Equatable {
             excerptBodyHeight: excerptBodyHeight,
             previewIsTruncated: excerptBodyHeight != nil || needsCrop,
             previewCenterY: previewTop + previewHeight / 2,
-            groupCenterY: groupTop + groupHeight / 2,
             groupHeight: groupHeight
         )
     }
 }
 
-/// The two independently styled surfaces around a lifted message preview.
-/// The transparent middle keeps the reaction capsule and action panel from
-/// acquiring shared popover chrome.
+/// The action panel and its companion reaction row are layered around the lifted message.
 struct MessageActionsMenu: View {
+    enum Phase { case source, presented, returning }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let presented: Bool
-    let bubbleWidth: CGFloat
+    let phase: Phase
+    private var presented: Bool { phase == .presented }
     let canRetry: Bool
     let canInteract: Bool
     var canCopy = true
@@ -169,7 +167,6 @@ struct MessageActionsMenu: View {
     let quickReactions: [String]
     let selectedReaction: String?
     var selectedReactionMessageId: String? = nil
-    let previewHeight: CGFloat
     let alignsTrailing: Bool
     let surfaceWidth: CGFloat
     var maximumActionHeight: CGFloat? = nil
@@ -189,78 +186,67 @@ struct MessageActionsMenu: View {
     var onViewVotes: () -> Void = {}
 
     var body: some View {
-        VStack(
-            alignment: alignsTrailing ? .trailing : .leading,
-            spacing: MessageActionsPresentation.surfaceGap
-        ) {
-            if canInteract { reactionRow }
-
-            Color.clear
-                .frame(height: previewHeight)
-                .allowsHitTesting(false)
-
-            ScrollView(.vertical) {
-                VStack(spacing: 0) {
-                    if canRetry {
-                        actionRow("Retry send", systemImage: "arrow.clockwise", action: onRetry)
-                    }
-                    if canInteract {
-                        actionRow("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
-                    }
-                    if let onOpenGIF {
-                        actionRow("Open media gallery", systemImage: "photo.on.rectangle", action: onOpenGIF)
-                    }
-                    if canForward {
-                        actionRow("Forward", systemImage: "arrowshape.turn.up.right", action: onForward)
-                    }
-                    if canEdit {
-                        actionRow("Edit", systemImage: "pencil", action: onEdit)
-                    }
-                    if canViewEditHistory {
-                        actionRow("View edit history", systemImage: "clock.arrow.circlepath", action: onViewEditHistory)
-                    }
-                    if canViewVotes {
-                        actionRow("View votes", systemImage: "person.2", action: onViewVotes)
-                    }
-                    ForEach(speechActions, id: \.self) { item in
-                        actionRow(item.title, systemImage: item.symbol) { onSpeechAction(item) }
-                            .disabled(item == .transcribing || (item == .transcribe && !canTapTranscribe))
-                    }
-                    if canCopy { actionRow("Copy", systemImage: "doc.on.doc", action: onCopy) }
-                    actionRow("Select", systemImage: "checkmark.circle", action: onSelect)
-                    actionRow("Info", systemImage: "info.circle", action: onInfo)
-
-                    if canReport {
-                        actionRow("Report", systemImage: "flag", action: onReport)
-                    }
-                    if canBlock {
-                        actionRow("Block", systemImage: "hand.raised", role: .destructive, action: onBlock)
-                    }
-                    if canDelete {
-                        actionRow("Delete", systemImage: "trash", role: .destructive, action: onDelete)
-                    }
+        ScrollView(.vertical) {
+            VStack(spacing: 0) {
+                if canRetry {
+                    actionRow("Retry send", systemImage: "arrow.clockwise", action: onRetry)
                 }
-                .padding(.vertical, MessageActionsPresentation.actionVerticalPadding)
+                if canInteract {
+                    actionRow("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
+                }
+                if let onOpenGIF {
+                    actionRow("Open media gallery", systemImage: "photo.on.rectangle", action: onOpenGIF)
+                }
+                if canForward {
+                    actionRow("Forward", systemImage: "arrowshape.turn.up.right", action: onForward)
+                }
+                if canEdit {
+                    actionRow("Edit", systemImage: "pencil", action: onEdit)
+                }
+                if canViewEditHistory {
+                    actionRow("View edit history", systemImage: "clock.arrow.circlepath", action: onViewEditHistory)
+                }
+                if canViewVotes {
+                    actionRow("View votes", systemImage: "person.2", action: onViewVotes)
+                }
+                ForEach(speechActions, id: \.self) { item in
+                    actionRow(item.title, systemImage: item.symbol) { onSpeechAction(item) }
+                        .disabled(item == .transcribing || (item == .transcribe && !canTapTranscribe))
+                }
+                if canCopy { actionRow("Copy", systemImage: "doc.on.doc", action: onCopy) }
+                actionRow("Select", systemImage: "checkmark.circle", action: onSelect)
+                actionRow("Info", systemImage: "info.circle", action: onInfo)
+
+                if canReport {
+                    actionRow("Report", systemImage: "flag", action: onReport)
+                }
+                if canBlock {
+                    actionRow("Block", systemImage: "hand.raised", role: .destructive, action: onBlock)
+                }
+                if canDelete {
+                    actionRow("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+                }
             }
-            .frame(height: maximumActionHeight ?? MessageActionsPresentation.actionMenuHeight(
-                actionCount: MessageActionsPresentation.actionCount(canRetry: canRetry, canInteract: canInteract, canCopy: canCopy,
-                    canForward: canForward, canEdit: canEdit, canViewEditHistory: canViewEditHistory,
-                    canDelete: canDelete, canReport: canReport, canBlock: canBlock, canViewVotes: canViewVotes,
-                    canOpenGIF: onOpenGIF != nil, speechActionCount: speechActions.count)
-            ))
-            .clipShape(.rect(cornerRadius: 32))
-            .frame(width: MessageActionsPresentation.menuWidth)
-            .compatibleInputRoundedChrome(cornerRadius: 32, interactive: false)
-            .shadow(color: .black.opacity(0.16), radius: 18, y: 7)
-            .scaleEffect(reduceMotion || presented ? 1 : 0.2, anchor: alignsTrailing ? .topTrailing : .topLeading)
-            .opacity(presented ? 1 : 0)
-            .animation(reduceMotion ? .easeOut(duration: 0.15) :
-                (presented ? .spring(duration: 0.25, bounce: 0.05) : .easeOut(duration: 0.10)), value: presented)
+            .padding(.vertical, MessageActionsPresentation.actionVerticalPadding)
         }
-        .frame(width: surfaceWidth)
+        .frame(height: maximumActionHeight ?? MessageActionsPresentation.actionMenuHeight(
+            actionCount: MessageActionsPresentation.actionCount(canRetry: canRetry, canInteract: canInteract, canCopy: canCopy,
+                canForward: canForward, canEdit: canEdit, canViewEditHistory: canViewEditHistory,
+                canDelete: canDelete, canReport: canReport, canBlock: canBlock, canViewVotes: canViewVotes,
+                canOpenGIF: onOpenGIF != nil, speechActionCount: speechActions.count)
+        ))
+        .clipShape(.rect(cornerRadius: 32))
+        .frame(width: MessageActionsPresentation.menuWidth)
+        .compatibleInputRoundedChrome(cornerRadius: 32, interactive: false)
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 7)
+        .scaleEffect(reduceMotion || presented ? 1 : 0.2, anchor: alignsTrailing ? .topTrailing : .topLeading)
+        .opacity(presented ? 1 : 0)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) :
+            (presented ? .spring(duration: 0.25, bounce: 0.05) : .easeOut(duration: 0.10)), value: presented)
+        .frame(width: surfaceWidth, alignment: alignsTrailing ? .trailing : .leading)
     }
 
-    private var reactionRow: some View {
+    var reactionRow: some View {
         HStack(spacing: 0) {
             ForEach(Array(displayedQuickReactions.enumerated()), id: \.element) { index, emoji in
                 Button {
@@ -278,10 +264,10 @@ struct MessageActionsMenu: View {
                                 Circle().fill(Color(uiColor: .systemFill))
                             }
                         }
+                        .modifier(ReactionEntry(atSource: phase == .source, index: index))
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .modifier(ReactionAppearance(presented: presented, index: index, reduceMotion: reduceMotion))
                 .accessibilityValue(selectedReaction == emoji ? "Selected" : "")
                 .accessibilityAddTraits(selectedReaction == emoji ? .isSelected : [])
             }
@@ -294,25 +280,23 @@ struct MessageActionsMenu: View {
                     .frame(width: 34, height: 34)
                     .background(Color(uiColor: .tertiarySystemFill), in: .circle)
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .modifier(ReactionEntry(atSource: phase == .source, index: displayedQuickReactions.count))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .modifier(ReactionAppearance(presented: presented, index: displayedQuickReactions.count, reduceMotion: reduceMotion))
             .accessibilityLabel("More reactions")
         }
         .padding(6)
         .frame(width: reactionWidth)
-        .compatibleInputCapsuleChrome(interactive: false)
-        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
-        .scaleEffect(x: reduceMotion || presented ? 1 : 0.1, y: reduceMotion || presented ? 1 : 0.6,
-                     anchor: UnitPoint(x: alignsTrailing ? 1 - reactionAnchor : reactionAnchor, y: 1))
-        .opacity(presented ? 1 : 0)
-        .animation(reduceMotion ? .easeOut(duration: 0.15) :
-            (presented ? .spring(duration: 0.30, bounce: 0.06).delay(0.13) : .easeOut(duration: 0.15)), value: presented)
-    }
-
-    private var reactionAnchor: CGFloat {
-        min(1, bubbleWidth / max(1, reactionWidth))
+        .background {
+            Color.clear
+                .compatibleInputCapsuleChrome(interactive: false)
+                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                .opacity(phase == .source ? 0 : 1)
+                .animation(.easeOut(duration: 0.15), value: phase == .source)
+        }
+        .opacity(phase == .returning ? 0 : 1)
+        .animation(.easeOut(duration: 0.10), value: phase == .returning)
     }
 
     private var reactionWidth: CGFloat {
@@ -347,18 +331,17 @@ struct MessageActionsMenu: View {
     }
 }
 
-private struct ReactionAppearance: ViewModifier {
-    let presented: Bool
+private struct ReactionEntry: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let atSource: Bool
     let index: Int
-    let reduceMotion: Bool
 
     func body(content: Content) -> some View {
         content
-            .scaleEffect(reduceMotion || presented ? 1 : 0.55)
-            .opacity(presented ? 1 : 0)
+            .offset(y: atSource && !reduceMotion ? 24 : 0)
+            .opacity(atSource ? 0 : 1)
             .animation(reduceMotion ? .easeOut(duration: 0.15) :
-                (presented ? .easeOut(duration: 0.16).delay(0.20 + Double(index) * 0.009) : .easeOut(duration: 0.09)),
-                value: presented)
+                .easeIn(duration: 0.20).delay(Double(index) * 0.01), value: atSource)
     }
 }
 

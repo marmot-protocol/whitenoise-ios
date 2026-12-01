@@ -1,0 +1,172 @@
+name: iOS App Store Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing annotated release tag on master to promote (e.g. v2026.11.28)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-appstore-publish-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # Runs without credentials: validates the tag, master ancestry, Stable
+  # MarmotKit pin, and committed version/build before touching production secrets.
+  verify-tag:
+    name: Verify release tag
+    runs-on: macos-15
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      marketing_version: ${{ steps.check.outputs.marketing_version }}
+      build_number: ${{ steps.check.outputs.build_number }}
+      marmotkit_tag: ${{ steps.check.outputs.marmotkit_tag }}
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag ancestry, channel, and version
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${REF_NAME}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+          fi
+
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "error: tag '${TAG}' does not exist." >&2
+            exit 1
+          fi
+
+          OBJ_TYPE="$(git cat-file -t "refs/tags/${TAG}")"
+          if [ "$OBJ_TYPE" != "tag" ]; then
+            echo "error: '${TAG}' must be an annotated tag (found ${OBJ_TYPE}). Use \`just tag-release\`." >&2
+            exit 1
+          fi
+
+          TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          git rev-parse -q --verify origin/master >/dev/null || git fetch origin master
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/master; then
+            echo "error: tagged commit ${TAG_COMMIT} is not an ancestor of origin/master." >&2
+            exit 1
+          fi
+
+          git checkout --detach "$TAG_COMMIT"
+          python3 scripts/check-marmotkit-bindings.py
+          scripts/ci/check-marmotkit-channel.sh master
+
+          eval "$(python3 scripts/ci/read-app-version.py --format shell)"
+          python3 scripts/ci/asc-promote.py \
+            --bundle-id dev.ipf.whitenoise.ios \
+            --platform IOS \
+            --version "$MARKETING_VERSION" \
+            --build-number "$CURRENT_PROJECT_VERSION" \
+            --tag "$TAG" \
+            --validate-tag-only
+
+          MARMOTKIT_TAG="$(sed -nE 's/^mdk-tag: (.*)$/\1/p' Packages/MarmotKit/MARMOT_VERSION)"
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "marketing_version=${MARKETING_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${CURRENT_PROJECT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "marmotkit_tag=${MARMOTKIT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Verified ${TAG} -> ${MARKETING_VERSION} (build ${CURRENT_PROJECT_VERSION}, ${MARMOTKIT_TAG})"
+
+  # Promotes the EXACT already-uploaded TestFlight build (no rebuild) and
+  # publishes the GitHub Release for the tag.
+  promote-and-release:
+    name: Promote TestFlight build & create GitHub Release
+    needs: verify-tag
+    runs-on: ubuntu-latest
+    environment: apple-production-signing
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify-tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Prepare App Store Connect API key
+        env:
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+        run: |
+          umask 077
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_API_KEY_ID}.p8"
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+
+      - name: Promote existing TestFlight build to App Store version
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          TAG: ${{ needs.verify-tag.outputs.tag }}
+          VERSION: ${{ needs.verify-tag.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.verify-tag.outputs.build_number }}
+        run: |
+          python3 scripts/ci/asc-promote.py \
+            --bundle-id dev.ipf.whitenoise.ios \
+            --platform IOS \
+            --version "$VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --tag "$TAG" \
+            --changelog CHANGELOG.md \
+            --key-id "$ASC_API_KEY_ID" \
+            --issuer-id "$ASC_API_ISSUER_ID" \
+            --p8-path "$ASC_KEY_PATH"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-tag.outputs.tag }}
+          VERSION: ${{ needs.verify-tag.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.verify-tag.outputs.build_number }}
+          MARMOTKIT_TAG: ${{ needs.verify-tag.outputs.marmotkit_tag }}
+        run: |
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            python3 scripts/ci/asc-promote.py \
+              --bundle-id dev.ipf.whitenoise.ios \
+              --platform IOS \
+              --version "$VERSION" \
+              --build-number "$BUILD_NUMBER" \
+              --changelog CHANGELOG.md \
+              --extract-notes-only
+            printf '\n---\n- **App version:** %s (build %s)\n- **MarmotKit:** `%s`\n' \
+              "$VERSION" "$BUILD_NUMBER" "$MARMOTKIT_TAG"
+          } > "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" \
+              --title "White Noise iOS ${VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              --verify-tag
+          fi
+
+      - name: Clean up secrets
+        if: always()
+        run: |
+          rm -f "${ASC_KEY_PATH:-}" "$RUNNER_TEMP/release-notes.md"

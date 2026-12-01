@@ -74,6 +74,36 @@ struct ChatListPreviewCacheTests {
         #expect(resolverCalls == 1)
     }
 
+    @Test func chatRowPreservesJoinedEmojiInSentMessagesAndPollQuestions() {
+        let england = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"
+        for (kind, text, expected) in [
+            (MessageSemantics.kindChat, "🤷‍♂️", "🤷‍♂️"),
+            (MessageSemantics.kindChat, "👩🏽‍💻\n\(england) a\u{200D}b\u{2060}", "👩🏽‍💻 \(england) ab"),
+            (MessageSemantics.kindPoll, "Which 👨‍👩‍👧?", "📊 " + L10n.formatted("Poll: %@", "Which 👨‍👩‍👧?")),
+        ] {
+            let item = ChatsListViewModel.Item(
+                row: row(lastMessage: preview(sender: "self", plaintext: text, kind: kind)),
+                avatarURL: nil, title: "Room"
+            )
+            let subtitle = ChatRow.previewPresentation(for: item, activeAccountIdHex: "self", senderName: names)
+            #expect(subtitle == ChatRowPreviewPresentation(prefix: L10n.string("You"), body: expected))
+        }
+    }
+
+    @Test(arguments: [Character("😀"), Character("👩🏽‍❤️‍💋‍👨🏻")])
+    func longChatPreviewEndsOnAWholeEmoji(emoji: Character) throws {
+        let message = "x" + String(repeating: String(emoji), count: 140)
+        let item = ChatsListViewModel.Item(
+            row: row(lastMessage: preview(plaintext: message)), avatarURL: nil, title: "Room"
+        )
+        let text = try #require(item.previewText)
+        #expect(text.first == "x")
+        #expect(text.last == emoji)
+        #expect(text.dropFirst().allSatisfy { $0 == emoji })
+        #expect(text.count <= 140)
+        #expect(text.unicodeScalars.count <= 1_120)
+    }
+
     @Test func chatRowSubtitleDecoratesCachedPreviewTextOnly() {
         let sentItem = ChatsListViewModel.Item(
             row: row(

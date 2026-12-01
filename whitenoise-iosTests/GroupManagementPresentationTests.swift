@@ -213,6 +213,31 @@ struct GroupManagementPresentationTests {
             GroupManagementPresentation.disbandBlockerMessage(state: state)
                 == "2 members must update White Noise before you can end this group."
         )
+
+        // When MDK sets hasDisbandingBlockers without naming accounts (or when own devices block),
+        // guidance still surfaces without relying on disbandingBlockers being non-empty.
+        let opaque = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            hasDisbandingBlockers: true,
+            ownAccountBlocksDisbanding: true,
+            disbandingBlockers: []
+        )
+        let opaqueMessage = GroupManagementPresentation.disbandBlockerMessage(state: opaque)
+        #expect(opaqueMessage != nil)
+        #expect(opaqueMessage?.contains(L10n.string("One of your devices needs to update White Noise.")) == true)
+
+        let selfAndOthers = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            ownAccountBlocksDisbanding: true,
+            disbandingBlockers: [hex("33"), hex("11"), hex("22")]
+        )
+        let names = GroupManagementPresentation.disbandBlockerNames(
+            state: selfAndOthers,
+            resolveName: { [hex("11"): "Zoe", hex("22"): "Alice", hex("33"): "Bob"][$0] ?? "" }
+        )
+        #expect(names == ["Zoe (You)", "Alice", "Bob"])
     }
 
     @Test func pendingAndTerminalDisbandStatesDisableTheComposer() throws {

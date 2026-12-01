@@ -82,12 +82,42 @@ nonisolated enum GroupManagementPresentation {
     static func disbandBlockerMessage(state: GroupManagementStateFfi?) -> String? {
         guard let state, state.isSelfAdmin, !canEndGroup(state: state),
               !state.disbanding, state.lifecycleState != .disbanded,
-              !state.disbandingBlockers.isEmpty
+              state.hasDisbandingBlockers || !state.disbandingBlockers.isEmpty
         else { return nil }
-        return L10n.plural(
-            "%lld members must update White Noise before you can end this group.",
-            Int64(state.disbandingBlockers.count)
-        )
+        let base: String
+        if !state.disbandingBlockers.isEmpty {
+            base = L10n.plural(
+                "%lld members must update White Noise before you can end this group.",
+                Int64(state.disbandingBlockers.count)
+            )
+        } else {
+            base = L10n.string("Some members must update White Noise before you can end this group.")
+        }
+        guard state.ownAccountBlocksDisbanding else { return base }
+        return "\(base) \(L10n.string("One of your devices needs to update White Noise."))"
+    }
+
+    /// Names of members whose devices block disbanding, available only to active admins.
+    static func disbandBlockerNames(
+        state: GroupManagementStateFfi?,
+        resolveName: (String) -> String
+    ) -> [String] {
+        guard let state, state.isSelfAdmin, !canEndGroup(state: state),
+              !state.disbanding, state.lifecycleState != .disbanded,
+              !state.disbandingBlockers.isEmpty
+        else { return [] }
+        let entries: [(accountIdHex: String, isSelf: Bool, name: String)] = state.disbandingBlockers.map { accountIdHex in
+            let isSelf = state.myAccountIdHex.caseInsensitiveCompare(accountIdHex) == .orderedSame
+            return (accountIdHex, isSelf, resolveName(accountIdHex))
+        }
+        return entries
+            .sorted { lhs, rhs in
+                AccountDevicesActivationPresentation.isBlockerOrderedBefore(
+                    lhs: (lhs.accountIdHex, lhs.name, lhs.isSelf),
+                    rhs: (rhs.accountIdHex, rhs.name, rhs.isSelf)
+                )
+            }
+            .map { $0.isSelf ? L10n.formatted("%@ (You)", $0.name) : $0.name }
     }
 
     static func disbandFailureMessage(_ reason: DisbandFailureReasonFfi) -> String {

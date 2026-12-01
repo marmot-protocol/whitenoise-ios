@@ -1,17 +1,25 @@
-mdk-sha: 3fce95465cdea1edc8456dbd1c6691d1c8dc1f2e
-mdk-branch: master
-mdk-tag: marmotkit-v0.19.0
-published-at: 2026-11-22T14:20:30Z
+mdk-sha: 00c87b8224a98ecb2e309444dc9c5574873a8a0c
+mdk-branch: canary
+mdk-tag: marmotkit-v0.20.0-rc.7
+channel: rc
+published-at: 2026-12-01T03:41:00Z
 uniffi-version: 0.29.4
 features: otlp-export,product-analytics-export
 ios-targets: aarch64-apple-ios, aarch64-apple-ios-sim
 ios-deployment-target: 18.0
 rust-release-opt-level: 3
 rust-release-codegen-units: 1
-swiftpm-checksum: 8b33d6041daa74fd6f3b7004e9da177bd987a4873d0753cecd360d7f8f31e0b5
+swiftpm-checksum: 36d24b8058a3db1f4e0ae1bdbd5374f32fb5b411ce9670417235376ee4250b6e
+swift-published-sha256: 23255a9af4f462e97d749c4a3f3e51f0c2ab3cafa1d8d7023192b1682a7ba9e8
+swift-vendored-sha256: f694865a5b27124eb7bcb55aacbe17012bd16fe24e4e681a209c6a62927efafc
 distribution: static-library-and-privacy-v1
 privacy-sha256: 3759ff2493741386342599b39673989a461f491ad1fb207a7133a2b0035140f7
+rc-date: 2026-12-01
+rc-impact: minor
+rc-baseline-tag: v0.19.0
 
 Notes:
-- Refresh from a published immutable artifact with:
-  whitenoise-ios/scripts/sync-bindings.sh <version-or-full-master-sha>
+- develop pins the latest verified RC: `just sync-rc` (scripts/sync-rc.sh).
+- master pins Stable only: `just promote-stable` swaps the RC for the Stable promoted from it.
+- Any published release: `just sync-bindings <version-or-full-master-sha>`.
+- See docs/release-flow.md.
