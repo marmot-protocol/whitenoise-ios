@@ -4,6 +4,7 @@ import SwiftUI
 struct DeviceAttentionBannerView: View {
     let banner: DeviceAttentionBanner
     let onOpenDevices: () -> Void
+    var onShowChatSyncInfo: () -> Void = {}
 
     @Environment(AppState.self) private var appState
 
@@ -47,7 +48,74 @@ struct DeviceAttentionBannerView: View {
             ) {
                 Button("Show") { store.present(.linkThisDevice) }
             }
+        case .syncingChats(let progress):
+            card(
+                systemImage: "arrow.triangle.2.circlepath", tint: .accentColor,
+                title: Text(verbatim: LinkedDevicePresentation.chatProgressText(
+                    done: progress.done, total: progress.total, onNewDevice: progress.onNewDevice
+                )),
+                message: syncingChatsMessage(progress),
+                showsMoreInfo: progress.onNewDevice
+            ) {
+                if !progress.onNewDevice {
+                    Button("Devices", action: onOpenDevices)
+                }
+            }
+        case .postLinkChatsNotice(let closedChats):
+            card(
+                systemImage: "laptopcomputer.and.iphone", tint: .accentColor,
+                title: Text("Missing older chats?"),
+                message: postLinkNoticeMessage(closedChats: closedChats),
+                showsMoreInfo: true
+            ) {
+                dismissPostLinkNoticeButton
+            }
         }
+    }
+
+    private func postLinkNoticeMessage(closedChats: UInt32) -> Text {
+        if closedChats > 0 {
+            return Text(verbatim: L10n.plural(
+                "%lld chats on your other device aren’t ready for linked devices yet. They’ll turn on automatically once everyone updates.",
+                Int64(closedChats)
+            ))
+        }
+        return Text("Older chats stay on your other device until everyone updates White Noise, then turn on automatically.")
+    }
+
+    private var dismissPostLinkNoticeButton: some View {
+        Button {
+            store.dismissPostLinkChatsNotice()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.top, -10)
+        .padding(.trailing, -10)
+        .padding(.leading, -10)
+        .accessibilityLabel(Text("Dismiss"))
+    }
+
+    private func syncingChatsMessage(_ progress: ChatSyncProgressBanner) -> Text {
+        if progress.onNewDevice {
+            if progress.closedChats > 0 {
+                return Text(verbatim: L10n.plural(
+                    "%lld chats on your other device aren’t ready for linked devices yet.",
+                    Int64(progress.closedChats)
+                ))
+            }
+            return Text("Only chats with linked devices turned on appear here.")
+        }
+        if progress.closedChats > 0 {
+            return Text(verbatim: L10n.plural(
+                "%lld chats can’t add your other devices.", Int64(progress.closedChats)
+            ))
+        }
+        return Text("Keep White Noise open while your chats sync.")
     }
 
     private func card(
@@ -55,22 +123,30 @@ struct DeviceAttentionBannerView: View {
         tint: Color,
         title: Text,
         message: Text,
+        showsMoreInfo: Bool = false,
         @ViewBuilder actions: () -> some View
     ) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: systemImage)
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                title
-                    .font(.subheadline.weight(.semibold))
-                message
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                        .font(.subheadline.weight(.semibold))
+                    message
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if showsMoreInfo {
+                    Button("More info", action: onShowChatSyncInfo)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 12) { actions() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            actions()
                 .font(.footnote.weight(.semibold))
         }
         .padding(12)

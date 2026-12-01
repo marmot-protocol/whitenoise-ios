@@ -80,10 +80,7 @@ struct GroupRecoveryView: View {
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(GroupRecoveryModel.hasContent(
-            status: model.status, errorMessage: model.errorMessage, syncParked: model.syncParked,
-            hasCommitRefusal: !model.refusedRelays.isEmpty
-        ) ? 12 : 0)
+        .padding(model.hasContent ? 12 : 0)
         .onChange(of: appState.activeAccountRef) { selection = nil }
         .onChange(of: appState.runtimeGeneration) { selection = nil }
         .sheet(item: $selection) { selected in

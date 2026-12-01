@@ -176,6 +176,43 @@ enum TimelineInitialTargetScrollPolicy {
         }
     }
 
+    /// A window replacement can drop the row the opening scroll aims at.
+    /// Scrolling to a missing row does nothing, so nothing would ever settle.
+    static func isTargetInTimeline(
+        _ target: TimelineInitialPositionTarget,
+        timelineIDs: some Sequence<String>
+    ) -> Bool {
+        switch target {
+        case .latest: true
+        case .item(let id, _): timelineIDs.contains(id)
+        }
+    }
+
+    /// Restoring the reader's place across a window replacement moves the
+    /// offset away from the opening scroll's target. Before the opening
+    /// position settles there is no place to keep; the opening scroll re-aims.
+    static func restoresPlaceAcrossWindowReplacement(
+        isFollowingLatest: Bool,
+        didFinishPositioning: Bool
+    ) -> Bool {
+        !isFollowingLatest && didFinishPositioning
+    }
+
+    /// How long the opening scroll may go without re-aiming or settling before
+    /// the timeline is shown where it is. Every re-aim restarts it, so it only
+    /// fires once the scroll callbacks have stopped arriving.
+    static let unsettledRevealDelay: Duration = .seconds(1)
+
+    /// Settling reveals the timeline. A viewport left below the end of the
+    /// content (rows above it measured shorter while positioning) still shows
+    /// the bottom sentinel, so it settles there and must be brought back.
+    static func shouldReturnFromOverscrollOnSettle(
+        overscrollPastBottom: CGFloat,
+        isUserScrolling: Bool
+    ) -> Bool {
+        overscrollPastBottom > TimelineBottomScrollCoordinator.overscrollTolerance && !isUserScrolling
+    }
+
 }
 
 struct TimelineBottomScrollRequest: Equatable {
@@ -1048,13 +1085,22 @@ struct ConversationView: View {
     @State private var reactionDetailsTarget: ReactionDetailsTarget?
     @State private var pollVotesTarget: PollVotesTarget?
     @State private var forwardTarget: ActionsTarget?
+    private struct AgentSessionControlsTarget: Identifiable {
+        let agentPubkeyHex: String?
+        let id = UUID()
+    }
+    private struct AgentSubagentThreadTarget: Identifiable {
+        let taskMessageIdHex: String
+        var id: String { taskMessageIdHex }
+    }
+    @State private var agentSessionControlsTarget: AgentSessionControlsTarget?
+    @State private var agentSubagentThreadTarget: AgentSubagentThreadTarget?
     @State private var forwardSelectionTarget: ForwardSelectionTarget?
     private static let selectionIndicatorSize: CGFloat = 44
     // With the 16 pt timeline margin, received bubbles begin at 56 pt in selection.
     private static let receivedSelectionInset: CGFloat = 40
     @State private var isSelectingMessages = false
-    private enum ActionsPhase { case source, presented, returning }
-    @State private var actionsPhase: ActionsPhase = .source
+    @State private var actionsPhase: MessageActionsMenu.Phase = .source
     @State private var actionsCrossfadeExcerpt = false
     @State private var actionsReturnGeometry: (row: CGRect, body: CGSize?, documents: [String: LiftedDocumentDetails])?
     @State private var mediaOpenIntent = MediaOpenIntent()
@@ -1093,6 +1139,7 @@ struct ConversationView: View {
     @State private var isInitialTimelinePositionSettled = false
     @State private var pendingInitialPositionTarget: TimelineInitialPositionTarget?
     @State private var timelineTargetVisibility = TimelineTargetVisibilityStore()
+    @State private var timelineOverscroll = TimelineOverscrollStore()
     @State private var initialTimelinePositionRequestGeneration = 0
     @State private var appliedInitialPositionGeneration: Int?
     @State private var pendingBottomScrollRequest: TimelineBottomScrollRequest?
@@ -1501,6 +1548,34 @@ struct ConversationView: View {
                     .appAppearance()
                 }
             }
+            .sheet(item: $agentSessionControlsTarget) { target in
+                if let viewModel {
+                    AgentSessionControlsSheet(
+                        viewModel: viewModel,
+                        initialAgentPubkeyHex: target.agentPubkeyHex
+                    ) { text in
+                        insertAgentDraftText(text)
+                    }
+                    .appAppearance()
+                }
+            }
+            .sheet(item: $agentSubagentThreadTarget) { target in
+                if let viewModel {
+                    AgentSubagentThreadView(
+                        viewModel: viewModel,
+                        rootTaskMessageIdHex: target.taskMessageIdHex,
+                        onOpenSessionControls: { session in
+                            agentSubagentThreadTarget = nil
+                            agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: session.sender)
+                        },
+                        onInsertDraftText: { text in
+                            agentSubagentThreadTarget = nil
+                            insertAgentDraftText(text)
+                        }
+                    )
+                    .appAppearance()
+                }
+            }
             .sheet(item: $forwardTarget) { target in
                 if let viewModel {
                     ForwardMessageSheet(
@@ -1694,7 +1769,10 @@ struct ConversationView: View {
                 viewModel?.openingMessageId = initialTargetMessageIdHex == initialUnreadMessageIdHex ? nil : initialTargetMessageIdHex
                 let viewport = conversationViewport
                 viewModel?.windowWillChange = { [weak model = viewModel] snapshot in
-                    guard let model, model.viewportIntent != .followingLatest else {
+                    guard let model, TimelineInitialTargetScrollPolicy.restoresPlaceAcrossWindowReplacement(
+                        isFollowingLatest: model.viewportIntent == .followingLatest,
+                        didFinishPositioning: isInitialTimelinePositionSettled
+                    ) else {
                         viewport.cancelRestoration()
                         return
                     }
@@ -1734,13 +1812,13 @@ struct ConversationView: View {
             .task(id: appState.groupRecoveryUpdate) {
                 guard let update = appState.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
-                await viewModel?.recovery.refresh(using: appState, groupID: chat.groupIdHex)
+                await viewModel?.handleGroupStateUpdated(using: appState)
             }
             .task(id: appState.groupMembershipUpdate) {
                 guard let update = appState.groupMembershipUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
                 _ = await viewModel?.refreshGroupManagement()
-                await viewModel?.recovery.refresh(using: appState, groupID: chat.groupIdHex)
+                await viewModel?.handleGroupStateUpdated(using: appState)
             }
     }
 
@@ -1897,37 +1975,70 @@ struct ConversationView: View {
                 onUnblock: unblockConversationPeer
             )
         } else {
-            ConversationComposerInputView(
-                composer: composer,
-                voiceRecorder: composer.voiceRecorder,
-                viewModel: viewModel,
-                replyCloseIconSize: replyCloseIconSize,
-                replyCloseHitSize: replyCloseHitSize,
-                makeReplyPreview: composerReplyPreview(viewModel:),
-                makeDisabledAction: blockedLeaveComposerAction(viewModel:),
-                makeDictationBinding: { composerDictationBinding },
-                isEditSubmissionEnabled: { editSubmissionEnabled },
-                hasSavedDraft: { composerHasSavedDraft },
-                onCancelEdit: cancelEdit,
-                onCreatePoll: openPollComposer,
-                onCustomEmoji: openComposerCustomEmojiPicker,
-                onStickers: { composer.showStickerPicker = true },
-                onTakePhoto: takePhoto,
-                onPhotoLibrary: openPhotoLibrary,
-                onAttachFile: openFileImporter,
-                onShareLocation: openLocationPicker,
-                onShareContact: openContactPicker,
-                onSearchGIFs: openGiphySearch,
-                onPasteImage: pasteImage,
-                onRemoveMediaDraft: removeMediaDraft,
-                onPreviewPreparedMedia: previewPreparedMedia,
-                onCancelVoiceRecording: cancelVoiceRecording,
-                onStopVoiceRecording: stopLockedVoiceRecording,
-                onVoicePressBegan: beginVoicePress,
-                onVoiceDragChanged: updateVoiceDrag,
-                onVoicePressEnded: endVoicePress,
-                onSend: send
-            )
+            VStack(spacing: 0) {
+                if let viewModel, viewModel.canSendMessages {
+                    let runningTurns = viewModel.activeRunningAgentTurns
+                    let waitingSubagents = viewModel.waitingAgentSubagents
+                    if !runningTurns.isEmpty || !waitingSubagents.isEmpty {
+                        AgentRunningControlBar(
+                            runningTurns: runningTurns,
+                            waitingSubagents: waitingSubagents,
+                            showsAgentName: !viewModel.groupDisplay.isDirectMessage,
+                            agentDisplayName: { viewModel.windowDisplayName(for: $0) },
+                            isStopPending: { turn in
+                                viewModel.agentInteractions.isControlDisabled(
+                                    key: AgentInteractionStore.stopKey(
+                                        agentPubkeyHex: turn.sender,
+                                        targetEventIdHex: turn.messageIdHex
+                                    )
+                                )
+                            },
+                            onStop: { turn in
+                                Task {
+                                    await viewModel.sendAgentInterrupt(
+                                        agentPubkeyHex: turn.sender,
+                                        targetEventIdHex: turn.messageIdHex
+                                    )
+                                }
+                            },
+                            onOpenSubagentThread: { task in
+                                agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                            }
+                        )
+                    }
+                }
+                ConversationComposerInputView(
+                    composer: composer,
+                    voiceRecorder: composer.voiceRecorder,
+                    viewModel: viewModel,
+                    replyCloseIconSize: replyCloseIconSize,
+                    replyCloseHitSize: replyCloseHitSize,
+                    makeReplyPreview: composerReplyPreview(viewModel:),
+                    makeDisabledAction: blockedLeaveComposerAction(viewModel:),
+                    makeDictationBinding: { composerDictationBinding },
+                    isEditSubmissionEnabled: { editSubmissionEnabled },
+                    hasSavedDraft: { composerHasSavedDraft },
+                    onCancelEdit: cancelEdit,
+                    onCreatePoll: openPollComposer,
+                    onCustomEmoji: openComposerCustomEmojiPicker,
+                    onStickers: { composer.showStickerPicker = true },
+                    onTakePhoto: takePhoto,
+                    onPhotoLibrary: openPhotoLibrary,
+                    onAttachFile: openFileImporter,
+                    onShareLocation: openLocationPicker,
+                    onShareContact: openContactPicker,
+                    onSearchGIFs: openGiphySearch,
+                    onPasteImage: pasteImage,
+                    onRemoveMediaDraft: removeMediaDraft,
+                    onPreviewPreparedMedia: previewPreparedMedia,
+                    onCancelVoiceRecording: cancelVoiceRecording,
+                    onStopVoiceRecording: stopLockedVoiceRecording,
+                    onVoicePressBegan: beginVoicePress,
+                    onVoiceDragChanged: updateVoiceDrag,
+                    onVoicePressEnded: endVoicePress,
+                    onSend: send
+                )
+            }
         }
     }
 
@@ -2079,10 +2190,15 @@ struct ConversationView: View {
     /// is the single way into the details page for
     /// both direct messages and groups.
     private var conversationHeaderBar: some View {
-        ConversationHeaderBar(
+        let hasAgentSession = viewModel.map { !$0.latestAgentSessions.isEmpty } ?? false
+        return ConversationHeaderBar(
             isSelectingMessages: isSelectingMessages,
             onBack: navigateBack,
-            onClose: { exitMessageSelection() }
+            onClose: { exitMessageSelection() },
+            onAgentControls: hasAgentSession ? {
+                dismissKeyboard()
+                agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: nil)
+            } : nil
         ) {
             conversationTitle
         }
@@ -2379,6 +2495,21 @@ struct ConversationView: View {
                             scrollToInitialTimelineTarget(target, proxy: proxy)
                             appliedInitialPositionGeneration = initialTimelinePositionRequestGeneration
                             settleInitialTimelinePositionIfTargetVisible(viewModel: viewModel)
+                            // A re-aim cancels this. If no callback re-aims or
+                            // settles, never leave the timeline hidden behind a spinner.
+                            try? await Task.sleep(for: TimelineInitialTargetScrollPolicy.unsettledRevealDelay)
+                            guard !Task.isCancelled, isInitialTimelinePositioning,
+                                  pendingInitialPositionTarget == target
+                            else { return }
+                            scrollToInitialTimelineTarget(target, proxy: proxy)
+                            settleInitialTimelinePosition(viewModel: viewModel)
+                        }
+                        .onChange(of: isInitialTimelinePositionSettled) { _, settled in
+                            guard settled, TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
+                                overscrollPastBottom: timelineOverscroll.pastBottom,
+                                isUserScrolling: isUserScrollingTimeline
+                            ) else { return }
+                            scrollTo(Self.timelineBottomID, proxy: proxy, anchor: .bottom)
                         }
                         // Only scroll/bounce when the messages actually exceed
                         // the viewport; with a few messages the timeline stays put.
@@ -2461,6 +2592,7 @@ struct ConversationView: View {
                                 bottomContentInset: geometry.contentInsets.bottom
                             )
                         } action: { _, overscroll in
+                            timelineOverscroll.pastBottom = overscroll
                             guard TimelineBottomScrollCoordinator.shouldReturnFromOverscroll(
                                 overscrollPastBottom: overscroll,
                                 didFinishInitialPositioning: isInitialTimelinePositionSettled,
@@ -2630,6 +2762,73 @@ struct ConversationView: View {
         case .message(let record, let status):
             if let groupSystemText = viewModel.groupSystemDisplayText(for: record) {
                 GroupSystemEventRow(text: groupSystemText)
+            } else if viewModel.isDeleted(record.messageIdHex) {
+                messageBubble(
+                    for: item,
+                    record: record,
+                    status: status,
+                    viewModel: viewModel,
+                    showsSenderIdentity: showsSenderIdentity,
+                    usesSelectionLayout: isSelectingMessages
+                )
+            } else if let agentProjection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
+                AgentItemRow(
+                    projection: agentProjection,
+                    senderName: viewModel.windowDisplayName(for: record.sender),
+                    showsSenderName: showsSenderIdentity,
+                    isTwoPersonChat: viewModel.isTwoPersonChat,
+                    canInteract: viewModel.canSendMessages && !isSelectingMessages,
+                    pendingRequest: viewModel.agentInteractions.pendingRequest(forItemEventId: agentProjection.messageIdHex),
+                    stopPending: viewModel.agentInteractions.isControlDisabled(
+                        key: AgentInteractionStore.stopKey(
+                            agentPubkeyHex: agentProjection.sender,
+                            targetEventIdHex: agentProjection.messageIdHex
+                        )
+                    ),
+                    answeredByName: viewModel.answeredByDisplayName(for: agentProjection),
+                    subagentSummary: agentProjection.isSubagentTask
+                        ? viewModel.subagentThreadSummary(forTaskMessageId: agentProjection.messageIdHex)
+                        : nil,
+                    pendingForSubagentItem: { id in
+                        viewModel.agentInteractions.pendingRequest(forItemEventId: id)
+                    },
+                    onApproveChoice: { choice, target in
+                        Task { await viewModel.sendAgentApprovalChoice(choice, for: target) }
+                    },
+                    onAnswerQuestion: { answers, target, secret, summary in
+                        Task {
+                            await viewModel.sendAgentQuestionAnswers(
+                                answers,
+                                for: target,
+                                containsSecret: secret,
+                                summary: summary
+                            )
+                        }
+                    },
+                    onStop: { target in
+                        Task {
+                            await viewModel.sendAgentInterrupt(
+                                agentPubkeyHex: target.sender,
+                                targetEventIdHex: target.messageIdHex
+                            )
+                        }
+                    },
+                    onOpenSessionControls: { session in
+                        dismissKeyboard()
+                        agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: session.sender)
+                    },
+                    onOpenSubagentThread: { task in
+                        dismissKeyboard()
+                        agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                    },
+                    onInsertDraftText: { text in
+                        insertAgentDraftText(text)
+                    },
+                    onRecheckPendingStatus: { key in
+                        Task { await viewModel.recheckAgentRequestStatus(forKey: key) }
+                    },
+                    debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
+                )
             } else if let agentDisplay = viewModel.agentEventDisplay(for: item) {
                 if agentDisplay.kind == .activity {
                     messageBubble(for: item, record: record, status: status, viewModel: viewModel,
@@ -2642,6 +2841,12 @@ struct ConversationView: View {
                         debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
                     )
                 }
+            } else if record.kind == MessageSemantics.kindAgentActivity {
+                AgentEventRow(
+                    senderName: viewModel.windowDisplayName(for: record.sender),
+                    display: AgentEventPresentation.plainFallbackDisplay(for: record),
+                    debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
+                )
             } else {
                 agentMessageBubbleRow(
                     for: item,
@@ -2654,6 +2859,17 @@ struct ConversationView: View {
         case .systemEvent(let event):
             SystemEventRow(event: event)
         }
+    }
+
+    private func insertAgentDraftText(_ text: String) {
+        guard let updated = AgentDraftInsertion.inserting(
+            text,
+            into: composer.draft,
+            isEditingMessage: composer.editSession != nil
+        ) else {
+            return
+        }
+        composer.draft = updated
     }
 
     @ViewBuilder
@@ -2855,6 +3071,7 @@ struct ConversationView: View {
             isEdited: viewModel.isEdited(record.messageIdHex),
             hasReports: viewModel.hasReports(record.messageIdHex),
             agentActivity: agentActivity,
+            isAgentCommentary: MessageSemantics.isAgentCommentary(tags: record.tags),
             clusterPresentation: cluster,
             showsSenderIdentity: showsSenderIdentity,
             replyPreview: viewModel.replyPreview(for: record),
@@ -3266,6 +3483,13 @@ struct ConversationView: View {
 
     private func maintainInitialTimelinePosition(viewModel: ConversationViewModel) {
         guard let target = pendingInitialPositionTarget else { return }
+        guard TimelineInitialTargetScrollPolicy.isTargetInTimeline(
+            target, timelineIDs: viewModel.timeline.lazy.map(\.id)
+        ) else {
+            didRequestInitialTimelinePosition = false
+            _ = performInitialScrollIfNeeded(viewModel: viewModel)
+            return
+        }
         if TimelineInitialTargetScrollPolicy.shouldSettle(
             target: target,
             visibleTargetIDs: onScreenInitialTargetIDs(viewModel: viewModel),
@@ -4882,6 +5106,18 @@ struct ConversationView: View {
                 let menuCenterX = MessageActionsPresentation.menuCenterX(
                     bubbleEdge: liftedEdge, alignsRight: alignsRight,
                     surfaceWidth: surfaceWidth, containerWidth: proxy.size.width)
+                let surfaceCenterX = layoutDirection == .rightToLeft ? proxy.size.width - menuCenterX : menuCenterX
+                let previewOffsetY = usesPreviewPosition ? 0 : rowFrame.midY - layout.previewCenterY
+                let actionPanelCenterY = layout.groupTop + layout.groupHeight - actionMenuHeight / 2 + previewOffsetY
+                let menu = actionsMenu(
+                    for: target.record,
+                    status: target.status,
+                    rowId: rowId,
+                    alignsTrailing: outgoing,
+                    surfaceWidth: surfaceWidth,
+                    maximumActionHeight: actionMenuHeight, onOpenGIF: openGIF,
+                    viewModel: viewModel
+                )
                 ZStack {
                     Rectangle()
                         .fill(.regularMaterial)
@@ -4891,6 +5127,14 @@ struct ConversationView: View {
                         .ignoresSafeArea()
                         .contentShape(.rect)
                         .onTapGesture { dismissActions(resumingComposerFocus: true) }
+
+                    if canInteract {
+                        menu.reactionRow
+                            .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                            .frame(width: surfaceWidth, alignment: outgoing ? .trailing : .leading)
+                            .position(x: surfaceCenterX, y: layout.groupTop + MessageActionsPresentation.reactionHeight / 2)
+                            .allowsHitTesting(presented)
+                    }
 
                     messageBubble(
                         for: item,
@@ -4922,23 +5166,9 @@ struct ConversationView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                    actionsMenu(
-                        for: target.record,
-                        status: target.status,
-                        rowId: rowId,
-                        previewHeight: layout.previewHeight, bubbleWidth: bubbleGlobalFrame.width,
-                        alignsTrailing: outgoing,
-                        surfaceWidth: surfaceWidth,
-                        maximumActionHeight: actionMenuHeight, onOpenGIF: openGIF,
-                        viewModel: viewModel
-                    )
-                    .frame(
-                        width: surfaceWidth,
-                        height: layout.groupHeight
-                    )
-                    .position(x: layoutDirection == .rightToLeft ? proxy.size.width - menuCenterX : menuCenterX,
-                              y: layout.groupCenterY + (usesPreviewPosition ? 0 : rowFrame.midY - layout.previewCenterY))
-                    .allowsHitTesting(presented)
+                    menu
+                        .position(x: surfaceCenterX, y: actionPanelCenterY)
+                        .allowsHitTesting(presented)
                 }
                 .onChange(of: proxy.size.width) {
                     // A held message is anchored to a snapshot of the row and bubble before the lift.
@@ -5286,17 +5516,15 @@ struct ConversationView: View {
         for record: AppMessageRecordFfi,
         status: MessageStatus,
         rowId: String? = nil,
-        previewHeight: CGFloat,
-        bubbleWidth: CGFloat,
         alignsTrailing: Bool,
         surfaceWidth: CGFloat,
         maximumActionHeight: CGFloat,
         onOpenGIF: (() -> Void)?,
         viewModel: ConversationViewModel
-    ) -> some View {
+    ) -> MessageActionsMenu {
         let selectedReaction = viewModel.reactions(for: record.messageIdHex).first(where: \.mine)
         return MessageActionsMenu(
-            presented: actionsPhase == .presented, bubbleWidth: bubbleWidth,
+            phase: actionsPhase,
             canRetry: rowId.map {
                 MessageRetryPresentation.isAvailable(
                     status: status,
@@ -5327,7 +5555,6 @@ struct ConversationView: View {
             quickReactions: appState.quickReactions,
             selectedReaction: selectedReaction?.emoji,
             selectedReactionMessageId: selectedReaction?.reactionMessageIdHex,
-            previewHeight: previewHeight,
             alignsTrailing: alignsTrailing,
             surfaceWidth: surfaceWidth,
             maximumActionHeight: maximumActionHeight,
@@ -5400,7 +5627,6 @@ struct ConversationView: View {
                 openPollVotes(for: record, viewModel: viewModel)
             }
         )
-        .environment(\.customEmojiStore, viewModel.customEmojiStore)
     }
 
 }
@@ -5467,6 +5693,12 @@ final class TimelineTargetVisibilityStore {
         guard self.visibleTargetIDs != visibleTargetIDs else { return }
         self.visibleTargetIDs = visibleTargetIDs
     }
+}
+
+/// The latest overscroll past the bottom, read when the opening position
+/// settles. Kept out of SwiftUI state for the same reason as target visibility.
+final class TimelineOverscrollStore {
+    var pastBottom: CGFloat = 0
 }
 
 private struct UnreadMessagesDivider: View {

@@ -161,6 +161,16 @@ final class GroupRecoveryModel {
             && appState.runtimeGeneration == runtimeGeneration
     }
 
+    /// Whether the recovery area currently has anything to show.
+    var hasContent: Bool {
+        Self.hasContent(
+            status: status,
+            errorMessage: errorMessage,
+            syncParked: syncParked,
+            hasCommitRefusal: !refusedRelays.isEmpty
+        )
+    }
+
     /// Whether the recovery area has anything to show, so it takes no space otherwise.
     static func hasContent(
         status: GroupRecoveryStatusFfi?, errorMessage: String?, syncParked: Bool, hasCommitRefusal: Bool

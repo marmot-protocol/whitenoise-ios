@@ -1,8 +1,42 @@
 # Agent Notes
 
-This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before changing code.
+This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before changing code. People should start with [CONTRIBUTING.md](CONTRIBUTING.md); everything below applies to them too.
 
 `AGENTS.md` is the canonical agent guidance file. `CLAUDE.md` should remain a symlink to this file for Claude-based tooling.
+
+## Branches, pull requests and releases
+
+- **Work branches from `develop`, and pull requests target `develop`.** `master` is production:
+  it changes only through a `release/YYYY.MM.DD` pull request (branched from a soaked `develop`
+  commit/tag with the Stable MarmotKit pin, CalVer version/build bump, and `CHANGELOG.md`
+  update) merged via a **regular merge commit**, or a production hotfix. Never open a feature
+  pull request into `master`, and never merge `develop` into it wholesale.
+- **Never commit version bumps, build-code bumps, or changelogs on `develop`.** Staging builds
+  stamp `CURRENT_PROJECT_VERSION` at build time only. Retire `testflight/*` tags; use
+  `staging/YYYY.MM.DD` bookmark tags on `develop` and annotated `vYYYY.MM.DD` (or
+  `vYYYY.MM.DD-build.<N>`) tags on `master`.
+- **MarmotKit channel follows the branch.** `develop` pins the daily Release Candidate
+  (`just sync-rc`); `master` pins Stable only (`just promote-stable`), and the CI check
+  "MarmotKit release channel" (`scripts/ci/check-marmotkit-channel.sh`) fails a pull request
+  into `master` that pins anything else. Do not move the pin as a side effect of other work;
+  never hand-edit `Packages/MarmotKit`, rerun the script instead.
+- **Production release is build-once, soak, promote-without-rebuild.** Merging `release/YYYY.MM.DD`
+  into `master` triggers `.github/workflows/ios-production-release.yml` (gated by the
+  `apple-production-signing` environment) to upload `Whitenoise (Production)` to Production
+  TestFlight for internal soak. Once soak passes, run `just tag-release` on `origin/master`
+  and push the annotated `v*` tag to trigger `.github/workflows/ios-appstore-publish.yml`,
+  which promotes that exact already-uploaded TestFlight build in App Store Connect (no rebuild)
+  and creates the GitHub Release, then merge `master` back into `develop` (keeping `develop`'s
+  RC pin).
+- **The daily bump PR** (`automation/marmotkit-rc`, from the "MarmotKit RC bump" workflow) is
+  the place to fix call sites a `minor` RC breaks: read `rc/integration-notes.md` and the PR's
+  list of breaking UniFFI changes, push fixes to that branch. The workflow stops replacing the
+  branch once it holds commits by anyone else.
+- **Before handing work off**, run `just precommit` (or at least `./scripts/lint.sh`,
+  `just check-marmotkit`, and `./scripts/test.sh`) and report what failed rather than calling
+  it done. CI's required statuses are `Lint result` and `Tests result` (both stay credential-free).
+- The whole flow, GitHub Environments, secrets, and hotfixes:
+  [docs/release-flow.md](docs/release-flow.md) and [docs/releases.md](docs/releases.md).
 
 ## Start Here
 
@@ -23,6 +57,11 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
 - Prefer native SwiftUI/UIKit patterns and reuse the existing `WN` components.
 - Work on one selected screen or bounded flow at a time. Preserve production
   behavior; flag any required backend, persistence, or lifecycle change separately.
+- Filled buttons are `WNButton`, never a raw `.borderedProminent` or
+  `.glassProminent`: the accent is white in dark mode, so the system's white
+  label vanishes (lint enforces this). Labels on an accent or `Color.primary`
+  fill use `WNNeutralAccent.foreground`. Check every new control in light and
+  dark mode.
 - Verify visual changes in the current build. The user is the final visual and
   product acceptance authority.
 
@@ -50,6 +89,11 @@ grid metadata should be precomputed outside `body`.
 Conversation initial positioning may hide timeline content until the first
 layout-driven scroll to the bottom or targeted message has settled. Keep that
 path cancellable and tied to scroll/layout callbacks, not fixed delay chains.
+The one exception is the reveal watchdog: each re-aim restarts it, and it shows
+the timeline if no callback settles it, so a missed callback never leaves the
+spinner up. Until it settles, window replacements do not restore the reader's
+place (an unread chat opens in history mode), a target the window dropped is
+aimed again, and a position that settles past the end returns to the bottom.
 
 The conversation timeline is a `LazyVStack`, so only the rows around the
 viewport are laid out and the rest have estimated positions. Keep each
@@ -140,29 +184,34 @@ default-relay replacement, which returns its own diff.
 
 The generated Swift bindings and immutable remote binary declaration live in `Packages/MarmotKit`. The source of truth is the MDK MarmotKit release published from `marmot-protocol/mdk`.
 
-Install a published snapshot using its full `master` commit SHA:
+- `develop` pins MDK's daily verified Release Candidate (`marmotkit-vX.Y.Z-rc.N`):
 
 ```sh
+just sync-rc                 # or ./scripts/sync-rc.sh
+```
+
+- `master` pins Stable releases only (`marmotkit-vX.Y.Z`), promoted from the RC that staging soaked:
+
+```sh
+just promote-stable X.Y.Z    # or ./scripts/promote-stable.sh X.Y.Z
+```
+
+- To install a specific formal release, RC tag, or published `master` snapshot SHA directly:
+
+```sh
+./scripts/sync-bindings.sh 0.20.0-rc.2
+./scripts/sync-bindings.sh 0.20.0
 ./scripts/sync-bindings.sh <full-master-sha>
 ```
 
-Install a formal release or a dated nightly using its version:
-
-```sh
-./scripts/sync-bindings.sh 0.9.21
-./scripts/sync-bindings.sh 0.14.0-nightly.20261022
-```
-
-The app pins the formal MarmotKit 0.19.0 release. Nightlies are for testing only
-and are deleted after 30 days; pin a formal release before shipping. For local
-reproduction only,
+`scripts/ci/check-marmotkit-channel.sh` enforces that `master` pins only `channel: stable` and warns when a pre-release pin is 23 or more days old (GitHub deletes RC assets after 30 days). For local reproduction only,
 `scripts/sync-local-bindings.sh <clean-mdk-checkout> <full-master-sha>` builds
 matching artifacts with both exporters; restore the published pin before committing.
-Keep the XCFramework ignored. Since 0.16.0 the generated Swift ships
-`nextCancellable()` for the five snapshot subscriptions; never add host-side
+Keep the XCFramework ignored. Since 0.16.0 (expanded in 0.20.0 to cover `OnboardingSubscription`, `EventsSubscription`, and the other stream subscriptions) the generated Swift ships
+`nextCancellable()` for MDK subscriptions; never add host-side
 copies, which Swift rejects as duplicates. On each binding refresh run the native
 cancellation tests (`CancellableSubscriptionAdapterTests` and
-`RuntimeOwnershipTests`). Do not patch generated binding files directly or commit an expanded XCFramework. Change Rust/UniFFI, publish an immutable release, install it with the script, then validate the iOS app. The generated Swift source, binary URL, and checksum must always move together.
+`RuntimeOwnershipTests`). Do not patch generated binding files directly or commit an expanded XCFramework. Change Rust/UniFFI, publish an immutable release, install it with the script, then validate the iOS app. The generated Swift source, binary URL, checksum, and privacy manifest must always move together.
 
 Every `Marmot` construction, including the NSE and tests, passes
 `marmotDeploymentWhiteNoise()`; its keychain service is the one existing installs
@@ -188,8 +237,11 @@ area until the user dismisses it through `acknowledgeGroupCommitUndelivered`.
 While the group's own commit is pending, changes, leaves and declines fail with
 `GroupCommitPending`; no acknowledgement releases it, so word it and let the user
 retry later. A change MDK gives up after its call returned arrives as
-`GroupChangeNotDelivered`: toast it like `QueuedIntentRefused`, then acknowledge
-it (`acknowledgeChangeNotDelivered`). MDK keeps each record until acknowledged but
+`GroupChangeNotDelivered`: toast it like `QueuedIntentRefused` through
+`ToastState.enqueue`, so back-to-back notices show in turn, and acknowledge it
+(`acknowledgeChangeNotDelivered`) only once its toast has been shown. Its timer runs
+only while the scene is active and the App Lock shield is down. Sign Out acknowledges that profile's queued notices
+before the account closes, so they never come back; Sign Out & Wipe drops them, since MDK removes the records. MDK keeps each record until acknowledged but
 the event only notifies, so once per launch the app also reads
 `groupChangesNotDelivered` for every chat and raises the newest one the same way.
 `NoUsableRelay` offers no retry.
@@ -313,10 +365,25 @@ device list; linking it there moves it. Devices → Moving This Device shows eac
 that device, with Dismiss (`dismissDeviceGroupMoveSibling`). While a link this device
 approved is still `.linking`, both places warn to finish it before moving. Show the roster's label and settings, not the user's typed values,
 once MDK reports them. Never approve, reject or start fresh on the user's behalf.
-`enableAccountDevices` is one admin commit that can't be undone. Offer it only as
-an admin nudge in chat details while `accountDevicesActivation` is `eligible` (every
-leaf advertises the component); show no switch or blocked state otherwise. Confirm
-it, and run it through `GroupChangeAdvisoryRetry` like any group change.
+MDK turns on account-devices (`marmot.group.account-devices.v1`) automatically
+once every member's devices support it (after a random delay of up to 15 minutes
+on an admin's device, while device groups are on); the client never runs timers,
+eligibility logic, or automatic activation calls. Every active member sees the
+chat's linked-devices status (`AccountDevicesReadinessSection` in chat details):
+`alreadyEnabled` shows On, `eligible` and `notAdmin` show turning on
+automatically, and other states show what the chat waits on (`ownAccount` for
+this user's own devices, and admin-only `blockingAccounts` for whom to ask—never
+which device or how many). Refresh readiness when the chat's epoch advances (`GroupDetailsView`'s
+`accountDevicesActivationKey`), as well as on group-state updates. Keep
+`enableAccountDevices` only as an optional admin "Turn On Now" shortcut (in chat
+details and `ClosedLinkedDeviceChatsView`) while `activation` is `eligible`,
+confirmed and run through `GroupChangeAdvisoryRetry`, with no conversation
+banner or cooldown. `chatsClosedToLinkedDevices` lists each closed chat
+(`ClosedLinkedDeviceChatsView` groups them into turning on automatically, waiting
+on member updates, device limit, and cannot sync); `LinkChatProgressFfi.closed`
+surfaces the exact closed count on both the approver and the newly linked device.
+Disbanding follows the same disclosure rule (`hasDisbandingBlockers`,
+`ownAccountBlocksDisbanding`, and admin-only `disbandingBlockers`).
 Imported chat history: `TimelineStore` keeps each row's `HistoryImportOrigin`
 (`importedFrom`/`historyImportProvenance` live only on the raw timeline record) and
 draws a divider above the first live row after imported ones, naming the device by
@@ -712,9 +779,9 @@ Commit related work as one clear checkpoint when asked. Leave unrelated cleanup 
 
 ## Release Versioning and Tags
 
-- Follow `docs/releases.md` for every release version/build bump.
-- Preserve the user's chosen marketing version. Keep app and notification extension versions/build numbers aligned in production and staging configurations, and increment the build number for each shipment.
-- Every release version/build bump committed to `master` must have an annotated Git tag on that exact commit, pushed to GitHub along with master. Do not leave a release bump published without its tag.
-- Use `v<MARKETING_VERSION>` for the first build of a version, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>` for a subsequent shipment with the same marketing version. Never move or overwrite a published tag.
-- Record the app version, build number, MarmotKit version, and validation results in the tag annotation. Distinguish automated checks from pending signed-device/manual checks; a tag alone does not establish App Store/TestFlight publication.
+- Follow `docs/releases.md` and `docs/release-flow.md` for every release version/build bump.
+- Never commit version bumps, build-number bumps, or release changelogs on `develop`.
+- Keep app and notification extension `MARKETING_VERSION` (CalVer `YYYY.MM.DD`) and `CURRENT_PROJECT_VERSION` aligned in `Release-Production` and `Release-Staging`, and increment `CURRENT_PROJECT_VERSION` for each TestFlight upload on `master`.
+- Tag `origin/master` with `just tag-release` **after** internal Production TestFlight soak passes (never tag before soak, because pushing `v*` triggers App Store promotion and GitHub Release creation).
+- Use `v<MARKETING_VERSION>` for the first release of a marketing version, or `v<MARKETING_VERSION>-build.<CURRENT_PROJECT_VERSION>` for a same-day rebuild before App Store release. Never move or overwrite a published tag.
 - Keep `CLAUDE.md` as a symlink to this canonical file.

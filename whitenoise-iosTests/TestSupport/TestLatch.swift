@@ -17,7 +17,10 @@ struct TestWaitTimeout: Error, CustomStringConvertible {
 /// `wait(timeout:)` returns once it is open and throws `TestWaitTimeout`
 /// otherwise. Safe to signal from any isolation, including synchronous code.
 final class TestLatch: Sendable {
-    static let defaultTimeout = Duration.seconds(30)
+    /// Large enough to outlast the initial 45–68 s MainActor scheduling backlog
+    /// when Swift Testing launches thousands of tests concurrently on a 3-core
+    /// CI runner, while still failing real deadlocks well before the job limit.
+    static let defaultTimeout = Duration.seconds(120)
     /// Checks for a late signal after the timeout fires, about half a second.
     static let checksAfterTimeout = 100
 

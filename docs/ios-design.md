@@ -71,6 +71,13 @@ iOS 18 fallbacks. Reuse `WNSearchField`/`WNSearchBar` for custom search and
 44-point target; small artwork inside a larger target is fine. Native form rows,
 content cards, and media thumbnails retain their own presentation.
 
+- The app's accent is black in light mode and **white in dark mode**. The
+  system's `.borderedProminent` and `.glassProminent` styles draw a white label
+  on the accent, so in dark mode the title disappears. Use `WNButton`
+  (`size: .compact` inside banners and cards); lint rejects the raw styles
+  elsewhere. Anything else drawn on an accent or `Color.primary` fill takes
+  `WNNeutralAccent.foreground`, never a hard-coded `.white`.
+
 - Inputs inside cards or other content containers must **never use glass**.
   Use `WNInput(surface: .filled)` with the semantic gray `WNInputMetrics.fill`
   in both light and dark appearances. Keep glass for floating controls and
