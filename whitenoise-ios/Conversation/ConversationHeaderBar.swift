@@ -56,7 +56,7 @@ struct ConversationHeaderBar<Title: View>: View {
                     WNIconButton(title: "Close", systemImage: "xmark", action: onClose)
                 } else if let onAgentControls {
                     WNIconButton(
-                        title: "Agent controls",
+                        title: "Agent Controls",
                         systemImage: "slider.horizontal.3",
                         action: onAgentControls
                     )

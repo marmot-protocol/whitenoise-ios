@@ -16,6 +16,11 @@ nonisolated struct ConversationGroupCalls: Sendable {
     ) async throws -> AccountDevicesReadinessFfi = { client, accountRef, groupIdHex in
         try await client.marmot.accountDevicesActivation(accountRef: accountRef, groupIdHex: groupIdHex)
     }
+    var groupPendingCommit: @MainActor (
+        MarmotClient, _ accountRef: String, _ groupIdHex: String
+    ) async throws -> GroupPendingCommitFfi? = { client, accountRef, groupIdHex in
+        try await client.marmot.groupPendingCommit(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
     var enableAccountDevices: @MainActor (
         MarmotClient, _ accountRef: String, _ groupIdHex: String
     ) async throws -> GroupMutationResultFfi = { client, accountRef, groupIdHex in

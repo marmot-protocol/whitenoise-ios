@@ -369,7 +369,7 @@ struct AgentSessionControlsSheet: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
-                                    Text("/\(command.name)")
+                                    Text(verbatim: "/\(command.name)")
                                         .font(.subheadline.monospaced().weight(.semibold))
                                         .foregroundStyle(.primary)
                                     if !command.hint.isEmpty {

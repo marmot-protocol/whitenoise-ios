@@ -9,6 +9,7 @@ struct AccountDevicesReadinessSection: View {
     let isDirectMessage: Bool
     let myAccountIdHex: String?
     let isBusy: Bool
+    let isAwaitingConfirmation: Bool
     let resolveName: (String) -> String
     let onTurnOn: () -> Void
 
@@ -53,10 +54,14 @@ struct AccountDevicesReadinessSection: View {
             if readiness.activation == .eligible {
                 Button("Turn On Now", action: onTurnOn)
                     .font(.subheadline)
-                    .disabled(isBusy)
+                    .disabled(isBusy || isAwaitingConfirmation)
             }
         } header: {
             Text("Linked Devices")
+        } footer: {
+            if readiness.activation == .eligible && isAwaitingConfirmation {
+                Text("Waiting for the group to confirm. Members’ linked devices can join once it does.")
+            }
         }
     }
 

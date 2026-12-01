@@ -236,6 +236,15 @@ final class ConversationViewModel {
     var accountDevicesActivation: AccountDevicesActivationFfi? { accountDevicesReadiness?.activation }
     @ObservationIgnored private var activationReadSequence = 0
     private(set) var isEnablingAccountDevices = false
+    private(set) var hasAccountDevicesPendingCommit = false
+    @ObservationIgnored private var accountDevicesPendingCommitPoll: Task<Void, Never>?
+    @ObservationIgnored private var accountDevicesPendingCommitPollID: UUID?
+    var accountDevicesAwaitingConfirmation: Bool {
+        AccountDevicesActivationOutcome.awaitsConfirmation(
+            hasPendingCommit: hasAccountDevicesPendingCommit,
+            activation: accountDevicesActivation
+        )
+    }
     private(set) var isLoadingOlder = false
     private(set) var isLoadingNewer = false
     private(set) var error: String?
@@ -263,6 +272,7 @@ final class ConversationViewModel {
     private static let timelinePageLimit: UInt32 = 50
     private static let liveSubscriptionInitialRetryDelayNanoseconds: UInt64 = 500_000_000
     private static let liveSubscriptionMaximumRetryDelayNanoseconds: UInt64 = 8_000_000_000
+    private static let accountDevicesPendingCommitPollInterval: Duration = .seconds(3)
     nonisolated static let maxSystemTimelineItems = 64
 
     private var usesConversationWindow = false
@@ -1237,6 +1247,7 @@ final class ConversationViewModel {
         groupDetailsTask?.cancel()
         tailRefreshTask.cancel()
         agentRequestSenderLoadTask?.cancel()
+        accountDevicesPendingCommitPoll?.cancel()
         composer.cancelDraftMediaUploads()
     }
 
@@ -1761,6 +1772,9 @@ final class ConversationViewModel {
         recovery.invalidate()
         activationReadSequence &+= 1
         accountDevicesReadiness = nil
+        hasAccountDevicesPendingCommit = false
+        accountDevicesPendingCommitPoll?.cancel()
+        accountDevicesPendingCommitPoll = nil
         timelineTask?.cancel()
         timelineTask = nil
         groupStateTask?.cancel()
@@ -3180,16 +3194,43 @@ final class ConversationViewModel {
         guard let appState, let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient() else {
             accountDevicesReadiness = nil
+            hasAccountDevicesPendingCommit = false
             return
         }
         let groupIdHex = group.groupIdHex
         let generation = appState.runtimeGeneration
         let readiness = try? await groupCalls.accountDevicesActivation(client, accountRef, groupIdHex)
+        var pendingCommit: GroupPendingCommitFfi?
+        if readiness?.activation == .eligible {
+            pendingCommit = try? await groupCalls.groupPendingCommit(client, accountRef, groupIdHex)
+        }
         // A read from a replaced runtime, another profile, or superseded refresh is stale.
         guard group.groupIdHex == groupIdHex, appState.runtimeGeneration == generation,
               appState.activeAccountRef == accountRef,
               sequence == activationReadSequence else { return }
         accountDevicesReadiness = readiness
+        hasAccountDevicesPendingCommit = pendingCommit != nil
+        pollAccountDevicesPendingCommitIfNeeded()
+    }
+
+    private func pollAccountDevicesPendingCommitIfNeeded() {
+        guard accountDevicesAwaitingConfirmation, accountDevicesPendingCommitPoll == nil,
+              appState?.canUseRuntimeForForegroundWork == true else { return }
+        let poll = UUID()
+        accountDevicesPendingCommitPollID = poll
+        accountDevicesPendingCommitPoll = Task { [weak self] in
+            defer {
+                if self?.accountDevicesPendingCommitPollID == poll {
+                    self?.accountDevicesPendingCommitPoll = nil
+                }
+            }
+            while true {
+                do { try await Task.sleep(for: Self.accountDevicesPendingCommitPollInterval) } catch { return }
+                guard let self, !Task.isCancelled, self.accountDevicesAwaitingConfirmation,
+                      self.appState?.canUseRuntimeForForegroundWork == true else { return }
+                await self.refreshAccountDevicesActivation()
+            }
+        }
     }
 
     /// Optional admin shortcut to turn on linked devices immediately (one
@@ -3224,11 +3265,22 @@ final class ConversationViewModel {
             applyGroupMutation(result)
             onGroupChanged(group)
             await refreshAccountDevicesActivation()
-            Haptics.success()
-            appState.present(.success(
-                L10n.string("Linked devices turned on"),
-                message: L10n.string("Members’ linked devices can now join this chat.")
-            ))
+            switch AccountDevicesActivationOutcome(
+                disposition: result.summary.acceptDisposition,
+                activation: accountDevicesActivation
+            ) {
+            case .confirmed:
+                Haptics.success()
+                appState.present(.success(
+                    L10n.string("Linked devices turned on"),
+                    message: L10n.string("Members’ linked devices can now join this chat.")
+                ))
+            case .pending:
+                appState.present(.warning(
+                    L10n.string("Turning on linked devices"),
+                    message: L10n.string("Members’ linked devices can join once the group confirms this change.")
+                ))
+            }
             return nil
         } catch {
             guard appState.activeAccountRef == accountRef,

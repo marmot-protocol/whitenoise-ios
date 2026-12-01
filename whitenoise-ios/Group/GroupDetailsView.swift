@@ -332,6 +332,7 @@ struct GroupDetailsView: View {
         }
         .refreshable {
             model.loadMuteState(using: appState)
+            await viewModel.refreshAccountDevicesActivation()
             await model.loadSharedMedia(using: appState, force: true)
             await model.loadSharedGroups(using: appState, force: true)
         }
@@ -803,6 +804,7 @@ struct GroupDetailsView: View {
             isDirectMessage: isDirectMessage,
             myAccountIdHex: appState.activeAccount?.accountIdHex,
             isBusy: model.membershipActionInFlight || viewModel.isEnablingAccountDevices,
+            isAwaitingConfirmation: viewModel.accountDevicesAwaitingConfirmation,
             resolveName: { appState.displayName(forAccountIdHex: $0) },
             onTurnOn: { model.confirmsEnableAccountDevices = true }
         )

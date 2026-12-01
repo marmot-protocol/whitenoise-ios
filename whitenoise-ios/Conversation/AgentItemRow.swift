@@ -946,7 +946,7 @@ struct AgentItemRow: View {
 
     private func debugFooter(_ style: MessageDebugStyle) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("\(style.kindLabel) · v\(projection.item.version) · \(projection.item.itemType)")
+            Text(verbatim: "\(style.kindLabel) · v\(projection.item.version) · \(projection.item.itemType)")
                 .font(.caption2.monospaced())
             if !style.tagsSummary.isEmpty {
                 Text(style.tagsSummary)
