@@ -13,7 +13,7 @@ nonisolated struct ConversationGroupCalls: Sendable {
     ) async throws -> GroupConversationSnapshotFfi
     var accountDevicesActivation: @MainActor (
         MarmotClient, _ accountRef: String, _ groupIdHex: String
-    ) async throws -> AccountDevicesActivationFfi = { client, accountRef, groupIdHex in
+    ) async throws -> AccountDevicesReadinessFfi = { client, accountRef, groupIdHex in
         try await client.marmot.accountDevicesActivation(accountRef: accountRef, groupIdHex: groupIdHex)
     }
     var enableAccountDevices: @MainActor (

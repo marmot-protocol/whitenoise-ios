@@ -25,7 +25,7 @@ final class DeviceLinkStoreFixture {
     let appState: AppState
     var snapshots: [String: DeviceLinkSnapshotFfi] = [:]
     var roster: [LinkedDeviceFfi] = []
-    var closed: UInt32 = 0
+    var closed: [ChatClosedToLinkedDevicesFfi] = []
     var leftover: UInt32 = 0
     var fresh = false
     var signIns: [UnrecognizedSignInFfi] = []

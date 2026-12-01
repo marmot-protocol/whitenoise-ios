@@ -365,12 +365,25 @@ device list; linking it there moves it. Devices → Moving This Device shows eac
 that device, with Dismiss (`dismissDeviceGroupMoveSibling`). While a link this device
 approved is still `.linking`, both places warn to finish it before moving. Show the roster's label and settings, not the user's typed values,
 once MDK reports them. Never approve, reject or start fresh on the user's behalf.
-`enableAccountDevices` is one admin commit that can't be undone. Offer it only as
-an admin nudge in chat details and as a dismissible conversation banner (3-day
-cooldown per account/chat via `AccountDevicesNudgeCooldown`, gated by
-`AccountDevicesNudgePolicy`) while `accountDevicesActivation` is `eligible`
-(every leaf advertises the component); show no switch or blocked state otherwise.
-Confirm it, and run it through `GroupChangeAdvisoryRetry` like any group change.
+MDK turns on account-devices (`marmot.group.account-devices.v1`) automatically
+once every member's devices support it (after a random delay of up to 15 minutes
+on an admin's device, while device groups are on); the client never runs timers,
+eligibility logic, or automatic activation calls. Every active member sees the
+chat's linked-devices status (`AccountDevicesReadinessSection` in chat details):
+`alreadyEnabled` shows On, `eligible` and `notAdmin` show turning on
+automatically, and other states show what the chat waits on (`ownAccount` for
+this user's own devices, and admin-only `blockingAccounts` for whom to ask—never
+which device or how many). Refresh readiness when the chat's epoch advances (`GroupDetailsView`'s
+`accountDevicesActivationKey`), as well as on group-state updates. Keep
+`enableAccountDevices` only as an optional admin "Turn On Now" shortcut (in chat
+details and `ClosedLinkedDeviceChatsView`) while `activation` is `eligible`,
+confirmed and run through `GroupChangeAdvisoryRetry`, with no conversation
+banner or cooldown. `chatsClosedToLinkedDevices` lists each closed chat
+(`ClosedLinkedDeviceChatsView` groups them into turning on automatically, waiting
+on member updates, device limit, and cannot sync); `LinkChatProgressFfi.closed`
+surfaces the exact closed count on both the approver and the newly linked device.
+Disbanding follows the same disclosure rule (`hasDisbandingBlockers`,
+`ownAccountBlocksDisbanding`, and admin-only `disbandingBlockers`).
 Imported chat history: `TimelineStore` keeps each row's `HistoryImportOrigin`
 (`importedFrom`/`historyImportProvenance` live only on the raw timeline record) and
 draws a divider above the first live row after imported ones, naming the device by

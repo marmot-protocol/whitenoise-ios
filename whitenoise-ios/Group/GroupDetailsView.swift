@@ -64,10 +64,12 @@ struct GroupDetailsView: View {
         viewModel.canEditGroup && !viewModel.isGroupDisbandingOrDisbanded
     }
     private var isDirectMessage: Bool { viewModel.groupDisplay.isDirectMessage }
-    /// Membership changes can change which leaves advertise linked devices.
+    /// Membership or epoch changes can change which leaves advertise linked devices
+    /// or reflect an automatic activation commit.
     private var accountDevicesActivationKey: String {
-        "\(viewModel.group.groupIdHex)/\(appState.runtimeGeneration)/\(isAdmin)/"
-            + "\(viewModel.members.hashValue)/\(viewModel.groupMemberDetails.count)"
+        let epoch = viewModel.conversationWindow?.header.epoch.map(String.init) ?? "none"
+        return "\(viewModel.group.groupIdHex)/\(appState.runtimeGeneration)/\(isAdmin)/"
+            + "\(epoch)/\(viewModel.members.hashValue)/\(viewModel.groupMemberDetails.count)"
     }
 
     private var memberCount: Int {
@@ -89,18 +91,29 @@ struct GroupDetailsView: View {
                 groupIdentitySection
             }
             groupLifecycleSection
-            // MDK answers `eligible` only to an admin, once every member's devices support it.
-            if viewModel.accountDevicesActivation == .eligible {
-                linkedDevicesNudgeSection
+            if shouldShowAccountDevicesReadiness,
+               let readiness = viewModel.accountDevicesReadiness,
+               readiness.ownAccount != nil {
+                accountDevicesReadinessSection(readiness)
             }
             if isDirectMessage {
                 contactProfileActionsSection
                 contactSharedContentSection
                 contactChatActionsSection
+                if shouldShowAccountDevicesReadiness,
+                   let readiness = viewModel.accountDevicesReadiness,
+                   readiness.ownAccount == nil {
+                    accountDevicesReadinessSection(readiness)
+                }
             } else {
                 actionsRowSection
                 sharedMediaSection
                 settingsSection
+                if shouldShowAccountDevicesReadiness,
+                   let readiness = viewModel.accountDevicesReadiness,
+                   readiness.ownAccount == nil {
+                    accountDevicesReadinessSection(readiness)
+                }
                 membersSection
                 relaysSection
             }
@@ -303,11 +316,11 @@ struct GroupDetailsView: View {
         .task(id: accountDevicesActivationKey) {
             await viewModel.refreshAccountDevicesActivation()
         }
-        .alert("Let Linked Devices Join?", isPresented: $model.confirmsEnableAccountDevices) {
-            Button("Turn On") { Task { await model.enableAccountDevices(using: appState) } }
+        .alert("Turn On Linked Devices Now?", isPresented: $model.confirmsEnableAccountDevices) {
+            Button("Turn On Now") { Task { await model.enableAccountDevices(using: appState) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Members’ other devices can then join this chat and add each other without an admin. This can’t be turned off.")
+            Text("Linked devices will turn on automatically soon, or you can turn them on right now. This can’t be turned off.")
         }
         .task(id: model.muteExpiresAt) {
             guard let deadline = model.muteExpiresAt else { return }
@@ -778,21 +791,21 @@ struct GroupDetailsView: View {
         }
     }
 
-    /// Shown to an admin only once MDK says every member's devices support it.
-    private var linkedDevicesNudgeSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Linked Devices Are Ready", systemImage: "laptopcomputer.and.iphone")
-                    .font(.headline)
-                Text("Everyone’s app in this chat now supports linked devices. Turn them on so people here can add their other devices to it.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 4)
-            Button("Turn On Linked Devices") { model.confirmsEnableAccountDevices = true }
-                .disabled(model.membershipActionInFlight || viewModel.isEnablingAccountDevices)
-        }
+    private var shouldShowAccountDevicesReadiness: Bool {
+        viewModel.isActiveParticipant
+            && !viewModel.isGroupDisbandingOrDisbanded
+            && !viewModel.hasPendingInvite
+    }
+
+    private func accountDevicesReadinessSection(_ readiness: AccountDevicesReadinessFfi) -> some View {
+        AccountDevicesReadinessSection(
+            readiness: readiness,
+            isDirectMessage: isDirectMessage,
+            myAccountIdHex: appState.activeAccount?.accountIdHex,
+            isBusy: model.membershipActionInFlight || viewModel.isEnablingAccountDevices,
+            resolveName: { appState.displayName(forAccountIdHex: $0) },
+            onTurnOn: { model.confirmsEnableAccountDevices = true }
+        )
     }
 
     private func settingsRow(
@@ -995,6 +1008,16 @@ struct GroupDetailsView: View {
                     state: viewModel.managementState
                 ) {
                     Text(blocker)
+                    let blockerNames = GroupManagementPresentation.disbandBlockerNames(
+                        state: viewModel.managementState,
+                        resolveName: { appState.displayName(forAccountIdHex: $0) }
+                    )
+                    if !blockerNames.isEmpty {
+                        Text(L10n.formatted(
+                            "Waiting on: %@",
+                            ListFormatter.localizedString(byJoining: blockerNames)
+                        ))
+                    }
                 }
                 if viewModel.departureStatus == .leaving {
                     Text(

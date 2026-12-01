@@ -230,10 +230,11 @@ final class ConversationViewModel {
     private(set) var groupMlsRefreshGeneration: UInt64 = 0
     private(set) var groupRosterRevision: UInt64?
     private(set) var managementState: GroupManagementStateFfi?
-    /// Whether an admin may let members' linked devices join this chat; nil until read.
-    private(set) var accountDevicesActivation: AccountDevicesActivationFfi?
+    /// Readiness to turn on linked devices for this chat (group reason, self
+    /// blocker if any, and blocking accounts for active admins); nil until read.
+    private(set) var accountDevicesReadiness: AccountDevicesReadinessFfi?
+    var accountDevicesActivation: AccountDevicesActivationFfi? { accountDevicesReadiness?.activation }
     @ObservationIgnored private var activationReadSequence = 0
-    private(set) var accountDevicesNudgeDismissalRevision = 0
     private(set) var isEnablingAccountDevices = false
     private(set) var isLoadingOlder = false
     private(set) var isLoadingNewer = false
@@ -325,7 +326,6 @@ final class ConversationViewModel {
     @ObservationIgnored private let inviteDeclineCalls: InviteDeclineCalls
     @ObservationIgnored private let groupCalls: ConversationGroupCalls
     @ObservationIgnored private let agentRequestCalls: AgentRequestCalls
-    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readMarkerSleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let readMarkerMarkRead: ConversationReadMarker.MarkReadHandler
     @ObservationIgnored let advisoryPrompter = GroupChangeAdvisoryPrompter()
@@ -1174,8 +1174,7 @@ final class ConversationViewModel {
         groupCalls: ConversationGroupCalls = .live,
         agentRequestCalls: AgentRequestCalls = .live,
         readMarkerSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        readMarkerMarkRead: @escaping ConversationReadMarker.MarkReadHandler = ConversationReadMarker.defaultMarkRead,
-        defaults: UserDefaults = .standard
+        readMarkerMarkRead: @escaping ConversationReadMarker.MarkReadHandler = ConversationReadMarker.defaultMarkRead
     ) {
         self.appState = appState
         self.moderationAccountRef = appState.activeAccountRef
@@ -1190,7 +1189,6 @@ final class ConversationViewModel {
         self.inviteDeclineCalls = inviteDeclineCalls
         self.groupCalls = groupCalls
         self.agentRequestCalls = agentRequestCalls
-        self.defaults = defaults
         self.readMarkerSleep = readMarkerSleep
         self.readMarkerMarkRead = readMarkerMarkRead
         let hiddenMessageIds = appState.activeAccountRef.map {
@@ -1762,7 +1760,7 @@ final class ConversationViewModel {
         timelineStore.visibilityPerformance.reset()
         recovery.invalidate()
         activationReadSequence &+= 1
-        accountDevicesActivation = nil
+        accountDevicesReadiness = nil
         timelineTask?.cancel()
         timelineTask = nil
         groupStateTask?.cancel()
@@ -3174,51 +3172,28 @@ final class ConversationViewModel {
         await refreshAccountDevicesActivation()
     }
 
-    /// Reads whether an admin may let members' linked devices join this chat.
+    /// Reads what turning on linked devices waits on for this chat.
     /// Advisory: `enableAccountDevices` checks again under the engine lock.
     func refreshAccountDevicesActivation() async {
         activationReadSequence &+= 1
         let sequence = activationReadSequence
         guard let appState, let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient() else {
-            accountDevicesActivation = nil
+            accountDevicesReadiness = nil
             return
         }
         let groupIdHex = group.groupIdHex
         let generation = appState.runtimeGeneration
-        let activation = try? await groupCalls.accountDevicesActivation(client, accountRef, groupIdHex)
+        let readiness = try? await groupCalls.accountDevicesActivation(client, accountRef, groupIdHex)
         // A read from a replaced runtime, another profile, or superseded refresh is stale.
         guard group.groupIdHex == groupIdHex, appState.runtimeGeneration == generation,
               appState.activeAccountRef == accountRef,
               sequence == activationReadSequence else { return }
-        accountDevicesActivation = activation
+        accountDevicesReadiness = readiness
     }
 
-    /// Whether the conversation's linked-devices nudge is suppressed by a recent dismissal.
-    func isAccountDevicesNudgeCoolingDown(now: Date = .now) -> Bool {
-        _ = accountDevicesNudgeDismissalRevision
-        guard let accountIdHex = appState?.activeAccount?.accountIdHex else { return false }
-        return AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: accountIdHex,
-            groupIdHex: group.groupIdHex,
-            now: now,
-            defaults: defaults
-        )
-    }
-
-    /// Dismisses the conversation's linked-devices nudge for the cooldown window.
-    func dismissAccountDevicesNudge(now: Date = .now) {
-        guard let accountIdHex = appState?.activeAccount?.accountIdHex else { return }
-        AccountDevicesNudgeCooldown.dismiss(
-            accountIdHex: accountIdHex,
-            groupIdHex: group.groupIdHex,
-            now: now,
-            defaults: defaults
-        )
-        accountDevicesNudgeDismissalRevision &+= 1
-    }
-
-    /// Turns on linked devices for this chat (one irreversible admin commit),
+    /// Optional admin shortcut to turn on linked devices immediately (one
+    /// irreversible admin commit; MDK also turns it on automatically once eligible),
     /// routing advisory refusals through `prompter` on whichever view is on top.
     /// Returns a user-facing error message when the call fails.
     @discardableResult
@@ -3231,7 +3206,6 @@ final class ConversationViewModel {
         isEnablingAccountDevices = true
         defer { isEnablingAccountDevices = false }
         let groupIdHex = group.groupIdHex
-        let accountIdHex = appState.activeAccount?.accountIdHex
         do {
             appState.present(.warning(
                 L10n.string("Turning on linked devices…"),
@@ -3244,14 +3218,6 @@ final class ConversationViewModel {
                 groupIdHex: groupIdHex
             ) { client in
                 try await self.groupCalls.enableAccountDevices(client, accountRef, groupIdHex)
-            }
-            if let accountIdHex {
-                AccountDevicesNudgeCooldown.clear(
-                    accountIdHex: accountIdHex,
-                    groupIdHex: groupIdHex,
-                    defaults: defaults
-                )
-                accountDevicesNudgeDismissalRevision &+= 1
             }
             guard appState.activeAccountRef == accountRef,
                   group.groupIdHex == groupIdHex else { return nil }
@@ -3269,7 +3235,7 @@ final class ConversationViewModel {
                   group.groupIdHex == groupIdHex else { return nil }
             _ = await refreshGroupManagement()
             await refreshAccountDevicesActivation()
-            let message = Self.accountDevicesActivationErrorMessage(for: error)
+            let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             // Choosing Wait is not a failure.
             if !(error is GroupChangeAdvisoryDeclined) {
                 Haptics.error()
@@ -3279,23 +3245,6 @@ final class ConversationViewModel {
                 ))
             }
             return message
-        }
-    }
-
-    private static func accountDevicesActivationErrorMessage(for error: Error) -> String {
-        guard let marmotError = error as? MarmotKitError else {
-            return UserFacingError.message(for: error)
-        }
-        switch marmotError {
-        case .AccountDevicesActivationRefused(_, let reason):
-            return AccountDevicesActivationPresentation.blocker(reason)
-                ?? L10n.string("Linked devices can’t be turned on for this chat right now.")
-        case .NotGroupAdmin:
-            return L10n.string("Only admins can manage group members.")
-        case .GroupDisbanding:
-            return GroupManagementPresentation.disbandingComposerMessage
-        default:
-            return UserFacingError.message(for: marmotError)
         }
     }
 

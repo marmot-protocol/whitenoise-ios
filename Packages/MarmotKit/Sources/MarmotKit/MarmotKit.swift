@@ -3630,13 +3630,16 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func accountAttachmentHistoryVersion(accountRef: String) async throws  -> AccountAttachmentVersion
 
     /**
-     * Whether this account can turn on account-devices in the group now, so
-     * its own devices can later add and remove each other there without an
-     * admin. Ask before offering `enable_account_devices`. The answer is
-     * about the whole group and never names the members or devices that
-     * hold it back.
+     * What turning on account-devices in the group waits on, so its own
+     * devices can later add and remove each other there without an admin.
+     * Ask before offering `enable_account_devices`, or to show any member
+     * what the group waits on. `activation` is the group's reason for every
+     * member (`NotAdmin` only once nothing else holds it back);
+     * `own_account` says when this account's own devices hold it back; and
+     * `blocking_accounts` names each blocking account, only for an active
+     * admin. Never which of an account's devices, or how many.
      */
-    func accountDevicesActivation(accountRef: String, groupIdHex: String) async throws  -> AccountDevicesActivationFfi
+    func accountDevicesActivation(accountRef: String, groupIdHex: String) async throws  -> AccountDevicesReadinessFfi
 
     /**
      * Return the complete locally cached kind-3 follow list for `account_ref`
@@ -4047,21 +4050,23 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func chatNotificationSettings(accountRef: String, groupIdHex: String) throws  -> ChatNotificationSettingsFfi
 
     /**
-     * How many chats this device is in can't take any device of this
-     * account, linked or not: they don't require
-     * `marmot.group.account-devices.v1`, name no relays a sibling Welcome
-     * can carry, or already hold this account's limit of 20 leaves (mdk#2628
-     * item 3.5c). Once a link this device approved is made, the new device
+     * The chats this device is in that can't take any device of this
+     * account, linked or not, each with its reason: they don't require
+     * `marmot.group.account-devices.v1` (`activation` says what turning it
+     * on waits on there), name no relays a sibling Welcome can carry, or
+     * already hold this account's limit of 20 leaves (mdk#2628 item 3.5c,
+     * mdk#3858). Once a link this device approved is made, the new device
      * is added to this device's other chats when its "add to all my chats"
-     * setting is on, for a week after the link. A chat that can take
-     * this account's devices but whose requirements the new device's
-     * KeyPackages don't meet is passed over and not counted, so zero
-     * does not mean the new device reaches every chat. A chat admin can
-     * turn the component on; removing a device frees its leaves.
-     * Zero until this device trusts a device group, and always zero unless the host turns device groups on. Read it when
+     * setting is on, for a week after the link, and both devices' link
+     * progress counts these as `closed`. A chat that can take this
+     * account's devices but whose requirements the new device's
+     * KeyPackages don't meet is passed over and not listed, so an empty
+     * list does not mean the new device reaches every chat. A chat admin
+     * can turn the component on; removing a device frees its leaves.
+     * Empty until this device trusts a device group, and always empty unless the host turns device groups on. Read it when
      * showing the device list; it is not evented.
      */
-    func chatsClosedToLinkedDevices(accountRef: String) async throws  -> UInt32
+    func chatsClosedToLinkedDevices(accountRef: String) async throws  -> [ChatClosedToLinkedDevicesFfi]
 
     /**
      * Check whether the account's inbox relays serve its inbox, and return
@@ -4444,8 +4449,10 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func emojiSets(accountRef: String, installedOnly: Bool, search: String?, limit: UInt32?) async throws  -> [EmojiSetFfi]
 
     /**
-     * Turn on account-devices in one admin Commit. Call it only when the user
-     * asks; it can never be turned off. Refused with
+     * Turn on account-devices in one admin Commit now. While device groups
+     * are on, an admin's device also turns it on by itself once the group is
+     * eligible, after a random delay of up to 15 minutes; it can never be
+     * turned off. Refused with
      * `AccountDevicesActivationRefused` unless `account_devices_activation`
      * would answer `Eligible`.
      */
@@ -6501,6 +6508,11 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func watchBackupRestore(accountRef: String) async throws  -> BackupRestoreSubscription
 
+    /**
+     * Clear this account's selection for an accepted open poll.
+     */
+    func withdrawPollVote(accountRef: String, groupIdHex: String, pollEventId: String) async throws  -> SendSummaryFfi
+
 }
 open class Marmot: MarmotProtocol, @unchecked Sendable {
     fileprivate let pointer: UnsafeMutableRawPointer!
@@ -6754,13 +6766,16 @@ open func accountAttachmentHistoryVersion(accountRef: String)async throws  -> Ac
 }
 
     /**
-     * Whether this account can turn on account-devices in the group now, so
-     * its own devices can later add and remove each other there without an
-     * admin. Ask before offering `enable_account_devices`. The answer is
-     * about the whole group and never names the members or devices that
-     * hold it back.
+     * What turning on account-devices in the group waits on, so its own
+     * devices can later add and remove each other there without an admin.
+     * Ask before offering `enable_account_devices`, or to show any member
+     * what the group waits on. `activation` is the group's reason for every
+     * member (`NotAdmin` only once nothing else holds it back);
+     * `own_account` says when this account's own devices hold it back; and
+     * `blocking_accounts` names each blocking account, only for an active
+     * admin. Never which of an account's devices, or how many.
      */
-open func accountDevicesActivation(accountRef: String, groupIdHex: String)async throws  -> AccountDevicesActivationFfi  {
+open func accountDevicesActivation(accountRef: String, groupIdHex: String)async throws  -> AccountDevicesReadinessFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
@@ -6773,7 +6788,7 @@ open func accountDevicesActivation(accountRef: String, groupIdHex: String)async 
             completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
-            liftFunc: FfiConverterTypeAccountDevicesActivationFfi_lift,
+            liftFunc: FfiConverterTypeAccountDevicesReadinessFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -7998,21 +8013,23 @@ open func chatNotificationSettings(accountRef: String, groupIdHex: String)throws
 }
 
     /**
-     * How many chats this device is in can't take any device of this
-     * account, linked or not: they don't require
-     * `marmot.group.account-devices.v1`, name no relays a sibling Welcome
-     * can carry, or already hold this account's limit of 20 leaves (mdk#2628
-     * item 3.5c). Once a link this device approved is made, the new device
+     * The chats this device is in that can't take any device of this
+     * account, linked or not, each with its reason: they don't require
+     * `marmot.group.account-devices.v1` (`activation` says what turning it
+     * on waits on there), name no relays a sibling Welcome can carry, or
+     * already hold this account's limit of 20 leaves (mdk#2628 item 3.5c,
+     * mdk#3858). Once a link this device approved is made, the new device
      * is added to this device's other chats when its "add to all my chats"
-     * setting is on, for a week after the link. A chat that can take
-     * this account's devices but whose requirements the new device's
-     * KeyPackages don't meet is passed over and not counted, so zero
-     * does not mean the new device reaches every chat. A chat admin can
-     * turn the component on; removing a device frees its leaves.
-     * Zero until this device trusts a device group, and always zero unless the host turns device groups on. Read it when
+     * setting is on, for a week after the link, and both devices' link
+     * progress counts these as `closed`. A chat that can take this
+     * account's devices but whose requirements the new device's
+     * KeyPackages don't meet is passed over and not listed, so an empty
+     * list does not mean the new device reaches every chat. A chat admin
+     * can turn the component on; removing a device frees its leaves.
+     * Empty until this device trusts a device group, and always empty unless the host turns device groups on. Read it when
      * showing the device list; it is not evented.
      */
-open func chatsClosedToLinkedDevices(accountRef: String)async throws  -> UInt32  {
+open func chatsClosedToLinkedDevices(accountRef: String)async throws  -> [ChatClosedToLinkedDevicesFfi]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
@@ -8021,11 +8038,11 @@ open func chatsClosedToLinkedDevices(accountRef: String)async throws  -> UInt32 
                     FfiConverterString.lower(accountRef)
                 )
             },
-            pollFunc: ffi_marmot_uniffi_rust_future_poll_u32,
-            completeFunc: ffi_marmot_uniffi_rust_future_complete_u32,
-            freeFunc: ffi_marmot_uniffi_rust_future_free_u32,
-            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_u32,
-            liftFunc: FfiConverterUInt32.lift,
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeChatClosedToLinkedDevicesFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -9232,8 +9249,10 @@ open func emojiSets(accountRef: String, installedOnly: Bool, search: String?, li
 }
 
     /**
-     * Turn on account-devices in one admin Commit. Call it only when the user
-     * asks; it can never be turned off. Refused with
+     * Turn on account-devices in one admin Commit now. While device groups
+     * are on, an admin's device also turns it on by itself once the group is
+     * eligible, after a random delay of up to 15 minutes; it can never be
+     * turned off. Refused with
      * `AccountDevicesActivationRefused` unless `account_devices_activation`
      * would answer `Eligible`.
      */
@@ -15088,6 +15107,27 @@ open func watchBackupRestore(accountRef: String)async throws  -> BackupRestoreSu
         )
 }
 
+    /**
+     * Clear this account's selection for an accepted open poll.
+     */
+open func withdrawPollVote(accountRef: String, groupIdHex: String, pollEventId: String)async throws  -> SendSummaryFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_withdraw_poll_vote(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterString.lower(pollEventId)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeSendSummaryFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
 
 }
 
@@ -18003,6 +18043,183 @@ public func FfiConverterTypeAccountAttentionTotalFfi_lower(_ value: AccountAtten
 }
 
 
+/**
+ * One account that holds account-devices activation back.
+ */
+public struct AccountDevicesBlockerFfi {
+    public var accountIdHex: String
+    public var block: AccountDevicesBlockFfi
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(accountIdHex: String, block: AccountDevicesBlockFfi) {
+        self.accountIdHex = accountIdHex
+        self.block = block
+    }
+}
+
+#if compiler(>=6)
+extension AccountDevicesBlockerFfi: Sendable {}
+#endif
+
+
+extension AccountDevicesBlockerFfi: Equatable, Hashable {
+    public static func ==(lhs: AccountDevicesBlockerFfi, rhs: AccountDevicesBlockerFfi) -> Bool {
+        if lhs.accountIdHex != rhs.accountIdHex {
+            return false
+        }
+        if lhs.block != rhs.block {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(accountIdHex)
+        hasher.combine(block)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccountDevicesBlockerFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountDevicesBlockerFfi {
+        return
+            try AccountDevicesBlockerFfi(
+                accountIdHex: FfiConverterString.read(from: &buf),
+                block: FfiConverterTypeAccountDevicesBlockFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AccountDevicesBlockerFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.accountIdHex, into: &buf)
+        FfiConverterTypeAccountDevicesBlockFfi.write(value.block, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountDevicesBlockerFfi_lift(_ buf: RustBuffer) throws -> AccountDevicesBlockerFfi {
+    return try FfiConverterTypeAccountDevicesBlockerFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountDevicesBlockerFfi_lower(_ value: AccountDevicesBlockerFfi) -> RustBuffer {
+    return FfiConverterTypeAccountDevicesBlockerFfi.lower(value)
+}
+
+
+/**
+ * What turning on account-devices in a group waits on, as this account may
+ * be told: the group's reason for every member, this account's own reason
+ * when its devices hold it back, and every blocking account only for an
+ * active admin. Never which of an account's devices, or how many.
+ */
+public struct AccountDevicesReadinessFfi {
+    /**
+     * The group's reason, the same whoever asks.
+     */
+    public var activation: AccountDevicesActivationFfi
+    /**
+     * Why this account's own devices hold activation back, when they do.
+     */
+    public var ownAccount: AccountDevicesBlockFfi?
+    /**
+     * Each account that holds activation back, with one reason, so an admin
+     * knows whom to ask. Empty unless this account is an active admin.
+     */
+    public var blockingAccounts: [AccountDevicesBlockerFfi]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The group's reason, the same whoever asks.
+         */activation: AccountDevicesActivationFfi,
+        /**
+         * Why this account's own devices hold activation back, when they do.
+         */ownAccount: AccountDevicesBlockFfi?,
+        /**
+         * Each account that holds activation back, with one reason, so an admin
+         * knows whom to ask. Empty unless this account is an active admin.
+         */blockingAccounts: [AccountDevicesBlockerFfi]) {
+        self.activation = activation
+        self.ownAccount = ownAccount
+        self.blockingAccounts = blockingAccounts
+    }
+}
+
+#if compiler(>=6)
+extension AccountDevicesReadinessFfi: Sendable {}
+#endif
+
+
+extension AccountDevicesReadinessFfi: Equatable, Hashable {
+    public static func ==(lhs: AccountDevicesReadinessFfi, rhs: AccountDevicesReadinessFfi) -> Bool {
+        if lhs.activation != rhs.activation {
+            return false
+        }
+        if lhs.ownAccount != rhs.ownAccount {
+            return false
+        }
+        if lhs.blockingAccounts != rhs.blockingAccounts {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(activation)
+        hasher.combine(ownAccount)
+        hasher.combine(blockingAccounts)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccountDevicesReadinessFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountDevicesReadinessFfi {
+        return
+            try AccountDevicesReadinessFfi(
+                activation: FfiConverterTypeAccountDevicesActivationFfi.read(from: &buf),
+                ownAccount: FfiConverterOptionTypeAccountDevicesBlockFfi.read(from: &buf),
+                blockingAccounts: FfiConverterSequenceTypeAccountDevicesBlockerFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AccountDevicesReadinessFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeAccountDevicesActivationFfi.write(value.activation, into: &buf)
+        FfiConverterOptionTypeAccountDevicesBlockFfi.write(value.ownAccount, into: &buf)
+        FfiConverterSequenceTypeAccountDevicesBlockerFfi.write(value.blockingAccounts, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountDevicesReadinessFfi_lift(_ buf: RustBuffer) throws -> AccountDevicesReadinessFfi {
+    return try FfiConverterTypeAccountDevicesReadinessFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountDevicesReadinessFfi_lower(_ value: AccountDevicesReadinessFfi) -> RustBuffer {
+    return FfiConverterTypeAccountDevicesReadinessFfi.lower(value)
+}
+
+
 public struct AccountKeyPackageFfi {
     public var accountRef: String?
     public var accountIdHex: String
@@ -19632,6 +19849,19 @@ public struct AppGroupMlsStateFfi {
      * work are gated pending terminal convergence.
      */
     public var disbanding: Bool
+    /**
+     * Some account's devices do not support disbanding yet, so it cannot be
+     * turned on. Every member sees this.
+     */
+    public var hasDisbandingBlockers: Bool
+    /**
+     * This account's own devices are among them, so updating them helps.
+     */
+    public var ownAccountBlocksDisbanding: Bool
+    /**
+     * The accounts whose devices do not support disbanding yet, so an admin
+     * knows whom to ask. Empty unless this account is an active admin.
+     */
     public var disbandingBlockers: [String]
     public var disbandRequest: DisbandRequestFfi?
     /**
@@ -19647,7 +19877,18 @@ public struct AppGroupMlsStateFfi {
         /**
          * True while application messages and all other ordinary outbound group
          * work are gated pending terminal convergence.
-         */disbanding: Bool, disbandingBlockers: [String], disbandRequest: DisbandRequestFfi?,
+         */disbanding: Bool,
+        /**
+         * Some account's devices do not support disbanding yet, so it cannot be
+         * turned on. Every member sees this.
+         */hasDisbandingBlockers: Bool = false,
+        /**
+         * This account's own devices are among them, so updating them helps.
+         */ownAccountBlocksDisbanding: Bool = false,
+        /**
+         * The accounts whose devices do not support disbanding yet, so an admin
+         * knows whom to ask. Empty unless this account is an active admin.
+         */disbandingBlockers: [String], disbandRequest: DisbandRequestFfi?,
         /**
          * Convergence stopped retrying a batch that kept failing. New input from
          * another member or `retry_group_convergence` resumes it; sends stay
@@ -19662,6 +19903,8 @@ public struct AppGroupMlsStateFfi {
         self.requiredAppComponents = requiredAppComponents
         self.disbandingEnabled = disbandingEnabled
         self.disbanding = disbanding
+        self.hasDisbandingBlockers = hasDisbandingBlockers
+        self.ownAccountBlocksDisbanding = ownAccountBlocksDisbanding
         self.disbandingBlockers = disbandingBlockers
         self.disbandRequest = disbandRequest
         self.convergenceParked = convergenceParked
@@ -19702,6 +19945,12 @@ extension AppGroupMlsStateFfi: Equatable, Hashable {
         if lhs.disbanding != rhs.disbanding {
             return false
         }
+        if lhs.hasDisbandingBlockers != rhs.hasDisbandingBlockers {
+            return false
+        }
+        if lhs.ownAccountBlocksDisbanding != rhs.ownAccountBlocksDisbanding {
+            return false
+        }
         if lhs.disbandingBlockers != rhs.disbandingBlockers {
             return false
         }
@@ -19724,6 +19973,8 @@ extension AppGroupMlsStateFfi: Equatable, Hashable {
         hasher.combine(requiredAppComponents)
         hasher.combine(disbandingEnabled)
         hasher.combine(disbanding)
+        hasher.combine(hasDisbandingBlockers)
+        hasher.combine(ownAccountBlocksDisbanding)
         hasher.combine(disbandingBlockers)
         hasher.combine(disbandRequest)
         hasher.combine(convergenceParked)
@@ -19748,6 +19999,8 @@ public struct FfiConverterTypeAppGroupMlsStateFfi: FfiConverterRustBuffer {
                 requiredAppComponents: FfiConverterSequenceUInt16.read(from: &buf),
                 disbandingEnabled: FfiConverterBool.read(from: &buf),
                 disbanding: FfiConverterBool.read(from: &buf),
+                hasDisbandingBlockers: FfiConverterBool.read(from: &buf),
+                ownAccountBlocksDisbanding: FfiConverterBool.read(from: &buf),
                 disbandingBlockers: FfiConverterSequenceString.read(from: &buf),
                 disbandRequest: FfiConverterOptionTypeDisbandRequestFfi.read(from: &buf),
                 convergenceParked: FfiConverterBool.read(from: &buf)
@@ -19764,6 +20017,8 @@ public struct FfiConverterTypeAppGroupMlsStateFfi: FfiConverterRustBuffer {
         FfiConverterSequenceUInt16.write(value.requiredAppComponents, into: &buf)
         FfiConverterBool.write(value.disbandingEnabled, into: &buf)
         FfiConverterBool.write(value.disbanding, into: &buf)
+        FfiConverterBool.write(value.hasDisbandingBlockers, into: &buf)
+        FfiConverterBool.write(value.ownAccountBlocksDisbanding, into: &buf)
         FfiConverterSequenceString.write(value.disbandingBlockers, into: &buf)
         FfiConverterOptionTypeDisbandRequestFfi.write(value.disbandRequest, into: &buf)
         FfiConverterBool.write(value.convergenceParked, into: &buf)
@@ -24665,6 +24920,90 @@ public func FfiConverterTypeChatAttachmentUsageFfi_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypeChatAttachmentUsageFfi_lower(_ value: ChatAttachmentUsageFfi) -> RustBuffer {
     return FfiConverterTypeChatAttachmentUsageFfi.lower(value)
+}
+
+
+/**
+ * One of this device's chats that takes no device of this account.
+ * `activation` is the `activation` of the chat's `account_devices_activation`
+ * answer: what an `AccountDevicesOff` chat waits on, `AlreadyEnabled` for the
+ * others.
+ */
+public struct ChatClosedToLinkedDevicesFfi {
+    public var groupIdHex: String
+    public var reason: ChatClosedToLinkedDevicesReasonFfi
+    public var activation: AccountDevicesActivationFfi
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(groupIdHex: String, reason: ChatClosedToLinkedDevicesReasonFfi, activation: AccountDevicesActivationFfi) {
+        self.groupIdHex = groupIdHex
+        self.reason = reason
+        self.activation = activation
+    }
+}
+
+#if compiler(>=6)
+extension ChatClosedToLinkedDevicesFfi: Sendable {}
+#endif
+
+
+extension ChatClosedToLinkedDevicesFfi: Equatable, Hashable {
+    public static func ==(lhs: ChatClosedToLinkedDevicesFfi, rhs: ChatClosedToLinkedDevicesFfi) -> Bool {
+        if lhs.groupIdHex != rhs.groupIdHex {
+            return false
+        }
+        if lhs.reason != rhs.reason {
+            return false
+        }
+        if lhs.activation != rhs.activation {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(groupIdHex)
+        hasher.combine(reason)
+        hasher.combine(activation)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatClosedToLinkedDevicesFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatClosedToLinkedDevicesFfi {
+        return
+            try ChatClosedToLinkedDevicesFfi(
+                groupIdHex: FfiConverterString.read(from: &buf),
+                reason: FfiConverterTypeChatClosedToLinkedDevicesReasonFfi.read(from: &buf),
+                activation: FfiConverterTypeAccountDevicesActivationFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatClosedToLinkedDevicesFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.groupIdHex, into: &buf)
+        FfiConverterTypeChatClosedToLinkedDevicesReasonFfi.write(value.reason, into: &buf)
+        FfiConverterTypeAccountDevicesActivationFfi.write(value.activation, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatClosedToLinkedDevicesFfi_lift(_ buf: RustBuffer) throws -> ChatClosedToLinkedDevicesFfi {
+    return try FfiConverterTypeChatClosedToLinkedDevicesFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatClosedToLinkedDevicesFfi_lower(_ value: ChatClosedToLinkedDevicesFfi) -> RustBuffer {
+    return FfiConverterTypeChatClosedToLinkedDevicesFfi.lower(value)
 }
 
 
@@ -31110,6 +31449,19 @@ public struct GroupManagementStateFfi {
     public var disbanding: Bool
     public var canEnableDisbanding: Bool
     public var canDisband: Bool
+    /**
+     * Some account's devices do not support disbanding yet. Every member
+     * sees this.
+     */
+    public var hasDisbandingBlockers: Bool
+    /**
+     * This account's own devices are among them.
+     */
+    public var ownAccountBlocksDisbanding: Bool
+    /**
+     * The accounts whose devices do not support disbanding yet. Empty unless
+     * this account is an active admin.
+     */
     public var disbandingBlockers: [String]
     public var disbandRequest: DisbandRequestFfi?
     public var memberActions: [GroupMemberActionStateFfi]
@@ -31154,7 +31506,18 @@ public struct GroupManagementStateFfi {
         /**
          * Whether terminal convergence currently blocks all ordinary outbound
          * group work. Hosts should hide the message composer while true.
-         */disbanding: Bool, canEnableDisbanding: Bool, canDisband: Bool, disbandingBlockers: [String], disbandRequest: DisbandRequestFfi?, memberActions: [GroupMemberActionStateFfi]) {
+         */disbanding: Bool, canEnableDisbanding: Bool, canDisband: Bool,
+        /**
+         * Some account's devices do not support disbanding yet. Every member
+         * sees this.
+         */hasDisbandingBlockers: Bool = false,
+        /**
+         * This account's own devices are among them.
+         */ownAccountBlocksDisbanding: Bool = false,
+        /**
+         * The accounts whose devices do not support disbanding yet. Empty unless
+         * this account is an active admin.
+         */disbandingBlockers: [String], disbandRequest: DisbandRequestFfi?, memberActions: [GroupMemberActionStateFfi]) {
         self.myAccountIdHex = myAccountIdHex
         self.isSelfAdmin = isSelfAdmin
         self.isLastAdmin = isLastAdmin
@@ -31170,6 +31533,8 @@ public struct GroupManagementStateFfi {
         self.disbanding = disbanding
         self.canEnableDisbanding = canEnableDisbanding
         self.canDisband = canDisband
+        self.hasDisbandingBlockers = hasDisbandingBlockers
+        self.ownAccountBlocksDisbanding = ownAccountBlocksDisbanding
         self.disbandingBlockers = disbandingBlockers
         self.disbandRequest = disbandRequest
         self.memberActions = memberActions
@@ -31228,6 +31593,12 @@ extension GroupManagementStateFfi: Equatable, Hashable {
         if lhs.canDisband != rhs.canDisband {
             return false
         }
+        if lhs.hasDisbandingBlockers != rhs.hasDisbandingBlockers {
+            return false
+        }
+        if lhs.ownAccountBlocksDisbanding != rhs.ownAccountBlocksDisbanding {
+            return false
+        }
         if lhs.disbandingBlockers != rhs.disbandingBlockers {
             return false
         }
@@ -31256,6 +31627,8 @@ extension GroupManagementStateFfi: Equatable, Hashable {
         hasher.combine(disbanding)
         hasher.combine(canEnableDisbanding)
         hasher.combine(canDisband)
+        hasher.combine(hasDisbandingBlockers)
+        hasher.combine(ownAccountBlocksDisbanding)
         hasher.combine(disbandingBlockers)
         hasher.combine(disbandRequest)
         hasher.combine(memberActions)
@@ -31286,6 +31659,8 @@ public struct FfiConverterTypeGroupManagementStateFfi: FfiConverterRustBuffer {
                 disbanding: FfiConverterBool.read(from: &buf),
                 canEnableDisbanding: FfiConverterBool.read(from: &buf),
                 canDisband: FfiConverterBool.read(from: &buf),
+                hasDisbandingBlockers: FfiConverterBool.read(from: &buf),
+                ownAccountBlocksDisbanding: FfiConverterBool.read(from: &buf),
                 disbandingBlockers: FfiConverterSequenceString.read(from: &buf),
                 disbandRequest: FfiConverterOptionTypeDisbandRequestFfi.read(from: &buf),
                 memberActions: FfiConverterSequenceTypeGroupMemberActionStateFfi.read(from: &buf)
@@ -31308,6 +31683,8 @@ public struct FfiConverterTypeGroupManagementStateFfi: FfiConverterRustBuffer {
         FfiConverterBool.write(value.disbanding, into: &buf)
         FfiConverterBool.write(value.canEnableDisbanding, into: &buf)
         FfiConverterBool.write(value.canDisband, into: &buf)
+        FfiConverterBool.write(value.hasDisbandingBlockers, into: &buf)
+        FfiConverterBool.write(value.ownAccountBlocksDisbanding, into: &buf)
         FfiConverterSequenceString.write(value.disbandingBlockers, into: &buf)
         FfiConverterOptionTypeDisbandRequestFfi.write(value.disbandRequest, into: &buf)
         FfiConverterSequenceTypeGroupMemberActionStateFfi.write(value.memberActions, into: &buf)
@@ -33971,21 +34348,26 @@ public func FfiConverterTypeKeyPackageMaintenanceStatusFfi_lower(_ value: KeyPac
 
 /**
  * Eligible chats on the approving device. On the new device, remaining counts
- * chats still to join. On the approver it counts Adds still owed.
+ * chats still to join. On the approver it counts Adds still owed. `closed`
+ * counts the approver's chats that take no device of this account, which
+ * `total` leaves out: its `chats_closed_to_linked_devices` list, less any
+ * that already hold the new device.
  */
 public struct LinkChatProgressFfi {
     public var slotIdHex: String
     public var onNewDevice: Bool
     public var total: UInt32
     public var remaining: UInt32
+    public var closed: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(slotIdHex: String, onNewDevice: Bool, total: UInt32, remaining: UInt32) {
+    public init(slotIdHex: String, onNewDevice: Bool, total: UInt32, remaining: UInt32, closed: UInt32 = UInt32(0)) {
         self.slotIdHex = slotIdHex
         self.onNewDevice = onNewDevice
         self.total = total
         self.remaining = remaining
+        self.closed = closed
     }
 }
 
@@ -34008,6 +34390,9 @@ extension LinkChatProgressFfi: Equatable, Hashable {
         if lhs.remaining != rhs.remaining {
             return false
         }
+        if lhs.closed != rhs.closed {
+            return false
+        }
         return true
     }
 
@@ -34016,6 +34401,7 @@ extension LinkChatProgressFfi: Equatable, Hashable {
         hasher.combine(onNewDevice)
         hasher.combine(total)
         hasher.combine(remaining)
+        hasher.combine(closed)
     }
 }
 
@@ -34031,7 +34417,8 @@ public struct FfiConverterTypeLinkChatProgressFfi: FfiConverterRustBuffer {
                 slotIdHex: FfiConverterString.read(from: &buf),
                 onNewDevice: FfiConverterBool.read(from: &buf),
                 total: FfiConverterUInt32.read(from: &buf),
-                remaining: FfiConverterUInt32.read(from: &buf)
+                remaining: FfiConverterUInt32.read(from: &buf),
+                closed: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -34040,6 +34427,7 @@ public struct FfiConverterTypeLinkChatProgressFfi: FfiConverterRustBuffer {
         FfiConverterBool.write(value.onNewDevice, into: &buf)
         FfiConverterUInt32.write(value.total, into: &buf)
         FfiConverterUInt32.write(value.remaining, into: &buf)
+        FfiConverterUInt32.write(value.closed, into: &buf)
     }
 }
 
@@ -47679,8 +48067,9 @@ extension AccountAttentionUnavailableFfi: Equatable, Hashable {}
 /**
  * Whether this account can turn on account-devices in a group now, so its own
  * devices can later add and remove each other there without an admin. A host
- * asks before offering the action. Every answer is about the whole group: it
- * never says which members or devices hold it back.
+ * asks before offering the action, or to show any member what the group
+ * waits on. Every answer is about the whole group: it never says which
+ * members or devices hold it back.
  */
 
 public enum AccountDevicesActivationFfi {
@@ -47690,7 +48079,9 @@ public enum AccountDevicesActivationFfi {
      */
     case eligible
     /**
-     * Only an admin can turn it on.
+     * Every device in the group is ready, and only an admin can turn it on.
+     * A group that something else holds back gives that reason instead,
+     * whoever asks.
      */
     case notAdmin
     /**
@@ -47801,6 +48192,96 @@ public func FfiConverterTypeAccountDevicesActivationFfi_lower(_ value: AccountDe
 
 
 extension AccountDevicesActivationFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Why one account's devices hold account-devices activation back.
+ */
+
+public enum AccountDevicesBlockFfi {
+
+    /**
+     * A device of the account runs a client without support yet.
+     */
+    case needsUpdate
+    /**
+     * A device's leaf carries data under the component's id; that device has
+     * to replace its leaf or rejoin.
+     */
+    case needsReplacement
+    /**
+     * The account has more devices in the group than the limit.
+     */
+    case deviceLimitExceeded
+}
+
+
+#if compiler(>=6)
+extension AccountDevicesBlockFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccountDevicesBlockFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AccountDevicesBlockFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountDevicesBlockFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .needsUpdate
+
+        case 2: return .needsReplacement
+
+        case 3: return .deviceLimitExceeded
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AccountDevicesBlockFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .needsUpdate:
+            writeInt(&buf, Int32(1))
+
+
+        case .needsReplacement:
+            writeInt(&buf, Int32(2))
+
+
+        case .deviceLimitExceeded:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountDevicesBlockFfi_lift(_ buf: RustBuffer) throws -> AccountDevicesBlockFfi {
+    return try FfiConverterTypeAccountDevicesBlockFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountDevicesBlockFfi_lower(_ value: AccountDevicesBlockFfi) -> RustBuffer {
+    return FfiConverterTypeAccountDevicesBlockFfi.lower(value)
+}
+
+
+extension AccountDevicesBlockFfi: Equatable, Hashable {}
 
 
 
@@ -49769,6 +50250,97 @@ public func FfiConverterTypeBackupRestorePhaseFfi_lower(_ value: BackupRestorePh
 
 
 extension BackupRestorePhaseFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Why a chat takes no device of this account.
+ */
+
+public enum ChatClosedToLinkedDevicesReasonFfi {
+
+    /**
+     * The chat does not require account-devices. An admin can turn it on
+     * once `activation` no longer names a reason.
+     */
+    case accountDevicesOff
+    /**
+     * The chat names no relays a sibling Welcome can carry.
+     */
+    case chatRelays
+    /**
+     * The chat already holds this account's limit of devices; removing a
+     * device frees one.
+     */
+    case deviceLimitReached
+}
+
+
+#if compiler(>=6)
+extension ChatClosedToLinkedDevicesReasonFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatClosedToLinkedDevicesReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = ChatClosedToLinkedDevicesReasonFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatClosedToLinkedDevicesReasonFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .accountDevicesOff
+
+        case 2: return .chatRelays
+
+        case 3: return .deviceLimitReached
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ChatClosedToLinkedDevicesReasonFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .accountDevicesOff:
+            writeInt(&buf, Int32(1))
+
+
+        case .chatRelays:
+            writeInt(&buf, Int32(2))
+
+
+        case .deviceLimitReached:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatClosedToLinkedDevicesReasonFfi_lift(_ buf: RustBuffer) throws -> ChatClosedToLinkedDevicesReasonFfi {
+    return try FfiConverterTypeChatClosedToLinkedDevicesReasonFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatClosedToLinkedDevicesReasonFfi_lower(_ value: ChatClosedToLinkedDevicesReasonFfi) -> RustBuffer {
+    return FfiConverterTypeChatClosedToLinkedDevicesReasonFfi.lower(value)
+}
+
+
+extension ChatClosedToLinkedDevicesReasonFfi: Equatable, Hashable {}
 
 
 
@@ -66731,6 +67303,30 @@ fileprivate struct FfiConverterOptionTypeUserSearchUpdateFfi: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAccountDevicesBlockFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AccountDevicesBlockFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAccountDevicesBlockFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAccountDevicesBlockFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAttachmentAcquisitionModeFfi: FfiConverterRustBuffer {
     typealias SwiftType = AttachmentAcquisitionModeFfi?
 
@@ -67458,6 +68054,31 @@ fileprivate struct FfiConverterSequenceTypeAccountAttentionEntryFfi: FfiConverte
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAccountDevicesBlockerFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AccountDevicesBlockerFfi]
+
+    public static func write(_ value: [AccountDevicesBlockerFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAccountDevicesBlockerFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AccountDevicesBlockerFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AccountDevicesBlockerFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAccountDevicesBlockerFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAccountKeyPackageFfi: FfiConverterRustBuffer {
     typealias SwiftType = [AccountKeyPackageFfi]
 
@@ -68075,6 +68696,31 @@ fileprivate struct FfiConverterSequenceTypeChatAttachmentUsageFfi: FfiConverterR
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeChatAttachmentUsageFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeChatClosedToLinkedDevicesFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [ChatClosedToLinkedDevicesFfi]
+
+    public static func write(_ value: [ChatClosedToLinkedDevicesFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeChatClosedToLinkedDevicesFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ChatClosedToLinkedDevicesFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ChatClosedToLinkedDevicesFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeChatClosedToLinkedDevicesFfi.read(from: &buf))
         }
         return seq
     }
@@ -70711,7 +71357,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_account_attachment_history_version() != 6613) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_account_devices_activation() != 62756) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_account_devices_activation() != 8157) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_account_follows() != 12625) {
@@ -70900,7 +71546,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_chat_notification_settings() != 6301) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_chats_closed_to_linked_devices() != 20669) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_chats_closed_to_linked_devices() != 50790) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_check_account_relays() != 11162) {
@@ -71071,7 +71717,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_emoji_sets() != 1183) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_enable_account_devices() != 31241) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_enable_account_devices() != 11877) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_enable_group_disbanding() != 25467) {
@@ -71903,6 +72549,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_watch_backup_restore() != 57986) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_withdraw_poll_vote() != 51078) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_mediafiletransfercontrolffi_cancel() != 42436) {

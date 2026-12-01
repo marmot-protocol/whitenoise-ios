@@ -7,7 +7,7 @@ nonisolated struct DeviceLinkCalls {
     var linkedDevices: @MainActor (Marmot, String) async throws -> [LinkedDeviceFfi] = {
         try await $0.linkedDevices(accountRef: $1)
     }
-    var chatsClosed: @MainActor (Marmot, String) async throws -> UInt32 = {
+    var chatsClosed: @MainActor (Marmot, String) async throws -> [ChatClosedToLinkedDevicesFfi] = {
         try await $0.chatsClosedToLinkedDevices(accountRef: $1)
     }
     var leftoverChats: @MainActor (Marmot, String) async throws -> UInt32 = {

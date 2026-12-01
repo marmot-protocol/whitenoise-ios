@@ -5,6 +5,7 @@ import SwiftUI
 /// and Settings → Devices.
 struct LinkedDevicesChatSyncInfoSheet: View {
     let closedChats: UInt32
+    var isFromOtherDevice: Bool = false
 
     @Environment(\.dismiss) private var dismiss
 
@@ -15,7 +16,9 @@ struct LinkedDevicesChatSyncInfoSheet: View {
                     Section {
                         Label {
                             Text(L10n.plural(
-                                "%lld chats on this device can’t add linked devices yet.",
+                                isFromOtherDevice
+                                    ? "%lld chats on your other device can’t add linked devices yet."
+                                    : "%lld chats on this device can’t add linked devices yet.",
                                 Int64(closedChats)
                             ))
                             .font(.subheadline)
@@ -33,9 +36,9 @@ struct LinkedDevicesChatSyncInfoSheet: View {
                         detail: L10n.string("Older chats can’t add linked devices until every member updates to a version of White Noise that supports them.")
                     )
                     reasonRow(
-                        systemImage: "person.badge.key",
-                        title: L10n.string("A chat admin turns it on"),
-                        detail: L10n.string("Once everyone updates, chat admins see a prompt to turn on linked devices so members’ linked devices can join the chat.")
+                        systemImage: "arrow.triangle.2.circlepath",
+                        title: L10n.string("Older chats turn on automatically"),
+                        detail: L10n.string("Once everyone updates, linked devices turn on automatically soon after so members’ linked devices can join the chat.")
                     )
                     reasonRow(
                         systemImage: "bubble.left.and.bubble.right",
