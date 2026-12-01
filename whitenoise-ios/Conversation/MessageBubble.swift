@@ -4627,6 +4627,8 @@ struct MessageMediaFullscreenGalleryView: View {
             switch failure {
             case .photosAccessDenied:
                 Text("To save photos and videos, allow White Noise to add to your photo library in Settings.")
+            case .notEnoughSpace:
+                Text("This device is out of storage. Free up some space and try again.")
             case .unsupported:
                 Text("Photos can't save this file. Use Share, then Save to Files.")
             }
@@ -4807,7 +4809,7 @@ struct MessageMediaFullscreenGalleryView: View {
         do {
             try await PhotoLibrarySaver.save(fileURL: file.url, as: destination, mimeType: item.mediaType)
         } catch {
-            presentSaveFailure(.unsupported)
+            presentSaveFailure(MediaSaveFailure(photosError: error))
             return .failure
         }
         appState.present(.success(L10n.string("Saved to Photos")))
