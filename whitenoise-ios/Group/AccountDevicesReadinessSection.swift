@@ -105,7 +105,7 @@ struct AccountDevicesReadinessSection: View {
             if !blockers.isEmpty {
                 if blockers.count <= Self.inlineBlockerLimit {
                     ForEach(blockers) { blocker in
-                        blockerRow(blocker)
+                        AccountDevicesBlockerRowView(blocker: blocker, nameFont: .subheadline)
                     }
                 } else {
                     NavigationLink {
@@ -115,7 +115,7 @@ struct AccountDevicesReadinessSection: View {
                             Text(L10n.plural("%lld members", Int64(blockers.count)))
                                 .foregroundStyle(.secondary)
                         } label: {
-                            Label("Who Needs to Update", systemImage: "person.2")
+                            Label("Waiting On", systemImage: "person.2")
                         }
                     }
                 }
@@ -138,12 +138,17 @@ struct AccountDevicesReadinessSection: View {
         default: .orange
         }
     }
+}
 
-    private func blockerRow(_ blocker: AccountDevicesBlockerRow) -> some View {
+private struct AccountDevicesBlockerRowView: View {
+    let blocker: AccountDevicesBlockerRow
+    let nameFont: Font
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(blocker.displayName)
-                    .font(.subheadline)
+                    .font(nameFont)
                 if blocker.isSelf {
                     Text("You")
                         .font(.caption.weight(.medium))
@@ -166,27 +171,13 @@ struct AccountDevicesBlockersView: View {
         List {
             Section {
                 ForEach(blockers) { blocker in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(blocker.displayName)
-                                .font(.body)
-                            if blocker.isSelf {
-                                Text("You")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(AccountDevicesActivationPresentation.memberBlockReason(for: blocker.block))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
+                    AccountDevicesBlockerRowView(blocker: blocker, nameFont: .body)
                 }
             } footer: {
                 Text("Once everyone listed here resolves the issue, linked devices will turn on automatically for this chat.")
             }
         }
-        .localizedNavigationTitle("Who Needs to Update")
+        .localizedNavigationTitle("Waiting On")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -614,10 +614,39 @@ nonisolated enum AccountDevicesActivationPresentation {
             )
         }
         return rows.sorted { lhs, rhs in
-            if lhs.isSelf != rhs.isSelf { return lhs.isSelf }
-            let nameOrder = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
-            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
-            return lhs.accountIdHex < rhs.accountIdHex
+            isBlockerOrderedBefore(
+                lhs: (lhs.accountIdHex, lhs.displayName, lhs.isSelf),
+                rhs: (rhs.accountIdHex, rhs.displayName, rhs.isSelf)
+            )
+        }
+    }
+
+    /// Canonical sort order for admin-only blocker lists: this account first,
+    /// then alphabetically by resolved name, then by hex ID.
+    static func isBlockerOrderedBefore(
+        lhs: (accountIdHex: String, displayName: String, isSelf: Bool),
+        rhs: (accountIdHex: String, displayName: String, isSelf: Bool)
+    ) -> Bool {
+        if lhs.isSelf != rhs.isSelf { return lhs.isSelf }
+        let nameOrder = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+        return lhs.accountIdHex < rhs.accountIdHex
+    }
+
+    static func errorMessage(for error: Error) -> String {
+        guard let marmotError = error as? MarmotKitError else {
+            return UserFacingError.message(for: error)
+        }
+        switch marmotError {
+        case .AccountDevicesActivationRefused(_, let reason):
+            return blocker(reason)
+                ?? L10n.string("Linked devices can’t be turned on for this chat right now.")
+        case .NotGroupAdmin:
+            return L10n.string("Only admins can manage group members.")
+        case .GroupDisbanding:
+            return GroupManagementPresentation.disbandingComposerMessage
+        default:
+            return UserFacingError.message(for: marmotError)
         }
     }
 }
@@ -719,6 +748,32 @@ nonisolated enum ClosedLinkedDeviceChatPresentation {
 
     static func turningOnCount(in chats: [ChatClosedToLinkedDevicesFfi]) -> Int {
         chats.count { bucket(for: $0) == .turningOnAutomatically }
+    }
+
+    /// Resolves presented chat titles and archived flags from MDK's presented
+    /// chat-list rows, applying local contact nicknames for direct chats.
+    @MainActor
+    static func chatMetadata(
+        from rows: [PresentedChatRowFfi],
+        nicknameForAccount: (String) -> String?
+    ) -> (titlesByGroupId: [String: String], archivedGroupIds: Set<String>) {
+        var titles: [String: String] = [:]
+        var archived: Set<String> = []
+        for prepared in rows {
+            let nickname = prepared.row.conversationKind == .direct
+                ? prepared.presentation.peerId.flatMap(nicknameForAccount)
+                : nil
+            let display = SelectedChatPresentation.display(
+                prepared.presentation,
+                row: prepared.row,
+                nickname: nickname
+            )
+            titles[prepared.row.groupIdHex] = display.title
+            if prepared.row.archived {
+                archived.insert(prepared.row.groupIdHex)
+            }
+        }
+        return (titles, archived)
     }
 
     static func sections(

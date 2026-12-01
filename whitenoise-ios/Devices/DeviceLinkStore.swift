@@ -139,6 +139,16 @@ final class DeviceLinkStore {
         LinkedDevicePresentation.newDeviceClosedChats(in: chatProgress)
     }
 
+    /// Closed-chat count and source for the post-link info sheet: prefers the
+    /// approving device's reported closed count when present on a new device.
+    var infoSheetClosedChats: (count: UInt32, isFromOtherDevice: Bool) {
+        let remoteClosed = newDeviceClosedChatsCount
+        if remoteClosed > 0 {
+            return (remoteClosed, true)
+        }
+        return (chatsClosedToLinkedDevices, false)
+    }
+
     func attentionBanner(using appState: AppState, hasVisibleChats: Bool) -> DeviceAttentionBanner? {
         guard isAvailable else { return nil }
         _ = postLinkNoticeDismissalRevision

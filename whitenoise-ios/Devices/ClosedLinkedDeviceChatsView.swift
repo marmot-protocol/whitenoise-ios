@@ -6,8 +6,7 @@ import SwiftUI
 /// member updates, or whether they hit the device limit / relay constraints.
 struct ClosedLinkedDeviceChatsView: View {
     @Environment(AppState.self) private var appState
-    @State private var titlesByGroupId: [String: String] = [:]
-    @State private var archivedGroupIds: Set<String> = []
+    @State private var presentedRows: [PresentedChatRowFfi] = []
     @State private var enablingGroupId: String?
     @State private var enableTask: Task<Void, Never>?
     @State private var pendingTurnOnRow: ClosedLinkedDeviceChatRow?
@@ -18,10 +17,13 @@ struct ClosedLinkedDeviceChatsView: View {
     private var store: DeviceLinkStore { appState.deviceLinks }
 
     private var sections: [ClosedLinkedDeviceChatSection] {
-        ClosedLinkedDeviceChatPresentation.sections(
+        let metadata = ClosedLinkedDeviceChatPresentation.chatMetadata(from: presentedRows) {
+            appState.contactNickname(forAccountIdHex: $0)
+        }
+        return ClosedLinkedDeviceChatPresentation.sections(
             from: store.closedLinkedDeviceChats,
-            titlesByGroupId: titlesByGroupId,
-            archivedGroupIds: archivedGroupIds
+            titlesByGroupId: metadata.titlesByGroupId,
+            archivedGroupIds: metadata.archivedGroupIds
         )
     }
 
@@ -160,20 +162,14 @@ struct ClosedLinkedDeviceChatsView: View {
             return
         }
         let generation = appState.runtimeGeneration
-        guard let rows = try? await client.chatList(accountRef: accountRef, includeArchived: true) else {
+        guard let snapshot = try? await client.presentedChatList(accountRef: accountRef, includeArchived: true) else {
             return
         }
         guard appState.activeAccountRef == accountRef, appState.runtimeGeneration == generation else {
             return
         }
-        var titles: [String: String] = [:]
-        var archived: Set<String> = []
-        for row in rows {
-            titles[row.groupIdHex] = row.title
-            if row.archived { archived.insert(row.groupIdHex) }
-        }
-        titlesByGroupId = titles
-        archivedGroupIds = archived
+        let closedIDs = Set(store.closedLinkedDeviceChats.map(\.groupIdHex))
+        presentedRows = snapshot.rows.filter { closedIDs.contains($0.row.groupIdHex) }
     }
 
     private func enableAccountDevices(for row: ClosedLinkedDeviceChatRow) async {
@@ -210,30 +206,13 @@ struct ClosedLinkedDeviceChatsView: View {
             guard appState.activeAccountRef == accountRef else { return }
             await store.refresh(using: appState)
             if error is GroupChangeAdvisoryDeclined { return }
-            let message = Self.activationErrorMessage(for: error)
+            let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             errorMessage = message
             Haptics.error()
             appState.present(.error(
                 L10n.string("Couldn’t turn on linked devices"),
                 message: message
             ))
-        }
-    }
-
-    private static func activationErrorMessage(for error: Error) -> String {
-        guard let marmotError = error as? MarmotKitError else {
-            return UserFacingError.message(for: error)
-        }
-        switch marmotError {
-        case .AccountDevicesActivationRefused(_, let reason):
-            return AccountDevicesActivationPresentation.blocker(reason)
-                ?? L10n.string("Linked devices can’t be turned on for this chat right now.")
-        case .NotGroupAdmin:
-            return L10n.string("Only admins can manage group members.")
-        case .GroupDisbanding:
-            return GroupManagementPresentation.disbandingComposerMessage
-        default:
-            return UserFacingError.message(for: marmotError)
         }
     }
 }

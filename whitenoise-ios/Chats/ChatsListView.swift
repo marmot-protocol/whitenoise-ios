@@ -406,10 +406,10 @@ struct ChatsListView: View {
                     .appAppearance()
             }
             .sheet(isPresented: $showChatSyncInfo, onDismiss: { secondarySheetVisible = false }) {
-                let remoteClosed = appState.deviceLinks.newDeviceClosedChatsCount
+                let closedInfo = appState.deviceLinks.infoSheetClosedChats
                 LinkedDevicesChatSyncInfoSheet(
-                    closedChats: remoteClosed > 0 ? remoteClosed : appState.deviceLinks.chatsClosedToLinkedDevices,
-                    isFromOtherDevice: remoteClosed > 0
+                    closedChats: closedInfo.count,
+                    isFromOtherDevice: closedInfo.isFromOtherDevice
                 )
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()

@@ -48,45 +48,6 @@ struct AccountDevicesActivationTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func windowEpochChangeRefreshesReadinessWithoutRefreshingSameEpoch() async throws {
-        try await withTestClient { client in
-            let primary = accountSummary("primary", byte: "a1")
-            let appState = AppState.test(client: client)
-            appState.accountStore.accounts = [primary]
-            appState.activeAccountRef = primary.label
-
-            let target = group(name: "Design Team", id: hex("40"))
-            var readiness = accountDevicesReadiness(.eligible)
-            var reads = 0
-            var calls = ConversationGroupCalls.live
-            calls.accountDevicesActivation = { _, accountRef, groupIdHex in
-                #expect(accountRef == primary.label)
-                #expect(groupIdHex == target.groupIdHex)
-                reads += 1
-                return readiness
-            }
-
-            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
-            // First snapshot seeds the epoch without triggering an extra read.
-            viewModel.installConversationWindow(conversationWindowSnapshot(groupIdHex: target.groupIdHex, epoch: 5))
-            #expect(!ConversationViewModel.isAccountDevicesEpochChange(previousEpoch: nil, nextEpoch: 5))
-            #expect(!ConversationViewModel.isAccountDevicesEpochChange(previousEpoch: 5, nextEpoch: 5))
-            #expect(ConversationViewModel.isAccountDevicesEpochChange(previousEpoch: 5, nextEpoch: 6))
-
-            // Same epoch does not re-read readiness.
-            viewModel.installConversationWindow(conversationWindowSnapshot(groupIdHex: target.groupIdHex, epoch: 5))
-            await Task.yield()
-            #expect(reads == 0)
-
-            // Advancing the epoch (for example, MDK's automatic activation commit) refreshes readiness.
-            readiness = accountDevicesReadiness(.alreadyEnabled)
-            viewModel.installConversationWindow(conversationWindowSnapshot(groupIdHex: target.groupIdHex, epoch: 6))
-            try await eventually { viewModel.accountDevicesActivation == .alreadyEnabled }
-            #expect(reads == 1)
-        }
-    }
-
-    @Test(.marmotRuntimeConcurrencyLimit)
     func enableAccountDevicesAppliesMutationAndRefreshesActivation() async throws {
         try await withTestClient { client in
             let primary = accountSummary("primary", byte: "a1")

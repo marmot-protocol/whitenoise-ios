@@ -199329,68 +199329,68 @@
         }
       }
     },
-    "Who Needs to Update" : {
+    "Waiting On" : {
       "comment" : "Navigation title and link label for the admin-only list of blocking members.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wer aktualisieren muss"
+            "value" : "Wartet auf"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quién debe actualizar"
+            "value" : "Esperando a"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kenen pitää päivittää"
+            "value" : "Odotetaan"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Membres devant mettre à jour"
+            "value" : "En attente de"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chi deve aggiornare"
+            "value" : "In attesa di"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quem precisa atualizar"
+            "value" : "Aguardando"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Кому нужно обновиться"
+            "value" : "Ожидание"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kimlerin Güncellemesi Gerekiyor"
+            "value" : "Beklenenler"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需要更新的成员"
+            "value" : "等待以下成员"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需要更新的成員"
+            "value" : "等待以下成員"
           }
         }
       }

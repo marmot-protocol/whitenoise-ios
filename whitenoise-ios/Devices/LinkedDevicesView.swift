@@ -52,11 +52,10 @@ struct LinkedDevicesView: View {
             await store.refresh(using: appState)
         }
         .sheet(isPresented: $showChatSyncInfo) {
+            let closedInfo = store.infoSheetClosedChats
             LinkedDevicesChatSyncInfoSheet(
-                closedChats: store.newDeviceClosedChatsCount > 0
-                    ? store.newDeviceClosedChatsCount
-                    : store.chatsClosedToLinkedDevices,
-                isFromOtherDevice: store.newDeviceClosedChatsCount > 0
+                closedChats: closedInfo.count,
+                isFromOtherDevice: closedInfo.isFromOtherDevice
             )
             .appAppearance()
         }

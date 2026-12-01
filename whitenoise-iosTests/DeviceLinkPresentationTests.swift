@@ -407,6 +407,72 @@ struct DeviceLinkPresentationTests {
         #expect(sections[1].rows.first?.title == L10n.string("Chat"))
         #expect(sections[3].rows.map(\.groupIdHex) == [hex("7"), hex("1")])
     }
+
+    @MainActor
+    @Test func closedLinkedDeviceChatMetadataUsesPresentedTitlesAndDirectNicknames() {
+        let dmID = hex("d1")
+        let dmPeer = hex("a1")
+        let nicknamedDMID = hex("d2")
+        let nicknamedPeer = hex("a2")
+        let namedGroupID = hex("d3")
+        let unnamedArchivedID = hex("d4")
+
+        let rows: [PresentedChatRowFfi] = [
+            // Durable row.title is the raw MLS group ID hex; presented peer title must win.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: dmID, title: dmID, conversationKind: .direct),
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: "Alice"),
+                    avatar: .placeholder(stableSeed: dmPeer, source: .peerFallback),
+                    titleSource: .peerProfile, avatarSource: .peerFallback,
+                    peerId: dmPeer, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+            // Local nickname overrides a direct chat's peer title.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: nicknamedDMID, title: nicknamedDMID, conversationKind: .direct),
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: "Bob"),
+                    avatar: .placeholder(stableSeed: nicknamedPeer, source: .peerFallback),
+                    titleSource: .peerProfile, avatarSource: .peerFallback,
+                    peerId: nicknamedPeer, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+            // A named group keeps its own title even when MDK reports a peerId.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: namedGroupID, title: "Core Team", conversationKind: .group),
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: "Core Team"),
+                    avatar: .placeholder(stableSeed: namedGroupID, source: .groupFallback),
+                    titleSource: .group, avatarSource: .groupFallback,
+                    peerId: nicknamedPeer, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+            // Unnamed archived group uses the localized fallback and preserves archived state.
+            PresentedChatRowFfi(
+                row: chatListRow(groupIdHex: unnamedArchivedID, archived: true, title: unnamedArchivedID, conversationKind: .group),
+                presentation: ConversationPresentationFfi(
+                    title: .unnamedGroup(memberCount: nil),
+                    avatar: .placeholder(stableSeed: unnamedArchivedID, source: .groupFallback),
+                    titleSource: .groupFallback, avatarSource: .groupFallback,
+                    peerId: nil, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            ),
+        ]
+
+        let nicknames = [nicknamedPeer: "Bestie"]
+        let metadata = ClosedLinkedDeviceChatPresentation.chatMetadata(from: rows) { nicknames[$0] }
+
+        #expect(metadata.titlesByGroupId[dmID] == "Alice")
+        #expect(metadata.titlesByGroupId[nicknamedDMID] == "Bestie")
+        #expect(metadata.titlesByGroupId[namedGroupID] == "Core Team")
+        #expect(metadata.titlesByGroupId[unnamedArchivedID] == L10n.string("Unnamed group"))
+        #expect(metadata.archivedGroupIds == [unnamedArchivedID])
+    }
 }
 
 extension DeviceLinkPresentationTests {

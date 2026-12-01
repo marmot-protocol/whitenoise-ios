@@ -259,7 +259,6 @@ final class ConversationViewModel {
     private var groupStateTask: Task<Void, Never>?
     private var groupDetailsTask: Task<Void, Never>?
     private var tailRefreshTask = OwnedTask()
-    private var accountDevicesEpochRefreshTask = OwnedTask()
 
     private static let timelinePageLimit: UInt32 = 50
     private static let liveSubscriptionInitialRetryDelayNanoseconds: UInt64 = 500_000_000
@@ -1237,7 +1236,6 @@ final class ConversationViewModel {
         groupStateTask?.cancel()
         groupDetailsTask?.cancel()
         tailRefreshTask.cancel()
-        accountDevicesEpochRefreshTask.cancel()
         agentRequestSenderLoadTask?.cancel()
         composer.cancelDraftMediaUploads()
     }
@@ -1762,7 +1760,6 @@ final class ConversationViewModel {
         timelineStore.visibilityPerformance.reset()
         recovery.invalidate()
         activationReadSequence &+= 1
-        accountDevicesEpochRefreshTask.cancel()
         accountDevicesReadiness = nil
         timelineTask?.cancel()
         timelineTask = nil
@@ -1926,12 +1923,6 @@ final class ConversationViewModel {
         }
         let previousWindow = conversationWindow
         conversationWindow = snapshot
-        if Self.isAccountDevicesEpochChange(
-            previousEpoch: previousWindow?.header.epoch,
-            nextEpoch: snapshot.header.epoch
-        ) {
-            scheduleAccountDevicesEpochRefresh()
-        }
         // Mutating an observed property invalidates the whole conversation view,
         // so only touch the admission when a page is actually pending.
         if pageAdmission.unresolvedRevision != nil {
@@ -3201,25 +3192,6 @@ final class ConversationViewModel {
         accountDevicesReadiness = readiness
     }
 
-    /// Whether a conversation window snapshot reflects a new MLS epoch where
-    /// automatic account-devices activation or leaf capability updates may have landed.
-    nonisolated static func isAccountDevicesEpochChange(
-        previousEpoch: UInt64?,
-        nextEpoch: UInt64?
-    ) -> Bool {
-        guard let previousEpoch, let nextEpoch else { return false }
-        return previousEpoch != nextEpoch
-    }
-
-    private func scheduleAccountDevicesEpochRefresh() {
-        let taskID = UUID()
-        let task = Task { [weak self] in
-            defer { self?.accountDevicesEpochRefreshTask.finish(taskID) }
-            await self?.refreshAccountDevicesActivation()
-        }
-        accountDevicesEpochRefreshTask.install(taskID, task)
-    }
-
     /// Optional admin shortcut to turn on linked devices immediately (one
     /// irreversible admin commit; MDK also turns it on automatically once eligible),
     /// routing advisory refusals through `prompter` on whichever view is on top.
@@ -3263,7 +3235,7 @@ final class ConversationViewModel {
                   group.groupIdHex == groupIdHex else { return nil }
             _ = await refreshGroupManagement()
             await refreshAccountDevicesActivation()
-            let message = Self.accountDevicesActivationErrorMessage(for: error)
+            let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             // Choosing Wait is not a failure.
             if !(error is GroupChangeAdvisoryDeclined) {
                 Haptics.error()
@@ -3273,23 +3245,6 @@ final class ConversationViewModel {
                 ))
             }
             return message
-        }
-    }
-
-    private static func accountDevicesActivationErrorMessage(for error: Error) -> String {
-        guard let marmotError = error as? MarmotKitError else {
-            return UserFacingError.message(for: error)
-        }
-        switch marmotError {
-        case .AccountDevicesActivationRefused(_, let reason):
-            return AccountDevicesActivationPresentation.blocker(reason)
-                ?? L10n.string("Linked devices can’t be turned on for this chat right now.")
-        case .NotGroupAdmin:
-            return L10n.string("Only admins can manage group members.")
-        case .GroupDisbanding:
-            return GroupManagementPresentation.disbandingComposerMessage
-        default:
-            return UserFacingError.message(for: marmotError)
         }
     }
 

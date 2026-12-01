@@ -112,10 +112,10 @@ nonisolated enum GroupManagementPresentation {
         }
         return entries
             .sorted { lhs, rhs in
-                if lhs.isSelf != rhs.isSelf { return lhs.isSelf }
-                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
-                return lhs.accountIdHex < rhs.accountIdHex
+                AccountDevicesActivationPresentation.isBlockerOrderedBefore(
+                    lhs: (lhs.accountIdHex, lhs.name, lhs.isSelf),
+                    rhs: (rhs.accountIdHex, rhs.name, rhs.isSelf)
+                )
             }
             .map { $0.isSelf ? L10n.formatted("%@ (You)", $0.name) : $0.name }
     }

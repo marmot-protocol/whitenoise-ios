@@ -373,8 +373,7 @@ chat's linked-devices status (`AccountDevicesReadinessSection` in chat details):
 `alreadyEnabled` shows On, `eligible` and `notAdmin` show turning on
 automatically, and other states show what the chat waits on (`ownAccount` for
 this user's own devices, and admin-only `blockingAccounts` for whom to ask—never
-which device or how many). Refresh readiness when the chat's epoch advances
-(`ConversationViewModel.isAccountDevicesEpochChange` and `GroupDetailsView`'s
+which device or how many). Refresh readiness when the chat's epoch advances (`GroupDetailsView`'s
 `accountDevicesActivationKey`), as well as on group-state updates. Keep
 `enableAccountDevices` only as an optional admin "Turn On Now" shortcut (in chat
 details and `ClosedLinkedDeviceChatsView`) while `activation` is `eligible`,
