@@ -230,10 +230,11 @@ final class ConversationViewModel {
     private(set) var groupMlsRefreshGeneration: UInt64 = 0
     private(set) var groupRosterRevision: UInt64?
     private(set) var managementState: GroupManagementStateFfi?
-    /// Whether an admin may let members' linked devices join this chat; nil until read.
-    private(set) var accountDevicesActivation: AccountDevicesActivationFfi?
+    /// Readiness to turn on linked devices for this chat (group reason, self
+    /// blocker if any, and blocking accounts for active admins); nil until read.
+    private(set) var accountDevicesReadiness: AccountDevicesReadinessFfi?
+    var accountDevicesActivation: AccountDevicesActivationFfi? { accountDevicesReadiness?.activation }
     @ObservationIgnored private var activationReadSequence = 0
-    private(set) var accountDevicesNudgeDismissalRevision = 0
     private(set) var isEnablingAccountDevices = false
     private(set) var isLoadingOlder = false
     private(set) var isLoadingNewer = false
@@ -258,6 +259,7 @@ final class ConversationViewModel {
     private var groupStateTask: Task<Void, Never>?
     private var groupDetailsTask: Task<Void, Never>?
     private var tailRefreshTask = OwnedTask()
+    private var accountDevicesEpochRefreshTask = OwnedTask()
 
     private static let timelinePageLimit: UInt32 = 50
     private static let liveSubscriptionInitialRetryDelayNanoseconds: UInt64 = 500_000_000
@@ -325,7 +327,6 @@ final class ConversationViewModel {
     @ObservationIgnored private let inviteDeclineCalls: InviteDeclineCalls
     @ObservationIgnored private let groupCalls: ConversationGroupCalls
     @ObservationIgnored private let agentRequestCalls: AgentRequestCalls
-    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readMarkerSleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let readMarkerMarkRead: ConversationReadMarker.MarkReadHandler
     @ObservationIgnored let advisoryPrompter = GroupChangeAdvisoryPrompter()
@@ -1174,8 +1175,7 @@ final class ConversationViewModel {
         groupCalls: ConversationGroupCalls = .live,
         agentRequestCalls: AgentRequestCalls = .live,
         readMarkerSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        readMarkerMarkRead: @escaping ConversationReadMarker.MarkReadHandler = ConversationReadMarker.defaultMarkRead,
-        defaults: UserDefaults = .standard
+        readMarkerMarkRead: @escaping ConversationReadMarker.MarkReadHandler = ConversationReadMarker.defaultMarkRead
     ) {
         self.appState = appState
         self.moderationAccountRef = appState.activeAccountRef
@@ -1190,7 +1190,6 @@ final class ConversationViewModel {
         self.inviteDeclineCalls = inviteDeclineCalls
         self.groupCalls = groupCalls
         self.agentRequestCalls = agentRequestCalls
-        self.defaults = defaults
         self.readMarkerSleep = readMarkerSleep
         self.readMarkerMarkRead = readMarkerMarkRead
         let hiddenMessageIds = appState.activeAccountRef.map {
@@ -1238,6 +1237,7 @@ final class ConversationViewModel {
         groupStateTask?.cancel()
         groupDetailsTask?.cancel()
         tailRefreshTask.cancel()
+        accountDevicesEpochRefreshTask.cancel()
         agentRequestSenderLoadTask?.cancel()
         composer.cancelDraftMediaUploads()
     }
@@ -1762,7 +1762,8 @@ final class ConversationViewModel {
         timelineStore.visibilityPerformance.reset()
         recovery.invalidate()
         activationReadSequence &+= 1
-        accountDevicesActivation = nil
+        accountDevicesEpochRefreshTask.cancel()
+        accountDevicesReadiness = nil
         timelineTask?.cancel()
         timelineTask = nil
         groupStateTask?.cancel()
@@ -1925,6 +1926,12 @@ final class ConversationViewModel {
         }
         let previousWindow = conversationWindow
         conversationWindow = snapshot
+        if Self.isAccountDevicesEpochChange(
+            previousEpoch: previousWindow?.header.epoch,
+            nextEpoch: snapshot.header.epoch
+        ) {
+            scheduleAccountDevicesEpochRefresh()
+        }
         // Mutating an observed property invalidates the whole conversation view,
         // so only touch the admission when a page is actually pending.
         if pageAdmission.unresolvedRevision != nil {
@@ -3174,51 +3181,47 @@ final class ConversationViewModel {
         await refreshAccountDevicesActivation()
     }
 
-    /// Reads whether an admin may let members' linked devices join this chat.
+    /// Reads what turning on linked devices waits on for this chat.
     /// Advisory: `enableAccountDevices` checks again under the engine lock.
     func refreshAccountDevicesActivation() async {
         activationReadSequence &+= 1
         let sequence = activationReadSequence
         guard let appState, let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient() else {
-            accountDevicesActivation = nil
+            accountDevicesReadiness = nil
             return
         }
         let groupIdHex = group.groupIdHex
         let generation = appState.runtimeGeneration
-        let activation = try? await groupCalls.accountDevicesActivation(client, accountRef, groupIdHex)
+        let readiness = try? await groupCalls.accountDevicesActivation(client, accountRef, groupIdHex)
         // A read from a replaced runtime, another profile, or superseded refresh is stale.
         guard group.groupIdHex == groupIdHex, appState.runtimeGeneration == generation,
               appState.activeAccountRef == accountRef,
               sequence == activationReadSequence else { return }
-        accountDevicesActivation = activation
+        accountDevicesReadiness = readiness
     }
 
-    /// Whether the conversation's linked-devices nudge is suppressed by a recent dismissal.
-    func isAccountDevicesNudgeCoolingDown(now: Date = .now) -> Bool {
-        _ = accountDevicesNudgeDismissalRevision
-        guard let accountIdHex = appState?.activeAccount?.accountIdHex else { return false }
-        return AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: accountIdHex,
-            groupIdHex: group.groupIdHex,
-            now: now,
-            defaults: defaults
-        )
+    /// Whether a conversation window snapshot reflects a new MLS epoch where
+    /// automatic account-devices activation or leaf capability updates may have landed.
+    nonisolated static func isAccountDevicesEpochChange(
+        previousEpoch: UInt64?,
+        nextEpoch: UInt64?
+    ) -> Bool {
+        guard let previousEpoch, let nextEpoch else { return false }
+        return previousEpoch != nextEpoch
     }
 
-    /// Dismisses the conversation's linked-devices nudge for the cooldown window.
-    func dismissAccountDevicesNudge(now: Date = .now) {
-        guard let accountIdHex = appState?.activeAccount?.accountIdHex else { return }
-        AccountDevicesNudgeCooldown.dismiss(
-            accountIdHex: accountIdHex,
-            groupIdHex: group.groupIdHex,
-            now: now,
-            defaults: defaults
-        )
-        accountDevicesNudgeDismissalRevision &+= 1
+    private func scheduleAccountDevicesEpochRefresh() {
+        let taskID = UUID()
+        let task = Task { [weak self] in
+            defer { self?.accountDevicesEpochRefreshTask.finish(taskID) }
+            await self?.refreshAccountDevicesActivation()
+        }
+        accountDevicesEpochRefreshTask.install(taskID, task)
     }
 
-    /// Turns on linked devices for this chat (one irreversible admin commit),
+    /// Optional admin shortcut to turn on linked devices immediately (one
+    /// irreversible admin commit; MDK also turns it on automatically once eligible),
     /// routing advisory refusals through `prompter` on whichever view is on top.
     /// Returns a user-facing error message when the call fails.
     @discardableResult
@@ -3231,7 +3234,6 @@ final class ConversationViewModel {
         isEnablingAccountDevices = true
         defer { isEnablingAccountDevices = false }
         let groupIdHex = group.groupIdHex
-        let accountIdHex = appState.activeAccount?.accountIdHex
         do {
             appState.present(.warning(
                 L10n.string("Turning on linked devices…"),
@@ -3244,14 +3246,6 @@ final class ConversationViewModel {
                 groupIdHex: groupIdHex
             ) { client in
                 try await self.groupCalls.enableAccountDevices(client, accountRef, groupIdHex)
-            }
-            if let accountIdHex {
-                AccountDevicesNudgeCooldown.clear(
-                    accountIdHex: accountIdHex,
-                    groupIdHex: groupIdHex,
-                    defaults: defaults
-                )
-                accountDevicesNudgeDismissalRevision &+= 1
             }
             guard appState.activeAccountRef == accountRef,
                   group.groupIdHex == groupIdHex else { return nil }

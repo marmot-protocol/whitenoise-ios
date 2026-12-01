@@ -21,7 +21,11 @@ struct DeviceLinkStoreTests {
             try await eventually { store.presentedPromptID == "incoming" }
 
             f.roster = [linkedDevice(slot: hex("b1"), isThisDevice: true), linkedDevice(slot: hex("b2"))]
-            f.closed = 3
+            f.closed = [
+                closedLinkedDeviceChat(groupIdHex: hex("e1"), reason: .accountDevicesOff, activation: .eligible),
+                closedLinkedDeviceChat(groupIdHex: hex("e2"), reason: .accountDevicesOff, activation: .membersNeedUpdate),
+                closedLinkedDeviceChat(groupIdHex: hex("e3"), reason: .deviceLimitReached, activation: .alreadyEnabled),
+            ]
             f.leftover = 2
             f.fresh = true
             store.observe(.linkedDevicesChanged(accountIdHex: id, accountLabel: label), using: f.appState)
@@ -29,6 +33,7 @@ struct DeviceLinkStoreTests {
             #expect(store.thisDevice?.slotIdHex == hex("b1"))
             #expect(store.otherDevices.map(\.slotIdHex) == [hex("b2")])
             #expect(store.device(hex("b2")) == f.roster[1])
+            #expect(store.closedLinkedDeviceChats == f.closed)
             #expect(store.chatsClosedToLinkedDevices == 3)
             #expect(store.leftoverChats == 2)
 
@@ -481,23 +486,28 @@ extension DeviceLinkStoreTests {
             f.roster = [linkedDevice(slot: hex("b1"), isThisDevice: true)]
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 newDevice: .linked,
-                chatProgress: [LinkChatProgressFfi(slotIdHex: hex("b1"), onNewDevice: true, total: 3, remaining: 2)]
+                chatProgress: [LinkChatProgressFfi(slotIdHex: hex("b1"), onNewDevice: true, total: 3, remaining: 2, closed: 7)]
             )
             let store = f.makeStore(defaults: defaults)
             await store.refresh(using: f.appState)
 
-            // Active joining progress wins over the post-link notice.
+            // Active joining progress wins over the post-link notice and carries MDK's closed count.
             #expect(
                 store.attentionBanner(using: f.appState, hasVisibleChats: true)
-                    == .syncingChats(ChatSyncProgressBanner(done: 1, total: 3, onNewDevice: true, closedChats: 0))
+                    == .syncingChats(ChatSyncProgressBanner(done: 1, total: 3, onNewDevice: true, closedChats: 7))
             )
 
-            // Once joining finishes, a linked new device with chats sees the dismissible notice;
-            // an empty list defers to the linked empty state instead of duplicating it.
-            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .linked)
+            // Once joining finishes, a linked new device with chats sees the dismissible notice
+            // carrying the remaining closed count from link progress; an empty list defers to
+            // the linked empty state instead of duplicating it.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                newDevice: .linked,
+                chatProgress: [LinkChatProgressFfi(slotIdHex: hex("b1"), onNewDevice: true, total: 3, remaining: 0, closed: 7)]
+            )
             await store.refresh(using: f.appState)
+            #expect(store.newDeviceClosedChatsCount == 7)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
-            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == .postLinkChatsNotice)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == .postLinkChatsNotice(closedChats: 7))
 
             store.dismissPostLinkChatsNotice()
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == nil)

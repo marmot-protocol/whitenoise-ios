@@ -61,16 +61,26 @@ struct DeviceAttentionBannerView: View {
                     Button("Devices", action: onOpenDevices)
                 }
             }
-        case .postLinkChatsNotice:
+        case .postLinkChatsNotice(let closedChats):
             card(
                 systemImage: "laptopcomputer.and.iphone", tint: .accentColor,
                 title: Text("Missing older chats?"),
-                message: Text("Older chats stay on your other device until everyone updates and a chat admin turns on linked devices."),
+                message: postLinkNoticeMessage(closedChats: closedChats),
                 showsMoreInfo: true
             ) {
                 dismissPostLinkNoticeButton
             }
         }
+    }
+
+    private func postLinkNoticeMessage(closedChats: UInt32) -> Text {
+        if closedChats > 0 {
+            return Text(verbatim: L10n.plural(
+                "%lld chats on your other device aren’t ready for linked devices yet. They’ll turn on automatically once everyone updates.",
+                Int64(closedChats)
+            ))
+        }
+        return Text("Older chats stay on your other device until everyone updates White Noise, then turn on automatically.")
     }
 
     private var dismissPostLinkNoticeButton: some View {
@@ -92,6 +102,12 @@ struct DeviceAttentionBannerView: View {
 
     private func syncingChatsMessage(_ progress: ChatSyncProgressBanner) -> Text {
         if progress.onNewDevice {
+            if progress.closedChats > 0 {
+                return Text(verbatim: L10n.plural(
+                    "%lld chats on your other device aren’t ready for linked devices yet.",
+                    Int64(progress.closedChats)
+                ))
+            }
             return Text("Only chats with linked devices turned on appear here.")
         }
         if progress.closedChats > 0 {

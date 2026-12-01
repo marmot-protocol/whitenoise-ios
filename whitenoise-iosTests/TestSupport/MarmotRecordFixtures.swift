@@ -279,6 +279,8 @@ func managementState(
     disbanding: Bool = false,
     canEnableDisbanding: Bool = false,
     canDisband: Bool = false,
+    hasDisbandingBlockers: Bool? = nil,
+    ownAccountBlocksDisbanding: Bool = false,
     disbandingBlockers: [String] = [],
     disbandRequest: DisbandRequestFfi? = nil
 ) -> GroupManagementStateFfi {
@@ -298,9 +300,35 @@ func managementState(
         disbanding: disbanding,
         canEnableDisbanding: canEnableDisbanding,
         canDisband: canDisband,
+        hasDisbandingBlockers: hasDisbandingBlockers ?? !disbandingBlockers.isEmpty,
+        ownAccountBlocksDisbanding: ownAccountBlocksDisbanding,
         disbandingBlockers: disbandingBlockers,
         disbandRequest: disbandRequest,
         memberActions: []
+    )
+}
+
+func accountDevicesReadiness(
+    _ activation: AccountDevicesActivationFfi,
+    ownAccount: AccountDevicesBlockFfi? = nil,
+    blockingAccounts: [AccountDevicesBlockerFfi] = []
+) -> AccountDevicesReadinessFfi {
+    AccountDevicesReadinessFfi(
+        activation: activation,
+        ownAccount: ownAccount,
+        blockingAccounts: blockingAccounts
+    )
+}
+
+func closedLinkedDeviceChat(
+    groupIdHex: String,
+    reason: ChatClosedToLinkedDevicesReasonFfi = .accountDevicesOff,
+    activation: AccountDevicesActivationFfi = .membersNeedUpdate
+) -> ChatClosedToLinkedDevicesFfi {
+    ChatClosedToLinkedDevicesFfi(
+        groupIdHex: groupIdHex,
+        reason: reason,
+        activation: activation
     )
 }
 

@@ -14,37 +14,80 @@ struct AccountDevicesActivationTests {
             appState.activeAccountRef = primary.label
 
             let target = group(name: "Design Team", id: hex("41"))
-            var activation: AccountDevicesActivationFfi = .membersNeedUpdate
+            let blocker = AccountDevicesBlockerFfi(accountIdHex: hex("b1"), block: .needsUpdate)
+            var readiness = accountDevicesReadiness(
+                .membersNeedUpdate,
+                ownAccount: .needsUpdate,
+                blockingAccounts: [blocker]
+            )
             var calls = ConversationGroupCalls.live
             calls.accountDevicesActivation = { _, accountRef, groupIdHex in
                 #expect(accountRef == primary.label)
                 #expect(groupIdHex == target.groupIdHex)
-                return activation
+                return readiness
             }
 
             let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
             await viewModel.refreshAccountDevicesActivation()
             #expect(viewModel.accountDevicesActivation == .membersNeedUpdate)
+            #expect(viewModel.accountDevicesReadiness?.ownAccount == .needsUpdate)
+            #expect(viewModel.accountDevicesReadiness?.blockingAccounts == [blocker])
 
             // The last member rotates their leaf without changing AppGroupRecordFfi.
-            activation = .eligible
+            readiness = accountDevicesReadiness(.eligible)
             await viewModel.handleGroupStateUpdated(using: appState)
             #expect(viewModel.group == target)
             #expect(viewModel.accountDevicesActivation == .eligible)
+            #expect(viewModel.accountDevicesReadiness?.blockingAccounts.isEmpty == true)
 
             // Another admin enables linked devices without changing AppGroupRecordFfi.
-            activation = .alreadyEnabled
+            readiness = accountDevicesReadiness(.alreadyEnabled)
             await viewModel.handleGroupStateUpdated(using: appState)
             #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
         }
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func enableAccountDevicesAppliesMutationClearsCooldownAndRefreshesActivation() async throws {
-        let suiteName = "AccountDevicesActivationTests.enable.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func windowEpochChangeRefreshesReadinessWithoutRefreshingSameEpoch() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
 
+            let target = group(name: "Design Team", id: hex("40"))
+            var readiness = accountDevicesReadiness(.eligible)
+            var reads = 0
+            var calls = ConversationGroupCalls.live
+            calls.accountDevicesActivation = { _, accountRef, groupIdHex in
+                #expect(accountRef == primary.label)
+                #expect(groupIdHex == target.groupIdHex)
+                reads += 1
+                return readiness
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            // First snapshot seeds the epoch without triggering an extra read.
+            viewModel.installConversationWindow(conversationWindowSnapshot(groupIdHex: target.groupIdHex, epoch: 5))
+            #expect(!ConversationViewModel.isAccountDevicesEpochChange(previousEpoch: nil, nextEpoch: 5))
+            #expect(!ConversationViewModel.isAccountDevicesEpochChange(previousEpoch: 5, nextEpoch: 5))
+            #expect(ConversationViewModel.isAccountDevicesEpochChange(previousEpoch: 5, nextEpoch: 6))
+
+            // Same epoch does not re-read readiness.
+            viewModel.installConversationWindow(conversationWindowSnapshot(groupIdHex: target.groupIdHex, epoch: 5))
+            await Task.yield()
+            #expect(reads == 0)
+
+            // Advancing the epoch (for example, MDK's automatic activation commit) refreshes readiness.
+            readiness = accountDevicesReadiness(.alreadyEnabled)
+            viewModel.installConversationWindow(conversationWindowSnapshot(groupIdHex: target.groupIdHex, epoch: 6))
+            try await eventually { viewModel.accountDevicesActivation == .alreadyEnabled }
+            #expect(reads == 1)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesAppliesMutationAndRefreshesActivation() async throws {
         try await withTestClient { client in
             let primary = accountSummary("primary", byte: "a1")
             let appState = AppState.test(client: client)
@@ -59,7 +102,7 @@ struct AccountDevicesActivationTests {
             calls.accountDevicesActivation = { _, accountRef, groupIdHex in
                 #expect(accountRef == primary.label)
                 #expect(groupIdHex == target.groupIdHex)
-                return activation
+                return accountDevicesReadiness(activation)
             }
             calls.enableAccountDevices = { _, accountRef, groupIdHex in
                 #expect(accountRef == primary.label)
@@ -72,11 +115,8 @@ struct AccountDevicesActivationTests {
             let viewModel = ConversationViewModel(
                 appState: appState,
                 group: target,
-                groupCalls: calls,
-                defaults: defaults
+                groupCalls: calls
             )
-            viewModel.dismissAccountDevicesNudge()
-            #expect(viewModel.isAccountDevicesNudgeCoolingDown())
 
             await viewModel.refreshAccountDevicesActivation()
             #expect(viewModel.accountDevicesActivation == .eligible)
@@ -92,7 +132,6 @@ struct AccountDevicesActivationTests {
             #expect(notifiedGroupIds == [target.groupIdHex])
             #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
             #expect(!viewModel.isEnablingAccountDevices)
-            #expect(!viewModel.isAccountDevicesNudgeCoolingDown())
         }
     }
 
@@ -107,7 +146,7 @@ struct AccountDevicesActivationTests {
             let target = group(name: "Design Team", id: hex("43"))
             let prompter = GroupChangeAdvisoryPrompter()
             var calls = ConversationGroupCalls.live
-            calls.accountDevicesActivation = { _, _, _ in .eligible }
+            calls.accountDevicesActivation = { _, _, _ in accountDevicesReadiness(.eligible) }
             calls.enableAccountDevices = { _, _, _ in
                 throw MarmotKitError.GroupCatchingUp(groupIdHex: target.groupIdHex)
             }
@@ -141,7 +180,7 @@ struct AccountDevicesActivationTests {
             var calls = ConversationGroupCalls.live
             calls.accountDevicesActivation = { _, _, _ in
                 await checkpoint.pause()
-                return .eligible
+                return accountDevicesReadiness(.eligible)
             }
 
             let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
@@ -171,9 +210,9 @@ struct AccountDevicesActivationTests {
                 readCount += 1
                 if readCount == 1 {
                     await firstReadCheckpoint.pause()
-                    return .eligible
+                    return accountDevicesReadiness(.eligible)
                 }
-                return .alreadyEnabled
+                return accountDevicesReadiness(.alreadyEnabled)
             }
 
             let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
@@ -193,10 +232,6 @@ struct AccountDevicesActivationTests {
 
     @Test(.marmotRuntimeConcurrencyLimit)
     func enableAccountDevicesSkipsCrossAccountApplyWhenProfileSwitchesDuringCommit() async throws {
-        let suiteName = "AccountDevicesActivationTests.switch.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
         try await withTestClient { client in
             let primary = accountSummary("primary", byte: "a1")
             let secondary = accountSummary("secondary", byte: "a2")
@@ -206,15 +241,10 @@ struct AccountDevicesActivationTests {
 
             let target = group(name: "Design Team", id: hex("46"))
             let updated = group(name: "Design Team Updated", id: hex("46"))
-            AccountDevicesNudgeCooldown.dismiss(
-                accountIdHex: primary.accountIdHex,
-                groupIdHex: target.groupIdHex,
-                defaults: defaults
-            )
 
             let commitCheckpoint = AsyncTestCheckpoint()
             var calls = ConversationGroupCalls.live
-            calls.accountDevicesActivation = { _, _, _ in .alreadyEnabled }
+            calls.accountDevicesActivation = { _, _, _ in accountDevicesReadiness(.alreadyEnabled) }
             calls.enableAccountDevices = { _, _, _ in
                 await commitCheckpoint.pause()
                 return Self.mutationResult(group: updated, accountIdHex: primary.accountIdHex)
@@ -223,8 +253,7 @@ struct AccountDevicesActivationTests {
             let viewModel = ConversationViewModel(
                 appState: appState,
                 group: target,
-                groupCalls: calls,
-                defaults: defaults
+                groupCalls: calls
             )
             var notifiedGroupIds: [String] = []
             let enableTask = Task {
@@ -244,11 +273,6 @@ struct AccountDevicesActivationTests {
             #expect(notifiedGroupIds.isEmpty)
             #expect(viewModel.group.name == target.name)
             #expect(appState.activeToast == nil)
-            #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
-                accountIdHex: primary.accountIdHex,
-                groupIdHex: target.groupIdHex,
-                defaults: defaults
-            ))
         }
     }
 

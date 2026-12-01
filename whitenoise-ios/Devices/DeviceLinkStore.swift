@@ -46,7 +46,8 @@ final class DeviceLinkStore {
     private(set) var snapshot: DeviceLinkSnapshotFfi?
     private(set) var devices: [LinkedDeviceFfi] = []
     private(set) var devicesLoadError: String?
-    private(set) var chatsClosedToLinkedDevices: UInt32 = 0
+    private(set) var closedLinkedDeviceChats: [ChatClosedToLinkedDevicesFfi] = []
+    var chatsClosedToLinkedDevices: UInt32 { UInt32(clamping: closedLinkedDeviceChats.count) }
     private(set) var leftoverChats: UInt32 = 0
     private(set) var signIns: [UnrecognizedSignInFfi] = []
     private(set) var signInsLoadError: String?
@@ -134,13 +135,14 @@ final class DeviceLinkStore {
         devices.first { $0.slotIdHex == slotIdHex }
     }
 
+    var newDeviceClosedChatsCount: UInt32 {
+        LinkedDevicePresentation.newDeviceClosedChats(in: chatProgress)
+    }
+
     func attentionBanner(using appState: AppState, hasVisibleChats: Bool) -> DeviceAttentionBanner? {
         guard isAvailable else { return nil }
         _ = postLinkNoticeDismissalRevision
-        let syncProgress = LinkedDevicePresentation.activeChatProgress(
-            in: chatProgress,
-            closedChats: chatsClosedToLinkedDevices
-        )
+        let syncProgress = LinkedDevicePresentation.activeChatProgress(in: chatProgress)
         let showsPostLinkNotice: Bool
         if hasVisibleChats,
            hasDeviceGroup,
@@ -163,7 +165,8 @@ final class DeviceLinkStore {
             newDeviceFlowVisible: sheet == .linkThisDevice,
             otherProfileRequest: otherProfileRequest(using: appState),
             chatSyncProgress: syncProgress,
-            showsPostLinkChatsNotice: showsPostLinkNotice
+            showsPostLinkChatsNotice: showsPostLinkNotice,
+            postLinkClosedChats: newDeviceClosedChatsCount
         )
     }
 
@@ -396,7 +399,7 @@ final class DeviceLinkStore {
                 guard current() else { return }
                 devices = next
                 devicesLoadError = nil
-                chatsClosedToLinkedDevices = counts.0 ?? 0
+                closedLinkedDeviceChats = counts.0 ?? []
                 leftoverChats = counts.1 ?? 0
                 startedFresh = counts.2 ?? false
                 await applyPendingOwnLabel(using: appState)
@@ -453,7 +456,7 @@ final class DeviceLinkStore {
         }
         snapshot = nil
         devicesLoadError = nil
-        chatsClosedToLinkedDevices = 0
+        closedLinkedDeviceChats = []
         leftoverChats = 0
         signIns = []
         signInsLoadError = nil

@@ -144,11 +144,14 @@ struct DeviceLinkPresentationTests {
         func progress(_ entries: [LinkChatProgressFfi]) -> String? {
             LinkedDevicePresentation.chatProgress(newDevice, progress: entries)
         }
-        let approving = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: false, total: 10, remaining: 3)
-        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 10, remaining: 3)
+        let approving = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: false, total: 10, remaining: 3, closed: 0)
+        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 10, remaining: 3, closed: 0)
+        let joiningWithClosed = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 10, remaining: 3, closed: 4)
         #expect(progress([approving]) != nil)
         #expect(progress([joining]) != nil)
         #expect(progress([approving]) != progress([joining]))
+        #expect(progress([joiningWithClosed]) != progress([joining]))
+        #expect(progress([joiningWithClosed])?.contains("4") == true)
         #expect(progress([]) == nil)
         #expect(progress([LinkChatProgressFfi(slotIdHex: hex("c"), onNewDevice: false, total: 10, remaining: 3)]) == nil)
         #expect(progress([LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: false, total: 10, remaining: 0)]) == nil)
@@ -240,27 +243,29 @@ struct DeviceLinkPresentationTests {
         #expect(select(step: .joining, syncing: sync) == .linkingThisDevice)
         #expect(select(step: .joining, flowVisible: true) == nil)
         #expect(select(syncing: sync, postLinkNotice: true) == .syncingChats(sync))
-        #expect(select(postLinkNotice: true) == .postLinkChatsNotice)
+        #expect(select(postLinkNotice: true) == .postLinkChatsNotice(closedChats: 0))
         #expect(select() == nil)
     }
 
-    @Test func activeChatProgressPrefersThisDevicesJoiningProgressAndIgnoresCompletedOrInvalid() {
-        let approving = LinkChatProgressFfi(slotIdHex: hex("a"), onNewDevice: false, total: 8, remaining: 5)
-        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 4, remaining: 3)
-        let completed = LinkChatProgressFfi(slotIdHex: hex("c"), onNewDevice: true, total: 4, remaining: 0)
-        let invalid = LinkChatProgressFfi(slotIdHex: hex("d"), onNewDevice: true, total: 2, remaining: 5)
+    @Test func activeChatProgressPrefersThisDevicesJoiningProgressAndCarriesClosedCountOnBothSides() {
+        let approving = LinkChatProgressFfi(slotIdHex: hex("a"), onNewDevice: false, total: 8, remaining: 5, closed: 12)
+        let joining = LinkChatProgressFfi(slotIdHex: hex("b"), onNewDevice: true, total: 4, remaining: 3, closed: 9)
+        let completed = LinkChatProgressFfi(slotIdHex: hex("c"), onNewDevice: true, total: 4, remaining: 0, closed: 6)
+        let invalid = LinkChatProgressFfi(slotIdHex: hex("d"), onNewDevice: true, total: 2, remaining: 5, closed: 3)
 
-        // New-device joining wins over approver progress and carries 0 closed chats (approver-local count).
+        // New-device joining wins over approver progress and preserves MDK's closed count.
         #expect(
-            LinkedDevicePresentation.activeChatProgress(in: [approving, joining], closedChats: 12)
-                == ChatSyncProgressBanner(done: 1, total: 4, onNewDevice: true, closedChats: 0)
+            LinkedDevicePresentation.activeChatProgress(in: [approving, joining])
+                == ChatSyncProgressBanner(done: 1, total: 4, onNewDevice: true, closedChats: 9)
         )
-        // Approver progress carries closed chats so the banner explains skipped chats.
+        // Approver progress also carries its own closed count from MDK.
         #expect(
-            LinkedDevicePresentation.activeChatProgress(in: [completed, invalid, approving], closedChats: 12)
+            LinkedDevicePresentation.activeChatProgress(in: [completed, invalid, approving])
                 == ChatSyncProgressBanner(done: 3, total: 8, onNewDevice: false, closedChats: 12)
         )
-        #expect(LinkedDevicePresentation.activeChatProgress(in: [completed, invalid], closedChats: 12) == nil)
+        #expect(LinkedDevicePresentation.activeChatProgress(in: [completed, invalid]) == nil)
+        #expect(LinkedDevicePresentation.newDeviceClosedChats(in: [approving, completed]) == 6)
+        #expect(LinkedDevicePresentation.newDeviceClosedChats(in: [approving]) == 0)
         #expect(LinkedDevicePresentation.shouldShowLinkedEmptyChatsState(
             hasDeviceGroup: true, startedFresh: false, newDeviceStep: .linked
         ))
@@ -290,82 +295,6 @@ struct DeviceLinkPresentationTests {
         // Empty identifiers never persist.
         PostLinkChatsNoticeDismissal.dismiss(accountIdHex: "", slotIdHex: hex("b1"), defaults: defaults)
         #expect(!PostLinkChatsNoticeDismissal.isDismissed(accountIdHex: "", slotIdHex: hex("b1"), defaults: defaults))
-    }
-
-    @Test func accountDevicesNudgeCooldownExpiresAfterCooldownAndClearsOnEnable() throws {
-        let suiteName = "DeviceLinkPresentationTests.nudgeCooldown.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let start = Date(timeIntervalSince1970: 1_700_000_000)
-        let beforeExpiry = start.addingTimeInterval(AccountDevicesNudgeCooldown.cooldownInterval - 1)
-        let atExpiry = start.addingTimeInterval(AccountDevicesNudgeCooldown.cooldownInterval)
-
-        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: start, defaults: defaults
-        ))
-        AccountDevicesNudgeCooldown.dismiss(
-            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: start, defaults: defaults
-        )
-        #expect(AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: beforeExpiry, defaults: defaults
-        ))
-        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: hex("a1"), groupIdHex: hex("g1"), now: atExpiry, defaults: defaults
-        ))
-        // Scoped per profile and group.
-        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: hex("a2"), groupIdHex: hex("g1"), now: beforeExpiry, defaults: defaults
-        ))
-        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: hex("a1"), groupIdHex: hex("g2"), now: beforeExpiry, defaults: defaults
-        ))
-
-        // Dismissing another chat after expiry prunes the expired entry.
-        AccountDevicesNudgeCooldown.dismiss(
-            accountIdHex: hex("a1"), groupIdHex: hex("g2"), now: atExpiry, defaults: defaults
-        )
-        let stored = defaults.dictionary(forKey: AccountDevicesNudgeCooldown.storageKey) as? [String: Double]
-        #expect(stored?.keys.contains("\(hex("a1")):\(hex("g1"))") == false)
-        #expect(stored?.keys.contains("\(hex("a1")):\(hex("g2"))") == true)
-
-        AccountDevicesNudgeCooldown.clear(accountIdHex: hex("a1"), groupIdHex: hex("g2"), defaults: defaults)
-        #expect(!AccountDevicesNudgeCooldown.isCoolingDown(
-            accountIdHex: hex("a1"), groupIdHex: hex("g2"), now: atExpiry, defaults: defaults
-        ))
-    }
-
-    @Test func accountDevicesConversationBannerRequiresEligibleActiveUnblockedChat() {
-        func shows(
-            activation: AccountDevicesActivationFfi? = .eligible,
-            pendingInvite: Bool = false,
-            active: Bool = true,
-            disbanding: Bool = false,
-            searching: Bool = false,
-            recovery: Bool = false,
-            coolingDown: Bool = false
-        ) -> Bool {
-            AccountDevicesNudgePolicy.shouldShowConversationBanner(
-                activation: activation,
-                hasPendingInvite: pendingInvite,
-                isActiveParticipant: active,
-                isDisbandingOrDisbanded: disbanding,
-                isSearchActive: searching,
-                hasRecoveryBanner: recovery,
-                isCoolingDown: coolingDown
-            )
-        }
-        #expect(shows())
-        #expect(!shows(activation: nil))
-        #expect(!shows(activation: .alreadyEnabled))
-        #expect(!shows(activation: .notAdmin))
-        #expect(!shows(activation: .membersNeedUpdate))
-        #expect(!shows(pendingInvite: true))
-        #expect(!shows(active: false))
-        #expect(!shows(disbanding: true))
-        #expect(!shows(searching: true))
-        #expect(!shows(recovery: true))
-        #expect(!shows(coolingDown: true))
     }
 
     @Test func onlyADeviceThatJustFinishedSetupIsOfferedToLinkItself() {
@@ -399,7 +328,84 @@ struct DeviceLinkPresentationTests {
         for activation in all {
             let explained = AccountDevicesActivationPresentation.blocker(activation) != nil
             #expect(explained == (activation != .eligible && activation != .alreadyEnabled))
+            #expect(!AccountDevicesActivationPresentation.statusTitle(for: activation).isEmpty)
+            #expect(!AccountDevicesActivationPresentation.statusDetail(for: activation, isDirectMessage: false).isEmpty)
+            #expect(!AccountDevicesActivationPresentation.statusDetail(for: activation, isDirectMessage: true).isEmpty)
         }
+        // Eligible and notAdmin both indicate automatic activation is pending.
+        #expect(
+            AccountDevicesActivationPresentation.statusTitle(for: .eligible)
+                == AccountDevicesActivationPresentation.statusTitle(for: .notAdmin)
+        )
+        #expect(
+            AccountDevicesActivationPresentation.statusDetail(for: .eligible, isDirectMessage: false)
+                == AccountDevicesActivationPresentation.statusDetail(for: .notAdmin, isDirectMessage: false)
+        )
+    }
+
+    @Test func blockingAccountsPlaceSelfFirstThenSortAlphabeticallyByDisplayName() {
+        let selfId = hex("a1")
+        let bobId = hex("b2")
+        let aliceId = hex("c3")
+        let names = [selfId: "Zoe", bobId: "Bob", aliceId: "alice"]
+        let blockers = [
+            AccountDevicesBlockerFfi(accountIdHex: bobId, block: .deviceLimitExceeded),
+            AccountDevicesBlockerFfi(accountIdHex: selfId, block: .needsUpdate),
+            AccountDevicesBlockerFfi(accountIdHex: aliceId, block: .needsReplacement),
+        ]
+
+        let ordered = AccountDevicesActivationPresentation.orderedBlockers(
+            blockers,
+            myAccountIdHex: selfId.uppercased(),
+            resolveName: { names[$0] ?? "" }
+        )
+
+        #expect(ordered.map(\.accountIdHex) == [selfId, aliceId, bobId])
+        #expect(ordered.map(\.isSelf) == [true, false, false])
+    }
+
+    @Test func closedLinkedDeviceChatsGroupIntoOrderedActionableBuckets() {
+        let chats = [
+            closedLinkedDeviceChat(groupIdHex: hex("1"), reason: .chatRelays, activation: .alreadyEnabled),
+            closedLinkedDeviceChat(groupIdHex: hex("2"), reason: .accountDevicesOff, activation: .eligible),
+            closedLinkedDeviceChat(groupIdHex: hex("3"), reason: .accountDevicesOff, activation: .notAdmin),
+            closedLinkedDeviceChat(groupIdHex: hex("4"), reason: .accountDevicesOff, activation: .membersNeedUpdate),
+            closedLinkedDeviceChat(groupIdHex: hex("5"), reason: .accountDevicesOff, activation: .eligible),
+            closedLinkedDeviceChat(groupIdHex: hex("6"), reason: .deviceLimitReached, activation: .alreadyEnabled),
+            closedLinkedDeviceChat(groupIdHex: hex("7"), reason: .accountDevicesOff, activation: .legacyGroup),
+        ]
+        let titles = [
+            hex("1"): "Relays Chat",
+            hex("2"): "Zeta Team",
+            hex("3"): "Admin Needed",
+            hex("4"): "   ",
+            hex("5"): "Alpha Team",
+            hex("6"): "Full Devices",
+            hex("7"): "Old Group",
+        ]
+
+        let sections = ClosedLinkedDeviceChatPresentation.sections(
+            from: chats,
+            titlesByGroupId: titles,
+            archivedGroupIds: [hex("5")]
+        )
+
+        #expect(ClosedLinkedDeviceChatPresentation.turningOnCount(in: chats) == 3)
+        #expect(sections.map(\.bucket) == [
+            .turningOnAutomatically,
+            .waitingOnMembers,
+            .deviceLimitReached,
+            .cannotSync,
+        ])
+        // Turning-on bucket merges eligible and notAdmin alphabetically, preserves archive mark,
+        // and offers the optional admin shortcut only for eligible chats.
+        #expect(sections[0].rows.map(\.groupIdHex) == [hex("3"), hex("5"), hex("2")])
+        #expect(sections[0].rows.map(\.isArchived) == [false, true, false])
+        #expect(sections[0].rows.map(\.canTurnOnDirectly) == [false, true, true])
+        #expect(sections.dropFirst().flatMap(\.rows).allSatisfy { !$0.canTurnOnDirectly })
+        // Missing/blank title falls back safely instead of exposing raw hex.
+        #expect(sections[1].rows.first?.title == L10n.string("Chat"))
+        #expect(sections[3].rows.map(\.groupIdHex) == [hex("7"), hex("1")])
     }
 }
 

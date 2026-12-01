@@ -406,7 +406,11 @@ struct ChatsListView: View {
                     .appAppearance()
             }
             .sheet(isPresented: $showChatSyncInfo, onDismiss: { secondarySheetVisible = false }) {
-                LinkedDevicesChatSyncInfoSheet(closedChats: appState.deviceLinks.chatsClosedToLinkedDevices)
+                let remoteClosed = appState.deviceLinks.newDeviceClosedChatsCount
+                LinkedDevicesChatSyncInfoSheet(
+                    closedChats: remoteClosed > 0 ? remoteClosed : appState.deviceLinks.chatsClosedToLinkedDevices,
+                    isFromOtherDevice: remoteClosed > 0
+                )
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()
             }
@@ -921,10 +925,18 @@ struct ChatsListView: View {
             startedFresh: appState.deviceLinks.startedFresh,
             newDeviceStep: appState.deviceLinks.newDeviceStep
         ) {
+            let remoteClosed = appState.deviceLinks.newDeviceClosedChatsCount
             ContentUnavailableView {
                 Label("No Multi-Device Chats Yet", systemImage: "laptopcomputer.and.iphone")
             } description: {
-                Text("This device is linked. Older chats can’t add this device until everyone updates White Noise and a chat admin turns on linked devices. New chats you start with updated contacts can sync across your linked devices.")
+                if remoteClosed > 0 {
+                    Text(verbatim: L10n.plural(
+                        "This device is linked. %lld chats on your other device aren’t ready yet and will turn on automatically once everyone updates White Noise. New chats you start with updated contacts can sync across your linked devices.",
+                        Int64(remoteClosed)
+                    ))
+                } else {
+                    Text("This device is linked. Older chats stay on your other device until everyone updates White Noise, then turn on automatically. New chats you start with updated contacts can sync across your linked devices.")
+                }
             } actions: {
                 WNButton(title: "Why Aren’t My Chats Here?", size: .compact) { showChatSyncInfo = true }
                 Button("Devices") { showDevices = true }
