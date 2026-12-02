@@ -268,7 +268,7 @@ final class MediaUploadProgressStore {
     /// Polls `control` until the returned task is cancelled, then clears the entry.
     func track(_ attachments: [MediaDraftAttachment], control: MediaFileTransferControlFfi) -> Task<Void, Never> {
         let byteCounts = attachments.map(\.data.count)
-        guard attachments.count == 1, let id = attachments.first?.id.uuidString else {
+        guard attachments.count == 1, let id = attachments.first?.id else {
             return Task {}
         }
         return Task { [weak self] in

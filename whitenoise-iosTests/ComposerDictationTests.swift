@@ -139,7 +139,7 @@ struct ComposerDictationPresentationTests {
         var text = Self.composer
         text.draft = "Yesterday's caption"
         var media = Self.composer
-        media.attachmentIDs = [UUID()]
+        media.attachmentIDs = [UUID().uuidString]
         var reply = Self.composer
         reply.replyTargetMessageIdHex = hex("ab")
         #expect(!Self.sends(composerNow: text))

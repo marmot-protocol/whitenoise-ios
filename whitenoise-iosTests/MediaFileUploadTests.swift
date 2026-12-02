@@ -463,15 +463,15 @@ struct MediaFileUploadTests {
         let control = MediaFileTransferControlFfi()
 
         let tracking = store.track([draft], control: control)
-        try await eventually { store.fraction(forItemIds: [draft.id.uuidString]) != nil }
+        try await eventually { store.fraction(forItemIds: [draft.id]) != nil }
 
-        #expect(store.fraction(forItemIds: [draft.id.uuidString]) == 0)
+        #expect(store.fraction(forItemIds: [draft.id]) == 0)
         #expect(store.fraction(forItemIds: [UUID().uuidString]) == nil)
-        #expect(store.fraction(forItemIds: [draft.id.uuidString, UUID().uuidString]) == nil)
+        #expect(store.fraction(forItemIds: [draft.id, UUID().uuidString]) == nil)
 
         tracking.cancel()
         await tracking.value
-        #expect(store.fraction(forItemIds: [draft.id.uuidString]) == nil)
+        #expect(store.fraction(forItemIds: [draft.id]) == nil)
     }
 }
 

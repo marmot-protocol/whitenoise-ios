@@ -35,7 +35,7 @@ struct ComposerMediaDraftPresentationTests {
 
     private func draft(id: UUID, mediaType: String) -> MediaDraftAttachment {
         MediaDraftAttachment(
-            id: id,
+            id: id.uuidString,
             fileName: "\(id.uuidString).bin",
             mediaType: mediaType,
             data: Data([0x01]),

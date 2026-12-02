@@ -76,7 +76,7 @@ struct SendDispatchAndCancellationTests {
         #expect(!MediaDraftProcessor.sendsThroughDraft([fits, large]))
         #expect(MediaDraftProcessor.maxDraftAttachmentBytes < MediaDraftProcessor.maxAttachmentBytes)
         // Once MDK holds the large one as a file, the draft holds the message.
-        #expect(MediaDraftProcessor.sendsThroughDraft([fits, large], fileBackedIDs: [large.id.uuidString]))
+        #expect(MediaDraftProcessor.sendsThroughDraft([fits, large], fileBackedIDs: [large.id]))
     }
 
     /// A save keeps an attachment MDK holds as a file by id, carries small ones
@@ -87,10 +87,10 @@ struct SendDispatchAndCancellationTests {
         let copying = attachment(bytes: MediaDraftProcessor.maxDraftAttachmentBytes + 1)
 
         let inputs = MessageDraftAttachmentInputs.inputs(
-            for: [small, staged, copying], retainedIDs: [staged.id.uuidString]
+            for: [small, staged, copying], retainedIDs: [staged.id]
         )
 
-        #expect(inputs == [.inline(attachment: small.messageDraftAttachment), .retained(id: staged.id.uuidString)])
+        #expect(inputs == [.inline(attachment: small.messageDraftAttachment), .retained(id: staged.id)])
         #expect(!MessageDraftAttachmentInputs.needsStaging(small))
         #expect(MessageDraftAttachmentInputs.needsStaging(copying))
         #expect(!MessageDraftAttachmentInputs.needsStaging(attachment(bytes: MediaDraftProcessor.maxAttachmentBytes + 1)))
@@ -103,7 +103,7 @@ struct SendDispatchAndCancellationTests {
         let removedID = UUID().uuidString
 
         let inputs = MessageDraftAttachmentInputs.inputs(
-            for: [small], retainedIDs: [], removingUnnamed: [small.id.uuidString, removedID]
+            for: [small], retainedIDs: [], removingUnnamed: [small.id, removedID]
         )
 
         #expect(inputs == [.inline(attachment: small.messageDraftAttachment), .removed(id: removedID)])
