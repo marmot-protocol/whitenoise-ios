@@ -414,7 +414,7 @@ final class AppState {
     }
     @ObservationIgnored private let moderationReportingAvailability: @MainActor (MarmotClient?) -> Bool
 
-    static func moderationReportingAvailable(on client: MarmotClient?) -> Bool {
+    nonisolated static func moderationReportingAvailable(on client: MarmotClient?) -> Bool {
         client?.moderationReportingAvailable == true
     }
 
