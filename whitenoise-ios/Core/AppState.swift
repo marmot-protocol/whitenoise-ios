@@ -585,6 +585,9 @@ final class AppState {
     let historyNotices = HistoryNoticeStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
+    /// Unlinked-account notification marks, delivery suppression, and serialized
+    /// Notification Center cleanup.
+    let unlinkedNotifications = UnlinkedNotificationSweeper()
     @ObservationIgnored private var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
@@ -637,6 +640,9 @@ final class AppState {
         }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
+        }
+        if case .deviceUnlinked(let accountID, let accountLabel) = event {
+            handleDeviceUnlinked(accountIdHex: accountID, accountLabel: accountLabel)
         }
         deviceLinks.observe(event, using: self)
         let noticeAccountID: String
@@ -1021,6 +1027,9 @@ final class AppState {
             recordSwitch(.unavailable)
             return
         }
+        if let signedInAccount = accounts.first(where: { $0.label == accountRef && !$0.unlinked }) {
+            unlinkedNotifications.noteAccountSignedIn(accountIdHex: signedInAccount.accountIdHex)
+        }
         activeAccountRef = accountRef
 
         restartReadyForegroundMaintenanceIfStopped()
@@ -1315,7 +1324,15 @@ final class AppState {
         notifications.cancelForegroundBatches(accountRef: wipingRef)
         defer { finishAccountExit() }
         guard let exitingClient = client else { throw ForegroundRuntimeMutationError.runtimeUnavailable }
-        if requiringUnlinked { _ = try await requireUnlinked(wipingRef, using: exitingClient) }
+        if requiringUnlinked {
+            let unlinked = try await requireUnlinked(wipingRef, using: exitingClient)
+            unlinkedNotifications.noteUnlinked(accountIdHex: unlinked.accountIdHex, accountRef: unlinked.label)
+            await unlinkedNotifications.sweep(
+                accountIdHexes: [unlinked.accountIdHex],
+                accountRefs: [unlinked.label],
+                in: notifications
+            )
+        }
         await awaitCancelledForegroundMutationFollowups()
         try await wipeAccount(wipingRef, accountIdHex: wipingAccountIdHex, using: exitingClient, routesAway: true)
     }
@@ -1523,6 +1540,7 @@ final class AppState {
 
     func resetInMemoryStateForErasure() {
         deviceLinks.resetForErasure()
+        unlinkedNotifications.resetForErasure()
         historyNotices.clear()
         recentDirectChatPeers = RecentDirectChatPeerStore()
         recentCreatedChatRows = RecentCreatedChatRowStore()
@@ -1829,6 +1847,35 @@ final class AppState {
         )
     }
 
+    func shouldSuppressNotification(
+        accountIdHex: String?,
+        accountRef: String?,
+        wasKnownAtStart: Bool = false
+    ) -> Bool {
+        unlinkedNotifications.shouldSuppressNotification(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef,
+            wasKnownAtStart: wasKnownAtStart,
+            in: accounts
+        )
+    }
+
+    private func handleDeviceUnlinked(accountIdHex: String, accountLabel: String) {
+        let normalizedId = AccountNotificationCleanupPolicy.normalizedAccountIdHex(accountIdHex)
+        var accountRefs: Set<String> = [accountLabel]
+        if let knownLabel = accountStore.accounts.first(where: {
+            AccountNotificationCleanupPolicy.normalizedAccountIdHex($0.accountIdHex) == normalizedId
+        })?.label {
+            accountRefs.insert(knownLabel)
+        }
+        unlinkedNotifications.noteUnlinked(accountIdHex: normalizedId, accountRefs: accountRefs)
+        unlinkedNotifications.scheduleSweep(
+            accountIdHexes: [normalizedId],
+            accountRefs: accountRefs,
+            in: notifications
+        )
+    }
+
     /// Removes a profile another device unlinked from this one, so the user can
     /// sign in again and link this device anew. MDK's wipe skips leaving chats
     /// and deleting the KeyPackage slot, which the other devices already did.
@@ -1839,7 +1886,11 @@ final class AppState {
         guard !blocksAccountWork else {
             throw ForegroundRuntimeMutationError.runtimeUnavailable
         }
-        let account = accounts.first { $0.label == accountRef || $0.accountIdHex == accountRef }
+        let normalizedRef = AccountNotificationCleanupPolicy.normalizedAccountIdHex(accountRef)
+        let account = accounts.first {
+            $0.label == accountRef
+                || AccountNotificationCleanupPolicy.normalizedAccountIdHex($0.accountIdHex) == normalizedRef
+        }
         if let account, account.label == activeAccountRef {
             try await wipeActiveAccount(account.label, requiringUnlinked: true)
             deviceLinks.retireUnlinkedNotice(account.accountIdHex)
@@ -1857,6 +1908,12 @@ final class AppState {
             scheduleNativePushRegistrationIfEnabled()
         }
         let unlinked = try await requireUnlinked(account?.label ?? accountRef, using: lease.client)
+        unlinkedNotifications.noteUnlinked(accountIdHex: unlinked.accountIdHex, accountRef: unlinked.label)
+        await unlinkedNotifications.sweep(
+            accountIdHexes: [unlinked.accountIdHex],
+            accountRefs: [unlinked.label],
+            in: notifications
+        )
         // As for the active wipe: a sign-in's notification defaults must not
         // register push again after the wipe clears it.
         await awaitCancelledForegroundMutationFollowups()
@@ -1868,12 +1925,13 @@ final class AppState {
     /// of the profile that was signed in again since.
     @MainActor
     private func requireUnlinked(_ accountRef: String, using client: MarmotClient) async throws -> AccountSummaryFfi {
-        guard let account = try await client.listAccounts()
-            .first(where: { $0.label == accountRef || $0.accountIdHex == accountRef }),
-            account.unlinked else { throw ProfileNotUnlinkedError() }
+        let normalizedRef = AccountNotificationCleanupPolicy.normalizedAccountIdHex(accountRef)
+        guard let account = try await accountRefreshReads.listAccounts(client).first(where: {
+            $0.label == accountRef
+                || AccountNotificationCleanupPolicy.normalizedAccountIdHex($0.accountIdHex) == normalizedRef
+        }), account.unlinked else { throw ProfileNotUnlinkedError() }
         return account
     }
-
 
     /// Another of the account's devices removed this one. MDK has already
     /// signed the account out here, but it stays listed (`unlinked`), so leave
@@ -1881,20 +1939,47 @@ final class AppState {
     @MainActor
     func leaveUnlinkedAccount(accountIdHex: String) async {
         guard !blocksAccountWork else { return }
+        let normalizedId = AccountNotificationCleanupPolicy.normalizedAccountIdHex(accountIdHex)
+        let knownAccount = accountStore.accounts.first {
+            AccountNotificationCleanupPolicy.normalizedAccountIdHex($0.accountIdHex) == normalizedId
+        }
+        var accountRefs: Set<String> = []
+        if let label = knownAccount?.label, !label.isEmpty {
+            accountRefs.insert(label)
+        }
+        unlinkedNotifications.noteUnlinked(accountIdHex: normalizedId, accountRef: knownAccount?.label)
+        notifications.cancelForegroundBatches(accountIdHexes: [normalizedId], accountRefs: accountRefs)
         do {
             try await refreshAccounts()
+            if let refreshedLabel = accountStore.accounts.first(where: {
+                AccountNotificationCleanupPolicy.normalizedAccountIdHex($0.accountIdHex) == normalizedId
+            })?.label, !refreshedLabel.isEmpty {
+                accountRefs.insert(refreshedLabel)
+            }
         } catch {
             // MDK reported the unlink, so leave even when the refresh failed:
             // mark the row the way MDK lists it, so the chooser doesn't offer it.
-            if let index = accountStore.accounts.firstIndex(where: { $0.accountIdHex == accountIdHex }) {
+            if let index = accountStore.accounts.firstIndex(where: {
+                AccountNotificationCleanupPolicy.normalizedAccountIdHex($0.accountIdHex) == normalizedId
+            }) {
                 accountStore.accounts[index].signedOut = true
                 accountStore.accounts[index].unlinked = true
             }
         }
-        guard let active = activeAccount, active.accountIdHex == accountIdHex else { return }
-        activeAccountRef = nil
-        _ = stopNotificationSubscription()
-        phase = accounts.contains(where: { !$0.signedOut && $0.accountIdHex != accountIdHex }) ? .ready : .onboarding
+        if let active = activeAccount,
+           AccountNotificationCleanupPolicy.normalizedAccountIdHex(active.accountIdHex) == normalizedId {
+            activeAccountRef = nil
+            _ = stopNotificationSubscription()
+            phase = accounts.contains(where: {
+                !$0.signedOut
+                    && AccountNotificationCleanupPolicy.normalizedAccountIdHex($0.accountIdHex) != normalizedId
+            }) ? .ready : .onboarding
+        }
+        await unlinkedNotifications.sweep(
+            accountIdHexes: [normalizedId],
+            accountRefs: accountRefs,
+            in: notifications
+        )
     }
 
     /// Internal (not `private`) so `RuntimeLifecycle.performBootstrap` can drive
@@ -1905,6 +1990,7 @@ final class AppState {
     func refreshAccounts(refreshUnreadSummaries: Bool = true) async throws {
         let setupAtReadStart = pendingAccountSetup
         let attemptRevision = signInAttempts.revision
+        let unlinkEpochAtReadStart = unlinkedNotifications.epoch
         let client = try runtimeClient()
         let localAccounts = try await accountRefreshReads.listAccounts(client)
         try await restoreSignUpIfNeeded(accounts: localAccounts, client: client)
@@ -1951,6 +2037,11 @@ final class AppState {
         onboardingRecoveryAccounts = recoveryAccounts
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
+            await unlinkedNotifications.sweepUnlinkedAccounts(
+                in: readyAccounts,
+                readStartedAtEpoch: unlinkEpochAtReadStart,
+                notifications: notifications
+            )
         }
         if let current = pendingAccountSetup {
             if let currentSetupSnapshot {
@@ -2477,6 +2568,9 @@ final class AppState {
     @MainActor
     private func activateNewIdentity(_ summary: AccountSummaryFfi) async {
         guard !blocksAccountWork else { return }
+        if !summary.unlinked {
+            unlinkedNotifications.noteAccountSignedIn(accountIdHex: summary.accountIdHex)
+        }
         cacheActivatedAccountSummaryIfNeeded(summary)
         activeAccountRef = summary.label
         updateProfileProjectionLocalAccountLabels()

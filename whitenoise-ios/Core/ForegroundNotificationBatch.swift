@@ -76,4 +76,20 @@ nonisolated struct ForegroundNotificationBatch {
         for key in keys { windows[key] = nil }
         return keys.map { Self.identifier(account: $0.account, group: $0.group) }
     }
+
+    mutating func cancel(accountIdHexes: Set<String>, accountRefs: Set<String>) -> [String] {
+        let targetIds = AccountNotificationCleanupPolicy.normalizedAccountIdHexSet(accountIdHexes)
+        let targetRefs = AccountNotificationCleanupPolicy.normalizedAccountRefSet(accountRefs)
+        guard !targetIds.isEmpty || !targetRefs.isEmpty else { return [] }
+        let keys = windows.keys.filter { key in
+            AccountNotificationCleanupPolicy.matchesAccount(
+                accountIdHex: windows[key]?.latest?.userInfo[LocalNotificationProjection.accountIdHexKey],
+                accountRef: key.account,
+                normalizedTargetAccountIdHexes: targetIds,
+                normalizedTargetAccountRefs: targetRefs
+            )
+        }
+        for key in keys { windows[key] = nil }
+        return keys.map { Self.identifier(account: $0.account, group: $0.group) }
+    }
 }

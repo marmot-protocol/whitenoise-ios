@@ -14,10 +14,15 @@ nonisolated protocol NotificationServiceWakeRuntime: AnyObject, Sendable {
         maxWaitMs: UInt32,
         source: NotificationWakeSourceFfi
     ) async throws -> BackgroundNotificationCollectionFfi
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity]
     func applicationBadgeCount() async -> Int?
     func localNotificationsEnabled(accountRefs: Set<String>) async -> [String: Bool]
     func archivedChatKeys(accountRefs: Set<String>) async -> Set<String>
     func shutdownAndClose() async throws
+}
+
+extension NotificationServiceWakeRuntime {
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity] { [] }
 }
 
 nonisolated final class LiveNotificationServiceWakeRuntime: NotificationServiceWakeRuntime {
@@ -53,6 +58,10 @@ nonisolated final class LiveNotificationServiceWakeRuntime: NotificationServiceW
         source: NotificationWakeSourceFfi
     ) async throws -> BackgroundNotificationCollectionFfi {
         try await marmot.collectNotificationsAfterWake(maxWaitMs: maxWaitMs, source: source)
+    }
+
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity] {
+        await NotificationServiceStorageReader.unlinkedAccounts(marmot: marmot)
     }
 
     func applicationBadgeCount() async -> Int? {
@@ -128,6 +137,7 @@ nonisolated struct NotificationServiceWakeEnvironment: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     var sleep: @MainActor @Sendable (Duration) async throws -> Void
     var submitAdditionalPresentation: @MainActor @Sendable (LocalNotificationPresentation, _ applicationBadgeCount: Int?) -> Void
+    var removeNotificationsForUnlinkedAccounts: @MainActor @Sendable (_ accountIdHexes: Set<String>, _ accountRefs: Set<String>) async -> Void = { _, _ in }
 
     static let live = Self(
         makeRuntime: { try LiveNotificationServiceWakeRuntime() },
@@ -162,6 +172,29 @@ nonisolated struct NotificationServiceWakeEnvironment: Sendable {
                 trigger: nil
             )
             UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        },
+        removeNotificationsForUnlinkedAccounts: { accountIdHexes, accountRefs in
+            let center = UNUserNotificationCenter.current()
+            // Read pending before delivered so a request that transitions
+            // between the two reads is still caught by the second read.
+            let pending: [DeliveredNotificationDescriptor] = await withCheckedContinuation { continuation in
+                center.getPendingNotificationRequests { requests in
+                    continuation.resume(returning: requests.map(DeliveredNotificationDescriptor.init(request:)))
+                }
+            }
+            let delivered: [DeliveredNotificationDescriptor] = await withCheckedContinuation { continuation in
+                center.getDeliveredNotifications { notifications in
+                    continuation.resume(returning: notifications.map { DeliveredNotificationDescriptor(request: $0.request) })
+                }
+            }
+            let identifiers = AccountNotificationCleanupPolicy.identifiersToRemove(
+                from: pending + delivered,
+                matchingAccountIdHexes: accountIdHexes,
+                accountRefs: accountRefs
+            )
+            guard !identifiers.isEmpty else { return }
+            center.removePendingNotificationRequests(withIdentifiers: identifiers)
+            center.removeDeliveredNotifications(withIdentifiers: identifiers)
         }
     )
 }
@@ -585,7 +618,7 @@ private final class NotificationServiceWakeSession {
             // iOS's hard expiry remains the cutoff.
             return
         }
-        beginExpirationCleanup(outcome: .expired)
+        beginExpirationCleanup(outcome: preparedDiagnosticOutcome ?? .expired)
     }
 
     /// Transitions this session out because a newer wake arrived. Once
@@ -607,7 +640,7 @@ private final class NotificationServiceWakeSession {
         }
         expirationWatchdogTask?.cancel()
         expirationWatchdogTask = nil
-        beginExpirationCleanup(outcome: .replaced)
+        beginExpirationCleanup(outcome: preparedDiagnosticOutcome ?? .replaced)
     }
 
     /// MainActor cleanup after `NotificationServiceWakeCoordinator` already
@@ -694,6 +727,25 @@ private final class NotificationServiceWakeSession {
                 )
                 diagnosticStage = .collectionCompleted
                 guard await continueCollection(using: runtime) else { return }
+                let unlinkedAccounts = await runtime.unlinkedAccounts()
+                guard await continueCollection(using: runtime) else { return }
+                let unlinkedAccountIdHexes = AccountNotificationCleanupPolicy.normalizedAccountIdHexSet(
+                    Set(unlinkedAccounts.map(\.accountIdHex))
+                )
+                let unlinkedAccountRefs = AccountNotificationCleanupPolicy.normalizedAccountRefSet(
+                    Set(unlinkedAccounts.map(\.accountRef))
+                )
+                let isUnlinkedAccount: (String, String) -> Bool = { accountIdHex, accountRef in
+                    guard !unlinkedAccountIdHexes.isEmpty || !unlinkedAccountRefs.isEmpty else {
+                        return false
+                    }
+                    return AccountNotificationCleanupPolicy.matchesAccount(
+                        accountIdHex: accountIdHex,
+                        accountRef: accountRef,
+                        normalizedTargetAccountIdHexes: unlinkedAccountIdHexes,
+                        normalizedTargetAccountRefs: unlinkedAccountRefs
+                    )
+                }
                 let policy = environment.loadPolicySnapshot()
                 let accountRefs = Set(result.notifications.map(\.accountRef))
                 let enabledByAccountRef = await runtime.localNotificationsEnabled(
@@ -707,6 +759,7 @@ private final class NotificationServiceWakeSession {
                     NotificationPresentationPolicy.accountRefsRequiringArchivedLookup(
                         for: result,
                         localNotificationsEnabled: localNotificationsEnabled,
+                        isUnlinkedAccount: isUnlinkedAccount,
                         notifyMode: policy.notifyMode,
                         mentionsBreakThroughMute: policy.mentionsBreakThroughMute
                     )
@@ -732,6 +785,7 @@ private final class NotificationServiceWakeSession {
                 let decision = NotificationServiceProjection.decision(
                     for: result,
                     localNotificationsEnabled: localNotificationsEnabled,
+                    isUnlinkedAccount: isUnlinkedAccount,
                     isArchived: { accountRef, groupIdHex in
                         archivedChatKeys.contains(
                             NotificationServiceProjection.archivedChatKey(
@@ -763,9 +817,14 @@ private final class NotificationServiceWakeSession {
                     applicationBadgeCount: applicationBadgeCount
                 )
                 await beginRuntimeShutdown(expected: runtime)?.value
+                collectionInFlight = false
                 if result.status != .failed {
                     diagnosticStage = .rendered
                 }
+                await sweepUnlinkedNotificationsIfBudgetAllows(
+                    accountIdHexes: unlinkedAccountIdHexes,
+                    accountRefs: unlinkedAccountRefs
+                )
                 recordDiagnostic(
                     outcome: preparedDiagnosticOutcome ?? .failed,
                     notificationCount: preparedNotificationCount
@@ -785,6 +844,29 @@ private final class NotificationServiceWakeSession {
         }
 
         finish()
+    }
+
+    /// Sweeps previously delivered and pending alerts for unlinked accounts
+    /// only after SQLite has closed and primary content is frozen, so a slow
+    /// Notification Center query can never block storage shutdown or drop the
+    /// prepared notification.
+    private func sweepUnlinkedNotificationsIfBudgetAllows(
+        accountIdHexes: Set<String>,
+        accountRefs: Set<String>
+    ) async {
+        guard !accountIdHexes.isEmpty || !accountRefs.isEmpty else { return }
+        guard !Task.isCancelled,
+              !expirationInProgress,
+              delivery.isPending,
+              !proactiveBudgetElapsed,
+              !replacementRequested
+        else { return }
+        let remainingProactiveBudget = environment.proactiveBudget
+            - wakeStartedAt.duration(to: environment.now())
+        guard remainingProactiveBudget >= NotificationServiceTimeoutPolicy.minimumUnlinkedCleanupRemainingBudget else {
+            return
+        }
+        await environment.removeNotificationsForUnlinkedAccounts(accountIdHexes, accountRefs)
     }
 
     private func continueCollection(using runtime: any NotificationServiceWakeRuntime) async -> Bool {
