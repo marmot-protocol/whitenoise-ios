@@ -1883,6 +1883,9 @@ struct ConversationView: View {
                 visibleChatRoute = appState.beginViewingChat(groupIdHex: chat.groupIdHex)
                 isConversationOnScreen = true
             }
+            .onChange(of: acceptsIncomingFiles, initial: true) { _, accepts in
+                if accepts { attachIncomingFiles() }
+            }
             .onDisappear {
                 isConversationOnScreen = false
                 if let visibleChatRoute {
@@ -4351,22 +4354,30 @@ struct ConversationView: View {
         }
     }
 
-    private func addFileAttachments(_ urls: [URL]) {
+    @discardableResult
+    private func addFileAttachments(_ urls: [URL], onlyWhileTakingIncomingFiles: Bool = false) -> Task<[URL], Never>? {
         guard let viewModel, viewModel.canAddMediaAttachments else {
             appState.present(.warning(L10n.string("Media is not available in this group")))
-            return
+            return nil
         }
         guard remainingMediaDraftSlots > 0 else {
             presentMaxAttachmentWarning()
-            return
+            return nil
         }
         let selected = Array(urls.prefix(remainingMediaDraftSlots))
         if selected.count < urls.count {
             presentMaxAttachmentWarning()
         }
 
-        Task { @MainActor in
-            for url in selected {
+        return Task { @MainActor in
+            var addedAudio = false
+            var skippedAudio = false
+            defer {
+                if skippedAudio {
+                    appState.present(.warning(L10n.string("A message can carry one audio file, so only the first was added")))
+                }
+            }
+            for (index, url) in selected.enumerated() {
                 let isSecurityScoped = url.startAccessingSecurityScopedResource()
                 defer {
                     if isSecurityScoped {
@@ -4388,13 +4399,46 @@ struct ConversationView: View {
                 }
                 do {
                     let attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
-                    try appendMediaDraft(attachment)
+                    if onlyWhileTakingIncomingFiles, !composerTakesIncomingFiles { return Array(selected[index...]) }
+                    if onlyWhileTakingIncomingFiles, attachment.kind == .audio, addedAudio {
+                        skippedAudio = true
+                        continue
+                    }
+                    if try appendMediaDraft(attachment), attachment.kind == .audio { addedAudio = true }
                 } catch is CancellationError {
-                    return
+                    return Array(selected[index...])
                 } catch {
                     appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
                 }
             }
+            return []
+        }
+    }
+
+    private var composerTakesIncomingFiles: Bool {
+        viewModel != nil && isConversationOnScreen && composer.editSession == nil && composerHasSavedDraft
+            && viewModel?.composerAdmitsNewAttachments != false
+    }
+
+    private var acceptsIncomingFiles: Bool {
+        composerTakesIncomingFiles && incomingFileRoute.map(appState.navigation.hasIncomingFiles(for:)) == true
+    }
+
+    private var incomingFileRoute: VisibleChatRoute? {
+        guard let draftAccountRef, draftAccountRef == appState.activeAccountRef else { return nil }
+        return VisibleChatRoute(accountRef: draftAccountRef, groupIdHex: chat.groupIdHex)
+    }
+
+    private func attachIncomingFiles() {
+        guard acceptsIncomingFiles, let route = incomingFileRoute else { return }
+        let urls = appState.navigation.takeIncomingFiles(for: route)
+        guard !urls.isEmpty else { return }
+        let adding = addFileAttachments(urls, onlyWhileTakingIncomingFiles: true)
+        Task {
+            let unreached = await adding?.value ?? []
+            appState.navigation.returnIncomingFiles(unreached, to: route)
+            let handled = urls.filter { !unreached.contains($0) }
+            await Task.detached(priority: .utility) { IncomingFileInbox.remove(handled) }.value
         }
     }
 

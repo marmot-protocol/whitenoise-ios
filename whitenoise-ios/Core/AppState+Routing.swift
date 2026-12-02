@@ -82,6 +82,10 @@ extension AppState {
     /// Route an inbound deep link (from `.onOpenURL`).
     @MainActor
     func handle(url: URL) {
+        if url.isFileURL {
+            receiveIncomingFile(url)
+            return
+        }
         productActivation(.foregroundDeepLink)
         switch DeepLink.parse(url) {
         case .profile(let npub):
@@ -91,6 +95,34 @@ extension AppState {
         case nil:
             break
         }
+    }
+
+    @MainActor
+    private func receiveIncomingFile(_ url: URL) {
+        navigation.receiveIncomingFile(url)
+        let pending = navigation.pendingIncomingFiles
+        Task.detached(priority: .utility) { IncomingFileInbox.removeStale(keeping: pending) }
+    }
+
+    @MainActor
+    func sendIncomingFiles(toGroupIdHex groupIdHex: String, accountRef: String) {
+        guard let activeAccountRef, activeAccountRef == accountRef else { return }
+        navigation.routeIncomingFiles(to: VisibleChatRoute(accountRef: activeAccountRef, groupIdHex: groupIdHex))
+        guard visibleChat?.groupIdHex != groupIdHex else { return }
+        presentChat(groupIdHex: groupIdHex)
+    }
+
+    @MainActor
+    func releaseIncomingFiles(outside accountRef: String?) {
+        let urls = navigation.discardRoutedIncomingFiles(outside: accountRef)
+        guard !urls.isEmpty else { return }
+        Task.detached(priority: .utility) { IncomingFileInbox.remove(urls) }
+    }
+
+    @MainActor
+    func discardIncomingFiles() {
+        let urls = navigation.discardIncomingFiles()
+        Task.detached(priority: .utility) { IncomingFileInbox.remove(urls) }
     }
 
     private func canRoute(toAccountRef accountRef: String) -> Bool {

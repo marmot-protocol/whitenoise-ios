@@ -1,4 +1,4 @@
-struct VisibleChatRoute: Equatable {
+struct VisibleChatRoute: Hashable {
     let accountRef: String
     let groupIdHex: String
 }
