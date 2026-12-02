@@ -1748,6 +1748,62 @@ struct NotificationServiceWakeCoordinatorTests {
         #expect(content.body == "Frozen before cleanup")
     }
 
+    @Test func wakeCoordinatorFailsClosedWhenUnlinkedAccountReadFails() async throws {
+        let events = WakeEventLog()
+        let delivered = TestLatch()
+        let deliveredContent = Mutex<UNNotificationContent?>(nil)
+        let cleanupInvoked = Mutex(false)
+
+        let update = notificationUpdate(
+            notificationKey: "unverified-account-msg",
+            senderName: "Alice",
+            previewText: "Sensitive message while listAccounts fails",
+            timestampMs: 9_100
+        )
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                FakeNotificationServiceWakeRuntime(
+                    id: 1,
+                    events: events,
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(
+                            status: .newData,
+                            notifications: [update],
+                            error: nil
+                        )
+                    },
+                    onUnlinkedAccounts: { nil }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            removeNotificationsForUnlinkedAccounts: { _, _ in
+                cleanupInvoked.withLock { $0 = true }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "unverified-read", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { content in
+            deliveredContent.withLock { $0 = content }
+            delivered.signal()
+        }
+        try await delivered.wait()
+
+        let content = try #require(deliveredContent.withLock { $0 })
+        #expect(content.body != "Sensitive message while listAccounts fails")
+        #expect(
+            content.userInfo[LocalNotificationProjection.deliveryDispositionKey] as? String
+                == LocalNotificationProjection.quietDisposition
+        )
+        #expect(!cleanupInvoked.withLock { $0 })
+    }
+
     private nonisolated static func runOnBackgroundThread(_ body: @escaping @Sendable () -> Void) {
         Thread.detachNewThread {
             body()
@@ -1835,7 +1891,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
     let events: WakeEventLog
     let onStart: @Sendable () async throws -> Void
     let onCollect: @Sendable (UInt32) async throws -> BackgroundNotificationCollectionFfi
-    let onUnlinkedAccounts: @Sendable () async -> [UnlinkedAccountIdentity]
+    let onUnlinkedAccounts: @Sendable () async -> [UnlinkedAccountIdentity]?
     let onApplicationBadgeCount: @Sendable () async -> Int?
     let onLocalNotificationsEnabled: @Sendable () async -> [String: Bool]
     let onShutdown: @Sendable () async throws -> Void
@@ -1845,7 +1901,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
         events: WakeEventLog,
         onStart: @escaping @Sendable () async throws -> Void = {},
         onCollect: @escaping @Sendable (UInt32) async throws -> BackgroundNotificationCollectionFfi,
-        onUnlinkedAccounts: @escaping @Sendable () async -> [UnlinkedAccountIdentity] = { [] },
+        onUnlinkedAccounts: @escaping @Sendable () async -> [UnlinkedAccountIdentity]? = { [] },
         onApplicationBadgeCount: @escaping @Sendable () async -> Int? = { nil },
         onLocalNotificationsEnabled: @escaping @Sendable () async -> [String: Bool] = { [:] },
         onShutdown: @escaping @Sendable () async throws -> Void = {}
@@ -1873,7 +1929,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
         try await onCollect(maxWaitMs)
     }
 
-    func unlinkedAccounts() async -> [UnlinkedAccountIdentity] {
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity]? {
         await onUnlinkedAccounts()
     }
 

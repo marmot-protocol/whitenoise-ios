@@ -14,7 +14,7 @@ nonisolated protocol NotificationServiceWakeRuntime: AnyObject, Sendable {
         maxWaitMs: UInt32,
         source: NotificationWakeSourceFfi
     ) async throws -> BackgroundNotificationCollectionFfi
-    func unlinkedAccounts() async -> [UnlinkedAccountIdentity]
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity]?
     func applicationBadgeCount() async -> Int?
     func localNotificationsEnabled(accountRefs: Set<String>) async -> [String: Bool]
     func archivedChatKeys(accountRefs: Set<String>) async -> Set<String>
@@ -22,7 +22,7 @@ nonisolated protocol NotificationServiceWakeRuntime: AnyObject, Sendable {
 }
 
 extension NotificationServiceWakeRuntime {
-    func unlinkedAccounts() async -> [UnlinkedAccountIdentity] { [] }
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity]? { [] }
 }
 
 nonisolated final class LiveNotificationServiceWakeRuntime: NotificationServiceWakeRuntime {
@@ -60,7 +60,7 @@ nonisolated final class LiveNotificationServiceWakeRuntime: NotificationServiceW
         try await marmot.collectNotificationsAfterWake(maxWaitMs: maxWaitMs, source: source)
     }
 
-    func unlinkedAccounts() async -> [UnlinkedAccountIdentity] {
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity]? {
         await NotificationServiceStorageReader.unlinkedAccounts(marmot: marmot)
     }
 
@@ -727,15 +727,20 @@ private final class NotificationServiceWakeSession {
                 )
                 diagnosticStage = .collectionCompleted
                 guard await continueCollection(using: runtime) else { return }
-                let unlinkedAccounts = await runtime.unlinkedAccounts()
+                let unlinkedAccountsResult = await runtime.unlinkedAccounts()
                 guard await continueCollection(using: runtime) else { return }
                 let unlinkedAccountIdHexes = AccountNotificationCleanupPolicy.normalizedAccountIdHexSet(
-                    Set(unlinkedAccounts.map(\.accountIdHex))
+                    Set((unlinkedAccountsResult ?? []).map(\.accountIdHex))
                 )
                 let unlinkedAccountRefs = AccountNotificationCleanupPolicy.normalizedAccountRefSet(
-                    Set(unlinkedAccounts.map(\.accountRef))
+                    Set((unlinkedAccountsResult ?? []).map(\.accountRef))
                 )
                 let isUnlinkedAccount: (String, String) -> Bool = { accountIdHex, accountRef in
+                    // Fail closed if `listAccounts()` failed: never present decrypted
+                    // content whose account unlink state could not be verified.
+                    guard unlinkedAccountsResult != nil else {
+                        return true
+                    }
                     guard !unlinkedAccountIdHexes.isEmpty || !unlinkedAccountRefs.isEmpty else {
                         return false
                     }

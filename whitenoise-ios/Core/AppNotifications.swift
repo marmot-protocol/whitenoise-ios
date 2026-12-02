@@ -334,11 +334,21 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         do {
             try await addNotificationRequest(request)
             if isSuppressed() {
-                await removeNotifications(
-                    forAccountIdHexes: [update.accountIdHex],
-                    accountRefs: [update.accountRef],
-                    includingIdentifiers: [request.identifier]
-                )
+                let isUnlinked = appState?.isAccountUnlinked(
+                    accountIdHex: update.accountIdHex,
+                    accountRef: update.accountRef
+                ) ?? false
+                if isUnlinked {
+                    await removeNotifications(
+                        forAccountIdHexes: [update.accountIdHex],
+                        accountRefs: [update.accountRef],
+                        includingIdentifiers: [request.identifier]
+                    )
+                } else {
+                    removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                    removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                    await drainNotificationCenterMutations()
+                }
             }
         } catch {
             guard !isSuppressed() else { return }

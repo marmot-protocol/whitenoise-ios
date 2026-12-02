@@ -86,6 +86,32 @@ final class UnlinkedNotificationSweeper {
         ) != nil
     }
 
+    /// True only when this device is known to have been unlinked from the given
+    /// account (via a live unlink event or an `account.unlinked` snapshot),
+    /// excluding accounts that are merely absent from `accounts` due to a
+    /// transient refresh or checkpoint-read exclusion.
+    func isUnlinkedAccount(
+        accountIdHex: String?,
+        accountRef: String?,
+        in accounts: [AccountSummaryFfi]
+    ) -> Bool {
+        let normalizedId = Self.nonEmptyNormalizedId(accountIdHex)
+        let normalizedRef = Self.nonEmptyNormalizedRef(accountRef)
+
+        if let normalizedId {
+            if unlinkedAccountIds.contains(normalizedId) { return true }
+        } else if let normalizedRef,
+                  unlinkedAccountRefsById.values.contains(where: { $0.contains(normalizedRef) }) {
+            return true
+        }
+        guard normalizedId != nil || normalizedRef != nil else { return false }
+        return Self.matchingAccount(
+            normalizedId: normalizedId,
+            normalizedRef: normalizedRef,
+            in: accounts
+        )?.unlinked ?? false
+    }
+
     /// True when a notification for the given account must be suppressed
     /// because this device was unlinked from it, or because the account was
     /// known when notification preparation began and was removed concurrently.

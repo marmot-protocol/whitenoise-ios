@@ -703,6 +703,56 @@ struct UnlinkedNotificationSweeperTests {
         }
     }
 
+    @Test func transientAccountExclusionDuringInFlightPresentPreservesEarlierDeliveredAlerts() async throws {
+        let linked = accountSummary("acct-linked", byte: "41")
+        let priorDelivered = Self.descriptor(
+            "prior-delivered-alert",
+            accountRef: linked.label,
+            accountIdHex: linked.accountIdHex
+        )
+        let scheduleEntered = TestLatch()
+        let scheduleRelease = TestLatch()
+        defer { scheduleRelease.signal() }
+
+        let store = FakeNotificationCenterStore(
+            delivered: [priorDelivered],
+            onSchedule: { _ in
+                scheduleEntered.signal()
+                try? await scheduleRelease.wait()
+            }
+        )
+        let notifications = store.makeNotifications()
+        let appState = AppState.test(notifications: notifications)
+        appState.accountStore.accounts = [linked]
+        appState.configureNotifications()
+
+        let update = notificationUpdate(
+            notificationKey: "in-flight-transient-exclusion",
+            accountRef: linked.label,
+            accountIdHex: linked.accountIdHex,
+            senderName: "Bob",
+            previewText: "Transient exclusion race",
+            timestampMs: 9_200
+        )
+
+        let presentTask = Task {
+            await notifications.present(update: update)
+        }
+        try await scheduleEntered.wait()
+
+        // Simulate `refreshAccounts` transiently excluding a still-linked account
+        // (e.g. checkpoint read failure or unfinished setup) without marking it unlinked.
+        appState.accountStore.accounts = []
+        scheduleRelease.signal()
+        await presentTask.value
+
+        let scheduledId = try #require(store.scheduledIdentifiers.first)
+        #expect(store.remainingDeliveredIdentifiers == ["prior-delivered-alert"])
+        #expect(!store.removedDeliveredIdentifiers.contains("prior-delivered-alert"))
+        #expect(store.removedDeliveredIdentifiers == [scheduledId])
+        #expect(store.removedPendingIdentifiers == [scheduledId])
+    }
+
     // MARK: - Helpers
 
     private static func seedImportedAccount(on client: MarmotClient) async throws -> AccountSummaryFfi

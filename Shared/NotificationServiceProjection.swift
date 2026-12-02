@@ -108,9 +108,9 @@ nonisolated enum NotificationServiceSettingsReadPolicy {
 /// `serviceExtensionTimeWillExpire()` can begin terminal cleanup even if a
 /// SQLite read is slow. Only small Sendable values cross back to the extension.
 nonisolated enum NotificationServiceStorageReader {
-    static func unlinkedAccounts(marmot: Marmot) async -> [UnlinkedAccountIdentity] {
+    static func unlinkedAccounts(marmot: Marmot) async -> [UnlinkedAccountIdentity]? {
         await offMain {
-            guard let accounts = try? marmot.listAccounts() else { return [] }
+            guard let accounts = try? marmot.listAccounts() else { return nil }
             return accounts.compactMap { account in
                 guard account.unlinked else { return nil }
                 return UnlinkedAccountIdentity(

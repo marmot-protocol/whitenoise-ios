@@ -1847,6 +1847,17 @@ final class AppState {
         )
     }
 
+    func isAccountUnlinked(
+        accountIdHex: String?,
+        accountRef: String?
+    ) -> Bool {
+        unlinkedNotifications.isUnlinkedAccount(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef,
+            in: accounts
+        )
+    }
+
     func shouldSuppressNotification(
         accountIdHex: String?,
         accountRef: String?,
