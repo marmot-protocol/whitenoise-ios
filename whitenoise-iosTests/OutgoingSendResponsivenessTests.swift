@@ -187,7 +187,7 @@ struct OutgoingSendResponsivenessTests {
         #expect(harness.statuses == [.sent])
     }
 
-    @Test func retryingAFailedSendReusesTokenWhenStatusWasMissingAndMintsFreshTokenAfterRejection() async throws {
+    @Test func retryingAFailedSendReusesItsClientTokenWhenStatusWasMissing() async throws {
         let harness = SendHarness()
         harness.installWindow([])
         var tokens: [String] = []
@@ -210,28 +210,32 @@ struct OutgoingSendResponsivenessTests {
         let retried = await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)")
         #expect(retried)
         #expect(tokens == [staged.clientToken, staged.clientToken])
+    }
 
-        // Explicit rejection must mint a fresh client token on retry.
-        var rejectedTokens: [String] = []
-        var failRejected = true
+    @Test func retryingARejectedSendMintsAFreshClientToken() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        var tokens: [String] = []
+        var shouldFail = true
         harness.marmot.localSendStatus = { _, _, _ in .rejected }
         harness.marmot.sendText = { _, _, _, token in
-            rejectedTokens.append(token)
-            if failRejected {
+            tokens.append(token)
+            if shouldFail {
                 throw MarmotKitError.Runtime(details: "rejected")
             }
             return accepted(hexId(23), token: token)
         }
-        let rejected = try #require(harness.composer.stage(text: "rejected once"))
-        await harness.composer.submit(rejected)
-        #expect(harness.store.failedTransientRecord(rowId: "msg:\(rejected.tempId)") != nil)
 
-        failRejected = false
-        let retriedRejected = await harness.composer.retryFailedTransientSend(rowId: "msg:\(rejected.tempId)")
-        #expect(retriedRejected)
-        #expect(rejectedTokens.count == 2)
-        #expect(rejectedTokens[0] == rejected.clientToken)
-        #expect(rejectedTokens[1] != rejected.clientToken)
+        let staged = try #require(harness.composer.stage(text: "rejected once"))
+        await harness.composer.submit(staged)
+        #expect(harness.store.failedTransientRecord(rowId: "msg:\(staged.tempId)") != nil)
+
+        shouldFail = false
+        let retried = await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)")
+        #expect(retried)
+        #expect(tokens.count == 2)
+        #expect(tokens[0] == staged.clientToken)
+        #expect(tokens[1] != staged.clientToken)
     }
 
     @Test func identicalBackToBackSendsProduceOneRowEach() async throws {

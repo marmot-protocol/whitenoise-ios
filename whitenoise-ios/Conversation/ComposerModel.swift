@@ -115,6 +115,9 @@ final class ComposerModel {
     @ObservationIgnored var canSendMediaAttachments: () -> Bool = { false }
     @ObservationIgnored var currentGroupEpoch: () -> UInt64? = { nil }
     @ObservationIgnored var isOnline: () -> Bool = { MediaAutoDownloadStore.shared.isOnline }
+    @ObservationIgnored var enqueueSubmission: (@escaping @MainActor () async -> Void) -> Task<Void, Never> = {
+        operation in Task { @MainActor in await operation() }
+    }
     @ObservationIgnored private let draftMediaUploads: DraftMediaPreuploads
     /// Byte progress of file-backed uploads, read by the pending media bubble.
     @ObservationIgnored let uploadProgress: MediaUploadProgressStore
@@ -124,8 +127,11 @@ final class ComposerModel {
     /// Client tokens from failed sends whose `localSendStatus` was `nil`, reused
     /// on retry so MDK deduplicates if admission raced with the failure.
     @ObservationIgnored private var reusableClientTokens: [String: String] = [:]
+    /// Original draft revisions from failed draft sends, claimed on retry only
+    /// while that exact revision is still current in `ConversationDraftStore`.
+    @ObservationIgnored private var failedDraftRevisions: [String: MessageDraftRevisionFfi] = [:]
     /// Verified uploaded attachment references from a failed media send, reused
-    /// on retry while their epoch stays current so Blossom blobs aren't doubled.
+    /// on retry through the unchanged draft revision while their epoch is current.
     @ObservationIgnored private var failedUploadReferences: [String: [MediaDraftAttachment.ID: MediaAttachmentReferenceFfi]] = [:]
 
     init(
@@ -201,11 +207,13 @@ final class ComposerModel {
 
     func clearFailedRetryState(rowId: String) {
         reusableClientTokens.removeValue(forKey: rowId)
+        failedDraftRevisions.removeValue(forKey: rowId)
         failedUploadReferences.removeValue(forKey: rowId)
     }
 
     func clearAllFailedRetryState() {
         reusableClientTokens.removeAll()
+        failedDraftRevisions.removeAll()
         failedUploadReferences.removeAll()
     }
 
@@ -218,9 +226,10 @@ final class ComposerModel {
 
     /// Re-sends a failed message from its retained optimistic record, and a
     /// media send from the staged bytes its row still holds. Reuses the local
-    /// display identity, any still-valid uploaded references, and the matching
-    /// saved draft revision (so MDK consumes it atomically). Returns false when
-    /// the row isn't a retryable failed send.
+    /// display identity, and when the original draft revision is still
+    /// unchanged, claims that revision inside the submission queue so MDK
+    /// consumes it atomically and reuses any still-valid uploaded references.
+    /// Returns false when the row isn't a retryable failed send.
     @discardableResult
     func retryFailedTransientSend(rowId: String) async -> Bool {
         guard let record = timelineStore.failedTransientRecord(rowId: rowId),
@@ -273,7 +282,8 @@ final class ComposerModel {
             retryText = caption
             retryAttachments = attachments
         }
-        let reusableToken = reusableClientTokens.removeValue(forKey: rowId)
+        let reusableToken = reusableClientTokens[rowId]
+        let savedRevision = failedDraftRevisions[rowId]
         guard let staged = stage(
             text: retryText,
             attachments: retryAttachments,
@@ -284,20 +294,25 @@ final class ComposerModel {
             onError(L10n.string("Send failed"))
             return false
         }
-        let snapshot = ConversationDraftSnapshot(
-            canonicalText: staged.text,
-            replyToMessageIdHex: staged.replyTargetId,
-            mediaAttachments: staged.attachments
-        )
-        let draftRevision = await appState?.conversationDraftStore.prepareRetryIfMatching(
-            snapshot, accountRef: staged.accountRef, groupIdHex: groupIdHex
-        )
-        await submit(staged, draftRevision: draftRevision) { [weak appState, groupIdHex] accepted in
-            guard draftRevision != nil else { return }
-            await appState?.conversationDraftStore.finishSend(
-                accountRef: staged.accountRef, groupIdHex: groupIdHex, accepted: accepted
-            )
-        }
+        reusableClientTokens.removeValue(forKey: rowId)
+        failedDraftRevisions.removeValue(forKey: rowId)
+        await enqueueSubmission { [weak self] in
+            guard let self else { return }
+            let draftRevision: MessageDraftRevisionFfi?
+            if let savedRevision {
+                draftRevision = await self.appState?.conversationDraftStore.prepareRetryIfUnchanged(
+                    revision: savedRevision, accountRef: staged.accountRef, groupIdHex: self.groupIdHex
+                )
+            } else {
+                draftRevision = nil
+            }
+            await self.submit(staged, draftRevision: draftRevision) { [weak appState = self.appState, groupIdHex = self.groupIdHex] accepted in
+                guard draftRevision != nil else { return }
+                await appState?.conversationDraftStore.finishSend(
+                    accountRef: staged.accountRef, groupIdHex: groupIdHex, accepted: accepted
+                )
+            }
+        }.value
         return true
     }
 
@@ -507,8 +522,12 @@ final class ComposerModel {
                     onError(UserFacingError.message(for: error))
                     return nil
                 }
+                let rowID = "msg:\(staged.tempId)"
                 if outcome == .missingStatus {
-                    reusableClientTokens["msg:\(staged.tempId)"] = staged.clientToken
+                    reusableClientTokens[rowID] = staged.clientToken
+                }
+                if let draftRevision, Self.retainsDraftRevision(after: error) {
+                    failedDraftRevisions[rowID] = draftRevision
                 }
                 return settleRejectedSubmission(staged, appState: appState, error: error, phase: .admission)
             }
@@ -672,6 +691,9 @@ final class ComposerModel {
                 if outcome == .missingStatus {
                     reusableClientTokens[rowID] = staged.clientToken
                 }
+                if let draftRevision, Self.retainsDraftRevision(after: error) {
+                    failedDraftRevisions[rowID] = draftRevision
+                }
                 if !retainedReferences.isEmpty, Self.retainsUploadedReferences(after: error) {
                     failedUploadReferences[rowID] = retainedReferences
                 }
@@ -780,6 +802,10 @@ final class ComposerModel {
             // A failed status read is not evidence that admission failed.
             return .ambiguous
         }
+    }
+
+    nonisolated static func retainsDraftRevision(after error: Error) -> Bool {
+        (error as? MarmotKitError) != .MessageDraftRevisionConflict
     }
 
     nonisolated static func retainsUploadedReferences(after error: Error) -> Bool {

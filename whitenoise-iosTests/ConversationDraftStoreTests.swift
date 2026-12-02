@@ -725,7 +725,7 @@ struct ConversationDraftStoreBindingTests {
         #expect(inputs.count == 2)
     }
 
-    @Test func retryingAFailedDraftSendConsumesTheMatchingSavedDraftAndPreservesANewerDraft() async throws {
+    @Test func retryingAFailedDraftSendConsumesOnlyItsUnchangedRevisionAndPreservesNewerIdenticalDraft() async throws {
         try await withTestClient { client in
             let defaults = try #require(UserDefaults(suiteName: "DraftRetryTests.\(UUID())"))
             let store = ConversationDraftStore(legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
@@ -743,30 +743,148 @@ struct ConversationDraftStoreBindingTests {
                 memberRefs: [], options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0))
                 .requireCreated().groupIdHex
 
+            var failDraftSend = true
+            var calls = ComposerMarmotCalls.live
+            calls.sendDraft = { appState, accountRef, revision, attachments, token in
+                if failDraftSend {
+                    throw MarmotKitError.Runtime(details: "relay disconnected")
+                }
+                return try await ComposerMarmotCalls.live.sendDraft(appState, accountRef, revision, attachments, token)
+            }
             let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
-            let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore)
+            let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
             composer.canSendMessages = { true }
             composer.canSendMediaAttachments = { true }
             composer.isOnline = { true }
 
+            // Unchanged draft revision: retry claims and atomically consumes it.
             let firstDraft = ConversationDraftSnapshot(canonicalText: "retry this draft", replyToMessageIdHex: nil, mediaAttachments: [])
-            store.setDraft(firstDraft, accountRef: account.label, groupIdHex: groupIdHex)
-            await store.flush()
+            let firstRevision = try await store.prepareSend(firstDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            let staged = try #require(composer.stage(text: "retry this draft"))
+            await composer.submit(staged, draftRevision: firstRevision) { accepted in
+                await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+            }
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(staged.tempId)") != nil)
             #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content == "retry this draft")
 
-            let staged = try #require(composer.stage(text: "retry this draft"))
-            timelineStore.markFailed(tempId: staged.tempId)
+            failDraftSend = false
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
             #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
 
-            // If the user started a newer draft before retrying a failed bubble, retry must keep the newer draft.
-            let newerDraft = ConversationDraftSnapshot(canonicalText: "keep newer draft", replyToMessageIdHex: nil, mediaAttachments: [])
-            store.setDraft(newerDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            // Newer revision with identical text: after "OK" fails, the user composes and saves
+            // another "OK" under a newer revision. Retrying the failed bubble must not consume it.
+            failDraftSend = true
+            let okDraft = ConversationDraftSnapshot(canonicalText: "OK", replyToMessageIdHex: nil, mediaAttachments: [])
+            let okRevision = try await store.prepareSend(okDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            let failedOk = try #require(composer.stage(text: "OK"))
+            await composer.submit(failedOk, draftRevision: okRevision) { accepted in
+                await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+            }
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(failedOk.tempId)") != nil)
+
+            // Save a newer revision whose content ends up identical ("OK").
+            store.setDraft(ConversationDraftSnapshot(canonicalText: "OK!", replyToMessageIdHex: nil, mediaAttachments: []),
+                           accountRef: account.label, groupIdHex: groupIdHex)
             await store.flush()
-            let olderFailed = try #require(composer.stage(text: "older failed text"))
-            timelineStore.markFailed(tempId: olderFailed.tempId)
-            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(olderFailed.tempId)"))
-            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content == "keep newer draft")
+            store.setDraft(okDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+
+            failDraftSend = false
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(failedOk.tempId)"))
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content == "OK")
+        }
+    }
+
+    @Test func aNewDraftSendQueuedDuringADraftClaimingRetrySucceedsWithoutConflict() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "DraftRetryQueueTests.\(UUID())"))
+            let store = ConversationDraftStore(legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let state = AppState.test(client: client, conversationDraftStore: store,
+                accountDefaults: defaults, erasureDefaults: defaults)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Queued send during retry did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(accountRef: account.label, name: "Queue",
+                memberRefs: [], options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0))
+                .requireCreated().groupIdHex
+            let groupRecord = group(name: "Queue", id: groupIdHex)
+
+            let retryEntered = TestLatch()
+            let releaseRetry = TestLatch()
+            var draftAttempt = 0
+            var calls = ComposerMarmotCalls.live
+            calls.sendDraft = { appState, accountRef, revision, attachments, token in
+                draftAttempt += 1
+                if draftAttempt == 1 {
+                    throw MarmotKitError.Runtime(details: "relay disconnected")
+                }
+                if draftAttempt == 2 {
+                    retryEntered.signal()
+                    try await releaseRetry.wait()
+                }
+                return try await ComposerMarmotCalls.live.sendDraft(appState, accountRef, revision, attachments, token)
+            }
+            let viewModel = ConversationViewModel(
+                appState: state,
+                group: groupRecord,
+                durableRetryOperations: ConversationViewModel.DurableRetryOperations(
+                    isOnline: { true },
+                    catchUp: { _ in },
+                    converge: { client, accountRef, groupIdHex in
+                        try await client.retryGroupConvergence(accountRef: accountRef, groupIdHex: groupIdHex)
+                    },
+                    sleep: { _ in },
+                    refresh: { _ in }
+                ),
+                composerMarmotCalls: calls
+            )
+            viewModel.composer.canSendMessages = { true }
+
+            let firstDraft = ConversationDraftSnapshot(canonicalText: "first", replyToMessageIdHex: nil, mediaAttachments: [])
+            let firstRevision = try await store.prepareSend(firstDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            let firstStaged = try #require(viewModel.stagePreparedSend(text: "first", attachments: [], replyTargetMessageIdHex: nil))
+            _ = await viewModel.submitStagedSend(firstStaged, draftRevision: firstRevision) { accepted in
+                await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+            }
+            #expect(viewModel.timelineStore.failedTransientRecord(rowId: "msg:\(firstStaged.tempId)") != nil)
+
+            // Start retrying the failed draft send; pause while it holds `sendingKeys`.
+            let retryTask = Task { @MainActor in
+                await viewModel.retryFailedSend(rowId: "msg:\(firstStaged.tempId)")
+            }
+            try await retryEntered.wait()
+
+            // While the retry holds the draft lock, queue a new draft send the same way ConversationView does.
+            let secondDraft = ConversationDraftSnapshot(canonicalText: "second", replyToMessageIdHex: nil, mediaAttachments: [])
+            let secondStaged = try #require(viewModel.stagePreparedSend(text: "second", attachments: [], replyTargetMessageIdHex: nil))
+            store.beginQueuedSend(accountRef: account.label, groupIdHex: groupIdHex)
+            var secondFailed = false
+            let secondTask = viewModel.enqueueStagedSubmission {
+                do {
+                    let revision = try await store.prepareSend(secondDraft, accountRef: account.label, groupIdHex: groupIdHex)
+                    _ = await viewModel.submitStagedSend(secondStaged, draftRevision: revision) { accepted in
+                        await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+                    }
+                } catch {
+                    secondFailed = true
+                    viewModel.failStagedSend(secondStaged)
+                }
+            }
+
+            releaseRetry.signal()
+            await retryTask.value
+            await secondTask.value
+
+            #expect(!secondFailed)
+            #expect(draftAttempt == 3)
+            #expect(viewModel.timelineStore.failedTransientRecord(rowId: "msg:\(firstStaged.tempId)") == nil)
+            #expect(viewModel.timelineStore.failedTransientRecord(rowId: "msg:\(secondStaged.tempId)") == nil)
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
         }
     }
 

@@ -569,6 +569,45 @@ final class ConversationDraftStore {
               Self.holdsExactlyAttachments(of: snapshot, in: selection) else {
             throw MarmotKitError.MessageDraftRevisionConflict
         }
+        return claimRevision(selection, key: key)
+    }
+
+    /// Claims `revision` for a failed-send retry only if it is still the chat's
+    /// unchanged selected revision. Returns nil without touching the draft when
+    /// the user has saved a newer draft (even with identical text) or another
+    /// send/edit is in flight.
+    func prepareRetryIfUnchanged(
+        revision: MessageDraftRevisionFfi,
+        accountRef: String,
+        groupIdHex: String
+    ) async -> MessageDraftRevisionFfi? {
+        let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        guard !claimingKeys.contains(key), canClaimRetry(key) else { return nil }
+        claimingKeys.insert(key)
+        defer { claimingKeys.remove(key) }
+        while activeWrites[key, default: 0] > 0 {
+            await withCheckedContinuation { resetWaiters[key, default: []].append($0) }
+        }
+        guard canClaimRetry(key),
+              let selection = selections[key],
+              selection.revision === revision
+        else { return nil }
+        return claimRevision(selection, key: key)
+    }
+
+    private func canClaimRetry(_ key: ConversationDraftKey) -> Bool {
+        !sendingKeys.contains(key)
+            && unclaimedSends[key] == nil
+            && !conflictedKeys.contains(key)
+            && !resetPausedKeys.contains(key)
+            && !resetKeys.contains(key)
+            && pendingWrites[key] == nil
+    }
+
+    private func claimRevision(
+        _ selection: SelectedMessageDraftFfi,
+        key: ConversationDraftKey
+    ) -> MessageDraftRevisionFfi {
         sendingKeys.insert(key)
         suppressEmptyAfterSendKeys.insert(key)
         activeWrites[key, default: 0] += 1
@@ -577,61 +616,6 @@ final class ConversationDraftStore {
             PendingDraftSendHandoff(revision: selection.revision, submitted: $0)
         }, for: key)
         return selection.revision
-    }
-
-    /// Claims the saved draft revision for a failed-send retry if MDK's stored
-    /// draft still matches the failed submission. Returns nil without touching
-    /// the draft when the user has already started a newer draft or another
-    /// send/edit is in flight.
-    func prepareRetryIfMatching(
-        _ snapshot: ConversationDraftSnapshot,
-        accountRef: String,
-        groupIdHex: String
-    ) async -> MessageDraftRevisionFfi? {
-        let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
-        guard !sendingKeys.contains(key), !claimingKeys.contains(key),
-              unclaimedSends[key] == nil, !conflictedKeys.contains(key),
-              !resetPausedKeys.contains(key), !resetKeys.contains(key),
-              pendingWrites[key] == nil,
-              let state = persistence as? AppState,
-              let client = try? state.currentMarmotClient()
-        else { return nil }
-        claimingKeys.insert(key)
-        defer { claimingKeys.remove(key) }
-        while activeWrites[key, default: 0] > 0 {
-            await withCheckedContinuation { resetWaiters[key, default: []].append($0) }
-        }
-        guard !sendingKeys.contains(key), !conflictedKeys.contains(key),
-              !resetPausedKeys.contains(key), !resetKeys.contains(key),
-              unclaimedSends[key] == nil, pendingWrites[key] == nil,
-              let selected = try? await client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex),
-              !sendingKeys.contains(key), !conflictedKeys.contains(key),
-              !resetPausedKeys.contains(key), !resetKeys.contains(key),
-              unclaimedSends[key] == nil, pendingWrites[key] == nil,
-              Self.draft(selected.draft, matchesSubmission: snapshot)
-        else { return nil }
-        selections[key] = selected
-        sendingKeys.insert(key)
-        suppressEmptyAfterSendKeys.insert(key)
-        activeWrites[key, default: 0] += 1
-        editedWhileSending.remove(key)
-        setPendingSendHandoff(Self.summary(for: selected).map {
-            PendingDraftSendHandoff(revision: selected.revision, submitted: $0)
-        }, for: key)
-        return selected.revision
-    }
-
-    /// Whether MDK's selected draft still represents the same submission a
-    /// failed bubble is retrying (without hydrating attachment plaintext).
-    nonisolated static func draft(
-        _ draft: SelectedMessageDraftContentFfi?,
-        matchesSubmission snapshot: ConversationDraftSnapshot
-    ) -> Bool {
-        guard let draft else { return false }
-        return draft.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            == snapshot.canonicalText.trimmingCharacters(in: .whitespacesAndNewlines)
-            && Hex.normalized32Bytes(draft.replyToMessageIdHex) == Hex.normalized32Bytes(snapshot.replyToMessageIdHex)
-            && draft.mediaAttachments.map(\.id) == snapshot.mediaAttachments.map(\.id)
     }
 
     /// Whether the draft `selection` holds the attachments of `snapshot` and no others.
