@@ -711,7 +711,8 @@ struct ConversationDraftStoreBindingTests {
         ])
 
         #expect(restored.map(\.messageDraftAttachment.id) == [lowercaseUUID, nonUUID])
-        #expect(MediaDraftAttachment(retrying: restored[1].displayItem)?.messageDraftAttachment.id == nonUUID)
+        let restoredNonUUID = try #require(restored.first { $0.messageDraftAttachment.id == nonUUID })
+        #expect(MediaDraftAttachment(retrying: restoredNonUUID.displayItem)?.messageDraftAttachment.id == nonUUID)
         let inputs = MessageDraftAttachmentInputs.inputs(
             for: restored,
             retainedIDs: [lowercaseUUID, nonUUID],
@@ -975,7 +976,7 @@ struct ConversationDraftStoreBindingTests {
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
             #expect(uploadCalls == 1)
             #expect(draftTokens == [staged.clientToken, staged.clientToken])
-            #expect(sentReferenceSets.count == 2)
+            try #require(sentReferenceSets.count == 2)
             #expect(sentReferenceSets[1] == sentReferenceSets[0])
 
             // After MediaReferenceStaleEpoch, the next retry must re-upload fresh references instead of reusing stale ones.

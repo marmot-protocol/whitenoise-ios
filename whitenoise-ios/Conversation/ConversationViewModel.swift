@@ -1226,7 +1226,7 @@ final class ConversationViewModel {
         composer.currentGroupEpoch = { [weak self] in self?.conversationWindow?.header.epoch }
         composer.isOnline = durableRetryOperations.isOnline
         composer.enqueueSubmission = { [weak self] submission in
-            self?.enqueueStagedSubmission(submission) ?? Task { @MainActor in await submission() }
+            self?.enqueueStagedSubmission(submission) ?? Task {}
         }
         composer.onError = { [weak self] message in self?.error = message }
         timelineStore.onAgentProjectionUpdated = { [weak self] in

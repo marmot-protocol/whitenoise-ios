@@ -3,6 +3,7 @@ import Observation
 import MarmotKit
 
 nonisolated struct VerifiedMediaUploadAttachment {
+    let index: Int
     let data: Data
     let reference: MediaAttachmentReferenceFfi
 }
@@ -13,14 +14,14 @@ nonisolated enum MediaUploadIntegrity {
         references: [MediaAttachmentReferenceFfi]
     ) async -> [VerifiedMediaUploadAttachment] {
         var verified: [VerifiedMediaUploadAttachment] = []
-        for (data, reference) in zip(plaintexts, references) {
+        for (index, (data, reference)) in zip(plaintexts, references).enumerated() {
             guard await MediaPlaintextHash.matches(
                 data,
                 expectedSha256: reference.plaintextSha256
             ) else {
                 continue
             }
-            verified.append(VerifiedMediaUploadAttachment(data: data, reference: reference))
+            verified.append(VerifiedMediaUploadAttachment(index: index, data: data, reference: reference))
         }
         return verified
     }
@@ -429,16 +430,10 @@ final class ComposerModel {
     }
 
     /// Stage-and-submit for sends with no draft revision behind them (Giphy,
-    /// shared location, failed-send retry).
+    /// shared location).
     func send(_ text: String, draftRevision: MessageDraftRevisionFfi? = nil,
               completion: (@MainActor (Bool) async -> Void)? = nil) async {
-        await send(text, replyTargetId: nil, draftRevision: draftRevision, completion: completion)
-    }
-
-    private func send(_ text: String, replyTargetId overrideReplyTargetId: String?, retryTempId: String? = nil,
-                      draftRevision: MessageDraftRevisionFfi? = nil,
-                      completion: (@MainActor (Bool) async -> Void)? = nil) async {
-        guard let staged = stage(text: text, replyTargetId: overrideReplyTargetId, retryTempId: retryTempId) else {
+        guard let staged = stage(text: text) else {
             await completion?(false)
             return
         }
@@ -626,14 +621,13 @@ final class ComposerModel {
                     await completion?(false)
                     return nil
                 }
-                let verifiedHashes = Set(references.map(\.plaintextSha256))
                 retainedReferences.removeAll()
-                for (attachment, reference) in zip(resolved.attachments, resolved.references)
-                    where verifiedHashes.contains(reference.plaintextSha256) {
-                    retainedReferences[attachment.id] = reference
+                for verified in verifiedAttachments {
+                    let attachment = resolved.attachments[verified.index]
+                    retainedReferences[attachment.id] = verified.reference
                     timelineStore.mediaProjections.retainOwnSend(
                         attachment.displayItem,
-                        plaintextSha256: reference.plaintextSha256
+                        plaintextSha256: verified.reference.plaintextSha256
                     )
                 }
                 let sent: LocalSendAcceptanceFfi?
@@ -790,8 +784,19 @@ final class ComposerModel {
             guard timelineStore.outgoingLifetime == staged.lifetime,
                   appState.activeAccountRef == staged.accountRef else { return .ambiguous }
             switch status {
-            case .queued, .engineOwned, .completed:
-                timelineStore.acceptLocalSend(tempId: staged.tempId, clientToken: staged.clientToken)
+            case .queued(let messageIdHex), .engineOwned(let messageIdHex):
+                timelineStore.acceptLocalSend(
+                    tempId: staged.tempId,
+                    clientToken: staged.clientToken,
+                    messageIdHex: messageIdHex
+                )
+                return .ambiguous
+            case .completed(let summary):
+                timelineStore.acceptLocalSend(
+                    tempId: staged.tempId,
+                    clientToken: staged.clientToken,
+                    messageIdHex: summary.messageIds.first ?? ""
+                )
                 return .ambiguous
             case .rejected, .refusedNewMembers:
                 return .rejected

@@ -187,6 +187,24 @@ struct OutgoingSendResponsivenessTests {
         #expect(harness.statuses == [.sent])
     }
 
+    @Test func recoveredSendBindsOptimisticRowByMessageIdWhenDurableRecordHasNoClientToken() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        harness.marmot.sendText = { _, _, _, _ in
+            throw MarmotKitError.Runtime(details: "connection dropped after commit")
+        }
+        harness.marmot.localSendStatus = { _, _, _ in .queued(messageIdHex: hexId(24)) }
+
+        let staged = try #require(harness.composer.stage(text: "recovered"))
+        let rowID = "msg:\(staged.tempId)"
+        await harness.composer.submit(staged)
+
+        harness.installWindow([harness.ownRecord(id: hexId(24), text: "recovered", timelineAt: 14, delivered: true, token: nil)])
+        #expect(harness.rowIDs == [rowID])
+        #expect(harness.store.protocolID(forDisplayID: rowID) == hexId(24))
+        #expect(harness.statuses == [.sent])
+    }
+
     @Test func retryingAFailedSendReusesItsClientTokenWhenStatusWasMissing() async throws {
         let harness = SendHarness()
         harness.installWindow([])
