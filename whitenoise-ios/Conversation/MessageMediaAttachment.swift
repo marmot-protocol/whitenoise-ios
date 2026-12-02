@@ -547,7 +547,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
 }
 
 nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
-    let id: UUID
+    let id: String
     let fileName: String
     let mediaType: String
     let data: Data
@@ -563,7 +563,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
     }
 
     init(
-        id: UUID = UUID(),
+        id: String = UUID().uuidString,
         fileName: String,
         mediaType: String,
         data: Data,
@@ -602,7 +602,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
 
     var displayItem: MessageMediaAttachment {
         MessageMediaAttachment(
-            id: id.uuidString,
+            id: id,
             reference: nil,
             fileName: fileName,
             mediaType: mediaType,
@@ -621,10 +621,10 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
     init?(retrying item: MessageMediaAttachment) {
         guard item.reference == nil,
               let data = item.localData,
-              let id = UUID(uuidString: item.id)
+              !item.id.isEmpty
         else { return nil }
         self.init(
-            id: id,
+            id: item.id,
             fileName: item.fileName,
             mediaType: item.mediaType,
             data: data,
@@ -639,7 +639,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
 
     var messageDraftAttachment: MessageDraftAttachmentFfi {
         MessageDraftAttachmentFfi(
-            id: id.uuidString,
+            id: id,
             fileName: fileName,
             mediaType: mediaType,
             plaintext: data,
@@ -813,9 +813,9 @@ nonisolated enum MessageDraftAttachmentInputs {
         retainedIDs: Set<String>,
         removingUnnamed removing: [String] = []
     ) -> [MessageDraftAttachmentInputFfi] {
-        let named = Set(attachments.map(\.id.uuidString))
+        let named = Set(attachments.map(\.id))
         return attachments.compactMap { attachment in
-            let id = attachment.id.uuidString
+            let id = attachment.id
             if retainedIDs.contains(id) { return .retained(id: id) }
             guard MediaDraftProcessor.persistsInDraft(attachment) else { return nil }
             return .inline(attachment: attachment.messageDraftAttachment)
@@ -830,7 +830,7 @@ nonisolated enum MessageDraftAttachmentInputs {
 
     static func fileRequest(for attachment: MediaDraftAttachment, sourcePath: String) -> MessageDraftAttachmentFileRequestFfi {
         MessageDraftAttachmentFileRequestFfi(
-            id: attachment.id.uuidString,
+            id: attachment.id,
             sourcePath: sourcePath,
             expectedSize: UInt64(attachment.data.count),
             fileName: attachment.fileName,
@@ -892,7 +892,7 @@ nonisolated enum MediaDraftProcessor {
     /// file MDK has staged (`fileBackedIDs`), is sent without a draft revision,
     /// and nothing in it is uploaded ahead of Send.
     static func sendsThroughDraft(_ attachments: [MediaDraftAttachment], fileBackedIDs: Set<String> = []) -> Bool {
-        attachments.allSatisfy { persistsInDraft($0) || fileBackedIDs.contains($0.id.uuidString) }
+        attachments.allSatisfy { persistsInDraft($0) || fileBackedIDs.contains($0.id) }
     }
 
     @MainActor
@@ -911,10 +911,10 @@ nonisolated enum MediaDraftProcessor {
         from stored: [MessageDraftAttachmentFfi]
     ) async throws -> [MediaDraftAttachment] {
         var restored: [MediaDraftAttachment] = []
-        var ids = Set<UUID>()
+        var ids = Set<String>()
         for attachment in stored.prefix(maxAttachmentCount) {
             try Task.checkCancellation()
-            let id = UUID(uuidString: attachment.id) ?? UUID()
+            let id = attachment.id.isEmpty ? UUID().uuidString : attachment.id
             guard ids.insert(id).inserted else { continue }
             let kind = MediaAttachmentKind.classify(
                 mediaType: attachment.mediaType,

@@ -170,9 +170,9 @@ struct MediaVideoMetadataStrippingTests {
 
         // Restoring an existing saved draft preserves its ID and bytes without
         // mutating or deleting attachments on autosave.
-        let savedID = UUID()
+        let savedID = UUID().uuidString
         let storedAttachment = MessageDraftAttachmentFfi(
-            id: savedID.uuidString,
+            id: savedID,
             fileName: "stripped-timed.mov",
             mediaType: stripped.mediaType,
             plaintext: stripped.data,

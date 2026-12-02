@@ -149,6 +149,91 @@ struct OutgoingSendResponsivenessTests {
         #expect(harness.statuses == [.sent])
     }
 
+    @Test func aTokenlessProjectionArrivingAfterAcceptanceReusesTheSameRow() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        harness.marmot.sendText = { _, _, _, token in accepted(hexId(20), token: token) }
+        let staged = try #require(harness.composer.stage(text: "hi"))
+        await harness.composer.submit(staged)
+        let rowID = try #require(harness.rowIDs.first)
+
+        // Even if MDK emits the durable row without `clientToken`, acceptance
+        // already bound the optimistic row to `hexId(20)`.
+        harness.installWindow([harness.ownRecord(id: hexId(20), text: "hi", timelineAt: 12, delivered: true, token: nil)])
+        #expect(harness.rowIDs == [rowID])
+        #expect(harness.store.protocolID(forDisplayID: rowID) == hexId(20))
+        #expect(harness.statuses == [.sent])
+    }
+
+    @Test func aTokenlessProjectionArrivingBeforeAcceptanceCollapsesIntoTheSameRow() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let gate = TestLatch()
+        harness.marmot.sendText = { _, _, _, token in
+            // Durable row arrives without `clientToken` before the send RPC returns.
+            harness.installWindow([harness.ownRecord(id: hexId(21), text: "hi", timelineAt: 13, delivered: true, token: nil)])
+            try await gate.wait()
+            return accepted(hexId(21), token: token)
+        }
+
+        let staged = try #require(harness.composer.stage(text: "hi"))
+        let send = Task { @MainActor in await harness.composer.submit(staged) }
+        try await eventually { harness.rowIDs.count == 2 }
+        gate.signal()
+        await send.value
+
+        #expect(harness.rowIDs == ["msg:\(staged.tempId)"])
+        #expect(harness.store.protocolID(forDisplayID: "msg:\(staged.tempId)") == hexId(21))
+        #expect(harness.statuses == [.sent])
+    }
+
+    @Test func retryingAFailedSendReusesTokenWhenStatusWasMissingAndMintsFreshTokenAfterRejection() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        var tokens: [String] = []
+        var shouldFail = true
+        harness.marmot.localSendStatus = { _, _, _ in nil }
+        harness.marmot.sendText = { _, _, _, token in
+            tokens.append(token)
+            if shouldFail {
+                throw MarmotKitError.Runtime(details: "relay disconnected")
+            }
+            return accepted(hexId(22), token: token)
+        }
+
+        let staged = try #require(harness.composer.stage(text: "retry me"))
+        await harness.composer.submit(staged)
+        #expect(harness.statuses == [.failed])
+        #expect(tokens == [staged.clientToken])
+
+        shouldFail = false
+        let retried = await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)")
+        #expect(retried)
+        #expect(tokens == [staged.clientToken, staged.clientToken])
+
+        // Explicit rejection must mint a fresh client token on retry.
+        var rejectedTokens: [String] = []
+        var failRejected = true
+        harness.marmot.localSendStatus = { _, _, _ in .rejected }
+        harness.marmot.sendText = { _, _, _, token in
+            rejectedTokens.append(token)
+            if failRejected {
+                throw MarmotKitError.Runtime(details: "rejected")
+            }
+            return accepted(hexId(23), token: token)
+        }
+        let rejected = try #require(harness.composer.stage(text: "rejected once"))
+        await harness.composer.submit(rejected)
+        #expect(harness.store.failedTransientRecord(rowId: "msg:\(rejected.tempId)") != nil)
+
+        failRejected = false
+        let retriedRejected = await harness.composer.retryFailedTransientSend(rowId: "msg:\(rejected.tempId)")
+        #expect(retriedRejected)
+        #expect(rejectedTokens.count == 2)
+        #expect(rejectedTokens[0] == rejected.clientToken)
+        #expect(rejectedTokens[1] != rejected.clientToken)
+    }
+
     @Test func identicalBackToBackSendsProduceOneRowEach() async throws {
         let harness = SendHarness()
         harness.installWindow([])
@@ -417,6 +502,7 @@ private final class SendHarness {
         composer.canSendMessages = { true }
         marmot.localSendStatus = { _, _, _ in nil }
         composer.canSendMediaAttachments = { true }
+        composer.isOnline = { true }
     }
 
     var rowIDs: [String] { store.timeline.map(\.id) }

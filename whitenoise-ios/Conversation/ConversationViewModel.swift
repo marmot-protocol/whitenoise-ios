@@ -1119,6 +1119,7 @@ final class ConversationViewModel {
     }
 
     private func resetOptimisticState() {
+        composer.clearAllFailedRetryState()
         timelineStore.resetOptimisticState()
     }
 
@@ -1223,6 +1224,7 @@ final class ConversationViewModel {
         composer.canSendMessages = { [weak self] in self?.canSendMessages ?? false }
         composer.canSendMediaAttachments = { [weak self] in self?.canSendMediaAttachments ?? false }
         composer.currentGroupEpoch = { [weak self] in self?.conversationWindow?.header.epoch }
+        composer.isOnline = durableRetryOperations.isOnline
         composer.onError = { [weak self] message in self?.error = message }
         timelineStore.onAgentProjectionUpdated = { [weak self] in
             self?.reconcileAgentInteractions()
@@ -1690,6 +1692,7 @@ final class ConversationViewModel {
             Task { await discardDurableFailedSend(messageIdHex: messageIdHex) }
             return
         }
+        composer.clearFailedRetryState(rowId: rowId)
         timelineStore.discardTransientRow(rowId: rowId)
     }
 

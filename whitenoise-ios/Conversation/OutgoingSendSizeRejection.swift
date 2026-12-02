@@ -2,7 +2,7 @@ import Foundation
 import MarmotKit
 
 nonisolated enum OutgoingSendSizeRejection: Equatable, Sendable {
-    case attachments(Set<UUID>)
+    case attachments(Set<MediaDraftAttachment.ID>)
     case unidentifiedAttachment
     case text
 }
@@ -31,7 +31,7 @@ nonisolated enum OutgoingSendSizePolicy {
         return overage > 0 ? overage : nil
     }
 
-    static func oversizedAttachmentIDs(in attachments: [MediaDraftAttachment]) -> Set<UUID> {
+    static func oversizedAttachmentIDs(in attachments: [MediaDraftAttachment]) -> Set<MediaDraftAttachment.ID> {
         Set(attachments.filter { $0.data.count > sendLimit(for: $0) }.map(\.id))
     }
 

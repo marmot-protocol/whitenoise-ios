@@ -72,7 +72,7 @@ struct ConversationWindowBindingTests {
 
             let claimed = try #require(try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft)
             #expect(claimed.content == "caption")
-            #expect(claimed.mediaAttachments.map(\.id) == [video.id.uuidString])
+            #expect(claimed.mediaAttachments.map(\.id) == [video.id])
             await store.finishSend(accountRef: ref, groupIdHex: chat, accepted: false)
             await store.flush()
             #expect(try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft?.content == "next message")
@@ -104,12 +104,12 @@ struct ConversationWindowBindingTests {
             await store.flush()
             let early = try await saved()
             #expect(early?.content == "typed early")
-            #expect(early?.mediaAttachments.map(\.id) == [video.id.uuidString])
+            #expect(early?.mediaAttachments.map(\.id) == [video.id])
 
             store.setDraft(text(""), accountRef: ref, groupIdHex: chat, keepsSavedFiles: true)
             await store.flush()
             let cleared = try await saved()
-            #expect(cleared?.mediaAttachments.map(\.id) == [video.id.uuidString])
+            #expect(cleared?.mediaAttachments.map(\.id) == [video.id])
 
             // An edit lands while the composer's read is between chunks. Its
             // write waits for the read (a new revision would fail the next
@@ -133,7 +133,7 @@ struct ConversationWindowBindingTests {
             await writes.value
             #expect(restored?.canonicalText == "typed while loading")
             #expect(restored?.mediaAttachments.map(\.id) == [video.id])
-            #expect(try await saved()?.mediaAttachments.map(\.id) == [video.id.uuidString])
+            #expect(try await saved()?.mediaAttachments.map(\.id) == [video.id])
 
             store.setDraft(text("typed while loading"), accountRef: ref, groupIdHex: chat)
             await store.flush()
@@ -204,7 +204,7 @@ struct ConversationWindowBindingTests {
             await store.flush()
             let saved = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft
             #expect(saved?.content == "caption, edited")
-            #expect(saved?.mediaAttachments.map(\.id) == [pdf.id.uuidString, video.id.uuidString])
+            #expect(saved?.mediaAttachments.map(\.id) == [pdf.id, video.id])
         }
     }
 
@@ -276,7 +276,7 @@ struct ConversationWindowBindingTests {
                            accountRef: ref, groupIdHex: chat, keepsSavedFiles: true)
             await store.flush()
             let draft = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft
-            #expect(draft?.mediaAttachments.map(\.id) == [video.id.uuidString])
+            #expect(draft?.mediaAttachments.map(\.id) == [video.id])
         }
     }
 
@@ -377,7 +377,7 @@ struct ConversationWindowBindingTests {
             state.activeAccountRef = account.label
             let timeline = TimelineStore(appState: state, groupIdHex: group.groupIdHex)
             var calls = ComposerMarmotCalls.live
-            calls.sendDraft = { _, _, revision, token in
+            calls.sendDraft = { _, _, revision, _, token in
                 if accepted {
                     _ = try await client.sendDraftWithClientToken(accountRef: account.label, revision: revision, attachments: [], clientToken: token)
                 }

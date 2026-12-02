@@ -61,7 +61,7 @@ nonisolated enum DictationModelStatus: Equatable {
 /// attachments or a reply), release must not send it unseen.
 nonisolated struct ComposerHoldSnapshot: Equatable {
     var draft: String
-    var attachmentIDs: [UUID]
+    var attachmentIDs: [MediaDraftAttachment.ID]
     var replyTargetMessageIdHex: String?
 }
 

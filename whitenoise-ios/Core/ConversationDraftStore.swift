@@ -409,7 +409,7 @@ final class ConversationDraftStore {
     /// that fails leaves the attachment out of the draft, sent as before.
     private func stageLargeAttachments(_ attachments: [MediaDraftAttachment], key: ConversationDraftKey) {
         let wanted = attachments.filter(MessageDraftAttachmentInputs.needsStaging)
-        let wantedIDs = Set(wanted.map(\.id.uuidString))
+        let wantedIDs = Set(wanted.map(\.id))
         var controls = stagingControls[key] ?? [:]
         for (id, control) in controls where !wantedIDs.contains(id) {
             control.cancel()
@@ -417,7 +417,7 @@ final class ConversationDraftStore {
         }
         let held = MessageDraftAttachmentInputs.fileBackedIDs(in: selections[key])
         for attachment in wanted {
-            let id = attachment.id.uuidString
+            let id = attachment.id
             // A cancelled copy may still be returning; start a new one.
             guard controls[id]?.isCancelled() ?? true, !held.contains(id) else { continue }
             let control = MediaFileTransferControlFfi()
@@ -429,7 +429,7 @@ final class ConversationDraftStore {
 
     private func stage(_ attachment: MediaDraftAttachment, key: ConversationDraftKey,
                        control: MediaFileTransferControlFfi) async {
-        let id = attachment.id.uuidString
+        let id = attachment.id
         runningCopies[key, default: 0] += 1
         defer {
             runningCopies[key, default: 0] -= 1
@@ -462,7 +462,9 @@ final class ConversationDraftStore {
             await withCheckedContinuation { resetWaiters[key, default: []].append($0) }
         }
         guard !control.isCancelled(), !resetPausedKeys.contains(key), !sendingKeys.contains(key),
-              unclaimedSends[key] == nil, !conflictedKeys.contains(key) else { return }
+              unclaimedSends[key] == nil, !conflictedKeys.contains(key),
+              !MessageDraftAttachmentInputs.fileBackedIDs(in: selections[key]).contains(attachment.id)
+        else { return }
         activeWrites[key, default: 0] += 1
         defer {
             activeWrites[key, default: 0] -= 1
@@ -577,10 +579,65 @@ final class ConversationDraftStore {
         return selection.revision
     }
 
+    /// Claims the saved draft revision for a failed-send retry if MDK's stored
+    /// draft still matches the failed submission. Returns nil without touching
+    /// the draft when the user has already started a newer draft or another
+    /// send/edit is in flight.
+    func prepareRetryIfMatching(
+        _ snapshot: ConversationDraftSnapshot,
+        accountRef: String,
+        groupIdHex: String
+    ) async -> MessageDraftRevisionFfi? {
+        let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        guard !sendingKeys.contains(key), !claimingKeys.contains(key),
+              unclaimedSends[key] == nil, !conflictedKeys.contains(key),
+              !resetPausedKeys.contains(key), !resetKeys.contains(key),
+              pendingWrites[key] == nil,
+              let state = persistence as? AppState,
+              let client = try? state.currentMarmotClient()
+        else { return nil }
+        claimingKeys.insert(key)
+        defer { claimingKeys.remove(key) }
+        while activeWrites[key, default: 0] > 0 {
+            await withCheckedContinuation { resetWaiters[key, default: []].append($0) }
+        }
+        guard !sendingKeys.contains(key), !conflictedKeys.contains(key),
+              !resetPausedKeys.contains(key), !resetKeys.contains(key),
+              unclaimedSends[key] == nil, pendingWrites[key] == nil,
+              let selected = try? await client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex),
+              !sendingKeys.contains(key), !conflictedKeys.contains(key),
+              !resetPausedKeys.contains(key), !resetKeys.contains(key),
+              unclaimedSends[key] == nil, pendingWrites[key] == nil,
+              Self.draft(selected.draft, matchesSubmission: snapshot)
+        else { return nil }
+        selections[key] = selected
+        sendingKeys.insert(key)
+        suppressEmptyAfterSendKeys.insert(key)
+        activeWrites[key, default: 0] += 1
+        editedWhileSending.remove(key)
+        setPendingSendHandoff(Self.summary(for: selected).map {
+            PendingDraftSendHandoff(revision: selected.revision, submitted: $0)
+        }, for: key)
+        return selected.revision
+    }
+
+    /// Whether MDK's selected draft still represents the same submission a
+    /// failed bubble is retrying (without hydrating attachment plaintext).
+    nonisolated static func draft(
+        _ draft: SelectedMessageDraftContentFfi?,
+        matchesSubmission snapshot: ConversationDraftSnapshot
+    ) -> Bool {
+        guard let draft else { return false }
+        return draft.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            == snapshot.canonicalText.trimmingCharacters(in: .whitespacesAndNewlines)
+            && Hex.normalized32Bytes(draft.replyToMessageIdHex) == Hex.normalized32Bytes(snapshot.replyToMessageIdHex)
+            && draft.mediaAttachments.map(\.id) == snapshot.mediaAttachments.map(\.id)
+    }
+
     /// Whether the draft `selection` holds the attachments of `snapshot` and no others.
     nonisolated static func holdsExactlyAttachments(of snapshot: ConversationDraftSnapshot, in selection: SelectedMessageDraftFfi) -> Bool {
         guard let draft = selection.draft else { return false }
-        return Set(draft.mediaAttachments.map(\.id)) == Set(snapshot.mediaAttachments.map(\.id.uuidString))
+        return Set(draft.mediaAttachments.map(\.id)) == Set(snapshot.mediaAttachments.map(\.id))
     }
 
     /// Ends every copy into a draft and every composer's read of one, so the
@@ -1302,7 +1359,7 @@ final class ConversationDraftStore {
     ) -> ConversationDraftSnapshot? {
         let content = String(snapshot.canonicalText.prefix(maximumCanonicalTextLength))
         let replyToMessageIdHex = Hex.normalized32Bytes(snapshot.replyToMessageIdHex)
-        var attachmentIDs = Set<UUID>()
+        var attachmentIDs = Set<String>()
         let attachments = snapshot.mediaAttachments
             .prefix(MediaDraftProcessor.maxAttachmentCount)
             .filter { attachment in
@@ -1346,7 +1403,7 @@ final class ConversationDraftStore {
         else { return false }
         return zip(summary.mediaAttachments, snapshot.mediaAttachments).allSatisfy {
             stored, local in
-            stored.id == local.id.uuidString
+            stored.id == local.id
                 && stored.fileName == local.fileName
                 && stored.mediaType == local.mediaType
                 && stored.plaintextSize == UInt64(local.data.count)
@@ -1365,7 +1422,7 @@ final class ConversationDraftStore {
             replyToMessageIdHex: snapshot.replyToMessageIdHex,
             mediaAttachments: snapshot.mediaAttachments.map {
                 MessageDraftAttachmentSummaryFfi(
-                    id: $0.id.uuidString,
+                    id: $0.id,
                     fileName: $0.fileName,
                     mediaType: $0.mediaType,
                     plaintextSize: UInt64($0.data.count)

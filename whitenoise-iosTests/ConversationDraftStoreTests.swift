@@ -231,7 +231,7 @@ struct ConversationDraftStoreTests {
     @Test func bindingRoundTripPreservesReplyAndAttachmentPlaintext() async throws {
         let persistence = DraftPersistenceProbe()
         let attachment = MediaDraftAttachment(
-            id: UUID(),
+            id: UUID().uuidString,
             fileName: "notes.txt",
             mediaType: "text/plain",
             data: Data("private attachment".utf8),
@@ -278,7 +278,7 @@ struct ConversationDraftStoreTests {
 
         let saved = try #require(persistence.draft(accountRef: "account", groupIdHex: "group"))
         #expect(saved.content == "caption")
-        #expect(saved.mediaAttachments.map(\.id) == [small.id.uuidString, atLimit.id.uuidString])
+        #expect(saved.mediaAttachments.map(\.id) == [small.id, atLimit.id])
     }
 
     @Test func mentionIdentityRoundTripsThroughCanonicalBindingText() throws {
@@ -688,9 +688,185 @@ struct ConversationDraftStoreBindingTests {
             }
 
             await save([kept, removed])
-            #expect(try await savedIDs() == [kept.id.uuidString, removed.id.uuidString])
+            #expect(try await savedIDs() == [kept.id, removed.id])
             await save([kept])
-            #expect(try await savedIDs() == [kept.id.uuidString])
+            #expect(try await savedIDs() == [kept.id])
+        }
+    }
+
+    @Test func restoringDraftAttachmentsPreservesExactStoredIDsAcrossCaseAndFormat() async throws {
+        let lowercaseUUID = "550e8400-e29b-41d4-a716-446655440000"
+        let nonUUID = "external-attachment-1"
+        let restored = try await MediaDraftProcessor.restoredDraftAttachments(from: [
+            MessageDraftAttachmentFfi(
+                id: lowercaseUUID, fileName: "a.txt", mediaType: "text/plain",
+                plaintext: Data("alpha".utf8), dim: nil, thumbhash: nil,
+                durationSeconds: nil, waveformSamples: []
+            ),
+            MessageDraftAttachmentFfi(
+                id: nonUUID, fileName: "b.txt", mediaType: "text/plain",
+                plaintext: Data("beta".utf8), dim: nil, thumbhash: nil,
+                durationSeconds: nil, waveformSamples: []
+            ),
+        ])
+
+        #expect(restored.map(\.messageDraftAttachment.id) == [lowercaseUUID, nonUUID])
+        #expect(MediaDraftAttachment(retrying: restored[1].displayItem)?.messageDraftAttachment.id == nonUUID)
+        let inputs = MessageDraftAttachmentInputs.inputs(
+            for: restored,
+            retainedIDs: [lowercaseUUID, nonUUID],
+            removingUnnamed: [lowercaseUUID, nonUUID]
+        )
+        let retained = inputs.compactMap { input -> String? in
+            if case .retained(let id) = input { return id }
+            return nil
+        }
+        #expect(retained == [lowercaseUUID, nonUUID])
+        #expect(inputs.count == 2)
+    }
+
+    @Test func retryingAFailedDraftSendConsumesTheMatchingSavedDraftAndPreservesANewerDraft() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "DraftRetryTests.\(UUID())"))
+            let store = ConversationDraftStore(legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let state = AppState.test(client: client, conversationDraftStore: store,
+                accountDefaults: defaults, erasureDefaults: defaults)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Draft retry did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(accountRef: account.label, name: "Retry",
+                memberRefs: [], options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0))
+                .requireCreated().groupIdHex
+
+            let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
+            let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore)
+            composer.canSendMessages = { true }
+            composer.canSendMediaAttachments = { true }
+            composer.isOnline = { true }
+
+            let firstDraft = ConversationDraftSnapshot(canonicalText: "retry this draft", replyToMessageIdHex: nil, mediaAttachments: [])
+            store.setDraft(firstDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content == "retry this draft")
+
+            let staged = try #require(composer.stage(text: "retry this draft"))
+            timelineStore.markFailed(tempId: staged.tempId)
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
+
+            // If the user started a newer draft before retrying a failed bubble, retry must keep the newer draft.
+            let newerDraft = ConversationDraftSnapshot(canonicalText: "keep newer draft", replyToMessageIdHex: nil, mediaAttachments: [])
+            store.setDraft(newerDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            let olderFailed = try #require(composer.stage(text: "older failed text"))
+            timelineStore.markFailed(tempId: olderFailed.tempId)
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(olderFailed.tempId)"))
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content == "keep newer draft")
+        }
+    }
+
+    @Test func retryingAFailedMultiImageDraftSendClaimsMatchingDraftAndReusesUploadsUntilEpochStale() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "MultiImageRetryTests.\(UUID())"))
+            let store = ConversationDraftStore(legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let state = AppState.test(client: client, conversationDraftStore: store,
+                accountDefaults: defaults, erasureDefaults: defaults)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Multi-image retry did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(accountRef: account.label, name: "Album Retry",
+                memberRefs: [], options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0))
+                .requireCreated().groupIdHex
+            let mediaVersion = EncryptedMediaVersionFfi.v2
+
+            let photoA = MediaDraftAttachment(fileName: "a.jpg", mediaType: "image/jpeg", data: Data("photo-a".utf8), dim: "10x10")
+            let photoB = MediaDraftAttachment(fileName: "b.jpg", mediaType: "image/jpeg", data: Data("photo-b".utf8), dim: "10x10")
+            let hashA = await MediaPlaintextHash.digest(photoA.data)
+            let hashB = await MediaPlaintextHash.digest(photoB.data)
+            func ref(for attachment: MediaDraftAttachment, sha: String) -> MediaAttachmentReferenceFfi {
+                MediaAttachmentReferenceFfi(
+                    locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/\(sha)")],
+                    ciphertextSha256: sha, plaintextSha256: sha,
+                    nonceHex: String(repeating: "2", count: 24),
+                    fileName: attachment.fileName, mediaType: attachment.mediaType,
+                    version: mediaVersion, sourceEpoch: 0, dim: attachment.dim, thumbhash: nil
+                )
+            }
+
+            var uploadCalls = 0
+            var draftTokens: [String] = []
+            var sentReferenceSets: [[MediaAttachmentReferenceFfi]] = []
+            var draftSendError: Error? = MarmotKitError.Runtime(details: "relay disconnected")
+            var calls = ComposerMarmotCalls.live
+            calls.uploadMedia = { _, _, _, request, _ in
+                uploadCalls += 1
+                let refs = request.attachments.map { req in
+                    let isA = req.fileName == photoA.fileName
+                    return MediaUploadAttachmentResultFfi(
+                        reference: ref(for: isA ? photoA : photoB, sha: isA ? hashA : hashB),
+                        encryptedSizeBytes: UInt64((isA ? photoA : photoB).data.count + 16)
+                    )
+                }
+                return MediaUploadSubmissionFfi(
+                    upload: MediaUploadResultFfi(attachments: refs, sent: nil),
+                    acceptance: nil
+                )
+            }
+            calls.sendDraft = { _, _, _, attachments, token in
+                draftTokens.append(token)
+                sentReferenceSets.append(attachments)
+                if let error = draftSendError {
+                    throw error
+                }
+                return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("aa"))
+            }
+
+            var lastError: String?
+            let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
+            let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
+            composer.canSendMessages = { true }
+            composer.canSendMediaAttachments = { true }
+            composer.isOnline = { true }
+            composer.currentGroupEpoch = { 0 }
+            composer.onError = { lastError = $0 }
+
+            let album = ConversationDraftSnapshot(canonicalText: "two photos", replyToMessageIdHex: nil, mediaAttachments: [photoA, photoB])
+            let revision = try await store.prepareSend(album, accountRef: account.label, groupIdHex: groupIdHex)
+            let staged = try #require(composer.stage(text: "two photos", attachments: [photoA, photoB]))
+            await composer.submit(staged, draftRevision: revision) { accepted in
+                await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+            }
+            #expect(uploadCalls == 1)
+            #expect(draftTokens == [staged.clientToken])
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(staged.tempId)") != nil)
+
+            // Retry after a transient failure claims the matching saved draft,
+            // reuses the already-uploaded references (0 re-uploads), and reuses the client token.
+            // Returning MediaReferenceStaleEpoch must invalidate the cached references for the next retry.
+            draftSendError = MarmotKitError.MediaReferenceStaleEpoch(sourceEpoch: 0, currentEpoch: 1)
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+            #expect(uploadCalls == 1)
+            #expect(draftTokens == [staged.clientToken, staged.clientToken])
+            #expect(sentReferenceSets.count == 2)
+            #expect(sentReferenceSets[1] == sentReferenceSets[0])
+
+            // After MediaReferenceStaleEpoch, the next retry must re-upload fresh references instead of reusing stale ones.
+            draftSendError = nil
+            lastError = nil
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+            #expect(lastError == nil)
+            #expect(uploadCalls == 2)
+            #expect(draftTokens == [staged.clientToken, staged.clientToken, staged.clientToken])
         }
     }
 }
