@@ -94,4 +94,144 @@ struct AppStatePendingNavigationTests {
         }
         #expect(appState.visibleChat == nil)
     }
+
+    private let routeA = VisibleChatRoute(accountRef: "account-a", groupIdHex: "group-a")
+    private let routeB = VisibleChatRoute(accountRef: "account-a", groupIdHex: "group-b")
+
+    @Test func filesArrivingBeforeAChatIsPickedJoinOneShareWithoutDuplicates() {
+        let navigation = NavigationState()
+        let first = URL(fileURLWithPath: "/tmp/Inbox/a.zip")
+        let second = URL(fileURLWithPath: "/tmp/Inbox/b.pdf")
+
+        for url in [first, second, first] {
+            navigation.receiveIncomingFile(url)
+        }
+
+        #expect(navigation.incomingFileShare?.urls == [first, second])
+    }
+
+    @Test func filesWaitingForAChatCannotBeTaken() {
+        let navigation = NavigationState()
+        navigation.receiveIncomingFile(URL(fileURLWithPath: "/tmp/Inbox/a.zip"))
+
+        #expect(navigation.takeIncomingFiles(for: routeA).isEmpty)
+    }
+
+    @Test func routedFilesStayWithTheFirstChatPicked() {
+        let navigation = NavigationState()
+        navigation.receiveIncomingFile(URL(fileURLWithPath: "/tmp/Inbox/a.zip"))
+
+        navigation.routeIncomingFiles(to: routeA)
+        navigation.routeIncomingFiles(to: routeB)
+
+        #expect(navigation.takeIncomingFiles(for: routeB).isEmpty)
+    }
+
+    @Test func routedFilesAreTakenOnlyOnce() {
+        let navigation = NavigationState()
+        let file = URL(fileURLWithPath: "/tmp/Inbox/a.zip")
+        navigation.receiveIncomingFile(file)
+        navigation.routeIncomingFiles(to: routeA)
+
+        #expect(navigation.takeIncomingFiles(for: routeA) == [file])
+        #expect(navigation.takeIncomingFiles(for: routeA).isEmpty)
+    }
+
+    @Test func routedFilesBelongToTheAccountThatPickedTheChat() {
+        let navigation = NavigationState()
+        navigation.receiveIncomingFile(URL(fileURLWithPath: "/tmp/Inbox/a.zip"))
+        navigation.routeIncomingFiles(to: routeA)
+
+        let otherAccount = VisibleChatRoute(accountRef: "account-b", groupIdHex: routeA.groupIdHex)
+        #expect(!navigation.hasIncomingFiles(for: otherAccount))
+        #expect(navigation.takeIncomingFiles(for: otherAccount).isEmpty)
+        #expect(navigation.hasIncomingFiles(for: routeA))
+    }
+
+    @Test func aFileArrivingAfterAChatWasPickedWaitsSeparatelyAndKeepsTheRoutedOne() {
+        let navigation = NavigationState()
+        let routed = URL(fileURLWithPath: "/tmp/Inbox/a.zip")
+        let next = URL(fileURLWithPath: "/tmp/Inbox/b.zip")
+        navigation.receiveIncomingFile(routed)
+        navigation.routeIncomingFiles(to: routeA)
+
+        navigation.receiveIncomingFile(next)
+
+        #expect(navigation.incomingFileShare?.urls == [next])
+        #expect(Set(navigation.pendingIncomingFiles) == [routed, next])
+        #expect(navigation.discardIncomingFiles() == [next])
+        #expect(navigation.takeIncomingFiles(for: routeA) == [routed])
+    }
+
+    @Test func cancellingAShareKeepsFilesARoutedShareStillOwns() {
+        let navigation = NavigationState()
+        let routed = URL(fileURLWithPath: "/tmp/Inbox/a.zip")
+        let next = URL(fileURLWithPath: "/tmp/Inbox/b.zip")
+        navigation.receiveIncomingFile(routed)
+        navigation.routeIncomingFiles(to: routeA)
+        navigation.receiveIncomingFile(routed)
+        navigation.receiveIncomingFile(next)
+
+        #expect(navigation.discardIncomingFiles() == [next])
+        #expect(navigation.takeIncomingFiles(for: routeA) == [routed])
+    }
+
+    @Test func filesHandedBackToAChatJoinItsRoutedFiles() {
+        let navigation = NavigationState()
+        let first = URL(fileURLWithPath: "/tmp/Inbox/a.zip")
+        let second = URL(fileURLWithPath: "/tmp/Inbox/b.zip")
+        navigation.receiveIncomingFile(first)
+        navigation.routeIncomingFiles(to: routeA)
+
+        navigation.returnIncomingFiles([second, first], to: routeA)
+
+        #expect(navigation.takeIncomingFiles(for: routeA) == [first, second])
+    }
+
+    @Test func switchingAccountsReleasesOnlyOtherAccountsRoutedFiles() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-a"
+        let kept = URL(fileURLWithPath: "/tmp/Inbox/a.zip")
+        appState.navigation.receiveIncomingFile(kept)
+        appState.sendIncomingFiles(toGroupIdHex: "group-a", accountRef: "account-a")
+
+        appState.activeAccountRef = "account-b"
+
+        #expect(appState.navigation.routedIncomingFiles.isEmpty)
+    }
+
+    @Test func filesPickedForAnotherAccountStayPending() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-b"
+        let file = URL(fileURLWithPath: "/tmp/Inbox/a.zip")
+        appState.navigation.receiveIncomingFile(file)
+
+        appState.sendIncomingFiles(toGroupIdHex: "group-a", accountRef: "account-a")
+
+        #expect(appState.navigation.incomingFileShare?.urls == [file])
+        #expect(appState.navigation.routedIncomingFiles.isEmpty)
+        #expect(appState.navigation.pendingChatId == nil)
+    }
+
+    @Test func sendingFilesToTheVisibleChatLeavesItOnScreen() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-a"
+        appState.beginViewingChat(groupIdHex: "group-a")
+        appState.navigation.receiveIncomingFile(URL(fileURLWithPath: "/tmp/Inbox/a.zip"))
+
+        appState.sendIncomingFiles(toGroupIdHex: "group-a", accountRef: "account-a")
+
+        #expect(appState.navigation.pendingChatId == nil)
+    }
+
+    @Test func sendingFilesToAnotherChatPresentsIt() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-a"
+        appState.beginViewingChat(groupIdHex: "group-a")
+        appState.navigation.receiveIncomingFile(URL(fileURLWithPath: "/tmp/Inbox/a.zip"))
+
+        appState.sendIncomingFiles(toGroupIdHex: "group-b", accountRef: "account-a")
+
+        #expect(appState.navigation.pendingChatId == "group-b")
+    }
 }

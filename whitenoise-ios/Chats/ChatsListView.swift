@@ -414,6 +414,16 @@ struct ChatsListView: View {
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()
             }
+            .sheet(item: incomingFileShareBinding, onDismiss: { secondarySheetVisible = false }) { _ in
+                IncomingFileChatPicker(
+                    readiness: "\(viewModel?.currentAccount ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)",
+                    loadDestinations: { try await viewModel?.incomingFileDestinations() },
+                    onSelect: { appState.sendIncomingFiles(toGroupIdHex: $1, accountRef: $0) },
+                    onCancel: { appState.discardIncomingFiles() }
+                )
+                .onAppear { secondarySheetVisible = true }
+                .appAppearance()
+            }
             .navigationDestination(isPresented: $showDevices) {
                 LinkedDevicesView()
             }
@@ -507,6 +517,17 @@ struct ChatsListView: View {
         }
         // Cold path: a deep link that set pendingChatId before this appeared.
         .task { consumePendingChat() }
+    }
+
+    private var incomingFileShareBinding: Binding<IncomingFileShare?> {
+        Binding(
+            get: { appState.navigation.incomingFileShare },
+            set: { share in
+                if share == nil, appState.navigation.incomingFileShare != nil {
+                    appState.discardIncomingFiles()
+                }
+            }
+        )
     }
 
     private func completeAddedProfile() {

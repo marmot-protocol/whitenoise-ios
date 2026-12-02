@@ -308,7 +308,10 @@ final class AppState {
         set {
             let previous = accountStore.activeAccountRef
             accountStore.activeAccountRef = newValue
-            if previous != newValue { productAccountChanged() }
+            if previous != newValue {
+                productAccountChanged()
+                releaseIncomingFiles(outside: newValue)
+            }
         }
     }
 
@@ -852,6 +855,8 @@ final class AppState {
     /// `appState.bootstrap()` scene-task call site unchanged.
     @MainActor
     func bootstrap() async {
+        let pendingIncomingFiles = navigation.pendingIncomingFiles
+        Task.detached(priority: .utility) { IncomingFileInbox.removeStale(keeping: pendingIncomingFiles) }
         await runtimeLifecycle.bootstrap()
     }
 

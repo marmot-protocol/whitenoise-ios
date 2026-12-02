@@ -29,6 +29,12 @@ struct ChatsListProjectionTests {
         ) == nil)
     }
 
+    @Test func incomingFileDestinationsWaitForABoundAccount() async throws {
+        let viewModel = ChatsListViewModel(appState: AppState.test())
+
+        #expect(try await viewModel.incomingFileDestinations() == nil)
+    }
+
     @Test func projectedRowsDriveActiveArchivedUnreadAndOrdering() throws {
         let viewModel = ChatsListViewModel(appState: AppState.test())
         let older = chatListRow(
