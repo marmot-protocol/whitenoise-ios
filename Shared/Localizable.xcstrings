@@ -108687,6 +108687,72 @@
         }
       }
     },
+    "Only admins can change this." : {
+      "comment" : "Read-only explanation on disappearing messages for non-admin group members.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Administratoren können dies ändern."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo los administradores pueden cambiar esto."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vain ylläpitäjät voivat muuttaa tätä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seuls les administrateurs peuvent modifier ce réglage."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo gli amministratori possono modificare questa impostazione."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Somente administradores podem alterar isso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только администраторы могут изменить эту настройку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca yöneticiler bunu değiştirebilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有管理员可以更改此设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有管理員可以變更此設定。"
+          }
+        }
+      }
+    },
     "Only admins can let members’ linked devices join this chat." : {
       "comment" : "Reason a chat can't turn on linked devices: the user isn't an admin.",
       "extractionState" : "manual",

@@ -133,4 +133,104 @@ struct GroupRetentionPresentationTests {
 
         #expect(label == "90 days")
     }
+
+    @Test func controlPresentationAdminIdleResolvesEditableActionAndDisclosure() {
+        let locale = Locale(identifier: "en_US")
+        let presentation = GroupRetentionControlPresentation.resolve(
+            canEditGroup: true,
+            isGroupDisbandingOrDisbanded: false,
+            membershipActionInFlight: false,
+            disappearingMessageSecs: 86_400,
+            locale: locale
+        )
+
+        #expect(presentation.canEdit)
+        #expect(presentation.header == .actionButton(isEnabled: true))
+        #expect(presentation.showsSettingsDisclosure)
+        #expect(presentation.readOnlyReason == nil)
+        #expect(presentation.durationLabel == GroupRetentionPresentation.label(seconds: 86_400))
+        #expect(presentation.headerAccessibilityLabel == L10n.string("Disappearing messages"))
+        #expect(presentation.headerAccessibilityValue == presentation.durationLabel)
+    }
+
+    @Test func controlPresentationAdminInFlightDisablesHeaderWithoutReadOnlyReason() {
+        let presentation = GroupRetentionControlPresentation.resolve(
+            canEditGroup: true,
+            isGroupDisbandingOrDisbanded: false,
+            membershipActionInFlight: true,
+            disappearingMessageSecs: 86_400,
+            locale: Locale(identifier: "en_US")
+        )
+
+        #expect(presentation.canEdit)
+        #expect(presentation.header == .actionButton(isEnabled: false))
+        #expect(presentation.showsSettingsDisclosure)
+        #expect(presentation.readOnlyReason == nil)
+    }
+
+    @Test func controlPresentationNonAdminActiveResolvesLockedReadOnlyWithDurationAndReason() {
+        let locale = Locale(identifier: "en_US")
+        let activeTimer = GroupRetentionControlPresentation.resolve(
+            canEditGroup: false,
+            isGroupDisbandingOrDisbanded: false,
+            membershipActionInFlight: false,
+            disappearingMessageSecs: 86_400,
+            locale: locale
+        )
+        let expectedReason = L10n.string("Only admins can change this.")
+
+        #expect(!activeTimer.canEdit)
+        #expect(activeTimer.header == .readOnlyStatus(compactDuration: "1d", showsLockBadge: true))
+        #expect(!activeTimer.showsSettingsDisclosure)
+        #expect(activeTimer.readOnlyReason == expectedReason)
+        #expect(activeTimer.headerAccessibilityLabel == L10n.string("Disappearing messages"))
+        #expect(activeTimer.headerAccessibilityValue == "\(activeTimer.durationLabel). \(expectedReason)")
+
+        let offTimer = GroupRetentionControlPresentation.resolve(
+            canEditGroup: false,
+            isGroupDisbandingOrDisbanded: false,
+            membershipActionInFlight: false,
+            disappearingMessageSecs: 0,
+            locale: locale
+        )
+
+        #expect(!offTimer.canEdit)
+        #expect(offTimer.header == .readOnlyStatus(compactDuration: L10n.string("Off"), showsLockBadge: true))
+        #expect(offTimer.readOnlyReason == expectedReason)
+        #expect(offTimer.headerAccessibilityValue == "\(L10n.string("Off")). \(expectedReason)")
+    }
+
+    @Test func controlPresentationNonAdminInFlightRemainsLockedReadOnly() {
+        let presentation = GroupRetentionControlPresentation.resolve(
+            canEditGroup: false,
+            isGroupDisbandingOrDisbanded: false,
+            membershipActionInFlight: true,
+            disappearingMessageSecs: 86_400,
+            locale: Locale(identifier: "en_US")
+        )
+
+        #expect(!presentation.canEdit)
+        #expect(presentation.header == .readOnlyStatus(compactDuration: "1d", showsLockBadge: true))
+        #expect(!presentation.showsSettingsDisclosure)
+        #expect(presentation.readOnlyReason == L10n.string("Only admins can change this."))
+    }
+
+    @Test func controlPresentationDisbandedOrDisbandingOmitsAdminOnlyReasonAndLockBadge() {
+        let locale = Locale(identifier: "en_US")
+        for canEditGroup in [true, false] {
+            let presentation = GroupRetentionControlPresentation.resolve(
+                canEditGroup: canEditGroup,
+                isGroupDisbandingOrDisbanded: true,
+                membershipActionInFlight: false,
+                disappearingMessageSecs: 86_400,
+                locale: locale
+            )
+
+            #expect(!presentation.canEdit)
+            #expect(presentation.header == .readOnlyStatus(compactDuration: "1d", showsLockBadge: false))
+            #expect(!presentation.showsSettingsDisclosure)
+            #expect(presentation.readOnlyReason == nil)
+            #expect(presentation.headerAccessibilityValue == presentation.durationLabel)
+        }
+    }
 }

@@ -99,3 +99,56 @@ nonisolated enum GroupRetentionPresentation {
         GroupSystemEventPresentation.retentionSettingLabel(seconds: seconds)
     }
 }
+
+/// Pure presentation and accessibility policy for the disappearing-messages
+/// controls in Group Info, keeping header and settings surfaces aligned across
+/// admin, non-admin, in-flight, and disbanded states.
+nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
+    enum HeaderPresentation: Equatable, Sendable {
+        case actionButton(isEnabled: Bool)
+        case readOnlyStatus(compactDuration: String, showsLockBadge: Bool)
+    }
+
+    let canEdit: Bool
+    let header: HeaderPresentation
+    let durationLabel: String
+    let showsSettingsDisclosure: Bool
+    let readOnlyReason: String?
+    let headerAccessibilityLabel: String
+    let headerAccessibilityValue: String
+
+    static func resolve(
+        canEditGroup: Bool,
+        isGroupDisbandingOrDisbanded: Bool,
+        membershipActionInFlight: Bool,
+        disappearingMessageSecs: UInt64,
+        locale: Locale = AppLanguage.currentLocale
+    ) -> Self {
+        let canEdit = canEditGroup && !isGroupDisbandingOrDisbanded
+        let durationLabel = GroupRetentionPresentation.label(seconds: disappearingMessageSecs)
+        let compactDuration = disappearingMessageSecs == 0
+            ? L10n.string("Off")
+            : GroupRetentionPresentation.compactLabel(seconds: disappearingMessageSecs, locale: locale)
+        let isAdminRestricted = !canEditGroup && !isGroupDisbandingOrDisbanded
+        let readOnlyReason = isAdminRestricted
+            ? L10n.string("Only admins can change this.")
+            : nil
+        let header: HeaderPresentation = canEdit
+            ? .actionButton(isEnabled: !membershipActionInFlight)
+            : .readOnlyStatus(compactDuration: compactDuration, showsLockBadge: isAdminRestricted)
+        let accessibilityValue = if let readOnlyReason {
+            "\(durationLabel). \(readOnlyReason)"
+        } else {
+            durationLabel
+        }
+        return Self(
+            canEdit: canEdit,
+            header: header,
+            durationLabel: durationLabel,
+            showsSettingsDisclosure: canEdit,
+            readOnlyReason: readOnlyReason,
+            headerAccessibilityLabel: L10n.string("Disappearing messages"),
+            headerAccessibilityValue: accessibilityValue
+        )
+    }
+}

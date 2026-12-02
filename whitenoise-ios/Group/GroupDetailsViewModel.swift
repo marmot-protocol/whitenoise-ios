@@ -414,12 +414,30 @@ final class GroupDetailsViewModel {
         }
     }
 
+    var canEditRetention: Bool {
+        guard let conversation else { return false }
+        return conversation.canEditGroup && !conversation.isGroupDisbandingOrDisbanded
+    }
+
+    /// Opens the disappearing-messages editor only when the user currently has
+    /// edit permission and no other group mutation is in flight.
+    @discardableResult
+    func openRetentionEditor() -> Bool {
+        guard canEditRetention, !membershipActionInFlight else { return false }
+        showRetentionEditor = true
+        return true
+    }
+
     /// Publishes a new disappearing-messages retention. The engine prunes
     /// retroactively on enable/shorten, so the timeline window is reloaded
     /// after the group state refresh to evict any locally pruned rows.
     @discardableResult
     func updateRetention(seconds: UInt64, using appState: AppState) async -> Bool {
         guard let conversation, let accountRef = appState.activeAccountRef else { return false }
+        guard canEditRetention else {
+            showRetentionEditor = false
+            return false
+        }
         guard seconds != conversation.group.disappearingMessageSecs else { return true }
         guard !membershipActionInFlight else { return false }
         membershipActionInFlight = true
@@ -430,10 +448,11 @@ final class GroupDetailsViewModel {
                 message: L10n.string("Publishing group update.")
             ))
             let summary = try await performGroupChange(accountRef: accountRef, using: appState) { client in
-                try await client.updateMessageRetention(
-                    accountRef: accountRef,
-                    groupIdHex: conversation.group.groupIdHex,
-                    disappearingMessageSecs: seconds
+                try await self.marmotCalls.updateMessageRetention(
+                    client,
+                    accountRef,
+                    conversation.group.groupIdHex,
+                    seconds
                 )
             }
             await refreshGroupManagementAndNotify()
