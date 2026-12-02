@@ -237,9 +237,208 @@ struct AccountDevicesActivationTests {
         }
     }
 
-    private static func mutationResult(group: AppGroupRecordFfi, accountIdHex: String) -> GroupMutationResultFfi {
+    @Test
+    func enableOutcomeRequiresConfirmationBeforeReportingEnabled() {
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .published,
+                refreshedActivation: .alreadyEnabled
+            ) == .confirmed
+        )
+        // Missing, failed, or non-`.alreadyEnabled` activation refreshes must
+        // never be mistaken for confirmed success, even after `.published`.
+        for unconfirmed in [
+            nil,
+            AccountDevicesActivationFfi.eligible,
+            .notAdmin,
+            .membersNeedUpdate,
+            .devicesNeedReplacement,
+            .deviceLimitExceeded,
+            .legacyGroup,
+        ] {
+            #expect(
+                AccountDevicesActivationPresentation.enableOutcome(
+                    disposition: .published,
+                    refreshedActivation: unconfirmed
+                ) == .awaitingConfirmation
+            )
+            #expect(
+                AccountDevicesActivationPresentation.enableOutcome(
+                    disposition: .completionUnknown,
+                    refreshedActivation: unconfirmed
+                ) == .awaitingConfirmation
+            )
+            #expect(
+                AccountDevicesActivationPresentation.enableOutcome(
+                    disposition: .acceptedPending,
+                    refreshedActivation: unconfirmed
+                ) == .queued
+            )
+        }
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .acceptedPending,
+                refreshedActivation: .eligible
+            ) == .queued
+        )
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .completionUnknown,
+                refreshedActivation: .eligible
+            ) == .awaitingConfirmation
+        )
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .acceptedPending,
+                refreshedActivation: .alreadyEnabled
+            ) == .confirmed
+        )
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .completionUnknown,
+                refreshedActivation: .alreadyEnabled
+            ) == .confirmed
+        )
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesReportsPendingWarningWhenCommitIsQueued() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("47"))
+            var calls = ConversationGroupCalls.live
+            calls.accountDevicesActivation = { _, _, _ in accountDevicesReadiness(.eligible) }
+            calls.enableAccountDevices = { _, _, _ in
+                Self.mutationResult(
+                    group: target,
+                    accountIdHex: primary.accountIdHex,
+                    acceptDisposition: .acceptedPending,
+                    published: 0
+                )
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            let errorMessage = await viewModel.enableAccountDevices(prompter: GroupChangeAdvisoryPrompter())
+
+            #expect(errorMessage == nil)
+            #expect(viewModel.accountDevicesActivation == .eligible)
+            #expect(appState.activeToast?.style == .warning)
+            #expect(appState.activeToast?.title == L10n.string("Turning on linked devices"))
+            #expect(appState.activeToast?.message == L10n.string("Saved and waiting to send. Linked devices can join once the update is confirmed."))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesReportsPendingWarningWhenConfirmationIsUnknown() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("48"))
+            var calls = ConversationGroupCalls.live
+            calls.accountDevicesActivation = { _, _, _ in accountDevicesReadiness(.eligible) }
+            calls.enableAccountDevices = { _, _, _ in
+                Self.mutationResult(
+                    group: target,
+                    accountIdHex: primary.accountIdHex,
+                    acceptDisposition: .completionUnknown,
+                    published: 0
+                )
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            let errorMessage = await viewModel.enableAccountDevices(prompter: GroupChangeAdvisoryPrompter())
+
+            #expect(errorMessage == nil)
+            #expect(viewModel.accountDevicesActivation == .eligible)
+            #expect(appState.activeToast?.style == .warning)
+            #expect(appState.activeToast?.title == L10n.string("Turning on linked devices"))
+            #expect(appState.activeToast?.message == L10n.string("Delivery confirmation is pending. Linked devices can join once the update is confirmed."))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesReportsPendingWarningWhenActivationRefreshFailsAfterPublish() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("4a"))
+            var calls = ConversationGroupCalls.live
+            calls.accountDevicesActivation = { _, _, _ in
+                throw URLError(.cannotConnectToHost)
+            }
+            calls.enableAccountDevices = { _, _, _ in
+                Self.mutationResult(
+                    group: target,
+                    accountIdHex: primary.accountIdHex,
+                    acceptDisposition: .published,
+                    published: 1
+                )
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            let errorMessage = await viewModel.enableAccountDevices(prompter: GroupChangeAdvisoryPrompter())
+
+            #expect(errorMessage == nil)
+            #expect(viewModel.accountDevicesActivation == nil)
+            #expect(appState.activeToast?.style == .warning)
+            #expect(appState.activeToast?.title == L10n.string("Turning on linked devices"))
+            #expect(appState.activeToast?.message == L10n.string("Delivery confirmation is pending. Linked devices can join once the update is confirmed."))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesReportsSuccessOnceActivationStopsReportingEligible() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("49"))
+            var calls = ConversationGroupCalls.live
+            calls.accountDevicesActivation = { _, _, _ in accountDevicesReadiness(.alreadyEnabled) }
+            calls.enableAccountDevices = { _, _, _ in
+                Self.mutationResult(
+                    group: target,
+                    accountIdHex: primary.accountIdHex,
+                    acceptDisposition: .acceptedPending,
+                    published: 0
+                )
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            let errorMessage = await viewModel.enableAccountDevices(prompter: GroupChangeAdvisoryPrompter())
+
+            #expect(errorMessage == nil)
+            #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
+            #expect(appState.activeToast?.style == .success)
+            #expect(appState.activeToast?.title == L10n.string("Linked devices turned on"))
+        }
+    }
+
+    private static func mutationResult(
+        group: AppGroupRecordFfi,
+        accountIdHex: String,
+        acceptDisposition: SendAcceptDispositionFfi = .published,
+        published: UInt32 = 1
+    ) -> GroupMutationResultFfi {
         GroupMutationResultFfi(
-            summary: SendSummaryFfi(published: 1, messageIds: ["enable"]),
+            summary: SendSummaryFfi(
+                published: published,
+                messageIds: ["enable"],
+                acceptDisposition: acceptDisposition,
+                maintenanceDisposition: .ready
+            ),
             details: GroupDetailsFfi(group: group, members: []),
             managementState: GroupManagementStateFfi(
                 myAccountIdHex: accountIdHex,
