@@ -1027,7 +1027,8 @@ struct GroupDetailsView: View {
                     )
                 } else if let leaveFooter = GroupManagementPresentation.leaveFooter(
                     state: viewModel.managementState,
-                    fallbackIsLastAdmin: viewModel.isLastAdmin
+                    fallbackIsLastAdmin: viewModel.isLastAdmin,
+                    otherMemberCount: viewModel.otherActiveMemberCount
                 ), viewModel.isActiveParticipant {
                     Text(leaveFooter)
                 } else if viewModel.isGroupDisbanded {

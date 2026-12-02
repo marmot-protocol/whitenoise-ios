@@ -603,6 +603,20 @@ final class ConversationViewModel {
         return isSelfAdmin && group.admins.count <= 1
     }
 
+    var otherActiveMemberCount: Int? {
+        if let memberActions = managementState?.memberActions, !memberActions.isEmpty {
+            return memberActions.count(where: { !$0.isSelf })
+        }
+        if !groupMemberDetails.isEmpty {
+            return groupMemberDetails.count(where: { !$0.isSelf })
+        }
+        if !members.isEmpty {
+            let selfId = myAccountId
+            return members.count(where: { !$0.local && $0.memberIdHex != selfId })
+        }
+        return nil
+    }
+
     var isGroupDisbanding: Bool {
         conversationWindow?.header.disbanding ?? (group.disbanding || managementState?.disbanding == true)
     }

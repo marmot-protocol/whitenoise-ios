@@ -532,4 +532,184 @@ struct GroupManagementPresentationTests {
 
         #expect(viewModel.groupMlsRefreshGeneration == initialGeneration + 2)
     }
+
+    @Test func soloGroupLastAdminPointsToEndGroupInsteadOfPromotingNonexistentMember() {
+        let selfAction = GroupMemberActionStateFfi(
+            memberIdHex: hex("11"),
+            isSelf: true,
+            isAdmin: true,
+            canRemove: false,
+            canPromote: false,
+            canDemote: false
+        )
+        let soloEndable = GroupManagementStateFfi(
+            myAccountIdHex: hex("11"),
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canInvite: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            leaveRequestPending: false,
+            leaveRequestedAtMs: nil,
+            leaveBlocked: false,
+            canCancelLeave: false,
+            lifecycleState: .stable,
+            disbandingEnabled: true,
+            disbanding: false,
+            canEnableDisbanding: false,
+            canDisband: true,
+            hasDisbandingBlockers: false,
+            ownAccountBlocksDisbanding: false,
+            disbandingBlockers: [],
+            disbandRequest: nil,
+            memberActions: [selfAction]
+        )
+
+        #expect(GroupManagementPresentation.isSoloMember(state: soloEndable))
+        #expect(!GroupManagementPresentation.canLeave(state: soloEndable, fallbackIsLastAdmin: false))
+        #expect(
+            GroupManagementPresentation.leaveFooter(state: soloEndable, fallbackIsLastAdmin: false)
+                == "You're the only member left. Use End Group above to close and delete this chat."
+        )
+        #expect(
+            GroupManagementPresentation.leaveHelpMessage(state: soloEndable, fallbackIsLastAdmin: false)
+                == "You're the only member left. Open Group Info and tap End Group to close and delete this chat."
+        )
+    }
+
+    @Test func soloGroupWithoutEndGroupExplainsNoOtherMemberExists() {
+        let state = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            canEnableDisbanding: false,
+            canDisband: false
+        )
+
+        #expect(GroupManagementPresentation.isSoloMember(state: state, otherMemberCount: 0))
+        #expect(
+            GroupManagementPresentation.leaveFooter(state: state, fallbackIsLastAdmin: false, otherMemberCount: 0)
+                == "You're the only member left, so no one else can be made an admin."
+        )
+        #expect(
+            GroupManagementPresentation.leaveHelpMessage(state: state, fallbackIsLastAdmin: false, otherMemberCount: 0)
+                == "You're the only member left, so no one else can be made an admin."
+        )
+    }
+
+    @Test func multiMemberLastAdminRetainsPromotionGuidance() {
+        let selfAction = GroupMemberActionStateFfi(
+            memberIdHex: hex("11"),
+            isSelf: true,
+            isAdmin: true,
+            canRemove: false,
+            canPromote: false,
+            canDemote: false
+        )
+        let otherAction = GroupMemberActionStateFfi(
+            memberIdHex: hex("22"),
+            isSelf: false,
+            isAdmin: false,
+            canRemove: true,
+            canPromote: true,
+            canDemote: false
+        )
+        let multiMember = GroupManagementStateFfi(
+            myAccountIdHex: hex("11"),
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canInvite: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            leaveRequestPending: false,
+            leaveRequestedAtMs: nil,
+            leaveBlocked: false,
+            canCancelLeave: false,
+            lifecycleState: .stable,
+            disbandingEnabled: true,
+            disbanding: false,
+            canEnableDisbanding: false,
+            canDisband: true,
+            hasDisbandingBlockers: false,
+            ownAccountBlocksDisbanding: false,
+            disbandingBlockers: [],
+            disbandRequest: nil,
+            memberActions: [selfAction, otherAction]
+        )
+
+        #expect(!GroupManagementPresentation.isSoloMember(state: multiMember))
+        #expect(
+            GroupManagementPresentation.leaveFooter(state: multiMember, fallbackIsLastAdmin: false)
+                == "You're the only admin. Make another member an admin before you leave."
+        )
+        #expect(
+            GroupManagementPresentation.leaveHelpMessage(state: multiMember, fallbackIsLastAdmin: false)
+                == "You're the only admin. Make another member an admin before you leave."
+        )
+    }
+
+    @Test func groupDetailsLeaveSetsSoloGuidanceErrorWithoutCallingMarmot() async {
+        let appState = AppState.test()
+        let selfAccount = accountSummary("self-account", byte: "11")
+        appState.accountStore.accounts = [selfAccount]
+        appState.activeAccountRef = selfAccount.label
+
+        let record = group(name: "Solo Group", id: hex("cc"), admins: [hex("11")])
+        let conversation = ConversationViewModel(appState: appState, group: record)
+        let selfAction = GroupMemberActionStateFfi(
+            memberIdHex: hex("11"),
+            isSelf: true,
+            isAdmin: true,
+            canRemove: false,
+            canPromote: false,
+            canDemote: false
+        )
+        let soloState = GroupManagementStateFfi(
+            myAccountIdHex: hex("11"),
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canInvite: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            leaveRequestPending: false,
+            leaveRequestedAtMs: nil,
+            leaveBlocked: false,
+            canCancelLeave: false,
+            lifecycleState: .stable,
+            disbandingEnabled: true,
+            disbanding: false,
+            canEnableDisbanding: false,
+            canDisband: true,
+            hasDisbandingBlockers: false,
+            ownAccountBlocksDisbanding: false,
+            disbandingBlockers: [],
+            disbandRequest: nil,
+            memberActions: [selfAction]
+        )
+        conversation.applyGroupMutation(GroupMutationResultFfi(
+            summary: SendSummaryFfi(published: 0, messageIds: []),
+            details: GroupDetailsFfi(group: record, members: [
+                GroupMemberDetailsFfi(
+                    memberIdHex: hex("11"),
+                    account: hex("11"),
+                    local: true,
+                    isAdmin: true,
+                    isSelf: true,
+                    npub: "npub1self",
+                    displayName: "You"
+                ),
+            ]),
+            managementState: soloState
+        ))
+
+        let model = groupDetailsModel(marmot: GroupDetailsMarmotDouble())
+        model.conversation = conversation
+        var dismissed = false
+        await model.leave(using: appState, dismiss: { dismissed = true })
+
+        #expect(!dismissed)
+        #expect(conversation.otherActiveMemberCount == 0)
+        #expect(model.actionError == "You're the only member left. Use End Group above to close and delete this chat.")
+    }
 }

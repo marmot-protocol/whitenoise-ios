@@ -590,7 +590,8 @@ final class GroupDetailsViewModel {
         ) else {
             actionError = GroupManagementPresentation.leaveFooter(
                 state: conversation.managementState,
-                fallbackIsLastAdmin: conversation.isLastAdmin
+                fallbackIsLastAdmin: conversation.isLastAdmin,
+                otherMemberCount: conversation.otherActiveMemberCount
             )
             return
         }
@@ -861,6 +862,15 @@ final class GroupDetailsViewModel {
         case .AdminCannotSelfRemove:
             return L10n.string("Step down as admin before leaving the group.")
         case .WouldRemoveLastAdmin:
+            if GroupManagementPresentation.isSoloMember(
+                state: conversation?.managementState,
+                otherMemberCount: conversation?.otherActiveMemberCount
+            ) {
+                return GroupManagementPresentation.soloLeaveGuidance(
+                    state: conversation?.managementState,
+                    inGroupDetails: true
+                )
+            }
             return L10n.string("Make another member an admin before removing the last admin.")
         case .DisbandingUnsupportedMembers(_, let memberIds):
             return L10n.plural(

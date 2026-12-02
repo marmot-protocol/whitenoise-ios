@@ -202494,6 +202494,201 @@
           }
         }
       }
+    },
+    "You're the only member left. Use End Group above to close and delete this chat." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Gruppe beenden“, um diesen Chat zu schließen und zu löschen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda. Usa Finalizar grupo arriba para cerrar y eliminar este chat."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen. Sulje ja poista tämä keskustelu valitsemalla ylhäältä Lopeta ryhmä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant. Utilisez Mettre fin au groupe ci-dessus pour fermer et supprimer cette discussion."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto. Usa Termina gruppo sopra per chiudere ed eliminare questa chat."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante. Use Encerrar grupo acima para fechar e excluir este chat."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник. Нажмите «Завершить группу» выше, чтобы закрыть и удалить этот чат."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin. Bu sohbeti kapatıp silmek için yukarıdaki Grubu Sonlandır seçeneğini kullan."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员。请使用上方的“结束群组”以关闭并删除此聊天。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員。請使用上方的「結束群組」以關閉並刪除此聊天。"
+          }
+        }
+      }
+    },
+    "You're the only member left. Open Group Info and tap End Group to close and delete this chat." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied. Öffne die Gruppeninfo und tippe auf „Gruppe beenden“, um diesen Chat zu schließen und zu löschen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda. Abre Info del grupo y toca Finalizar grupo para cerrar y eliminar este chat."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja sulje sekä poista keskustelu napauttamalla Lopeta ryhmä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Mettre fin au groupe pour fermer et supprimer cette discussion."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Termina gruppo per chiudere ed eliminare questa chat."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Encerrar grupo para fechar e excluir este chat."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник. Откройте «О группе» и нажмите «Завершить группу», чтобы закрыть и удалить этот чат."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin. Bu sohbeti kapatıp silmek için Grup Bilgileri'ni aç ve Grubu Sonlandır'a dokun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“结束群组”以关闭并删除此聊天。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「結束群組」以關閉並刪除此聊天。"
+          }
+        }
+      }
+    },
+    "You're the only member left, so no one else can be made an admin." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand anderes zum Administrator gemacht werden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda, así que no hay nadie más a quien hacer administrador."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant ; personne d'autre ne peut donc être nommé administrateur."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante, então não há mais ninguém para tornar administrador."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник, поэтому больше некому передать права администратора."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin, bu yüzden başka kimse yönetici yapılamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员，因此没有其他人可以设为管理员。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員，因此沒有其他人可以設為管理員。"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"
