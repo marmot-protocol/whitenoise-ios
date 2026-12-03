@@ -202495,136 +202495,6 @@
         }
       }
     },
-    "You're the only member left. Use End Group above to close and delete this chat." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Gruppe beenden“, um diesen Chat zu schließen und zu löschen."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eres el único miembro que queda. Usa Finalizar grupo arriba para cerrar y eliminar este chat."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen. Sulje ja poista tämä keskustelu valitsemalla ylhäältä Lopeta ryhmä."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous êtes le seul membre restant. Utilisez Mettre fin au groupe ci-dessus pour fermer et supprimer cette discussion."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sei l'unico membro rimasto. Usa Termina gruppo sopra per chiudere ed eliminare questa chat."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você é o único membro restante. Use Encerrar grupo acima para fechar e excluir este chat."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы единственный оставшийся участник. Нажмите «Завершить группу» выше, чтобы закрыть и удалить этот чат."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kalan tek üye sensin. Bu sohbeti kapatıp silmek için yukarıdaki Grubu Sonlandır seçeneğini kullan."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成员。请使用上方的“结束群组”以关闭并删除此聊天。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成員。請使用上方的「結束群組」以關閉並刪除此聊天。"
-          }
-        }
-      }
-    },
-    "You're the only member left. Open Group Info and tap End Group to close and delete this chat." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied. Öffne die Gruppeninfo und tippe auf „Gruppe beenden“, um diesen Chat zu schließen und zu löschen."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eres el único miembro que queda. Abre Info del grupo y toca Finalizar grupo para cerrar y eliminar este chat."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja sulje sekä poista keskustelu napauttamalla Lopeta ryhmä."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Mettre fin au groupe pour fermer et supprimer cette discussion."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Termina gruppo per chiudere ed eliminare questa chat."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Encerrar grupo para fechar e excluir este chat."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы единственный оставшийся участник. Откройте «О группе» и нажмите «Завершить группу», чтобы закрыть и удалить этот чат."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kalan tek üye sensin. Bu sohbeti kapatıp silmek için Grup Bilgileri'ni aç ve Grubu Sonlandır'a dokun."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“结束群组”以关闭并删除此聊天。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「結束群組」以關閉並刪除此聊天。"
-          }
-        }
-      }
-    },
     "You're the only member left, so no one else can be made an admin." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -202686,6 +202556,146 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你是唯一剩下的成員，因此沒有其他人可以設為管理員。"
+          }
+        }
+      }
+    },
+    "You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda. Usa Finalizar grupo arriba para disolver este grupo y luego Eliminar copia local para borrar el historial local."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen. Pura tämä ryhmä yllä olevalla Lopeta ryhmä -toiminnolla ja poista sitten paikallinen historia valitsemalla Poista paikallinen kopio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant. Utilisez Mettre fin au groupe ci-dessus pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto. Usa Termina gruppo qui sopra per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante. Use Finalizar grupo acima para dissolver este grupo e depois Excluir cópia local para remover o histórico local."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник. Используйте «Завершить группу» выше, чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin. Bu grubu dağıtmak için yukarıdaki Grubu Sonlandır seçeneğini kullan, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğine dokun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员。请使用上方的“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員。請使用上方的「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
+          }
+        }
+      }
+    },
+    "You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied. Öffne Gruppeninfo und tippe auf „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend auf „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda. Abre Información del grupo y toca Finalizar grupo para disolver este grupo, y luego Eliminar copia local para borrar el historial local."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja napauta Lopeta ryhmä purkaaksesi tämän ryhmän, ja valitse sitten Poista paikallinen kopio poistaaksesi paikallisen historian."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Mettre fin au groupe pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Termina gruppo per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Finalizar grupo para dissolver este grupo, e depois em Excluir cópia local para remover o histórico local."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник. Откройте «Данные группы» и нажмите «Завершить группу», чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin. Grup bilgisi ekranını açıp bu grubu dağıtmak için Grubu Sonlandır seçeneğine dokun, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğini kullan."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
           }
         }
       }

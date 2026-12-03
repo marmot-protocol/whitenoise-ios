@@ -569,11 +569,11 @@ struct GroupManagementPresentationTests {
         #expect(!GroupManagementPresentation.canLeave(state: soloEndable, fallbackIsLastAdmin: false))
         #expect(
             GroupManagementPresentation.leaveFooter(state: soloEndable, fallbackIsLastAdmin: false)
-                == "You're the only member left. Use End Group above to close and delete this chat."
+                == "You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history."
         )
         #expect(
             GroupManagementPresentation.leaveHelpMessage(state: soloEndable, fallbackIsLastAdmin: false)
-                == "You're the only member left. Open Group Info and tap End Group to close and delete this chat."
+                == "You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history."
         )
     }
 
@@ -710,6 +710,6 @@ struct GroupManagementPresentationTests {
 
         #expect(!dismissed)
         #expect(conversation.otherActiveMemberCount == 0)
-        #expect(model.actionError == "You're the only member left. Use End Group above to close and delete this chat.")
+        #expect(model.actionError == "You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history.")
     }
 }
