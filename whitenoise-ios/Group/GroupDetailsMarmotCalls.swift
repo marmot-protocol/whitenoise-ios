@@ -18,7 +18,7 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
         MarmotClient, _ accountRef: String, _ groupIdHex: String
     ) async throws -> SendSummaryFfi
     var updateMessageRetention: @MainActor (
-        MarmotClient, _ accountRef: String, _ groupIdHex: String, _ disappearingMessageSecs: UInt64
+        AppState, _ accountRef: String, _ groupIdHex: String, _ disappearingMessageSecs: UInt64
     ) async throws -> SendSummaryFfi
     /// The first page of shared media, and the history version it was read at.
     var sharedMedia: @MainActor (
@@ -70,8 +70,8 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
         clearGroupImage: { client, accountRef, groupIdHex in
             try await client.clearGroupImage(accountRef: accountRef, groupIdHex: groupIdHex)
         },
-        updateMessageRetention: { client, accountRef, groupIdHex, disappearingMessageSecs in
-            try await client.updateMessageRetention(
+        updateMessageRetention: { appState, accountRef, groupIdHex, disappearingMessageSecs in
+            try await appState.currentMarmotClient().updateMessageRetention(
                 accountRef: accountRef,
                 groupIdHex: groupIdHex,
                 disappearingMessageSecs: disappearingMessageSecs

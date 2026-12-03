@@ -238,10 +238,8 @@ struct GroupDetailsView: View {
             .groupChangeAdvisoryAlert(model.advisoryPrompter)
             .appAppearance()
         }
-        .onChange(of: isAdmin) { _, canEdit in
-            if !canEdit {
-                model.showRetentionEditor = false
-            }
+        .onChange(of: model.canEditRetention) { _, _ in
+            model.reconcileRetentionEditorAccess()
         }
         .sheet(isPresented: $model.showRetentionEditor) {
             GroupRetentionEditorSheet(
