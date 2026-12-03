@@ -4534,6 +4534,16 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func flushProductAnalytics() async throws
 
     /**
+     * Local MLS group IDs with queued or unpublished sends, regardless of the chat preview.
+     */
+    func folderPendingSends(accountRef: String) throws  -> [String]
+
+    /**
+     * Local MLS group IDs with an unread message tagged with this account's public key.
+     */
+    func folderUnreadMentions(accountRef: String) throws  -> [String]
+
+    /**
      * Network-free availability of the selected account's direct follows.
      * Results are keyset-paged by canonical account id, at most 100 rows.
      * `Ready` means a current compatible KeyPackage was selected; it never
@@ -9482,6 +9492,28 @@ open func flushProductAnalytics()async throws   {
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
+}
+
+    /**
+     * Local MLS group IDs with queued or unpublished sends, regardless of the chat preview.
+     */
+open func folderPendingSends(accountRef: String)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_folder_pending_sends(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),$0
+    )
+})
+}
+
+    /**
+     * Local MLS group IDs with an unread message tagged with this account's public key.
+     */
+open func folderUnreadMentions(accountRef: String)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_folder_unread_mentions(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),$0
+    )
+})
 }
 
     /**
@@ -28008,6 +28040,11 @@ public struct CreateGroupOptionsFfi {
      * disabled and retention is not a founding capability requirement.
      */
     public var disappearingMessageSecs: UInt64
+    /**
+     * Founding member references to grant admin rights in the initial Welcome.
+     * The creator is always an admin.
+     */
+    public var initialAdmins: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -28015,10 +28052,15 @@ public struct CreateGroupOptionsFfi {
         /**
          * Zero preserves the compatibility behavior: disappearing messages are
          * disabled and retention is not a founding capability requirement.
-         */disappearingMessageSecs: UInt64) {
+         */disappearingMessageSecs: UInt64,
+        /**
+         * Founding member references to grant admin rights in the initial Welcome.
+         * The creator is always an admin.
+         */initialAdmins: [String] = []) {
         self.description = description
         self.initialImage = initialImage
         self.disappearingMessageSecs = disappearingMessageSecs
+        self.initialAdmins = initialAdmins
     }
 }
 
@@ -28038,6 +28080,9 @@ extension CreateGroupOptionsFfi: Equatable, Hashable {
         if lhs.disappearingMessageSecs != rhs.disappearingMessageSecs {
             return false
         }
+        if lhs.initialAdmins != rhs.initialAdmins {
+            return false
+        }
         return true
     }
 
@@ -28045,6 +28090,7 @@ extension CreateGroupOptionsFfi: Equatable, Hashable {
         hasher.combine(description)
         hasher.combine(initialImage)
         hasher.combine(disappearingMessageSecs)
+        hasher.combine(initialAdmins)
     }
 }
 
@@ -28059,7 +28105,8 @@ public struct FfiConverterTypeCreateGroupOptionsFfi: FfiConverterRustBuffer {
             try CreateGroupOptionsFfi(
                 description: FfiConverterOptionString.read(from: &buf),
                 initialImage: FfiConverterOptionTypeInitialGroupImageFfi.read(from: &buf),
-                disappearingMessageSecs: FfiConverterUInt64.read(from: &buf)
+                disappearingMessageSecs: FfiConverterUInt64.read(from: &buf),
+                initialAdmins: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -28067,6 +28114,7 @@ public struct FfiConverterTypeCreateGroupOptionsFfi: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterOptionTypeInitialGroupImageFfi.write(value.initialImage, into: &buf)
         FfiConverterUInt64.write(value.disappearingMessageSecs, into: &buf)
+        FfiConverterSequenceString.write(value.initialAdmins, into: &buf)
     }
 }
 
@@ -71745,6 +71793,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_flush_product_analytics() != 63031) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_folder_pending_sends() != 31973) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_folder_unread_mentions() != 22468) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_follow_availability_page() != 38836) {
