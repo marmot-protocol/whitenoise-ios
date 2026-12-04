@@ -18,6 +18,16 @@ final class ChatListProjectionDouble: ChatListProjectionClient {
         throw CancellationError()
     }
 
+    var setManuallyUnread: @MainActor (_ accountRef: String, _ groupIdHex: String, _ manuallyUnread: Bool) async throws
+        -> ChatListRowFfi? = { _, _, _ in
+            Issue.record("unexpected manual unread change")
+            return nil
+        }
+
+    func setChatManuallyUnread(accountRef: String, groupIdHex: String, manuallyUnread: Bool) async throws -> ChatListRowFfi? {
+        try await setManuallyUnread(accountRef, groupIdHex, manuallyUnread)
+    }
+
     func presentedChatListRow(accountRef: String, groupIdHex: String) async throws -> PresentedChatRowFfi? {
         try await presentedRow(accountRef, groupIdHex)
     }
