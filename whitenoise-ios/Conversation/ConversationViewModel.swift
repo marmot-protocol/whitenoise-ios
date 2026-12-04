@@ -3224,6 +3224,8 @@ final class ConversationViewModel {
             applyGroupMutation(result)
             onGroupChanged(group)
             await refreshAccountDevicesActivation()
+            guard appState.activeAccountRef == accountRef,
+                  group.groupIdHex == groupIdHex else { return nil }
             let outcome = AccountDevicesActivationPresentation.enableOutcome(
                 disposition: result.summary.acceptDisposition,
                 refreshedActivation: accountDevicesActivation
@@ -3240,6 +3242,8 @@ final class ConversationViewModel {
                   group.groupIdHex == groupIdHex else { return nil }
             _ = await refreshGroupManagement()
             await refreshAccountDevicesActivation()
+            guard appState.activeAccountRef == accountRef,
+                  group.groupIdHex == groupIdHex else { return nil }
             let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             // Choosing Wait is not a failure.
             if !(error is GroupChangeAdvisoryDeclined) {

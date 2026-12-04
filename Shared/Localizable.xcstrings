@@ -66,6 +66,201 @@
         }
       }
     },
+    "Delivery confirmation is pending. Linked devices can join once the update is confirmed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zustellbestätigung steht noch aus. Verknüpfte Geräte können beitreten, sobald das Update bestätigt ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La confirmación de entrega está pendiente. Los dispositivos vinculados podrán unirse cuando se confirme la actualización."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toimitusvahvistus odottaa. Linkitetyt laitteet voivat liittyä, kun päivitys on vahvistettu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmation de livraison en attente. Les appareils associés pourront rejoindre la discussion une fois la mise à jour confirmée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conferma di consegna in sospeso. I dispositivi collegati potranno unirsi una volta confermato l’aggiornamento."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmação de entrega pendente. Os dispositivos vinculados poderão entrar assim que a atualização for confirmada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидается подтверждение доставки. Связанные устройства смогут присоединиться после подтверждения обновления."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teslimat onayı bekleniyor. Güncelleme onaylandığında bağlı cihazlar katılabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待送达确认。更新确认后，已关联设备即可加入。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待送達確認。更新確認後，已連結裝置即可加入。"
+          }
+        }
+      }
+    },
+    "Saved and waiting to send. Linked devices can join once the update is confirmed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gespeichert und bereit zum Senden. Verknüpfte Geräte können beitreten, sobald das Update bestätigt ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardado y en espera de envío. Los dispositivos vinculados podrán unirse cuando se confirme la actualización."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallennettu ja odottaa lähetystä. Linkitetyt laitteet voivat liittyä, kun päivitys on vahvistettu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistré et en attente d’envoi. Les appareils associés pourront rejoindre la discussion une fois la mise à jour confirmée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvato e in attesa di invio. I dispositivi collegati potranno unirsi una volta confermato l’aggiornamento."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvo e aguardando envio. Os dispositivos vinculados poderão entrar assim que a atualização for confirmada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранено и ожидает отправки. Связанные устройства смогут присоединиться после подтверждения обновления."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydedildi ve gönderilmeyi bekliyor. Güncelleme onaylandığında bağlı cihazlar katılabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存并等待发送。更新确认后，已关联设备即可加入。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存並等待傳送。更新確認後，已連結裝置即可加入。"
+          }
+        }
+      }
+    },
+    "Turning on linked devices" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verknüpfte Geräte werden aktiviert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activando dispositivos vinculados"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otetaan linkitetyt laitteet käyttöön"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activation des appareils associés"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attivazione dei dispositivi collegati"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ativando dispositivos vinculados"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включение связанных устройств"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlı cihazlar açılıyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在开启已关联设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在開啟已連結裝置"
+          }
+        }
+      }
+    },
     "·" : {
       "comment" : "A period.",
       "isCommentAutoGenerated" : true,
@@ -202491,201 +202686,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置已連結。舊聊天會暫時留在你的另一台裝置上，等所有成員更新 White Noise 後會自動開啟。你與已更新聯絡人發起的新聊天可在連結裝置間同步。"
-          }
-        }
-      }
-    },
-    "Turning on linked devices" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verknüpfte Geräte werden aktiviert"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Activando dispositivos vinculados"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Otetaan linkitetyt laitteet käyttöön"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Activation des appareils associés"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Attivazione dei dispositivi collegati"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ativando dispositivos vinculados"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Включение связанных устройств"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bağlı cihazlar açılıyor"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在开启已关联设备"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在開啟已連結裝置"
-          }
-        }
-      }
-    },
-    "Saved and waiting to send. Linked devices can join once the update is confirmed." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gespeichert und bereit zum Senden. Verknüpfte Geräte können beitreten, sobald das Update bestätigt ist."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Guardado y en espera de envío. Los dispositivos vinculados podrán unirse cuando se confirme la actualización."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tallennettu ja odottaa lähetystä. Linkitetyt laitteet voivat liittyä, kun päivitys on vahvistettu."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enregistré et en attente d’envoi. Les appareils associés pourront rejoindre la discussion une fois la mise à jour confirmée."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Salvato e in attesa di invio. I dispositivi collegati potranno unirsi una volta confermato l’aggiornamento."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Salvo e aguardando envio. Os dispositivos vinculados poderão entrar assim que a atualização for confirmada."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сохранено и ожидает отправки. Связанные устройства смогут присоединиться после подтверждения обновления."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kaydedildi ve gönderilmeyi bekliyor. Güncelleme onaylandığında bağlı cihazlar katılabilir."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已保存并等待发送。更新确认后，已关联设备即可加入。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已儲存並等待傳送。更新確認後，已連結裝置即可加入。"
-          }
-        }
-      }
-    },
-    "Delivery confirmation is pending. Linked devices can join once the update is confirmed." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zustellbestätigung steht noch aus. Verknüpfte Geräte können beitreten, sobald das Update bestätigt ist."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La confirmación de entrega está pendiente. Los dispositivos vinculados podrán unirse cuando se confirme la actualización."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Toimitusvahvistus odottaa. Linkitetyt laitteet voivat liittyä, kun päivitys on vahvistettu."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Confirmation de livraison en attente. Les appareils associés pourront rejoindre la discussion une fois la mise à jour confirmée."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conferma di consegna in sospeso. I dispositivi collegati potranno unirsi una volta confermato l’aggiornamento."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Confirmação de entrega pendente. Os dispositivos vinculados poderão entrar assim que a atualização for confirmada."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ожидается подтверждение доставки. Связанные устройства смогут присоединиться после подтверждения обновления."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Teslimat onayı bekleniyor. Güncelleme onaylandığında bağlı cihazlar katılabilir."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在等待送达确认。更新确认后，已关联设备即可加入。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在等待送達確認。更新確認後，已連結裝置即可加入。"
           }
         }
       }

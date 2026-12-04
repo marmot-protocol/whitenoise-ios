@@ -202,6 +202,7 @@ struct ClosedLinkedDeviceChatsView: View {
             guard appState.activeAccountRef == accountRef else { return }
             await store.refresh(using: appState)
             await loadChatTitles()
+            guard appState.activeAccountRef == accountRef, !Task.isCancelled else { return }
             let outcome = AccountDevicesActivationPresentation.enableOutcome(
                 disposition: result.summary.acceptDisposition,
                 refreshedActivation: refreshedActivation
@@ -213,8 +214,9 @@ struct ClosedLinkedDeviceChatsView: View {
             }
             appState.present(outcome.toast)
         } catch {
-            guard appState.activeAccountRef == accountRef else { return }
+            guard appState.activeAccountRef == accountRef, !Task.isCancelled else { return }
             await store.refresh(using: appState)
+            guard appState.activeAccountRef == accountRef, !Task.isCancelled else { return }
             if error is GroupChangeAdvisoryDeclined { return }
             let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             errorMessage = message

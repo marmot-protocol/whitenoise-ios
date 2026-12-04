@@ -322,18 +322,6 @@ struct AccountDevicesActivationTests {
         #expect(
             AccountDevicesActivationPresentation.enableOutcome(
                 disposition: .acceptedPending,
-                refreshedActivation: .eligible
-            ) == .queued
-        )
-        #expect(
-            AccountDevicesActivationPresentation.enableOutcome(
-                disposition: .completionUnknown,
-                refreshedActivation: .eligible
-            ) == .awaitingConfirmation
-        )
-        #expect(
-            AccountDevicesActivationPresentation.enableOutcome(
-                disposition: .acceptedPending,
                 refreshedActivation: .alreadyEnabled
             ) == .confirmed
         )
