@@ -414,12 +414,41 @@ final class GroupDetailsViewModel {
         }
     }
 
+    var canEditRetention: Bool {
+        guard let conversation else { return false }
+        return conversation.canEditGroup
+            && conversation.isActiveParticipant
+            && !conversation.isGroupDisbandingOrDisbanded
+            && !conversation.isGroupUnrecoverable
+    }
+
+    /// Opens the disappearing-messages editor only when the user currently has
+    /// edit permission and no other group mutation is in flight.
+    @discardableResult
+    func openRetentionEditor() -> Bool {
+        guard canEditRetention, !membershipActionInFlight else { return false }
+        showRetentionEditor = true
+        return true
+    }
+
+    /// Dismisses an open disappearing-messages editor if the user lost edit
+    /// permission (demotion or group disbanding).
+    func reconcileRetentionEditorAccess() {
+        if !canEditRetention {
+            showRetentionEditor = false
+        }
+    }
+
     /// Publishes a new disappearing-messages retention. The engine prunes
     /// retroactively on enable/shorten, so the timeline window is reloaded
     /// after the group state refresh to evict any locally pruned rows.
     @discardableResult
     func updateRetention(seconds: UInt64, using appState: AppState) async -> Bool {
         guard let conversation, let accountRef = appState.activeAccountRef else { return false }
+        guard canEditRetention else {
+            showRetentionEditor = false
+            return false
+        }
         guard seconds != conversation.group.disappearingMessageSecs else { return true }
         guard !membershipActionInFlight else { return false }
         membershipActionInFlight = true
@@ -429,13 +458,27 @@ final class GroupDetailsViewModel {
                 L10n.string("Updating disappearing messages…"),
                 message: L10n.string("Publishing group update.")
             ))
-            let summary = try await performGroupChange(accountRef: accountRef, using: appState) { client in
-                try await client.updateMessageRetention(
-                    accountRef: accountRef,
-                    groupIdHex: conversation.group.groupIdHex,
-                    disappearingMessageSecs: seconds
-                )
-            }
+            let groupIdHex = conversation.group.groupIdHex
+            let summary = try await GroupChangeAdvisoryRetry.perform(
+                {
+                    try await self.marmotCalls.updateMessageRetention(
+                        appState,
+                        accountRef,
+                        groupIdHex,
+                        seconds
+                    )
+                },
+                consent: { advisory in
+                    await self.advisoryPrompter.requestConsent(for: advisory, isInvite: false)
+                },
+                acknowledge: { advisory in
+                    _ = try await appState.currentMarmotClient().acknowledgeGroupChangeAdvisory(
+                        advisory,
+                        accountRef: accountRef,
+                        groupIdHex: groupIdHex
+                    )
+                }
+            )
             await refreshGroupManagementAndNotify()
             await refreshVisibleDebugState(using: appState)
             await conversation.refreshTimelineWindowAfterLocalPrune()

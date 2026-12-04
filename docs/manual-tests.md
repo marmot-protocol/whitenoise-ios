@@ -1465,6 +1465,23 @@ iOS 26 and UIKit takes over the navigation bar when a native field activates.
       links, promote a member, remove admin status, and remove a member.
 - [ ] Group Details: a non-admin sees the member list but no add/manage
       controls.
+- [ ] Non-admin disappearing-message controls: in a 3+ member group with a
+      non-admin account, open Group Info (both with disappearing messages Off
+      and with an active timer such as 1 day). Verify the header Disappearing
+      item is visually read-only without relying only on opacity or color
+      (dashed ring + lock badge + compact current duration), never opens the
+      editor or triggers haptics/loading on tap, and the Settings row shows the
+      current duration with "Only admins can change this." and no chevron.
+      Verify live promotion to admin enables both controls without reopening
+      Group Info, and live demotion while the retention editor sheet is open
+      dismisses the sheet and reverts both controls to read-only. Confirm an
+      ended/disbanded group shows read-only status without the admin-only
+      explanation, and a 2-member direct message still allows editing
+      disappearing messages. Check Light/Dark mode, Increased Contrast,
+      Differentiate Without Color, Bold Text, accessibility Dynamic Type (AX3),
+      compact iPhone, iPad, RTL, a verbose localization (such as German),
+      VoiceOver (announced as static text with duration and admin-only reason,
+      no Button trait), and Voice Control (not numbered as a tappable button).
 - [ ] Group Details: an admin who isn't the last admin leaves directly (MDK
       steps them down); the last admin cannot leave or step down until another
       admin exists.
