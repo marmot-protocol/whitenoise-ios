@@ -51,6 +51,9 @@ nonisolated enum NotificationServiceTimeoutPolicy {
     /// Minimum remaining proactive budget required before starting the optional
     /// aggregate SQLite badge scan, leaving margin for terminal storage closure.
     static let minimumBadgeScanRemainingBudget: Duration = .seconds(6)
+    /// Minimum remaining proactive budget required before querying Notification
+    /// Center after storage closes to withdraw alerts for unlinked accounts.
+    static let minimumUnlinkedCleanupRemainingBudget: Duration = .seconds(2)
 
     /// Bounds `collectNotificationsAfterWake`'s wait window to what remains of
     /// `proactiveBudget` after prior-runtime draining and runtime startup,
@@ -105,6 +108,19 @@ nonisolated enum NotificationServiceSettingsReadPolicy {
 /// `serviceExtensionTimeWillExpire()` can begin terminal cleanup even if a
 /// SQLite read is slow. Only small Sendable values cross back to the extension.
 nonisolated enum NotificationServiceStorageReader {
+    static func unlinkedAccounts(marmot: Marmot) async -> [UnlinkedAccountIdentity]? {
+        await offMain {
+            guard let accounts = try? marmot.listAccounts() else { return nil }
+            return accounts.compactMap { account in
+                guard account.unlinked else { return nil }
+                return UnlinkedAccountIdentity(
+                    accountIdHex: account.accountIdHex,
+                    accountRef: account.label
+                )
+            }
+        }
+    }
+
     static func applicationBadgeCount(marmot: Marmot) async -> Int? {
         await offMain {
             guard let summaries = try? marmot.accountUnreadSummary() else { return nil }
@@ -195,6 +211,7 @@ nonisolated enum NotificationServiceProjection {
     static func decision(
         for collection: BackgroundNotificationCollectionFfi,
         localNotificationsEnabled: (String) -> Bool = { _ in true },
+        isUnlinkedAccount: (_ accountIdHex: String, _ accountRef: String) -> Bool = { _, _ in false },
         isArchived: (String, String) -> Bool = { _, _ in false },
         notifyMode: (String, String) -> ChatNotifyMode = { _, _ in .all },
         mentionsBreakThroughMute: Bool = false,
@@ -204,6 +221,7 @@ nonisolated enum NotificationServiceProjection {
         NotificationPresentationPolicy.serviceDecision(
             for: collection,
             localNotificationsEnabled: localNotificationsEnabled,
+            isUnlinkedAccount: isUnlinkedAccount,
             isArchived: isArchived,
             notifyMode: notifyMode,
             mentionsBreakThroughMute: mentionsBreakThroughMute,

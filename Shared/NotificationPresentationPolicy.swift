@@ -49,6 +49,7 @@ nonisolated enum NotificationPresentationPolicy {
     static func serviceDecision(
         for collection: BackgroundNotificationCollectionFfi,
         localNotificationsEnabled: (String) -> Bool = { _ in true },
+        isUnlinkedAccount: (_ accountIdHex: String, _ accountRef: String) -> Bool = { _, _ in false },
         isArchived: (String, String) -> Bool = { _, _ in false },
         notifyMode: (String, String) -> ChatNotifyMode = { _, _ in .all },
         mentionsBreakThroughMute: Bool = false,
@@ -60,6 +61,7 @@ nonisolated enum NotificationPresentationPolicy {
             let updates = orderedPresentableUpdates(
                 collection.notifications,
                 localNotificationsEnabled: localNotificationsEnabled,
+                isUnlinkedAccount: isUnlinkedAccount,
                 isArchived: isArchived
             )
             let allowedUpdates = updates.filter { update in
@@ -106,11 +108,13 @@ nonisolated enum NotificationPresentationPolicy {
     static func accountRefsRequiringArchivedLookup(
         for collection: BackgroundNotificationCollectionFfi,
         localNotificationsEnabled: (String) -> Bool = { _ in true },
+        isUnlinkedAccount: (_ accountIdHex: String, _ accountRef: String) -> Bool = { _, _ in false },
         notifyMode: (String, String) -> ChatNotifyMode = { _, _ in .all },
         mentionsBreakThroughMute: Bool = false
     ) -> Set<String> {
         Set(collection.notifications.compactMap { update in
             guard !update.isFromSelf,
+                  !isUnlinkedAccount(update.accountIdHex, update.accountRef),
                   localNotificationsEnabled(update.accountRef),
                   notifyModeAllows(
                       notifyMode(update.accountIdHex, update.groupIdHex),
@@ -125,19 +129,21 @@ nonisolated enum NotificationPresentationPolicy {
     static func orderedPresentableUpdates(
         _ updates: [NotificationUpdateFfi],
         localNotificationsEnabled: (String) -> Bool = { _ in true },
+        isUnlinkedAccount: (_ accountIdHex: String, _ accountRef: String) -> Bool = { _, _ in false },
         isArchived: (String, String) -> Bool = { _, _ in false }
     ) -> [NotificationUpdateFfi] {
         updates
             .filter { update in
-                shouldPresent(
-                    localNotificationsEnabled: localNotificationsEnabled(update.accountRef),
-                    isArchived: isArchived(update.accountRef, update.groupIdHex),
-                    appSceneActive: false,
-                    updateAccountRef: update.accountRef,
-                    updateGroupIdHex: update.groupIdHex,
-                    visibleAccountRef: nil,
-                    visibleGroupIdHex: nil
-                ) && !update.isFromSelf
+                !isUnlinkedAccount(update.accountIdHex, update.accountRef)
+                    && shouldPresent(
+                        localNotificationsEnabled: localNotificationsEnabled(update.accountRef),
+                        isArchived: isArchived(update.accountRef, update.groupIdHex),
+                        appSceneActive: false,
+                        updateAccountRef: update.accountRef,
+                        updateGroupIdHex: update.groupIdHex,
+                        visibleAccountRef: nil,
+                        visibleGroupIdHex: nil
+                    ) && !update.isFromSelf
             }
             .sorted(by: orderedBefore)
     }

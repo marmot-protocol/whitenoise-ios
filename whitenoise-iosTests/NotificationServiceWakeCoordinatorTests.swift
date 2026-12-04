@@ -1514,6 +1514,296 @@ struct NotificationServiceWakeCoordinatorTests {
         #expect(deliveredBadges.withLock { $0 } == [4])
     }
 
+    @Test(arguments: [true, false])
+    func wakeWithUnlinkedAccountSuppressesItsUpdatesClosesStorageFirstAndSweepsOnlyUnlinkedAccount(
+        hasHealthyUpdate: Bool
+    ) async throws {
+        let events = WakeEventLog()
+        let delivered = TestLatch()
+        let deliveredContent = Mutex<UNNotificationContent?>(nil)
+        let swept = Mutex<[(Set<String>, Set<String>)]>([])
+        let unlinkedId = String(repeating: "a", count: 64)
+        let healthyId = String(repeating: "b", count: 64)
+
+        let unlinkedUpdate = notificationUpdate(
+            notificationKey: "unlinked-msg",
+            accountRef: "alice",
+            accountIdHex: unlinkedId,
+            senderName: "Mallory",
+            previewText: "Private unlinked preview",
+            timestampMs: 2_000
+        )
+        let healthyUpdate = notificationUpdate(
+            notificationKey: "healthy-msg",
+            accountRef: "bob",
+            accountIdHex: healthyId,
+            senderName: "Carol",
+            previewText: "Hello healthy account",
+            timestampMs: 1_000
+        )
+        let updates = hasHealthyUpdate ? [unlinkedUpdate, healthyUpdate] : [unlinkedUpdate]
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                FakeNotificationServiceWakeRuntime(
+                    id: 1,
+                    events: events,
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(
+                            status: .newData,
+                            notifications: updates,
+                            error: nil
+                        )
+                    },
+                    onUnlinkedAccounts: {
+                        [UnlinkedAccountIdentity(accountIdHex: unlinkedId.uppercased(), accountRef: "alice")]
+                    }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            removeNotificationsForUnlinkedAccounts: { accountIdHexes, accountRefs in
+                events.append("cleanup-unlinked")
+                swept.withLock { $0.append((accountIdHexes, accountRefs)) }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "unlinked-wake", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { content in
+            deliveredContent.withLock { $0 = content }
+            delivered.signal()
+        }
+        try await delivered.wait()
+
+        let content = try #require(deliveredContent.withLock { $0 })
+        if hasHealthyUpdate {
+            #expect(content.title == "Carol")
+            #expect(content.body == "Hello healthy account")
+        } else {
+            #expect(content.userInfo[LocalNotificationProjection.deliveryDispositionKey] as? String
+                == LocalNotificationProjection.quietDisposition)
+            #expect(content.body != "Private unlinked preview")
+        }
+
+        let sweeps = swept.withLock { $0 }
+        #expect(sweeps.count == 1)
+        #expect(sweeps.first?.0 == [unlinkedId])
+        #expect(sweeps.first?.1 == ["alice"])
+
+        let recordedEvents = events.snapshot()
+        let shutdownDone = try #require(recordedEvents.firstIndex(of: "shutdown-done-1"))
+        let cleanupIndex = try #require(recordedEvents.firstIndex(of: "cleanup-unlinked"))
+        #expect(shutdownDone < cleanupIndex)
+    }
+
+    @Test func wakeWithNoUnlinkedAccountsSkipsNotificationCenterCleanup() async throws {
+        let delivered = TestLatch()
+        let cleanupCalls = Mutex(0)
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                FakeNotificationServiceWakeRuntime(
+                    id: 1,
+                    events: WakeEventLog(),
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(status: .noData, notifications: [], error: nil)
+                    }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            removeNotificationsForUnlinkedAccounts: { _, _ in
+                cleanupCalls.withLock { $0 += 1 }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "healthy-wake", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { _ in
+            delivered.signal()
+        }
+        try await delivered.wait()
+
+        #expect(cleanupCalls.withLock { $0 } == 0)
+    }
+
+    @Test func wakeSkipsPostShutdownUnlinkedCleanupWhenProactiveBudgetIsNearlyExhausted() async throws {
+        let clock = MutableContinuousClock(initial: .now)
+        let delivered = TestLatch()
+        let cleanupCalls = Mutex(0)
+        let unlinkedId = String(repeating: "a", count: 64)
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                FakeNotificationServiceWakeRuntime(
+                    id: 1,
+                    events: WakeEventLog(),
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(status: .noData, notifications: [], error: nil)
+                    },
+                    onUnlinkedAccounts: {
+                        [UnlinkedAccountIdentity(accountIdHex: unlinkedId, accountRef: "alice")]
+                    },
+                    onShutdown: {
+                        clock.advance(by: .seconds(17))
+                    }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            now: { clock.now() },
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            removeNotificationsForUnlinkedAccounts: { _, _ in
+                cleanupCalls.withLock { $0 += 1 }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "tight-budget-wake", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { _ in
+            delivered.signal()
+        }
+        try await delivered.wait()
+
+        #expect(cleanupCalls.withLock { $0 } == 0)
+    }
+
+    @Test func wakeHardExpirationDuringPostShutdownUnlinkedCleanupDeliversFrozenContentAfterStorageClosed() async throws {
+        let events = WakeEventLog()
+        let cleanupEntered = TestLatch()
+        let cleanupRelease = TestLatch()
+        defer { cleanupRelease.signal() }
+        let deliveredContent = Mutex<UNNotificationContent?>(nil)
+        let unlinkedId = String(repeating: "a", count: 64)
+        let healthyId = String(repeating: "b", count: 64)
+
+        let healthyUpdate = notificationUpdate(
+            notificationKey: "healthy-frozen",
+            accountRef: "bob",
+            accountIdHex: healthyId,
+            senderName: "Carol",
+            previewText: "Frozen before cleanup",
+            timestampMs: 1_000
+        )
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                FakeNotificationServiceWakeRuntime(
+                    id: 1,
+                    events: events,
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(
+                            status: .newData,
+                            notifications: [healthyUpdate],
+                            error: nil
+                        )
+                    },
+                    onUnlinkedAccounts: {
+                        [UnlinkedAccountIdentity(accountIdHex: unlinkedId, accountRef: "alice")]
+                    }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            removeNotificationsForUnlinkedAccounts: { _, _ in
+                events.append("cleanup-entered")
+                cleanupEntered.signal()
+                try? await cleanupRelease.wait()
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let owner = UUID()
+        let request = UNNotificationRequest(identifier: "expire-in-cleanup", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: owner) { content in
+            deliveredContent.withLock { $0 = content }
+        }
+        try await cleanupEntered.wait()
+
+        // Storage must already be closed before post-shutdown cleanup starts.
+        let recorded = events.snapshot()
+        let shutdownDone = try #require(recorded.firstIndex(of: "shutdown-done-1"))
+        let enteredIndex = try #require(recorded.firstIndex(of: "cleanup-entered"))
+        #expect(shutdownDone < enteredIndex)
+
+        // Hard expiration delivers the already-frozen primary content synchronously.
+        coordinator.serviceExtensionTimeWillExpire(ownerID: owner)
+        let content = try #require(deliveredContent.withLock { $0 })
+        #expect(content.title == "Carol")
+        #expect(content.body == "Frozen before cleanup")
+    }
+
+    @Test func wakeCoordinatorFailsClosedWhenUnlinkedAccountReadFails() async throws {
+        let events = WakeEventLog()
+        let delivered = TestLatch()
+        let deliveredContent = Mutex<UNNotificationContent?>(nil)
+        let cleanupInvoked = Mutex(false)
+
+        let update = notificationUpdate(
+            notificationKey: "unverified-account-msg",
+            senderName: "Alice",
+            previewText: "Sensitive message while listAccounts fails",
+            timestampMs: 9_100
+        )
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                FakeNotificationServiceWakeRuntime(
+                    id: 1,
+                    events: events,
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(
+                            status: .newData,
+                            notifications: [update],
+                            error: nil
+                        )
+                    },
+                    onUnlinkedAccounts: { nil }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            removeNotificationsForUnlinkedAccounts: { _, _ in
+                cleanupInvoked.withLock { $0 = true }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "unverified-read", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { content in
+            deliveredContent.withLock { $0 = content }
+            delivered.signal()
+        }
+        try await delivered.wait()
+
+        let content = try #require(deliveredContent.withLock { $0 })
+        #expect(content.body != "Sensitive message while listAccounts fails")
+        #expect(
+            content.userInfo[LocalNotificationProjection.deliveryDispositionKey] as? String
+                == LocalNotificationProjection.quietDisposition
+        )
+        #expect(!cleanupInvoked.withLock { $0 })
+    }
+
     private nonisolated static func runOnBackgroundThread(_ body: @escaping @Sendable () -> Void) {
         Thread.detachNewThread {
             body()
@@ -1601,6 +1891,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
     let events: WakeEventLog
     let onStart: @Sendable () async throws -> Void
     let onCollect: @Sendable (UInt32) async throws -> BackgroundNotificationCollectionFfi
+    let onUnlinkedAccounts: @Sendable () async -> [UnlinkedAccountIdentity]?
     let onApplicationBadgeCount: @Sendable () async -> Int?
     let onLocalNotificationsEnabled: @Sendable () async -> [String: Bool]
     let onShutdown: @Sendable () async throws -> Void
@@ -1610,6 +1901,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
         events: WakeEventLog,
         onStart: @escaping @Sendable () async throws -> Void = {},
         onCollect: @escaping @Sendable (UInt32) async throws -> BackgroundNotificationCollectionFfi,
+        onUnlinkedAccounts: @escaping @Sendable () async -> [UnlinkedAccountIdentity]? = { [] },
         onApplicationBadgeCount: @escaping @Sendable () async -> Int? = { nil },
         onLocalNotificationsEnabled: @escaping @Sendable () async -> [String: Bool] = { [:] },
         onShutdown: @escaping @Sendable () async throws -> Void = {}
@@ -1618,6 +1910,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
         self.events = events
         self.onStart = onStart
         self.onCollect = onCollect
+        self.onUnlinkedAccounts = onUnlinkedAccounts
         self.onApplicationBadgeCount = onApplicationBadgeCount
         self.onLocalNotificationsEnabled = onLocalNotificationsEnabled
         self.onShutdown = onShutdown
@@ -1634,6 +1927,10 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
         source: NotificationWakeSourceFfi
     ) async throws -> BackgroundNotificationCollectionFfi {
         try await onCollect(maxWaitMs)
+    }
+
+    func unlinkedAccounts() async -> [UnlinkedAccountIdentity]? {
+        await onUnlinkedAccounts()
     }
 
     func applicationBadgeCount() async -> Int? {
