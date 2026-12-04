@@ -527,7 +527,7 @@ private struct ComposerMediaPreviewPage: View {
                     ProgressView()
                 }
             } else if let image {
-                AttachmentGIFPlayback(contentID: attachment.id.uuidString, data: attachment.isGIF ? attachment.data : nil,
+                AttachmentGIFPlayback(contentID: attachment.id, data: attachment.isGIF ? attachment.data : nil,
                     activity: isSelected ? .active : .inactive) { playback in
                     if let playback {
                         AttachmentGIFImage(data: playback.data, playbackID: playback.id, contentMode: .scaleAspectFit,
@@ -798,7 +798,7 @@ private struct MediaApprovalPage: View {
             Color.black
 
             if attachment.kind == .image, let image {
-                AttachmentGIFPlayback(contentID: attachment.id.uuidString, data: attachment.isGIF ? attachment.data : nil,
+                AttachmentGIFPlayback(contentID: attachment.id, data: attachment.isGIF ? attachment.data : nil,
                     activity: isSelected ? .active : .inactive) { playback in
                     if let playback {
                         AttachmentGIFImage(data: playback.data, playbackID: playback.id, contentMode: .scaleAspectFit,

@@ -547,7 +547,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
 }
 
 nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
-    let id: UUID
+    let id: String
     let fileName: String
     let mediaType: String
     let data: Data
@@ -563,7 +563,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
     }
 
     init(
-        id: UUID = UUID(),
+        id: String = UUID().uuidString,
         fileName: String,
         mediaType: String,
         data: Data,
@@ -602,7 +602,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
 
     var displayItem: MessageMediaAttachment {
         MessageMediaAttachment(
-            id: id.uuidString,
+            id: id,
             reference: nil,
             fileName: fileName,
             mediaType: mediaType,
@@ -621,10 +621,10 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
     init?(retrying item: MessageMediaAttachment) {
         guard item.reference == nil,
               let data = item.localData,
-              let id = UUID(uuidString: item.id)
+              !item.id.isEmpty
         else { return nil }
         self.init(
-            id: id,
+            id: item.id,
             fileName: item.fileName,
             mediaType: item.mediaType,
             data: data,
@@ -639,7 +639,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
 
     var messageDraftAttachment: MessageDraftAttachmentFfi {
         MessageDraftAttachmentFfi(
-            id: id.uuidString,
+            id: id,
             fileName: fileName,
             mediaType: mediaType,
             plaintext: data,
@@ -813,9 +813,9 @@ nonisolated enum MessageDraftAttachmentInputs {
         retainedIDs: Set<String>,
         removingUnnamed removing: [String] = []
     ) -> [MessageDraftAttachmentInputFfi] {
-        let named = Set(attachments.map(\.id.uuidString))
+        let named = Set(attachments.map(\.id))
         return attachments.compactMap { attachment in
-            let id = attachment.id.uuidString
+            let id = attachment.id
             if retainedIDs.contains(id) { return .retained(id: id) }
             guard MediaDraftProcessor.persistsInDraft(attachment) else { return nil }
             return .inline(attachment: attachment.messageDraftAttachment)
@@ -830,7 +830,7 @@ nonisolated enum MessageDraftAttachmentInputs {
 
     static func fileRequest(for attachment: MediaDraftAttachment, sourcePath: String) -> MessageDraftAttachmentFileRequestFfi {
         MessageDraftAttachmentFileRequestFfi(
-            id: attachment.id.uuidString,
+            id: attachment.id,
             sourcePath: sourcePath,
             expectedSize: UInt64(attachment.data.count),
             fileName: attachment.fileName,
@@ -892,7 +892,7 @@ nonisolated enum MediaDraftProcessor {
     /// file MDK has staged (`fileBackedIDs`), is sent without a draft revision,
     /// and nothing in it is uploaded ahead of Send.
     static func sendsThroughDraft(_ attachments: [MediaDraftAttachment], fileBackedIDs: Set<String> = []) -> Bool {
-        attachments.allSatisfy { persistsInDraft($0) || fileBackedIDs.contains($0.id.uuidString) }
+        attachments.allSatisfy { persistsInDraft($0) || fileBackedIDs.contains($0.id) }
     }
 
     @MainActor
@@ -911,10 +911,10 @@ nonisolated enum MediaDraftProcessor {
         from stored: [MessageDraftAttachmentFfi]
     ) async throws -> [MediaDraftAttachment] {
         var restored: [MediaDraftAttachment] = []
-        var ids = Set<UUID>()
+        var ids = Set<String>()
         for attachment in stored.prefix(maxAttachmentCount) {
             try Task.checkCancellation()
-            let id = UUID(uuidString: attachment.id) ?? UUID()
+            let id = attachment.id.isEmpty ? UUID().uuidString : attachment.id
             guard ids.insert(id).inserted else { continue }
             let kind = MediaAttachmentKind.classify(
                 mediaType: attachment.mediaType,
@@ -2132,6 +2132,18 @@ nonisolated enum MediaVideoMetadataStripper {
         case cancelled
     }
 
+    /// The AVFoundation objects for one sample copy. Only the copy's serial queue
+    /// touches them, so its closures capture this box rather than the objects.
+    // Unchecked: AVAssetReader/Writer and their track I/O aren't Sendable. Every
+    // access through this box runs on the copy's serial queue (including onCancel,
+    // which hops there), and the caller doesn't touch them until the await returns.
+    // swiftlint:disable:next no_unchecked_sendable
+    nonisolated private struct SampleCopyMedia: @unchecked Sendable {
+        let reader: AVAssetReader
+        let writer: AVAssetWriter
+        let pairs: [(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput)]
+    }
+
     private struct SampleCopyState {
         var remaining: Int
         var finishedTracks: [Bool]
@@ -2149,6 +2161,7 @@ nonisolated enum MediaVideoMetadataStripper {
         }
     ) async -> SampleCopyOutcome {
         guard !pairs.isEmpty else { return Task.isCancelled ? .cancelled : .completed }
+        let media = SampleCopyMedia(reader: reader, writer: writer, pairs: pairs)
         let queue = DispatchQueue(
             label: "dev.ipf.whitenoise.video-strip.copy",
             qos: .userInitiated
@@ -2171,8 +2184,8 @@ nonisolated enum MediaVideoMetadataStripper {
             }
             guard continuation != nil || finalOutcome != .completed else { return }
             if finalOutcome != .completed {
-                reader.cancelReading()
-                writer.cancelWriting()
+                media.reader.cancelReading()
+                media.writer.cancelWriting()
             }
             continuation?.resume(returning: finalOutcome)
         }
@@ -2193,17 +2206,17 @@ nonisolated enum MediaVideoMetadataStripper {
                     }
                     if let earlyOutcome {
                         if earlyOutcome != .completed {
-                            reader.cancelReading()
-                            writer.cancelWriting()
+                            media.reader.cancelReading()
+                            media.writer.cancelWriting()
                         }
                         continuation.resume(returning: earlyOutcome)
                         return
                     }
 
-                    for (index, pair) in pairs.enumerated() {
-                        let output = pair.output
-                        let input = pair.input
-                        input.requestMediaDataWhenReady(on: queue) {
+                    for index in media.pairs.indices {
+                        media.pairs[index].input.requestMediaDataWhenReady(on: queue) {
+                            let output = media.pairs[index].output
+                            let input = media.pairs[index].input
                             while input.isReadyForMoreMediaData {
                                 let status = state.withLock { (outcome: $0.outcome, cancelled: $0.cancelRequested) }
                                 if status.outcome != nil { return }
@@ -2211,7 +2224,7 @@ nonisolated enum MediaVideoMetadataStripper {
                                     finishOnQueue(.cancelled)
                                     return
                                 }
-                                if writer.status != .writing {
+                                if media.writer.status != .writing {
                                     finishOnQueue(.failed)
                                     return
                                 }
@@ -2228,7 +2241,7 @@ nonisolated enum MediaVideoMetadataStripper {
                                     let shouldComplete: Bool = state.withLock { current in
                                         guard current.outcome == nil, !current.cancelRequested, !current.finishedTracks[index] else { return false }
                                         current.finishedTracks[index] = true
-                                        if writer.status == .writing {
+                                        if media.writer.status == .writing {
                                             input.markAsFinished()
                                         }
                                         current.remaining -= 1

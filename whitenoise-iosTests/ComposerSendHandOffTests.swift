@@ -207,7 +207,7 @@ struct ComposerSendHandOffTests {
         // Pointerless fake revision: it only reaches the double, never MDK.
         let revision = MessageDraftRevisionFfi(noPointer: .init())
         var draftSends = 0
-        marmot.sendDraft = { _, _, token in
+        marmot.sendDraft = { _, _, _, token in
             draftSends += 1
             return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("dd"))
         }

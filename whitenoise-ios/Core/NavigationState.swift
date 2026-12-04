@@ -18,6 +18,54 @@ final class NavigationState {
     private(set) var pendingChatAccountRef: String?
     private(set) var pendingChatMessageIdHex: String?
     private(set) var visibleChat: VisibleChatRoute?
+    private(set) var incomingFileShare: IncomingFileShare?
+    private(set) var routedIncomingFiles: [VisibleChatRoute: IncomingFileShare] = [:]
+
+    var pendingIncomingFiles: [URL] {
+        (incomingFileShare?.urls ?? []) + routedIncomingFiles.values.flatMap(\.urls)
+    }
+
+    @MainActor
+    func receiveIncomingFile(_ url: URL) {
+        incomingFileShare = incomingFileShare?.receiving([url]) ?? IncomingFileShare(urls: [url])
+    }
+
+    @MainActor
+    func routeIncomingFiles(to route: VisibleChatRoute) {
+        guard let share = incomingFileShare else { return }
+        incomingFileShare = nil
+        returnIncomingFiles(share.urls, to: route)
+    }
+
+    @MainActor
+    func returnIncomingFiles(_ urls: [URL], to route: VisibleChatRoute) {
+        guard !urls.isEmpty else { return }
+        routedIncomingFiles[route] = routedIncomingFiles[route]?.receiving(urls) ?? IncomingFileShare(urls: urls)
+    }
+
+    func hasIncomingFiles(for route: VisibleChatRoute) -> Bool {
+        routedIncomingFiles[route] != nil
+    }
+
+    @MainActor
+    func takeIncomingFiles(for route: VisibleChatRoute) -> [URL] {
+        routedIncomingFiles.removeValue(forKey: route)?.urls ?? []
+    }
+
+    @MainActor
+    func discardIncomingFiles() -> [URL] {
+        let routed = Set(routedIncomingFiles.values.flatMap(\.urls))
+        let urls = (incomingFileShare?.urls ?? []).filter { !routed.contains($0) }
+        incomingFileShare = nil
+        return urls
+    }
+
+    @MainActor
+    func discardRoutedIncomingFiles(outside accountRef: String?) -> [URL] {
+        let released = routedIncomingFiles.filter { $0.key.accountRef != accountRef }
+        for route in released.keys { routedIncomingFiles[route] = nil }
+        return released.values.flatMap(\.urls)
+    }
 
     @MainActor
     func presentProfile(npub: String) {

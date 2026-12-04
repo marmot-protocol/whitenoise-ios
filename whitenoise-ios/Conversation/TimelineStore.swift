@@ -115,11 +115,23 @@ final class TimelineStore {
 
     func localSendPhase(rowID: String) -> LocalSendPhase? { localSendPhases[rowID] }
 
-    func acceptLocalSend(tempId: String, clientToken: String) {
+    func acceptLocalSend(tempId: String, clientToken: String, messageIdHex: String = "") {
         let rowID = "msg:\(tempId)"
         guard localSendCorrelations[rowID]?.clientToken == clientToken,
               localSendPhases[rowID] != .published else { return }
         localSendPhases[rowID] = .accepted
+        guard !messageIdHex.isEmpty else { return }
+        let alreadyBound = claimedRowID(forMessageID: messageIdHex) == rowID
+        bindLocalSend(rowID: rowID, toMessageID: messageIdHex, authoritative: true)
+        if !alreadyBound, messageById[messageIdHex] != nil {
+            // The durable row arrived without `clientToken` before acceptance returned;
+            // collapse the duplicate row into the optimistic bubble's display id.
+            transientTimelineItems[rowID] = nil
+            mediaProjections.removePending(forRowId: rowID)
+            _ = removeTimelineItem(id: "msg:\(messageIdHex)")
+            _ = rebuildTimeline()
+            noteProjectionChanged()
+        }
     }
 
     func markSendCompletionUnknown(tempId: String) {
@@ -140,7 +152,7 @@ final class TimelineStore {
     /// the parse to become visible.
     func upgradePendingOutgoingTokens(tempId: String, contentTokens: MarkdownDocumentFfi) {
         let rowID = "msg:\(tempId)"
-        guard localSendCorrelations[rowID]?.claimedMessageId == nil,
+        guard localSendCorrelations[rowID]?.claimedMessageId.flatMap({ messageById[$0] }) == nil,
               let item = transientTimelineItems[rowID],
               case .message(let record, let status) = item.kind,
               record.contentTokens != contentTokens else { return }
@@ -1461,10 +1473,11 @@ final class TimelineStore {
         var next: [TimelineItem] = messageById.values.compactMap { record in
             visibleTimelineItem(for: record, status: messageStatusById[record.messageIdHex])
         }
-        // A claimed row is already on screen as its durable record under the
-        // same display id; rendering the transient too would duplicate it.
+        // A claimed row whose durable record is already loaded is on screen under
+        // the same display id; rendering the transient too would duplicate it.
         next.append(contentsOf: transientTimelineItems.values.filter {
-            localSendCorrelations[$0.id]?.claimedMessageId == nil || localSendPhases[$0.id] == .failed
+            guard let claimed = localSendCorrelations[$0.id]?.claimedMessageId else { return true }
+            return messageById[claimed] == nil || localSendPhases[$0.id] == .failed
         })
         next.append(contentsOf: systemTimelineItems)
         next = orderedTimeline(next)

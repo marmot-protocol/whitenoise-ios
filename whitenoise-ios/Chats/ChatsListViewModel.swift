@@ -319,7 +319,7 @@ final class ChatsListViewModel {
     private var chatListTaskID: UUID?
     private var avatarEnrichmentTask = OwnedTask()
     private var pendingChatListUpdateTask: Task<Void, Never>?
-    private var currentAccount: String?
+    private(set) var currentAccount: String?
     private var rowByGroupId: [String: ChatListRowFfi] = [:]
     private var itemByGroupId: [String: Item] = [:]
     private var pendingChatListRowsByGroupId: [String: ChatListRowFfi] = [:]
@@ -757,6 +757,22 @@ final class ChatsListViewModel {
         return MessageForwardDestinationPresentation.destinations(
             from: snapshot.rows.map { makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0) },
             excludingGroupIdHex: currentGroupIdHex
+        )
+    }
+
+    func incomingFileDestinations() async throws -> IncomingFileChatPicker.Destinations? {
+        guard let currentAccount, let appState, appState.canUseLiveRuntimeWork else { return nil }
+        let generation = appState.runtimeGeneration
+        let snapshot = try await appState.currentMarmotClient().presentedChatList(
+            accountRef: currentAccount, includeArchived: true
+        )
+        guard self.currentAccount == currentAccount, generation == appState.runtimeGeneration else { throw CancellationError() }
+        let muteLookup = currentMuteLookup()
+        return IncomingFileChatPicker.Destinations(
+            accountRef: currentAccount,
+            items: IncomingFileChatPicker.destinations(
+                from: snapshot.rows.map { makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0) }
+            )
         )
     }
 

@@ -8,10 +8,18 @@ import Testing
 @MainActor
 final class ComposerMarmotDouble {
     var sendDraft: @MainActor (
-        _ accountRef: String, _ revision: MessageDraftRevisionFfi, _ clientToken: String
-    ) async throws -> LocalSendAcceptanceFfi = { _, _, clientToken in
+        _ accountRef: String, _ revision: MessageDraftRevisionFfi,
+        _ attachments: [MediaAttachmentReferenceFfi], _ clientToken: String
+    ) async throws -> LocalSendAcceptanceFfi = { _, _, _, clientToken in
         Issue.record("unexpected draft send")
         return LocalSendAcceptanceFfi(clientToken: clientToken, messageIdHex: "")
+    }
+
+    var uploadMedia: @MainActor (
+        _ accountRef: String, _ groupIdHex: String, _ request: MediaUploadRequestFfi, _ clientToken: String
+    ) async throws -> MediaUploadSubmissionFfi = { _, _, _, _ in
+        Issue.record("unexpected media upload")
+        throw CancellationError()
     }
 
     var reply: @MainActor (
@@ -38,8 +46,11 @@ final class ComposerMarmotDouble {
     /// Composer calls that go to this double's current closures.
     var calls: ComposerMarmotCalls {
         ComposerMarmotCalls(
-            sendDraft: { _, accountRef, revision, clientToken in
-                try await self.sendDraft(accountRef, revision, clientToken)
+            sendDraft: { _, accountRef, revision, attachments, clientToken in
+                try await self.sendDraft(accountRef, revision, attachments, clientToken)
+            },
+            uploadMedia: { _, accountRef, groupIdHex, request, clientToken in
+                try await self.uploadMedia(accountRef, groupIdHex, request, clientToken)
             },
             reply: { _, accountRef, groupIdHex, targetMessageId, text, clientToken in
                 try await self.reply(accountRef, groupIdHex, targetMessageId, text, clientToken)

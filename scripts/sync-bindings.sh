@@ -128,8 +128,22 @@ if [[ -z "$EXPECTED_SWIFT_SHA" || "$COMPUTED_SWIFT_SHA" != "$EXPECTED_SWIFT_SHA"
     exit 1
 fi
 
+# Send GH_TOKEN when it is set (the RC bump workflow sets it). Without a token,
+# GitHub allows 60 API requests an hour per IP address, shared by every job on
+# that address. Hosted macOS runners use up that limit, and GitHub then
+# answers 403. The token goes to curl through a config file on a pipe, so it
+# never appears in a process listing. Local runs without GH_TOKEN stay
+# unauthenticated.
+github_api() {
+    if [[ -n "${GH_TOKEN:-}" ]]; then
+        curl --config <(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN") "$@"
+    else
+        curl "$@"
+    fi
+}
+
 RELEASE_JSON="$TEMP_DIR/release.json"
-curl --fail --location --retry 3 --silent --show-error \
+github_api --fail --location --retry 3 --silent --show-error \
     "https://api.github.com/repos/marmot-protocol/mdk/releases/tags/$RELEASE_TAG" \
     --output "$RELEASE_JSON"
 PUBLISHED_AT="$(plutil -extract published_at raw -o - "$RELEASE_JSON")"

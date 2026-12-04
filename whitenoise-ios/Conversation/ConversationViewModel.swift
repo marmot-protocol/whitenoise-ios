@@ -1119,6 +1119,7 @@ final class ConversationViewModel {
     }
 
     private func resetOptimisticState() {
+        composer.clearAllFailedRetryState()
         timelineStore.resetOptimisticState()
     }
 
@@ -1223,6 +1224,10 @@ final class ConversationViewModel {
         composer.canSendMessages = { [weak self] in self?.canSendMessages ?? false }
         composer.canSendMediaAttachments = { [weak self] in self?.canSendMediaAttachments ?? false }
         composer.currentGroupEpoch = { [weak self] in self?.conversationWindow?.header.epoch }
+        composer.isOnline = durableRetryOperations.isOnline
+        composer.enqueueSubmission = { [weak self] submission in
+            self?.enqueueStagedSubmission(submission) ?? Task {}
+        }
         composer.onError = { [weak self] message in self?.error = message }
         timelineStore.onAgentProjectionUpdated = { [weak self] in
             self?.reconcileAgentInteractions()
@@ -1690,6 +1695,7 @@ final class ConversationViewModel {
             Task { await discardDurableFailedSend(messageIdHex: messageIdHex) }
             return
         }
+        composer.clearFailedRetryState(rowId: rowId)
         timelineStore.discardTransientRow(rowId: rowId)
     }
 
@@ -3642,13 +3648,15 @@ final class ConversationViewModel {
     /// already queued for this conversation. `ConversationDraftStore` admits one
     /// revision-checked submission at a time, so rapid sends serialize here
     /// while their bubbles are already on screen.
-    func enqueueStagedSubmission(_ submission: @escaping @MainActor () async -> Void) {
+    @discardableResult
+    func enqueueStagedSubmission(_ submission: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let predecessor = submissionTail
         let task = Task { @MainActor in
             await predecessor?.value
             await submission()
         }
         submissionTail = task
+        return task
     }
 
     func submitStagedSend(

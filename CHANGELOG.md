@@ -13,6 +13,21 @@ Format:
 
 ## Unreleased
 
+## 2026.12.04
+
+### Added
+
+- Offer White Noise in the iOS share sheet for sendable files.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.21.0` (from `0.20.0`), including durable slow-group recovery route pacing, NIP-77 recheck storm fixes, stalled-relay member lookup fixes, Blossom upload token preflight, and Welcome send/size-check performance improvements.
+
+### Fixed
+
+- Prevented duplicate attachments and sends across draft restore, media retry, and timeline binding.
+- Fixed Swift concurrency isolation for AVFoundation media objects and main-actor default arguments.
+
 ## 2026.12.01
 
 ### Added
