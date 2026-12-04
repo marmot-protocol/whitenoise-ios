@@ -3230,17 +3230,26 @@ final class ConversationViewModel {
             applyGroupMutation(result)
             onGroupChanged(group)
             await refreshAccountDevicesActivation()
-            Haptics.success()
-            appState.present(.success(
-                L10n.string("Linked devices turned on"),
-                message: L10n.string("Members’ linked devices can now join this chat.")
-            ))
+            guard appState.activeAccountRef == accountRef,
+                  group.groupIdHex == groupIdHex else { return nil }
+            let outcome = AccountDevicesActivationPresentation.enableOutcome(
+                disposition: result.summary.acceptDisposition,
+                refreshedActivation: accountDevicesActivation
+            )
+            if outcome == .confirmed {
+                Haptics.success()
+            } else {
+                Haptics.warning()
+            }
+            appState.present(outcome.toast)
             return nil
         } catch {
             guard appState.activeAccountRef == accountRef,
                   group.groupIdHex == groupIdHex else { return nil }
             _ = await refreshGroupManagement()
             await refreshAccountDevicesActivation()
+            guard appState.activeAccountRef == accountRef,
+                  group.groupIdHex == groupIdHex else { return nil }
             let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             // Choosing Wait is not a failure.
             if !(error is GroupChangeAdvisoryDeclined) {

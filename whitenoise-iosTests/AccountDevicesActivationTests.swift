@@ -58,19 +58,29 @@ struct AccountDevicesActivationTests {
             let target = group(name: "Design Team", id: hex("42"))
 
             var activation: AccountDevicesActivationFfi = .eligible
+            var failActivationRefresh = false
+            var nextDisposition: SendAcceptDispositionFfi = .acceptedPending
+            var nextPublished: UInt32 = 0
             var enableCalls = 0
             var calls = ConversationGroupCalls.live
             calls.accountDevicesActivation = { _, accountRef, groupIdHex in
                 #expect(accountRef == primary.label)
                 #expect(groupIdHex == target.groupIdHex)
+                if failActivationRefresh {
+                    throw URLError(.cannotConnectToHost)
+                }
                 return accountDevicesReadiness(activation)
             }
             calls.enableAccountDevices = { _, accountRef, groupIdHex in
                 #expect(accountRef == primary.label)
                 #expect(groupIdHex == target.groupIdHex)
                 enableCalls += 1
-                activation = .alreadyEnabled
-                return Self.mutationResult(group: target, accountIdHex: primary.accountIdHex)
+                return Self.mutationResult(
+                    group: target,
+                    accountIdHex: primary.accountIdHex,
+                    acceptDisposition: nextDisposition,
+                    published: nextPublished
+                )
             }
 
             let viewModel = ConversationViewModel(
@@ -82,16 +92,50 @@ struct AccountDevicesActivationTests {
             await viewModel.refreshAccountDevicesActivation()
             #expect(viewModel.accountDevicesActivation == .eligible)
 
+            // Queued commit with still-eligible activation reports pending warning.
             var notifiedGroupIds: [String] = []
+            let pendingError = await viewModel.enableAccountDevices(
+                prompter: GroupChangeAdvisoryPrompter(),
+                onGroupChanged: { notifiedGroupIds.append($0.groupIdHex) }
+            )
+            #expect(pendingError == nil)
+            #expect(viewModel.accountDevicesActivation == .eligible)
+            let queuedToast = AccountDevicesActivationPresentation.EnableOutcome.queued.toast
+            #expect(appState.activeToast?.style == queuedToast.style)
+            #expect(appState.activeToast?.title == queuedToast.title)
+            #expect(appState.activeToast?.message == queuedToast.message)
+
+            // Published commit whose post-enable activation refresh fails stays awaiting confirmation.
+            nextDisposition = .published
+            nextPublished = 1
+            failActivationRefresh = true
+            let refreshFailedError = await viewModel.enableAccountDevices(
+                prompter: GroupChangeAdvisoryPrompter(),
+                onGroupChanged: { notifiedGroupIds.append($0.groupIdHex) }
+            )
+            #expect(refreshFailedError == nil)
+            #expect(viewModel.accountDevicesActivation == nil)
+            let awaitingToast = AccountDevicesActivationPresentation.EnableOutcome.awaitingConfirmation.toast
+            #expect(appState.activeToast?.style == awaitingToast.style)
+            #expect(appState.activeToast?.title == awaitingToast.title)
+            #expect(appState.activeToast?.message == awaitingToast.message)
+
+            // Once activation refresh confirms `.alreadyEnabled`, the view model reports success.
+            failActivationRefresh = false
+            activation = .alreadyEnabled
             let errorMessage = await viewModel.enableAccountDevices(
                 prompter: GroupChangeAdvisoryPrompter(),
                 onGroupChanged: { notifiedGroupIds.append($0.groupIdHex) }
             )
 
             #expect(errorMessage == nil)
-            #expect(enableCalls == 1)
-            #expect(notifiedGroupIds == [target.groupIdHex])
+            #expect(enableCalls == 3)
+            #expect(notifiedGroupIds == [target.groupIdHex, target.groupIdHex, target.groupIdHex])
             #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
+            let confirmedToast = AccountDevicesActivationPresentation.EnableOutcome.confirmed.toast
+            #expect(appState.activeToast?.style == confirmedToast.style)
+            #expect(appState.activeToast?.title == confirmedToast.title)
+            #expect(appState.activeToast?.message == confirmedToast.message)
             #expect(!viewModel.isEnablingAccountDevices)
         }
     }
@@ -237,9 +281,89 @@ struct AccountDevicesActivationTests {
         }
     }
 
-    private static func mutationResult(group: AppGroupRecordFfi, accountIdHex: String) -> GroupMutationResultFfi {
+    @Test
+    func enableOutcomeRequiresConfirmationBeforeReportingEnabled() {
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .published,
+                refreshedActivation: .alreadyEnabled
+            ) == .confirmed
+        )
+        // Missing, failed, or non-`.alreadyEnabled` activation refreshes must
+        // never be mistaken for confirmed success, even after `.published`.
+        for unconfirmed in [
+            nil,
+            AccountDevicesActivationFfi.eligible,
+            .notAdmin,
+            .membersNeedUpdate,
+            .devicesNeedReplacement,
+            .deviceLimitExceeded,
+            .legacyGroup,
+        ] {
+            #expect(
+                AccountDevicesActivationPresentation.enableOutcome(
+                    disposition: .published,
+                    refreshedActivation: unconfirmed
+                ) == .awaitingConfirmation
+            )
+            #expect(
+                AccountDevicesActivationPresentation.enableOutcome(
+                    disposition: .completionUnknown,
+                    refreshedActivation: unconfirmed
+                ) == .awaitingConfirmation
+            )
+            #expect(
+                AccountDevicesActivationPresentation.enableOutcome(
+                    disposition: .acceptedPending,
+                    refreshedActivation: unconfirmed
+                ) == .queued
+            )
+        }
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .acceptedPending,
+                refreshedActivation: .alreadyEnabled
+            ) == .confirmed
+        )
+        #expect(
+            AccountDevicesActivationPresentation.enableOutcome(
+                disposition: .completionUnknown,
+                refreshedActivation: .alreadyEnabled
+            ) == .confirmed
+        )
+    }
+
+    @Test
+    func enableOutcomeToastsDistinguishConfirmedQueuedAndAwaitingConfirmation() {
+        let confirmed = AccountDevicesActivationPresentation.EnableOutcome.confirmed.toast
+        #expect(confirmed.style == .success)
+        #expect(confirmed.title == L10n.string("Linked devices turned on"))
+        #expect(confirmed.message == L10n.string("Members’ linked devices can now join this chat."))
+
+        let queued = AccountDevicesActivationPresentation.EnableOutcome.queued.toast
+        #expect(queued.style == .warning)
+        #expect(queued.title == L10n.string("Turning on linked devices"))
+        #expect(queued.message == L10n.string("Saved and waiting to send. Linked devices can join once the update is confirmed."))
+
+        let awaiting = AccountDevicesActivationPresentation.EnableOutcome.awaitingConfirmation.toast
+        #expect(awaiting.style == .warning)
+        #expect(awaiting.title == L10n.string("Turning on linked devices"))
+        #expect(awaiting.message == L10n.string("Delivery confirmation is pending. Linked devices can join once the update is confirmed."))
+    }
+
+    private static func mutationResult(
+        group: AppGroupRecordFfi,
+        accountIdHex: String,
+        acceptDisposition: SendAcceptDispositionFfi = .published,
+        published: UInt32 = 1
+    ) -> GroupMutationResultFfi {
         GroupMutationResultFfi(
-            summary: SendSummaryFfi(published: 1, messageIds: ["enable"]),
+            summary: SendSummaryFfi(
+                published: published,
+                messageIds: ["enable"],
+                acceptDisposition: acceptDisposition,
+                maintenanceDisposition: .ready
+            ),
             details: GroupDetailsFfi(group: group, members: []),
             managementState: GroupManagementStateFfi(
                 myAccountIdHex: accountIdHex,
