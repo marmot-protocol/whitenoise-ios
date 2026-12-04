@@ -134,8 +134,8 @@ struct GroupRetentionPresentationTests {
         #expect(label == "90 days")
     }
 
-    @Test func controlPresentationAdminIdleResolvesEditableActionAndDisclosure() {
-        let locale = Locale(identifier: "en_US")
+    @Test func controlPresentationAdminIdleResolvesEditableActionAndForwardsLocale() {
+        let locale = Locale(identifier: "de_DE")
         let presentation = GroupRetentionControlPresentation.resolve(
             canEditGroup: true,
             isGroupDisbandingOrDisbanded: false,
@@ -146,11 +146,8 @@ struct GroupRetentionPresentationTests {
 
         #expect(presentation.canEdit)
         #expect(presentation.header == .actionButton(isEnabled: true))
-        #expect(presentation.showsSettingsDisclosure)
         #expect(presentation.readOnlyReason == nil)
-        #expect(presentation.durationLabel == GroupRetentionPresentation.label(seconds: 86_400))
-        #expect(presentation.headerAccessibilityLabel == L10n.string("Disappearing messages"))
-        #expect(presentation.headerAccessibilityValue == presentation.durationLabel)
+        #expect(presentation.durationLabel == GroupRetentionPresentation.label(seconds: 86_400, locale: locale))
     }
 
     @Test func controlPresentationAdminInFlightDisablesHeaderWithoutReadOnlyReason() {
@@ -164,7 +161,6 @@ struct GroupRetentionPresentationTests {
 
         #expect(presentation.canEdit)
         #expect(presentation.header == .actionButton(isEnabled: false))
-        #expect(presentation.showsSettingsDisclosure)
         #expect(presentation.readOnlyReason == nil)
     }
 
@@ -180,11 +176,13 @@ struct GroupRetentionPresentationTests {
         let expectedReason = L10n.string("Only admins can change this.")
 
         #expect(!activeTimer.canEdit)
-        #expect(activeTimer.header == .readOnlyStatus(compactDuration: "1d", showsLockBadge: true))
-        #expect(!activeTimer.showsSettingsDisclosure)
+        #expect(activeTimer.header == .readOnlyStatus(
+            compactDuration: "1d",
+            showsLockBadge: true,
+            accessibilityLabel: L10n.string("Disappearing messages"),
+            accessibilityValue: "\(activeTimer.durationLabel). \(expectedReason)"
+        ))
         #expect(activeTimer.readOnlyReason == expectedReason)
-        #expect(activeTimer.headerAccessibilityLabel == L10n.string("Disappearing messages"))
-        #expect(activeTimer.headerAccessibilityValue == "\(activeTimer.durationLabel). \(expectedReason)")
 
         let offTimer = GroupRetentionControlPresentation.resolve(
             canEditGroup: false,
@@ -195,9 +193,13 @@ struct GroupRetentionPresentationTests {
         )
 
         #expect(!offTimer.canEdit)
-        #expect(offTimer.header == .readOnlyStatus(compactDuration: L10n.string("Off"), showsLockBadge: true))
+        #expect(offTimer.header == .readOnlyStatus(
+            compactDuration: L10n.string("Off"),
+            showsLockBadge: true,
+            accessibilityLabel: L10n.string("Disappearing messages"),
+            accessibilityValue: "\(L10n.string("Off")). \(expectedReason)"
+        ))
         #expect(offTimer.readOnlyReason == expectedReason)
-        #expect(offTimer.headerAccessibilityValue == "\(L10n.string("Off")). \(expectedReason)")
     }
 
     @Test func controlPresentationNonAdminInFlightRemainsLockedReadOnly() {
@@ -208,29 +210,46 @@ struct GroupRetentionPresentationTests {
             disappearingMessageSecs: 86_400,
             locale: Locale(identifier: "en_US")
         )
+        let expectedReason = L10n.string("Only admins can change this.")
 
         #expect(!presentation.canEdit)
-        #expect(presentation.header == .readOnlyStatus(compactDuration: "1d", showsLockBadge: true))
-        #expect(!presentation.showsSettingsDisclosure)
-        #expect(presentation.readOnlyReason == L10n.string("Only admins can change this."))
+        #expect(presentation.header == .readOnlyStatus(
+            compactDuration: "1d",
+            showsLockBadge: true,
+            accessibilityLabel: L10n.string("Disappearing messages"),
+            accessibilityValue: "\(presentation.durationLabel). \(expectedReason)"
+        ))
+        #expect(presentation.readOnlyReason == expectedReason)
     }
 
-    @Test func controlPresentationDisbandedOrDisbandingOmitsAdminOnlyReasonAndLockBadge() {
+    @Test func controlPresentationDisbandedLeftAndUnrecoverableOmitAdminOnlyReasonAndLockBadge() {
         let locale = Locale(identifier: "en_US")
-        for canEditGroup in [true, false] {
-            let presentation = GroupRetentionControlPresentation.resolve(
-                canEditGroup: canEditGroup,
-                isGroupDisbandingOrDisbanded: true,
-                membershipActionInFlight: false,
-                disappearingMessageSecs: 86_400,
-                locale: locale
-            )
+        let cases: [(isActiveParticipant: Bool, isDisbandingOrDisbanded: Bool, isUnrecoverable: Bool)] = [
+            (true, true, false),
+            (false, false, false),
+            (true, false, true),
+        ]
+        for state in cases {
+            for canEditGroup in [true, false] {
+                let presentation = GroupRetentionControlPresentation.resolve(
+                    canEditGroup: canEditGroup,
+                    isActiveParticipant: state.isActiveParticipant,
+                    isGroupDisbandingOrDisbanded: state.isDisbandingOrDisbanded,
+                    isGroupUnrecoverable: state.isUnrecoverable,
+                    membershipActionInFlight: false,
+                    disappearingMessageSecs: 86_400,
+                    locale: locale
+                )
 
-            #expect(!presentation.canEdit)
-            #expect(presentation.header == .readOnlyStatus(compactDuration: "1d", showsLockBadge: false))
-            #expect(!presentation.showsSettingsDisclosure)
-            #expect(presentation.readOnlyReason == nil)
-            #expect(presentation.headerAccessibilityValue == presentation.durationLabel)
+                #expect(!presentation.canEdit)
+                #expect(presentation.header == .readOnlyStatus(
+                    compactDuration: "1d",
+                    showsLockBadge: false,
+                    accessibilityLabel: L10n.string("Disappearing messages"),
+                    accessibilityValue: presentation.durationLabel
+                ))
+                #expect(presentation.readOnlyReason == nil)
+            }
         }
     }
 }

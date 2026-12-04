@@ -189,7 +189,9 @@ struct GroupRetentionControlTests {
         model.conversation = conversation
         let presentation = GroupRetentionControlPresentation.resolve(
             canEditGroup: conversation.canEditGroup,
+            isActiveParticipant: conversation.isActiveParticipant,
             isGroupDisbandingOrDisbanded: conversation.isGroupDisbandingOrDisbanded,
+            isGroupUnrecoverable: conversation.isGroupUnrecoverable,
             membershipActionInFlight: model.membershipActionInFlight,
             disappearingMessageSecs: conversation.group.disappearingMessageSecs,
             locale: Locale(identifier: "en_US")
@@ -200,7 +202,7 @@ struct GroupRetentionControlTests {
         #expect(model.openRetentionEditor())
         #expect(model.showRetentionEditor)
         #expect(presentation.header == .actionButton(isEnabled: true))
-        #expect(presentation.showsSettingsDisclosure)
+        #expect(presentation.canEdit)
         #expect(presentation.readOnlyReason == nil)
     }
 
@@ -217,7 +219,9 @@ struct GroupRetentionControlTests {
         func currentPresentation() -> GroupRetentionControlPresentation {
             GroupRetentionControlPresentation.resolve(
                 canEditGroup: conversation.canEditGroup,
+                isActiveParticipant: conversation.isActiveParticipant,
                 isGroupDisbandingOrDisbanded: conversation.isGroupDisbandingOrDisbanded,
+                isGroupUnrecoverable: conversation.isGroupUnrecoverable,
                 membershipActionInFlight: model.membershipActionInFlight,
                 disappearingMessageSecs: conversation.group.disappearingMessageSecs,
                 locale: Locale(identifier: "en_US")
@@ -227,9 +231,8 @@ struct GroupRetentionControlTests {
         // Starts non-admin: visibly read-only with lock badge and reason.
         let nonAdmin = currentPresentation()
         #expect(!nonAdmin.canEdit)
-        #expect(!nonAdmin.showsSettingsDisclosure)
         #expect(nonAdmin.readOnlyReason == L10n.string("Only admins can change this."))
-        if case .readOnlyStatus(_, let showsLockBadge) = nonAdmin.header {
+        if case .readOnlyStatus(_, let showsLockBadge, _, _) = nonAdmin.header {
             #expect(showsLockBadge)
         } else {
             Issue.record("expected read-only status header for non-admin")
@@ -240,7 +243,6 @@ struct GroupRetentionControlTests {
         let promoted = currentPresentation()
         #expect(promoted.canEdit)
         #expect(promoted.header == .actionButton(isEnabled: true))
-        #expect(promoted.showsSettingsDisclosure)
         #expect(promoted.readOnlyReason == nil)
         #expect(model.openRetentionEditor())
         #expect(model.showRetentionEditor)
@@ -251,7 +253,6 @@ struct GroupRetentionControlTests {
         #expect(!model.showRetentionEditor)
         let demoted = currentPresentation()
         #expect(!demoted.canEdit)
-        #expect(!demoted.showsSettingsDisclosure)
         #expect(demoted.readOnlyReason == L10n.string("Only admins can change this."))
 
         // Re-promote, reopen, then disband: closes the editor without showing the admin-only reason.
@@ -263,9 +264,8 @@ struct GroupRetentionControlTests {
         #expect(!model.showRetentionEditor)
         let disbanded = currentPresentation()
         #expect(!disbanded.canEdit)
-        #expect(!disbanded.showsSettingsDisclosure)
         #expect(disbanded.readOnlyReason == nil)
-        if case .readOnlyStatus(_, let showsLockBadge) = disbanded.header {
+        if case .readOnlyStatus(_, let showsLockBadge, _, _) = disbanded.header {
             #expect(!showsLockBadge)
         } else {
             Issue.record("expected read-only status header for disbanded group")

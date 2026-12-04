@@ -416,7 +416,10 @@ final class GroupDetailsViewModel {
 
     var canEditRetention: Bool {
         guard let conversation else { return false }
-        return conversation.canEditGroup && !conversation.isGroupDisbandingOrDisbanded
+        return conversation.canEditGroup
+            && conversation.isActiveParticipant
+            && !conversation.isGroupDisbandingOrDisbanded
+            && !conversation.isGroupUnrecoverable
     }
 
     /// Opens the disappearing-messages editor only when the user currently has

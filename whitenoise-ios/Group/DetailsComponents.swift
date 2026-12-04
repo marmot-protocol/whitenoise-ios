@@ -175,8 +175,8 @@ struct DetailsQuickActionsGridLayout: Layout {
             var x = bounds.minX + (bounds.width - rowWidth) / 2
             for item in rowItems {
                 item.place(
-                    at: CGPoint(x: x + cellWidth / 2, y: y + height / 2),
-                    anchor: .center,
+                    at: CGPoint(x: x + cellWidth / 2, y: y),
+                    anchor: .top,
                     proposal: cell
                 )
                 x += cellWidth + spacing

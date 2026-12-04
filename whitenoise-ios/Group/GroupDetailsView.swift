@@ -68,7 +68,9 @@ struct GroupDetailsView: View {
     private var retentionPresentation: GroupRetentionControlPresentation {
         GroupRetentionControlPresentation.resolve(
             canEditGroup: viewModel.canEditGroup,
+            isActiveParticipant: viewModel.isActiveParticipant,
             isGroupDisbandingOrDisbanded: viewModel.isGroupDisbandingOrDisbanded,
+            isGroupUnrecoverable: viewModel.isGroupUnrecoverable,
             membershipActionInFlight: model.membershipActionInFlight,
             disappearingMessageSecs: viewModel.group.disappearingMessageSecs
         )
@@ -712,10 +714,17 @@ struct GroupDetailsView: View {
                         appearance: .circular,
                         action: { model.openRetentionEditor() }
                     )
-                case .readOnlyStatus(let compactDuration, let showsLockBadge):
+                case .readOnlyStatus(
+                    let compactDuration,
+                    let showsLockBadge,
+                    let accessibilityLabel,
+                    let accessibilityValue
+                ):
                     readOnlyRetentionHeaderStatus(
                         compactDuration: compactDuration,
-                        showsLockBadge: showsLockBadge
+                        showsLockBadge: showsLockBadge,
+                        accessibilityLabel: accessibilityLabel,
+                        accessibilityValue: accessibilityValue
                     )
                 }
                 DetailsActionButton(
@@ -734,7 +743,9 @@ struct GroupDetailsView: View {
 
     private func readOnlyRetentionHeaderStatus(
         compactDuration: String,
-        showsLockBadge: Bool
+        showsLockBadge: Bool,
+        accessibilityLabel: String,
+        accessibilityValue: String
     ) -> some View {
         let borderOpacity = colorSchemeContrast == .increased ? 1.0 : 0.7
         let borderWidth: CGFloat = colorSchemeContrast == .increased ? 1.75 : 1.5
@@ -781,8 +792,8 @@ struct GroupDetailsView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(retentionPresentation.headerAccessibilityLabel)
-        .accessibilityValue(retentionPresentation.headerAccessibilityValue)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(accessibilityValue)
         .accessibilityAddTraits(.isStaticText)
     }
 
