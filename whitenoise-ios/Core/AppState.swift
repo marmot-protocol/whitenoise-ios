@@ -202,6 +202,9 @@ final class AppState {
     let erasureState: AppDataErasureState
     let signInAttempts: SignInAttemptStore
     let nativePushRestoreIntents: NativePushRestoreIntents
+    @ObservationIgnored private var nativePushDecisionGeneration: [String: UInt64] = [:]
+    @ObservationIgnored private var nativePushRestoreTask: Task<Void, Never>?
+    @ObservationIgnored var beforeNativePushRestoreWriteForTesting: (@MainActor (String) async -> Void)?
     var productContextRevision = UUID()
     var productConsentMutationInProgress = false
     var productOnboardingPath: ProductOnboardingPath?
@@ -971,8 +974,20 @@ final class AppState {
     @discardableResult
     func setNativePushEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi {
         let accountRef = activeAccountRef
+        if let accountRef {
+            // Supersede any pending interrupted-exit rollback before writing so an
+            // in-flight restore pass cannot overwrite this explicit choice.
+            nativePushDecisionGeneration[accountRef, default: 0] &+= 1
+            nativePushRestoreIntents.clear(accountRef)
+            if let inFlightRestore = nativePushRestoreTask {
+                inFlightRestore.cancel()
+                await inFlightRestore.value
+            }
+            guard activeAccountRef == accountRef else {
+                throw CancellationError()
+            }
+        }
         let settings = try await notificationCoordinator.setNativePushEnabled(enabled, host: self)
-        // A newer explicit choice supersedes a rollback left by an interrupted exit.
         if let accountRef { nativePushRestoreIntents.clear(accountRef) }
         return settings
     }
@@ -1559,23 +1574,63 @@ final class AppState {
     /// left with it off. Runs before each foreground push sync, on a live
     /// runtime and never during an exit.
     func restorePendingNativePush() async {
-        guard !nativePushRestoreIntents.accountRefs.isEmpty, !isSigningOut,
+        if let existing = nativePushRestoreTask {
+            await existing.value
+        }
+        guard !Task.isCancelled,
+              !nativePushRestoreIntents.accountRefs.isEmpty,
+              !isSigningOut,
               let restoringClient = client else { return }
-        let storedAccounts = try? await restoringClient.listAccounts()
-        for accountRef in nativePushRestoreIntents.accountRefs.sorted() {
-            guard !Task.isCancelled, !isSigningOut else { return }
-            let presence = await accountPresence(accountRef, using: restoringClient, storedAccounts: storedAccounts)
-            guard !Task.isCancelled, !isSigningOut else { return }
-            switch NativePushRestoreIntents.action(for: presence) {
-            case .restore:
-                if (try? await restoringClient.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil {
-                    nativePushRestoreIntents.clear(accountRef)
+        let generation = runtimeGeneration
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let storedAccounts = try? await restoringClient.listAccounts()
+            guard !Task.isCancelled,
+                  !self.isSigningOut,
+                  self.runtimeGeneration == generation,
+                  self.client === restoringClient else { return }
+            for accountRef in self.nativePushRestoreIntents.accountRefs.sorted() {
+                guard !Task.isCancelled,
+                      !self.isSigningOut,
+                      self.runtimeGeneration == generation,
+                      self.client === restoringClient else { return }
+                let decisionGeneration = self.nativePushDecisionGeneration[accountRef, default: 0]
+                guard self.nativePushRestoreIntents.accountRefs.contains(accountRef) else { continue }
+                let presence = await self.accountPresence(accountRef, using: restoringClient, storedAccounts: storedAccounts)
+                if let hook = self.beforeNativePushRestoreWriteForTesting {
+                    await hook(accountRef)
                 }
-            case .discard:
-                nativePushRestoreIntents.clear(accountRef)
-            case .wait:
-                continue
+                guard !Task.isCancelled,
+                      !self.isSigningOut,
+                      self.runtimeGeneration == generation,
+                      self.client === restoringClient else { return }
+                // An explicit choice (or another restore) may have superseded this
+                // intent while presence was being checked; never overwrite it.
+                guard self.nativePushDecisionGeneration[accountRef, default: 0] == decisionGeneration,
+                      self.nativePushRestoreIntents.accountRefs.contains(accountRef) else { continue }
+                switch NativePushRestoreIntents.action(for: presence) {
+                case .restore:
+                    if (try? await restoringClient.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil,
+                       self.nativePushDecisionGeneration[accountRef, default: 0] == decisionGeneration {
+                        self.nativePushRestoreIntents.clear(accountRef)
+                    }
+                case .discard:
+                    self.nativePushRestoreIntents.clear(accountRef)
+                case .wait:
+                    continue
+                }
             }
+        }
+        nativePushRestoreTask = task
+        defer {
+            if nativePushRestoreTask == task {
+                nativePushRestoreTask = nil
+            }
+        }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
         }
     }
 
