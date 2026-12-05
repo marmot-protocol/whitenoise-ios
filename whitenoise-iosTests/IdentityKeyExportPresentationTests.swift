@@ -74,7 +74,13 @@ struct IdentityKeyExportPresentationTests {
         #expect(IdentityKeyExportPresentation.strength(of: "abcdefghijkl") == .weak)
         #expect(IdentityKeyExportPresentation.strength(of: "password1234") == .weak)
         #expect(IdentityKeyExportPresentation.strength(of: "whitenoise99") == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "Aaaaaaaaaaaaaaaaaaa1!") == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "PasswordPassword123!") == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "Abcdefghijklmnop123!") != .strong)
+        #expect(IdentityKeyExportPresentation.strength(of: "Tricky-Maple-aaaa-94!") != .strong)
         #expect(IdentityKeyExportPresentation.strength(of: "tricky-maple") == .fair)
+        #expect(IdentityKeyExportPresentation.strength(of: "correct horse battery staple") == .strong)
         #expect(IdentityKeyExportPresentation.strength(of: "Tricky-Maple-94!Orbit") == .strong)
+        #expect(IdentityKeyExportPresentation.strength(of: "m7#kQ2!vL9@pX4zR") == .strong)
     }
 }

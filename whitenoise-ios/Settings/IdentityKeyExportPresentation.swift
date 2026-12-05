@@ -81,14 +81,35 @@ nonisolated enum IdentityKeyExportPresentation {
         }
         let classCount = [hasLower, hasUpper, hasDigit, hasSymbol].count(where: { $0 })
 
-        var score = classCount + (count >= 20 ? 3 : count >= 16 ? 2 : 1)
-        if hasRepeatedRun(passphrase) || Set(passphrase).count <= 3 { score -= 2 }
-        if hasSequentialRun(passphrase) { score -= 2 }
-        if containsCommonPattern(passphrase) { score -= 2 }
+        let lowered = passphrase.lowercased()
+        let hasRepeated = hasRepeatedRun(passphrase)
+        let hasSequential = hasSequentialRun(passphrase)
+        let hasCommon = containsCommonPattern(lowered)
 
-        if score <= 2 { return .weak }
-        if score <= 4 { return .fair }
-        return .strong
+        // Low-diversity or common-pattern-dominated strings never qualify above weak.
+        if Set(lowered).count <= 4 { return .weak }
+        if hasCommon, residualLengthAfterRemovingCommonPatterns(lowered) < 8 {
+            return .weak
+        }
+
+        var score = classCount + (count >= 20 ? 3 : count >= 16 ? 2 : 1)
+        if hasRepeated { score -= 2 }
+        if hasSequential { score -= 2 }
+        if hasCommon { score -= 2 }
+
+        let rawStrength: PassphraseStrength = if score <= 2 {
+            .weak
+        } else if score <= 4 {
+            .fair
+        } else {
+            .strong
+        }
+
+        // Prevent length/class padding from rating recognized weak patterns as strong.
+        if hasRepeated || hasSequential || hasCommon {
+            return rawStrength == .strong ? .fair : rawStrength
+        }
+        return rawStrength
     }
 
     private static func hasRepeatedRun(_ value: String) -> Bool {
@@ -132,13 +153,21 @@ nonisolated enum IdentityKeyExportPresentation {
         return false
     }
 
-    private static func containsCommonPattern(_ value: String) -> Bool {
-        let lowered = value.lowercased()
-        let patterns = [
-            "password", "passphrase", "123456", "qwerty",
-            "letmein", "welcome", "admin", "whitenoise", "nostr",
-        ]
-        return patterns.contains { lowered.contains($0) }
+    private static let commonPatterns = [
+        "password", "passphrase", "123456", "qwerty",
+        "letmein", "welcome", "admin", "whitenoise", "nostr",
+    ]
+
+    private static func containsCommonPattern(_ lowered: String) -> Bool {
+        commonPatterns.contains { lowered.contains($0) }
+    }
+
+    private static func residualLengthAfterRemovingCommonPatterns(_ lowered: String) -> Int {
+        var remaining = lowered
+        for pattern in commonPatterns {
+            remaining = remaining.replacingOccurrences(of: pattern, with: "")
+        }
+        return remaining.trimmingCharacters(in: .whitespacesAndNewlines).count
     }
 
     static func errorMessage(for error: Error) -> String {
