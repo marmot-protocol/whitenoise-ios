@@ -1642,7 +1642,11 @@ struct ChatsListView: View {
             leaveRequestPending: state.leaveRequestPending,
             canLeave: GroupManagementPresentation.canLeave(state: state, fallbackIsLastAdmin: false),
             requiresSelfDemotion: GroupManagementPresentation.shouldSelfDemoteBeforeLeave(state: state),
-            blockedMessage: GroupManagementPresentation.leaveHelpMessage(state: state, fallbackIsLastAdmin: false)
+            blockedMessage: GroupManagementPresentation.leaveHelpMessage(
+                state: state,
+                fallbackIsLastAdmin: false,
+                isArchived: row.archived
+            )
         )
     }
 
