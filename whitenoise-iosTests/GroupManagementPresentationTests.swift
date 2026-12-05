@@ -598,6 +598,24 @@ struct GroupManagementPresentationTests {
             GroupManagementPresentation.leaveFooter(state: pendingDisband, fallbackIsLastAdmin: false, otherMemberCount: 0)
                 == "You're the only member left, so no one else can be made an admin. Use Archive above to hide this group."
         )
+
+        // When the solo group is already archived, Group Info shows Unarchive, not Archive.
+        #expect(
+            GroupManagementPresentation.leaveFooter(
+                state: cannotDisband,
+                fallbackIsLastAdmin: false,
+                otherMemberCount: 0,
+                isArchived: true
+            ) == "You're the only member left, so no one else can be made an admin. This group is already archived."
+        )
+        #expect(
+            GroupManagementPresentation.leaveHelpMessage(
+                state: cannotDisband,
+                fallbackIsLastAdmin: false,
+                otherMemberCount: 0,
+                isArchived: true
+            ) == "You're the only member left, so no one else can be made an admin. This group is already archived."
+        )
     }
 
     @Test func unknownMembershipKeepsAdminPromotionGuidance() {

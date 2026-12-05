@@ -131,6 +131,71 @@
         }
       }
     },
+    "You're the only member left, so no one else can be made an admin. This group is already archived." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Diese Gruppe ist bereits archiviert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Este grupo ya está archivado."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Tämä ryhmä on jo arkistoitu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Ce groupe est déjà archivé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Questo gruppo è già archiviato."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Este grupo já está arquivado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Эта группа уже в архиве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grup zaten arşivlendi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。此群组已归档。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。此群組已封存。"
+          }
+        }
+      }
+    },
     "You're the only member left, so no one else can be made an admin. Use Archive above to hide this group." : {
       "extractionState" : "manual",
       "localizations" : {

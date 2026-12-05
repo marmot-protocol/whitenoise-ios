@@ -591,7 +591,8 @@ final class GroupDetailsViewModel {
             actionError = GroupManagementPresentation.leaveFooter(
                 state: conversation.managementState,
                 fallbackIsLastAdmin: conversation.isLastAdmin,
-                otherMemberCount: conversation.otherActiveMemberCount
+                otherMemberCount: conversation.otherActiveMemberCount,
+                isArchived: conversation.group.archived
             )
             return
         }
@@ -868,7 +869,8 @@ final class GroupDetailsViewModel {
             ) {
                 return GroupManagementPresentation.soloLeaveGuidance(
                     state: conversation?.managementState,
-                    inGroupDetails: true
+                    inGroupDetails: true,
+                    isArchived: conversation?.group.archived ?? false
                 )
             }
             return L10n.string("Make another member an admin before removing the last admin.")
