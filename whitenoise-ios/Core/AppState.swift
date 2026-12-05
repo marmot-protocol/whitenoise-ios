@@ -202,9 +202,9 @@ final class AppState {
     let erasureState: AppDataErasureState
     let signInAttempts: SignInAttemptStore
     let nativePushRestoreIntents: NativePushRestoreIntents
+    @ObservationIgnored private let nativePushRestoreOperations: NativePushRestoreOperations
     @ObservationIgnored private var nativePushDecisionGeneration: [String: UInt64] = [:]
     @ObservationIgnored private var nativePushRestoreTask: Task<Void, Never>?
-    @ObservationIgnored var beforeNativePushRestoreWriteForTesting: (@MainActor (String) async -> Void)?
     var productContextRevision = UUID()
     var productConsentMutationInProgress = false
     var productOnboardingPath: ProductOnboardingPath?
@@ -742,10 +742,12 @@ final class AppState {
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
         retentionSweepSleep: @escaping MessageRetentionSweeper.Sleep = MessageRetentionSweeper.taskSleep,
-        accountRefreshReads: AccountRefreshReads = .live
+        accountRefreshReads: AccountRefreshReads = .live,
+        nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) {
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
+        self.nativePushRestoreOperations = nativePushRestoreOperations
         self.retentionSweeper = MessageRetentionSweeper(sleep: retentionSweepSleep)
         self.notificationCoordinator = NotificationCoordinator(catchUpCalls: notificationCatchUpCalls)
         self.runtimeLifecycle = RuntimeLifecycle(
@@ -1584,7 +1586,7 @@ final class AppState {
         let generation = runtimeGeneration
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let storedAccounts = try? await restoringClient.listAccounts()
+            let storedAccounts = try? await self.nativePushRestoreOperations.listAccounts(restoringClient)
             guard !Task.isCancelled,
                   !self.isSigningOut,
                   self.runtimeGeneration == generation,
@@ -1597,9 +1599,6 @@ final class AppState {
                 let decisionGeneration = self.nativePushDecisionGeneration[accountRef, default: 0]
                 guard self.nativePushRestoreIntents.accountRefs.contains(accountRef) else { continue }
                 let presence = await self.accountPresence(accountRef, using: restoringClient, storedAccounts: storedAccounts)
-                if let hook = self.beforeNativePushRestoreWriteForTesting {
-                    await hook(accountRef)
-                }
                 guard !Task.isCancelled,
                       !self.isSigningOut,
                       self.runtimeGeneration == generation,
@@ -1610,7 +1609,7 @@ final class AppState {
                       self.nativePushRestoreIntents.accountRefs.contains(accountRef) else { continue }
                 switch NativePushRestoreIntents.action(for: presence) {
                 case .restore:
-                    if (try? await restoringClient.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil,
+                    if (try? await self.nativePushRestoreOperations.enableNativePush(restoringClient, accountRef)) != nil,
                        self.nativePushDecisionGeneration[accountRef, default: 0] == decisionGeneration {
                         self.nativePushRestoreIntents.clear(accountRef)
                     }
@@ -2676,4 +2675,20 @@ nonisolated enum GroupEventPresentationPolicy {
             return false
         }
     }
+}
+
+/// Runtime operations performed while restoring native push after an
+/// interrupted account exit. Injected with a `.live` production default so
+/// concurrency tests can coordinate around the real await boundaries without
+/// test-only hooks in `AppState`.
+struct NativePushRestoreOperations: Sendable {
+    let listAccounts: @Sendable (MarmotClient) async throws -> [AccountSummaryFfi]
+    let enableNativePush: @Sendable (MarmotClient, String) async throws -> Void
+
+    static let live = Self(
+        listAccounts: { try await $0.listAccounts() },
+        enableNativePush: { client, accountRef in
+            _ = try await client.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)
+        }
+    )
 }

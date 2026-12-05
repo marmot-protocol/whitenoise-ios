@@ -46,7 +46,8 @@ extension AppState {
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
         retentionSweepSleep: @escaping MessageRetentionSweeper.Sleep = MessageRetentionSweeper.taskSleep,
-        accountRefreshReads: AccountRefreshReads = .live
+        accountRefreshReads: AccountRefreshReads = .live,
+        nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) -> AppState {
         let resources = AppStateTestResources()
         let isolatedDefaults = accountDefaults ?? resources.makeDefaults("AppStateTest")
@@ -75,7 +76,8 @@ extension AppState {
             hostPerformanceRecorder: hostPerformanceRecorder,
             moderationReportingAvailability: moderationReportingAvailability,
             retentionSweepSleep: retentionSweepSleep,
-            accountRefreshReads: accountRefreshReads
+            accountRefreshReads: accountRefreshReads,
+            nativePushRestoreOperations: nativePushRestoreOperations
         )
         objc_setAssociatedObject(state, &AppStateTestResources.key, resources, .OBJC_ASSOCIATION_RETAIN)
         return state

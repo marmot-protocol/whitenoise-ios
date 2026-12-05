@@ -3961,7 +3961,25 @@ struct AppStateBootstrapTests {
     }
 
     @Test func explicitPushDisableDuringInFlightRestoreCannotBeOverwritten() async throws {
-        let seeded = try await readyAppStateWithCreatedIdentities()
+        let checkpoint = AsyncTestCheckpoint()
+        let gate = PauseOnce()
+        let restoredRefs = RestoredAccountRefs()
+        let restoreOperations = NativePushRestoreOperations(
+            listAccounts: { client in
+                let accounts = try await client.listAccounts()
+                if await gate.take() {
+                    await checkpoint.pause()
+                }
+                return accounts
+            },
+            enableNativePush: { client, accountRef in
+                await restoredRefs.record(accountRef)
+                try await NativePushRestoreOperations.live.enableNativePush(client, accountRef)
+            }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(
+            nativePushRestoreOperations: restoreOperations
+        )
         let appState = seeded.appState
         let account = seeded.accounts[0]
         let otherAccountRef = "zzzz-other-profile"
@@ -3972,12 +3990,6 @@ struct AppStateBootstrapTests {
         appState.nativePushRestoreIntents.mark(account.label)
         appState.nativePushRestoreIntents.mark(otherAccountRef)
 
-        let checkpoint = AsyncTestCheckpoint()
-        appState.beforeNativePushRestoreWriteForTesting = { accountRef in
-            guard accountRef == account.label else { return }
-            appState.beforeNativePushRestoreWriteForTesting = nil
-            await checkpoint.pause()
-        }
         let restore = Task { @MainActor in
             await appState.restorePendingNativePush()
         }
@@ -3988,16 +4000,21 @@ struct AppStateBootstrapTests {
         let disable = Task { @MainActor in
             try await appState.setNativePushEnabled(false)
         }
+        try await eventually {
+            !appState.nativePushRestoreIntents.accountRefs.contains(account.label)
+        }
         await checkpoint.release()
         _ = try await disable.value
         await restore.value
 
+        #expect(await restoredRefs.snapshot().isEmpty)
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
         #expect(!appState.nativePushRestoreIntents.accountRefs.contains(account.label))
         #expect(appState.nativePushRestoreIntents.accountRefs.contains(otherAccountRef))
 
         // A subsequent restore pass never turns `account` back on.
         await appState.restorePendingNativePush()
+        #expect(await restoredRefs.snapshot().isEmpty)
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
         #expect(!appState.nativePushRestoreIntents.accountRefs.contains(account.label))
 
@@ -4193,7 +4210,8 @@ struct AppStateBootstrapTests {
         timings: HostPerformanceRecorderStub? = nil,
         sweepSleeper: ControlledSleeper? = nil,
         refreshReads: AccountRefreshReadsStub? = nil,
-        mutationDrainSleeper: @escaping RuntimeLifecycle.RetrySleeper = RuntimeLifecycle.defaultRetrySleeper
+        mutationDrainSleeper: @escaping RuntimeLifecycle.RetrySleeper = RuntimeLifecycle.defaultRetrySleeper,
+        nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) throws -> AppState {
         resetPersistedActiveAccountRef()
         return try ownedAppState(
@@ -4206,7 +4224,8 @@ struct AppStateBootstrapTests {
             hostPerformanceRecorder: timings?.recorder ?? RuntimeLifecycle.recordHostPerformanceOnClient,
             retentionSweepSleep: sweepSleeper.map { sleeper in { try await sleeper.sleep(.nanoseconds($0)) } }
                 ?? MessageRetentionSweeper.taskSleep,
-            accountRefreshReads: refreshReads?.reads ?? .live
+            accountRefreshReads: refreshReads?.reads ?? .live,
+            nativePushRestoreOperations: nativePushRestoreOperations
         )
     }
 
@@ -4240,7 +4259,8 @@ struct AppStateBootstrapTests {
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         retentionSweepSleep: @escaping MessageRetentionSweeper.Sleep = MessageRetentionSweeper.taskSleep,
-        accountRefreshReads: AccountRefreshReads = .live
+        accountRefreshReads: AccountRefreshReads = .live,
+        nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) throws -> AppState {
         try TestRuntimeScope.own(AppState.test(
             client: client,
@@ -4257,7 +4277,8 @@ struct AppStateBootstrapTests {
             notificationCatchUpCalls: notificationCatchUpCalls,
             hostPerformanceRecorder: hostPerformanceRecorder,
             retentionSweepSleep: retentionSweepSleep,
-            accountRefreshReads: accountRefreshReads
+            accountRefreshReads: accountRefreshReads,
+            nativePushRestoreOperations: nativePushRestoreOperations
         ))
     }
 
@@ -4271,11 +4292,13 @@ struct AppStateBootstrapTests {
         timings: HostPerformanceRecorderStub? = nil,
         sweepSleeper: ControlledSleeper? = nil,
         refreshReads: AccountRefreshReadsStub? = nil,
-        mutationDrainSleeper: @escaping RuntimeLifecycle.RetrySleeper = RuntimeLifecycle.defaultRetrySleeper
+        mutationDrainSleeper: @escaping RuntimeLifecycle.RetrySleeper = RuntimeLifecycle.defaultRetrySleeper,
+        nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) async throws -> (appState: AppState, accounts: [AccountSummaryFfi]) {
         let appState = try testAppState(
             notifications: notifications, catchUp: catchUp, timings: timings, sweepSleeper: sweepSleeper,
-            refreshReads: refreshReads, mutationDrainSleeper: mutationDrainSleeper
+            refreshReads: refreshReads, mutationDrainSleeper: mutationDrainSleeper,
+            nativePushRestoreOperations: nativePushRestoreOperations
         )
         await appState.bootstrap()
         #expect(appState.phase == .onboarding)
@@ -4333,4 +4356,24 @@ private struct CompletedAccountSetupTestClient: AccountSetupClient {
     }
 
     func perform(_ command: AccountSetupCommand) async throws -> OnboardingSnapshotFfi? { snapshot }
+}
+
+private actor PauseOnce {
+    private var armed = true
+
+    func take() -> Bool {
+        guard armed else { return false }
+        armed = false
+        return true
+    }
+}
+
+private actor RestoredAccountRefs {
+    private var refs: [String] = []
+
+    func record(_ accountRef: String) {
+        refs.append(accountRef)
+    }
+
+    func snapshot() -> [String] { refs }
 }
