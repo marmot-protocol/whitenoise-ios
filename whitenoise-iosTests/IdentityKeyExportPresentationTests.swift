@@ -24,4 +24,57 @@ struct IdentityKeyExportPresentationTests {
         )
         #expect(message == L10n.formatted("Encrypted export failed: %@", "Bad params"))
     }
+
+    @Test func rejectsPassphrasesShorterThanTwelveCharacters() {
+        #expect(!IdentityKeyExportPresentation.canExport(passphrase: "", confirmation: ""))
+        #expect(!IdentityKeyExportPresentation.canExport(passphrase: "short", confirmation: "short"))
+        #expect(!IdentityKeyExportPresentation.canExport(passphrase: "12345678901", confirmation: "12345678901"))
+        #expect(
+            IdentityKeyExportPresentation.validationIssue(passphrase: "12345678901", confirmation: "12345678901")
+                == .tooShort
+        )
+        #expect(IdentityKeyExportPresentation.strength(of: "12345678901") == .weak)
+    }
+
+    @Test func rejectsWhitespaceOnlyPassphrasesAndPreservesSpacesInMultiWordPassphrases() {
+        let spaces = String(repeating: " ", count: 16)
+        #expect(!IdentityKeyExportPresentation.canExport(passphrase: spaces, confirmation: spaces))
+        #expect(IdentityKeyExportPresentation.validationIssue(passphrase: spaces, confirmation: spaces) == .blank)
+        #expect(IdentityKeyExportPresentation.strength(of: spaces) == .weak)
+
+        let multiWord = "correct horse battery staple"
+        #expect(IdentityKeyExportPresentation.canExport(passphrase: multiWord, confirmation: multiWord))
+        #expect(IdentityKeyExportPresentation.validationIssue(passphrase: multiWord, confirmation: multiWord) == nil)
+        #expect(IdentityKeyExportPresentation.strength(of: multiWord) == .strong)
+    }
+
+    @Test func countsUnicodeGraphemeClustersAndMatchesExactInput() {
+        // Eleven emoji + one accented decomposed character = 12 user-perceived characters.
+        let unicode = String(repeating: "🔑", count: 11) + "e\u{0301}"
+        let shortUnicode = String(repeating: "🔑", count: 11)
+        #expect(!IdentityKeyExportPresentation.canExport(passphrase: shortUnicode, confirmation: shortUnicode))
+        #expect(IdentityKeyExportPresentation.canExport(passphrase: unicode, confirmation: unicode))
+        #expect(IdentityKeyExportPresentation.validationIssue(passphrase: unicode, confirmation: unicode) == nil)
+    }
+
+    @Test func rejectsMismatchedConfirmationAndAcceptsMatchingTwelveCharPassphrase() {
+        let valid = "CorrectHorse!"
+        #expect(!IdentityKeyExportPresentation.canExport(passphrase: valid, confirmation: ""))
+        #expect(!IdentityKeyExportPresentation.canExport(passphrase: valid, confirmation: "Different1234"))
+        #expect(
+            IdentityKeyExportPresentation.validationIssue(passphrase: valid, confirmation: "Different1234")
+                == .mismatch
+        )
+        #expect(IdentityKeyExportPresentation.canExport(passphrase: valid, confirmation: valid))
+        #expect(IdentityKeyExportPresentation.validationIssue(passphrase: valid, confirmation: valid) == nil)
+    }
+
+    @Test func classifiesRepeatedSequentialCommonFairAndStrongPassphrases() {
+        #expect(IdentityKeyExportPresentation.strength(of: "aaaaaaaaaaaa") == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "abcdefghijkl") == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "password1234") == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "whitenoise99") == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "tricky-maple") == .fair)
+        #expect(IdentityKeyExportPresentation.strength(of: "Tricky-Maple-94!Orbit") == .strong)
+    }
 }
