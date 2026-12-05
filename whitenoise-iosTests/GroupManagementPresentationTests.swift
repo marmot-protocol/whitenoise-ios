@@ -542,26 +542,13 @@ struct GroupManagementPresentationTests {
             canPromote: false,
             canDemote: false
         )
-        let soloEndable = GroupManagementStateFfi(
-            myAccountIdHex: hex("11"),
+        let soloEndable = managementState(
             isSelfAdmin: true,
             isLastAdmin: true,
-            canInvite: true,
             canLeave: false,
             requiresSelfDemoteBeforeLeave: true,
-            leaveRequestPending: false,
-            leaveRequestedAtMs: nil,
-            leaveBlocked: false,
-            canCancelLeave: false,
-            lifecycleState: .stable,
             disbandingEnabled: true,
-            disbanding: false,
-            canEnableDisbanding: false,
             canDisband: true,
-            hasDisbandingBlockers: false,
-            ownAccountBlocksDisbanding: false,
-            disbandingBlockers: [],
-            disbandRequest: nil,
             memberActions: [selfAction]
         )
 
@@ -577,8 +564,8 @@ struct GroupManagementPresentationTests {
         )
     }
 
-    @Test func soloGroupWithoutEndGroupExplainsNoOtherMemberExists() {
-        let state = managementState(
+    @Test func soloGroupWithoutEndGroupOrWithActiveDisbandRequestPointsToArchive() {
+        let cannotDisband = managementState(
             isSelfAdmin: true,
             isLastAdmin: true,
             canLeave: false,
@@ -587,14 +574,51 @@ struct GroupManagementPresentationTests {
             canDisband: false
         )
 
-        #expect(GroupManagementPresentation.isSoloMember(state: state, otherMemberCount: 0))
+        #expect(GroupManagementPresentation.isSoloMember(state: cannotDisband, otherMemberCount: 0))
         #expect(
-            GroupManagementPresentation.leaveFooter(state: state, fallbackIsLastAdmin: false, otherMemberCount: 0)
-                == "You're the only member left, so no one else can be made an admin."
+            GroupManagementPresentation.leaveFooter(state: cannotDisband, fallbackIsLastAdmin: false, otherMemberCount: 0)
+                == "You're the only member left, so no one else can be made an admin. Use Archive above to hide this group."
         )
         #expect(
-            GroupManagementPresentation.leaveHelpMessage(state: state, fallbackIsLastAdmin: false, otherMemberCount: 0)
-                == "You're the only member left, so no one else can be made an admin."
+            GroupManagementPresentation.leaveHelpMessage(state: cannotDisband, fallbackIsLastAdmin: false, otherMemberCount: 0)
+                == "You're the only member left, so no one else can be made an admin. Open Group Info and tap Archive to hide this group."
+        )
+
+        let pendingDisband = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            disbandingEnabled: true,
+            canDisband: true,
+            disbandRequest: .pending(requestedAtMs: 1_000)
+        )
+        #expect(!GroupManagementPresentation.shouldShowEndGroup(state: pendingDisband))
+        #expect(
+            GroupManagementPresentation.leaveFooter(state: pendingDisband, fallbackIsLastAdmin: false, otherMemberCount: 0)
+                == "You're the only member left, so no one else can be made an admin. Use Archive above to hide this group."
+        )
+    }
+
+    @Test func unknownMembershipKeepsAdminPromotionGuidance() {
+        let state = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            disbandingEnabled: true,
+            canDisband: true,
+            memberActions: []
+        )
+
+        #expect(!GroupManagementPresentation.isSoloMember(state: state, otherMemberCount: nil))
+        #expect(
+            GroupManagementPresentation.leaveFooter(state: state, fallbackIsLastAdmin: false, otherMemberCount: nil)
+                == "You're the only admin. Make another member an admin before you leave."
+        )
+        #expect(
+            GroupManagementPresentation.leaveHelpMessage(state: state, fallbackIsLastAdmin: false, otherMemberCount: nil)
+                == "You're the only admin. Make another member an admin before you leave."
         )
     }
 
@@ -615,26 +639,13 @@ struct GroupManagementPresentationTests {
             canPromote: true,
             canDemote: false
         )
-        let multiMember = GroupManagementStateFfi(
-            myAccountIdHex: hex("11"),
+        let multiMember = managementState(
             isSelfAdmin: true,
             isLastAdmin: true,
-            canInvite: true,
             canLeave: false,
             requiresSelfDemoteBeforeLeave: true,
-            leaveRequestPending: false,
-            leaveRequestedAtMs: nil,
-            leaveBlocked: false,
-            canCancelLeave: false,
-            lifecycleState: .stable,
             disbandingEnabled: true,
-            disbanding: false,
-            canEnableDisbanding: false,
             canDisband: true,
-            hasDisbandingBlockers: false,
-            ownAccountBlocksDisbanding: false,
-            disbandingBlockers: [],
-            disbandRequest: nil,
             memberActions: [selfAction, otherAction]
         )
 
@@ -646,6 +657,66 @@ struct GroupManagementPresentationTests {
         #expect(
             GroupManagementPresentation.leaveHelpMessage(state: multiMember, fallbackIsLastAdmin: false)
                 == "You're the only admin. Make another member an admin before you leave."
+        )
+    }
+
+    @Test func otherActiveMemberCountPrefersUpdatedRosterOverStaleManagementActions() {
+        let appState = AppState.test()
+        let selfAccount = accountSummary("self-account", byte: "11")
+        appState.accountStore.accounts = [selfAccount]
+        appState.activeAccountRef = selfAccount.label
+
+        let record = group(name: "Growing Group", id: hex("cd"), admins: [hex("11")])
+        let conversation = ConversationViewModel(appState: appState, group: record)
+        #expect(conversation.otherActiveMemberCount == nil)
+
+        let selfAction = GroupMemberActionStateFfi(
+            memberIdHex: hex("11"),
+            isSelf: true,
+            isAdmin: true,
+            canRemove: false,
+            canPromote: false,
+            canDemote: false
+        )
+        let soloState = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            disbandingEnabled: true,
+            canDisband: true,
+            memberActions: [selfAction]
+        )
+        conversation.applyGroupMutation(GroupMutationResultFfi(
+            summary: SendSummaryFfi(published: 0, messageIds: []),
+            details: GroupDetailsFfi(
+                group: record,
+                members: [groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true)]
+            ),
+            managementState: soloState
+        ))
+        #expect(conversation.otherActiveMemberCount == 0)
+
+        // Roster fallback refreshes groupMemberDetails while leaving managementState untouched.
+        conversation.applyGroupRoster(GroupRosterFfi(
+            groupIdHex: record.groupIdHex,
+            members: [
+                groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true),
+                groupMember(memberIdHex: hex("22"), isAdmin: false, isSelf: false),
+            ],
+            epoch: 2,
+            rosterRevision: 2,
+            selfMembership: .member,
+            memberCount: 2,
+            lifecycleState: .stable
+        ))
+        #expect(conversation.otherActiveMemberCount == 1)
+        #expect(
+            GroupManagementPresentation.leaveFooter(
+                state: conversation.managementState,
+                fallbackIsLastAdmin: conversation.isLastAdmin,
+                otherMemberCount: conversation.otherActiveMemberCount
+            ) == "You're the only admin. Make another member an admin before you leave."
         )
     }
 
@@ -665,41 +736,21 @@ struct GroupManagementPresentationTests {
             canPromote: false,
             canDemote: false
         )
-        let soloState = GroupManagementStateFfi(
-            myAccountIdHex: hex("11"),
+        let soloState = managementState(
             isSelfAdmin: true,
             isLastAdmin: true,
-            canInvite: true,
             canLeave: false,
             requiresSelfDemoteBeforeLeave: true,
-            leaveRequestPending: false,
-            leaveRequestedAtMs: nil,
-            leaveBlocked: false,
-            canCancelLeave: false,
-            lifecycleState: .stable,
             disbandingEnabled: true,
-            disbanding: false,
-            canEnableDisbanding: false,
             canDisband: true,
-            hasDisbandingBlockers: false,
-            ownAccountBlocksDisbanding: false,
-            disbandingBlockers: [],
-            disbandRequest: nil,
             memberActions: [selfAction]
         )
         conversation.applyGroupMutation(GroupMutationResultFfi(
             summary: SendSummaryFfi(published: 0, messageIds: []),
-            details: GroupDetailsFfi(group: record, members: [
-                GroupMemberDetailsFfi(
-                    memberIdHex: hex("11"),
-                    account: hex("11"),
-                    local: true,
-                    isAdmin: true,
-                    isSelf: true,
-                    npub: "npub1self",
-                    displayName: "You"
-                ),
-            ]),
+            details: GroupDetailsFfi(
+                group: record,
+                members: [groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true)]
+            ),
             managementState: soloState
         ))
 

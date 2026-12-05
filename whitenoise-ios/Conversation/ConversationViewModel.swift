@@ -604,11 +604,11 @@ final class ConversationViewModel {
     }
 
     var otherActiveMemberCount: Int? {
-        if let memberActions = managementState?.memberActions, !memberActions.isEmpty {
-            return memberActions.count(where: { !$0.isSelf })
-        }
         if !groupMemberDetails.isEmpty {
             return groupMemberDetails.count(where: { !$0.isSelf })
+        }
+        if let memberActions = managementState?.memberActions, !memberActions.isEmpty {
+            return memberActions.count(where: { !$0.isSelf })
         }
         if !members.isEmpty {
             let selfId = myAccountId
@@ -3401,7 +3401,7 @@ final class ConversationViewModel {
         }
     }
 
-    private func applyGroupRoster(
+    func applyGroupRoster(
         _ roster: GroupRosterFfi,
         announceRosterChanges: Bool = false
     ) {

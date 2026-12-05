@@ -207,12 +207,14 @@ nonisolated enum GroupManagementPresentation {
         state: GroupManagementStateFfi?,
         inGroupDetails: Bool
     ) -> String {
-        if canEndGroup(state: state) {
+        if shouldShowEndGroup(state: state), canEndGroup(state: state) {
             return inGroupDetails
                 ? L10n.string("You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history.")
                 : L10n.string("You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history.")
         }
-        return L10n.string("You're the only member left, so no one else can be made an admin.")
+        return inGroupDetails
+            ? L10n.string("You're the only member left, so no one else can be made an admin. Use Archive above to hide this group.")
+            : L10n.string("You're the only member left, so no one else can be made an admin. Open Group Info and tap Archive to hide this group.")
     }
 
     static func leaveHelpMessage(

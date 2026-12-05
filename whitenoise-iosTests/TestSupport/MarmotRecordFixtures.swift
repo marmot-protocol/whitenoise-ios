@@ -282,7 +282,8 @@ func managementState(
     hasDisbandingBlockers: Bool? = nil,
     ownAccountBlocksDisbanding: Bool = false,
     disbandingBlockers: [String] = [],
-    disbandRequest: DisbandRequestFfi? = nil
+    disbandRequest: DisbandRequestFfi? = nil,
+    memberActions: [GroupMemberActionStateFfi] = []
 ) -> GroupManagementStateFfi {
     GroupManagementStateFfi(
         myAccountIdHex: hex("11"),
@@ -304,7 +305,7 @@ func managementState(
         ownAccountBlocksDisbanding: ownAccountBlocksDisbanding,
         disbandingBlockers: disbandingBlockers,
         disbandRequest: disbandRequest,
-        memberActions: []
+        memberActions: memberActions
     )
 }
 
