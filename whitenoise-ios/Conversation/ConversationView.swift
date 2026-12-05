@@ -3099,7 +3099,12 @@ struct ConversationView: View {
             onTapReaction: viewModel.canSendMessages && !isSelectingMessages && !viewModel.search.isActive && !record.messageIdHex.isEmpty ? { tally in
                 Task { await handleReactionTap(tally, on: record, viewModel: viewModel) }
             } : nil,
+            onOpenReactionPicker: viewModel.canSendMessages && !isSelectingMessages && !viewModel.search.isActive && !record.messageIdHex.isEmpty ? {
+                Haptics.tap()
+                emojiPickerTarget = ActionsTarget(record: record, status: status)
+            } : nil,
             onShowReactionDetails: { emoji in
+                guard !isSelectingMessages else { return }
                 reactionDetailsTarget = ReactionDetailsTarget(
                     record: record,
                     initialEmoji: emoji
