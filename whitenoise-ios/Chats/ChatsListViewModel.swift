@@ -727,6 +727,33 @@ final class ChatsListViewModel {
         }
     }
 
+    /// Opening a chat clears its manual unread reminder, as Mark Read does.
+    /// The conversation's read marker only calls Marmot when the read position
+    /// advances, so a reminder on an already-read chat would otherwise survive
+    /// the visit. A chat with unread messages is left to the read marker, whose
+    /// mark also clears the reminder. Best-effort: Mark Read still clears it.
+    func clearManualUnreadReminderOnOpen(groupIdHex: String) async {
+        guard let accountRef = currentAccount, let appState, appState.canUseLiveRuntimeWork,
+              let previousItem = item(groupIdHex: groupIdHex),
+              previousItem.row.manuallyMarkedUnread, previousItem.row.unreadCount == 0
+        else { return }
+        do {
+            let generation = appState.runtimeGeneration
+            guard let row = try await projectionClient(appState).setChatManuallyUnread(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                manuallyUnread: false
+            ), !Task.isCancelled, currentAccount == accountRef,
+               appState.runtimeGeneration == generation,
+               // A newer row from the subscription wins; it carries the change too.
+               item(groupIdHex: groupIdHex) == previousItem
+            else { return }
+            applyChatListRow(row)
+        } catch {
+            // The reminder stays; the chat list's Mark Read clears it.
+        }
+    }
+
     private func readPresentedRow(accountRef: String, groupIdHex: String) async throws -> PresentedChatRowFfi? {
         guard let appState else { return nil }
         return try await projectionClient(appState).presentedChatListRow(accountRef: accountRef, groupIdHex: groupIdHex)
