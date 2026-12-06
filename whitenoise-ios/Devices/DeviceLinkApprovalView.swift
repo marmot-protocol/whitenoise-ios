@@ -279,7 +279,13 @@ struct DeviceLinkApprovalView: View {
             }
         }
         .task {
-            try? await Task.sleep(for: DeviceLinkOwnershipPolicy.confirmationDelay)
+            // A section that reappears after its task was cancelled waits the full delay again.
+            confirmationUnlocked = false
+            do {
+                try await Task.sleep(for: DeviceLinkOwnershipPolicy.confirmationDelay)
+            } catch {
+                return
+            }
             confirmationUnlocked = true
         }
         Section {
