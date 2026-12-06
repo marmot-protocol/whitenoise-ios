@@ -78,15 +78,13 @@ nonisolated struct ForegroundNotificationBatch {
     }
 
     mutating func cancel(accountIdHexes: Set<String>, accountRefs: Set<String>) -> [String] {
-        let targetIds = AccountNotificationCleanupPolicy.normalizedAccountIdHexSet(accountIdHexes)
-        let targetRefs = AccountNotificationCleanupPolicy.normalizedAccountRefSet(accountRefs)
-        guard !targetIds.isEmpty || !targetRefs.isEmpty else { return [] }
+        guard !accountIdHexes.isEmpty || !accountRefs.isEmpty else { return [] }
         let keys = windows.keys.filter { key in
             AccountNotificationCleanupPolicy.matchesAccount(
                 accountIdHex: windows[key]?.latest?.userInfo[LocalNotificationProjection.accountIdHexKey],
                 accountRef: key.account,
-                normalizedTargetAccountIdHexes: targetIds,
-                normalizedTargetAccountRefs: targetRefs
+                accountIdHexes: accountIdHexes,
+                accountRefs: accountRefs
             )
         }
         for key in keys { windows[key] = nil }

@@ -1,12 +1,6 @@
 import Foundation
 import UserNotifications
 
-/// Extension-safe identity tuple for an account MDK reports as unlinked.
-nonisolated struct UnlinkedAccountIdentity: Equatable, Hashable, Sendable {
-    let accountIdHex: String
-    let accountRef: String
-}
-
 /// Extension-safe snapshot of a pending or delivered notification's routing
 /// metadata used by read reconciliation and unlinked-account cleanup.
 nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
@@ -48,48 +42,25 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
     }
 }
 
-/// Matches delivered and pending notifications belonging to one or more
+/// Matches pending and delivered notifications belonging to one or more
 /// accounts so device unlinking withdraws every alert for the unlinked account
 /// without touching other accounts or account-agnostic fallback alerts.
 nonisolated enum AccountNotificationCleanupPolicy {
-    static func normalizedAccountIdHex(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    static func normalizedAccountRef(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static func normalizedAccountIdHexSet(_ rawIds: Set<String>) -> Set<String> {
-        Set(rawIds.map(normalizedAccountIdHex)).subtracting([""])
-    }
-
-    static func normalizedAccountRefSet(_ rawRefs: Set<String>) -> Set<String> {
-        Set(rawRefs.map(normalizedAccountRef)).subtracting([""])
-    }
-
-    /// True when a notification (or update) with the given account metadata
-    /// belongs to any of the already-normalized target account ids or refs.
-    /// When an explicit `accountIdHex` is present and `targetAccountIdHexes` is
-    /// non-empty, matching uses `accountIdHex` alone so label reuse can never
-    /// cross accounts.
+    /// True when a notification with the given metadata belongs to any target
+    /// account id or ref. When an explicit `accountIdHex` is present and
+    /// `accountIdHexes` is non-empty, matching uses `accountIdHex` alone so
+    /// label reuse can never cross accounts.
     static func matchesAccount(
         accountIdHex: String?,
         accountRef: String?,
-        normalizedTargetAccountIdHexes targetIds: Set<String>,
-        normalizedTargetAccountRefs targetRefs: Set<String>
+        accountIdHexes: Set<String>,
+        accountRefs: Set<String>
     ) -> Bool {
-        if let rawId = accountIdHex {
-            let normalizedId = normalizedAccountIdHex(rawId)
-            if !normalizedId.isEmpty, !targetIds.isEmpty {
-                return targetIds.contains(normalizedId)
-            }
+        if let accountIdHex, !accountIdHex.isEmpty, !accountIdHexes.isEmpty {
+            return accountIdHexes.contains(accountIdHex)
         }
-        if let rawRef = accountRef {
-            let normalizedRef = normalizedAccountRef(rawRef)
-            if !normalizedRef.isEmpty, targetRefs.contains(normalizedRef) {
-                return true
-            }
+        if let accountRef, !accountRef.isEmpty, accountRefs.contains(accountRef) {
+            return true
         }
         return false
     }
@@ -100,20 +71,15 @@ nonisolated enum AccountNotificationCleanupPolicy {
         accountRefs: Set<String> = [],
         includingIdentifiers: [String] = []
     ) -> [String] {
-        let targetIds = normalizedAccountIdHexSet(accountIdHexes)
-        let targetRefs = normalizedAccountRefSet(accountRefs)
-
         let matched = notifications.compactMap { notification -> String? in
             matchesAccount(
                 accountIdHex: notification.accountIdHex,
                 accountRef: notification.accountRef ?? notification.route?.accountRef,
-                normalizedTargetAccountIdHexes: targetIds,
-                normalizedTargetAccountRefs: targetRefs
+                accountIdHexes: accountIdHexes,
+                accountRefs: accountRefs
             ) ? notification.identifier : nil
         }
 
-        // One request can appear in both pending and delivered snapshots, or
-        // also be passed explicitly in `includingIdentifiers`.
         var seen = Set<String>()
         return (matched + includingIdentifiers).filter { !$0.isEmpty && seen.insert($0).inserted }
     }

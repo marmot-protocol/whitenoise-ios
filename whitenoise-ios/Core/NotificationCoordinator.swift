@@ -160,7 +160,6 @@ protocol NotificationCoordinatorHost: AnyObject {
     var accounts: [AccountSummaryFfi] { get }
     var client: MarmotClient? { get }
     var notifications: AppNotifications { get }
-    var unlinkedNotifications: UnlinkedNotificationSweeper { get }
     var isAppSceneActive: Bool { get }
     var runtimeSuspendedForBackground: Bool { get }
     var isRuntimeSuspendingForNotificationCoordinator: Bool { get }
@@ -243,7 +242,35 @@ final class NotificationCoordinator {
             },
             present: { [weak self, weak host] update in
                 guard let self, let host else { return }
-                await self.handleNotificationUpdate(update, host: host)
+                guard self.canPresentRuntimeNotificationUpdate(host: host) else { return }
+                let localNotificationsEnabled = await self.localNotificationsEnabledForPresentation(
+                    accountRef: update.accountRef,
+                    host: host
+                )
+                let isArchived = await self.chatIsArchivedForPresentation(update: update, host: host)
+                guard self.canPresentRuntimeNotificationUpdate(host: host) else { return }
+                let shouldPresent = await MainActor.run {
+                    guard self.canPresentRuntimeNotificationUpdate(host: host) else { return false }
+                    // Read at the decision point so a mode change during the
+                    // off-main settings read can't present against a stale value.
+                    let notifyMode = ChatMuteStore.notifyMode(
+                        accountIdHex: update.accountIdHex,
+                        groupIdHex: update.groupIdHex
+                    )
+                    let mentionsBreakThroughMute = MutedChatMentionsStore.mentionsBreakThroughMute()
+                    self.noteNotificationSubscriptionDelivery()
+                    return self.shouldPresentLocalNotification(
+                        update,
+                        localNotificationsEnabled: localNotificationsEnabled,
+                        isArchived: isArchived,
+                        notifyMode: notifyMode,
+                        mentionsBreakThroughMute: mentionsBreakThroughMute,
+                        host: host
+                    )
+                }
+                guard shouldPresent else { return }
+                guard self.canPresentRuntimeNotificationUpdate(host: host) else { return }
+                await host.notifications.present(update: update)
             },
             reportError: { [weak self, weak host] error in
                 guard let self, let host else { return }
@@ -253,68 +280,6 @@ final class NotificationCoordinator {
             }
         )
         notificationDriver.start(runner: runner)
-    }
-
-    func handleNotificationUpdate(
-        _ update: NotificationUpdateFfi,
-        host: NotificationCoordinatorHost,
-        readLocalNotificationsEnabled: ((String, NotificationCoordinatorHost) async -> Bool)? = nil,
-        readChatIsArchived: ((NotificationUpdateFfi, NotificationCoordinatorHost) async -> Bool)? = nil
-    ) async {
-        guard canPresentRuntimeNotificationUpdate(host: host) else { return }
-        let wasKnownAtStart = host.unlinkedNotifications.isKnownAccount(
-            accountIdHex: update.accountIdHex,
-            accountRef: update.accountRef,
-            in: host.accounts
-        )
-        let shouldSuppressForUnlink: @MainActor () -> Bool = { [weak host] in
-            guard let host else { return true }
-            return host.unlinkedNotifications.shouldSuppressNotification(
-                accountIdHex: update.accountIdHex,
-                accountRef: update.accountRef,
-                wasKnownAtStart: wasKnownAtStart,
-                in: host.accounts
-            )
-        }
-        guard !shouldSuppressForUnlink() else { return }
-        let localNotificationsEnabled = if let readLocalNotificationsEnabled {
-            await readLocalNotificationsEnabled(update.accountRef, host)
-        } else {
-            await localNotificationsEnabledForPresentation(
-                accountRef: update.accountRef,
-                host: host
-            )
-        }
-        let isArchived = if let readChatIsArchived {
-            await readChatIsArchived(update, host)
-        } else {
-            await chatIsArchivedForPresentation(update: update, host: host)
-        }
-        guard canPresentRuntimeNotificationUpdate(host: host) else { return }
-        guard !shouldSuppressForUnlink() else { return }
-        // Read at the decision point so a mode change during the
-        // off-main settings read can't present against a stale value.
-        let notifyMode = ChatMuteStore.notifyMode(
-            accountIdHex: update.accountIdHex,
-            groupIdHex: update.groupIdHex
-        )
-        let mentionsBreakThroughMute = MutedChatMentionsStore.mentionsBreakThroughMute()
-        noteNotificationSubscriptionDelivery()
-        let shouldPresent = shouldPresentLocalNotification(
-            update,
-            localNotificationsEnabled: localNotificationsEnabled,
-            isArchived: isArchived,
-            notifyMode: notifyMode,
-            mentionsBreakThroughMute: mentionsBreakThroughMute,
-            host: host
-        )
-        guard shouldPresent else { return }
-        guard canPresentRuntimeNotificationUpdate(host: host) else { return }
-        guard !shouldSuppressForUnlink() else { return }
-        await host.notifications.present(
-            update: update,
-            shouldSuppress: shouldSuppressForUnlink
-        )
     }
 
     @discardableResult
