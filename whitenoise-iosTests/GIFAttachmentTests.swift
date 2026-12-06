@@ -254,18 +254,13 @@ struct GIFAttachmentTests {
         #expect(item.supportsAnimatedPlayback)
         #expect(item.isTranscriptGalleryMedia)
 
-        let draft = MediaDraftAttachment(fileName: "sticker.webp", mediaType: mediaType, data: Data(), dim: nil)
-        #expect(draft.isWebP)
-        #expect(!draft.isGIF)
-        #expect(draft.supportsAnimatedPlayback)
-
         let still = MessageMediaAttachment(id: "still", reference: nil, fileName: "photo.jpg",
             mediaType: "image/jpeg", dim: nil, localData: nil)
         #expect(!still.isWebP)
         #expect(!still.supportsAnimatedPlayback)
     }
 
-    @Test func animatedSourceAcceptsAnimatedWebPAndKeepsStaticWebPAsSingleFrame() throws {
+    @Test func animatedSourceAcceptsAnimatedWebPAndSkipsStaticWebP() throws {
         let animated = try makeAnimatedWebP(frameCount: 2, loopCount: 3)
         let animatedSource = try #require(try AttachmentGIF.animatedSource(from: animated))
         #expect(CGImageSourceGetType(animatedSource) as String? == UTType.webP.identifier)
@@ -277,13 +272,11 @@ struct GIFAttachmentTests {
         #expect(GiphyAnimatedImageUIView.sourceLoopCount(for: infiniteSource) == 0)
 
         let still = try makeStaticWebP()
-        let stillSource = try #require(try AttachmentGIF.animatedSource(from: still))
-        #expect(CGImageSourceGetCount(stillSource) == 1)
-        #expect(GiphyAnimatedImageUIView.sourceLoopCount(for: stillSource) == 1)
+        #expect(try AttachmentGIF.animatedSource(from: still) == nil)
     }
 
     @Test func animatedSourceRejectsUnsafeOrCorruptWebP() throws {
-        let truncated = Data(try makeAnimatedWebP().prefix(20))
+        let truncated = Data(try makeAnimatedWebP().prefix(40))
         #expect(throws: MediaDraftProcessor.Failure.self) {
             try AttachmentGIF.animatedSource(from: truncated)
         }

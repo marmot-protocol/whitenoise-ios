@@ -570,14 +570,6 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
         MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/gif"
     }
 
-    var isWebP: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/webp"
-    }
-
-    var supportsAnimatedPlayback: Bool {
-        isGIF || isWebP
-    }
-
     init(
         id: String = UUID().uuidString,
         fileName: String,

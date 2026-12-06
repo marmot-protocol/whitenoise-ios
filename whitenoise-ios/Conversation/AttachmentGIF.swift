@@ -51,8 +51,15 @@ nonisolated enum AttachmentGIF {
         return data.prefix(4) == Data("RIFF".utf8) && data.dropFirst(8).prefix(4) == Data("WEBP".utf8)
     }
 
-    /// Reads the VP8X extended-header canvas dimensions before invoking ImageIO
-    /// so hostile headers fail fast without decoding or allocating.
+    private static func gifHeaderCanvas(_ data: Data) -> (width: Int, height: Int)? {
+        let dimensions = Array(data.dropFirst(6).prefix(4))
+        guard dimensions.count == 4 else { return nil }
+        return (
+            Int(dimensions[0]) | (Int(dimensions[1]) << 8),
+            Int(dimensions[2]) | (Int(dimensions[3]) << 8)
+        )
+    }
+
     private static func webPVP8XCanvasSize(_ data: Data) -> (width: Int, height: Int)? {
         guard data.count >= 30, data.dropFirst(12).prefix(4) == Data("VP8X".utf8) else { return nil }
         let bytes = Array(data.dropFirst(24).prefix(6))
@@ -64,72 +71,39 @@ nonisolated enum AttachmentGIF {
 
     static func source(from data: Data) throws -> CGImageSource? {
         guard hasSignature(data) else { return nil }
-        guard data.count <= MediaDraftProcessor.maxImageAttachmentBytes else {
-            throw MediaDraftProcessor.Failure.attachmentTooLarge(data.count)
-        }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetType(source) as String? == UTType.gif.identifier
-        else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        let count = CGImageSourceGetCount(source)
-        guard (1...maxFrames).contains(count), CGImageSourceGetStatus(source) == .statusComplete else {
-            throw MediaDraftProcessor.Failure.unsupportedImage
-        }
-        // The GIF header owns the canvas size; container properties may omit it.
-        let dimensions = Array(data.dropFirst(6).prefix(4))
-        guard dimensions.count == 4 else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        let width = Int(dimensions[0]) | (Int(dimensions[1]) << 8)
-        let height = Int(dimensions[2]) | (Int(dimensions[3]) << 8)
-        guard (1...Int(maxPixelEdge)).contains(width), (1...Int(maxPixelEdge)).contains(height),
-              width * height <= maxTotalPixels / count
-        else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        var remainingPixels = maxTotalPixels
-        for index in 0..<count {
-            guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                  (1...Int(maxPixelEdge)).contains(width), (1...Int(maxPixelEdge)).contains(height),
-                  width * height <= remainingPixels
-            else { throw MediaDraftProcessor.Failure.unsupportedImage }
-            remainingPixels -= width * height
-        }
-        return source
+        return try validatedSource(data, type: .gif, canvas: gifHeaderCanvas(data))
     }
 
     static func animatedSource(from data: Data) throws -> CGImageSource? {
         if hasSignature(data) {
             return try source(from: data)
         }
-        guard hasWebPSignature(data) else { return nil }
+        // Only extended (VP8X) WebP can carry ANIM frames; simple WebP stays a still.
+        guard hasWebPSignature(data), let canvas = webPVP8XCanvasSize(data) else { return nil }
+        return try validatedSource(data, type: .webP, canvas: canvas)
+    }
+
+    private static func validatedSource(
+        _ data: Data,
+        type: UTType,
+        canvas: (width: Int, height: Int)?
+    ) throws -> CGImageSource {
         guard data.count <= MediaDraftProcessor.maxImageAttachmentBytes else {
             throw MediaDraftProcessor.Failure.attachmentTooLarge(data.count)
         }
-        let vp8xCanvas = webPVP8XCanvasSize(data)
-        if let canvas = vp8xCanvas {
-            guard (1...Int(maxPixelEdge)).contains(canvas.width),
-                  (1...Int(maxPixelEdge)).contains(canvas.height),
-                  canvas.width * canvas.height <= maxTotalPixels
-            else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetType(source) as String? == UTType.webP.identifier
+              CGImageSourceGetType(source) as String? == type.identifier
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
         let count = CGImageSourceGetCount(source)
         guard (1...maxFrames).contains(count), CGImageSourceGetStatus(source) == .statusComplete else {
             throw MediaDraftProcessor.Failure.unsupportedImage
         }
-        if let canvas = vp8xCanvas {
-            guard canvas.width * canvas.height <= maxTotalPixels / count else {
-                throw MediaDraftProcessor.Failure.unsupportedImage
-            }
-        }
-        if let containerProperties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any],
-           let webp = containerProperties[kCGImagePropertyWebPDictionary] as? [CFString: Any],
-           let width = webp[kCGImagePropertyWebPCanvasPixelWidth] as? Int,
-           let height = webp[kCGImagePropertyWebPCanvasPixelHeight] as? Int {
-            guard (1...Int(maxPixelEdge)).contains(width), (1...Int(maxPixelEdge)).contains(height),
-                  width * height <= maxTotalPixels / count
-            else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        }
+        // The container header owns the canvas size; ImageIO properties may omit it.
+        guard let canvas,
+              (1...Int(maxPixelEdge)).contains(canvas.width),
+              (1...Int(maxPixelEdge)).contains(canvas.height),
+              canvas.width * canvas.height <= maxTotalPixels / count
+        else { throw MediaDraftProcessor.Failure.unsupportedImage }
         var remainingPixels = maxTotalPixels
         for index in 0..<count {
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
