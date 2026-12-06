@@ -59,6 +59,17 @@ struct LaunchBrandLayoutTests {
         CGSize(width: 1194, height: 834),
     ])
     func welcomeMarkRemainsVisibleAndBounded(size: CGSize) async throws {
+        let defaults = UserDefaults.standard
+        let key = WelcomeView.hasAcceptedTermsStorageKey
+        let previous = defaults.object(forKey: key)
+        defer {
+            if let previous {
+                defaults.set(previous, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let previousKeyWindow = scene.keyWindow
         let window = UIWindow(windowScene: scene)
@@ -70,38 +81,41 @@ struct LaunchBrandLayoutTests {
         }
 
         let appState = AppState.test()
-        for textSize in [DynamicTypeSize.large, .accessibility5] {
-            // Navigation can publish a zero-size frame before its first usable layout.
-            let report = MarkFrameReport()
-            let welcome = UIHostingController(rootView:
-                NavigationStack { WelcomeView() }
-                    .environment(appState)
-                    .environment(\.dynamicTypeSize, textSize)
-                    .environment(\.verticalSizeClass, size.height < 500 ? .compact : .regular)
-                    .overlayPreferenceValue(WelcomeBrandBoundsKey.self) { anchor in
-                        GeometryReader { geometry in
-                            Color.clear
-                                .onChange(of: anchor.map { geometry[$0] }, initial: true) { _, frame in
-                                    report.record(frame)
-                                }
+        for accepted in [false, true] {
+            defaults.set(accepted, forKey: key)
+            for textSize in [DynamicTypeSize.large, .accessibility5] {
+                // Navigation can publish a zero-size frame before its first usable layout.
+                let report = MarkFrameReport()
+                let welcome = UIHostingController(rootView:
+                    NavigationStack { WelcomeView() }
+                        .environment(appState)
+                        .environment(\.dynamicTypeSize, textSize)
+                        .environment(\.verticalSizeClass, size.height < 500 ? .compact : .regular)
+                        .overlayPreferenceValue(WelcomeBrandBoundsKey.self) { anchor in
+                            GeometryReader { geometry in
+                                Color.clear
+                                    .onChange(of: anchor.map { geometry[$0] }, initial: true) { _, frame in
+                                        report.record(frame)
+                                    }
+                            }
+                            .allowsHitTesting(false)
                         }
-                        .allowsHitTesting(false)
-                    }
-            )
-            window.rootViewController = welcome
-            window.makeKeyAndVisible()
-            welcome.view.layoutIfNeeded()
+                )
+                window.rootViewController = welcome
+                window.makeKeyAndVisible()
+                welcome.view.layoutIfNeeded()
 
-            // SwiftUI Image need not create a UIImageView; measure its rendered layout instead.
-            let actual = try #require(
-                await report.usableFrame(timeout: .seconds(5)),
-                "Welcome logo did not report layout for \(size), \(textSize)"
-            )
-            #expect(actual.width > 0)
-            #expect(actual.height > 0)
-            #expect(actual.width <= window.bounds.width * 0.5 + 1)
-            #expect(actual.height <= window.bounds.height * 0.3 + 1)
-            #expect(window.bounds.insetBy(dx: -1, dy: -1).contains(actual))
+                // SwiftUI Image need not create a UIImageView; measure its rendered layout instead.
+                let actual = try #require(
+                    await report.usableFrame(timeout: .seconds(5)),
+                    "Welcome logo did not report layout for \(size), \(textSize), accepted=\(accepted)"
+                )
+                #expect(actual.width > 0)
+                #expect(actual.height > 0)
+                #expect(actual.width <= window.bounds.width * 0.5 + 1)
+                #expect(actual.height <= window.bounds.height * 0.3 + 1)
+                #expect(window.bounds.insetBy(dx: -1, dy: -1).contains(actual))
+            }
         }
     }
 

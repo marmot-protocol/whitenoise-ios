@@ -28,7 +28,9 @@ struct WelcomeView: View {
     @State private var showSignUp = false
     @State private var selectedSheetDetent = PresentationDetent.large
     // Shared by profiles on this installation; Erase App Data clears app defaults.
-    @AppStorage("welcome.hasAcceptedTerms") private var hasAcceptedTerms = false
+    @AppStorage(Self.hasAcceptedTermsStorageKey) private var hasAcceptedTerms = false
+
+    nonisolated static let hasAcceptedTermsStorageKey = "welcome.hasAcceptedTerms"
 
     let isAddingProfile: Bool
     let onSheetContentChange: (OnboardingSheetContent) -> Void
@@ -80,21 +82,11 @@ struct WelcomeView: View {
                         .padding(.top, markTop)
 
                     if showsTermsAgreement {
-                        VStack(spacing: 8) {
-                            Text("Welcome to White Noise")
-                                .font(.title.bold())
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Text("By continuing, you agree to our [Terms of Service](https://whitenoise.chat/terms) and [Acceptable Use Policy](https://whitenoise.chat/terms#section-7).")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 16)
-                                .accessibilityIdentifier("welcome.terms")
-                        }
-                        .padding(.top, 32)
+                        Text("Welcome to White Noise")
+                            .font(.title.bold())
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 32)
                     }
                 }
                 .padding(.horizontal)
@@ -166,24 +158,29 @@ struct WelcomeView: View {
     }
 
     private var welcomeActions: some View {
-        Group {
-            if !showsTermsAgreement {
-                actionLayout {
-                    WNButton(title: "Sign In", emphasis: .secondary) { open(.signIn) }
-                        .accessibilityIdentifier("welcome.sign-in")
-                    WNButton(title: "Sign Up") { open(.signUp) }
-                        .accessibilityIdentifier("welcome.sign-up")
-                }
-            } else {
-                WNButton(title: "Agree & Continue") {
-                    hasAcceptedTerms = true
-                }
-                .accessibilityIdentifier("welcome.agree-and-continue")
+        VStack(spacing: 12) {
+            if showsTermsAgreement {
+                Text("By tapping Sign In or Sign Up, you agree to our [Terms of Service](https://whitenoise.chat/terms) and [Acceptable Use Policy](https://whitenoise.chat/terms#section-7).")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+                    .accessibilityIdentifier("welcome.terms")
+            }
+            actionLayout {
+                WNButton(title: "Sign In", emphasis: .secondary) { open(.signIn) }
+                    .accessibilityIdentifier("welcome.sign-in")
+                WNButton(title: "Sign Up") { open(.signUp) }
+                    .accessibilityIdentifier("welcome.sign-up")
             }
         }
     }
 
     private func open(_ route: SheetRoute) {
+        if showsTermsAgreement {
+            hasAcceptedTerms = true
+        }
         let path: ProductOnboardingPath = route == .signIn ? .import : .create
         appState.beginProductOnboarding(path)
         selectedSheetDetent = route == .signIn ? .medium : .large
