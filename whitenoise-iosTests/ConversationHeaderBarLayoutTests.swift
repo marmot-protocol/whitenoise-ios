@@ -11,19 +11,29 @@ final class ConversationHeaderBarLayoutTests: XCTestCase {
     func testTheTitleStaysCenteredAndClearOfTheEdgeControls() async throws {
         for width: CGFloat in [390, 768] {
             for textSize: DynamicTypeSize in [.large, .accessibility1, .accessibility5] {
-                for selecting in [false, true] {
-                    let frames = try await render(width: width, textSize: textSize, selecting: selecting)
-                    let bar = try XCTUnwrap(frames["bar"])
-                    let title = try XCTUnwrap(frames["title"])
-                    let control = try XCTUnwrap(frames["control"])
-                    let label = "\(Int(width))-\(textSize)-selecting:\(selecting)"
+                for layoutDirection: LayoutDirection in [.leftToRight, .rightToLeft] {
+                    for configuration in HeaderConfiguration.allCases {
+                        let frames = try await render(
+                            width: width,
+                            textSize: textSize,
+                            layoutDirection: layoutDirection,
+                            configuration: configuration
+                        )
+                        let bar = try XCTUnwrap(frames["bar"])
+                        let title = try XCTUnwrap(frames["title"])
+                        let control = try XCTUnwrap(frames["control"])
+                        let label = "\(Int(width))-\(textSize)-\(layoutDirection)-\(configuration)"
 
-                    XCTAssertEqual(title.midX, bar.midX, accuracy: 1, label)
+                        XCTAssertEqual(title.midX, bar.midX, accuracy: 1, label)
 
-                    let reserved = control.width + ConversationHeaderMetrics.horizontalPadding
-                    XCTAssertGreaterThan(title.width, 0, label)
-                    XCTAssertGreaterThanOrEqual(title.minX, bar.minX + reserved, label)
-                    XCTAssertLessThanOrEqual(title.maxX, bar.maxX - reserved, label)
+                        let trailingCount = configuration.trailingControlCount
+                        let reserved = CGFloat(trailingCount) * control.width
+                            + CGFloat(max(0, trailingCount - 1)) * ConversationHeaderMetrics.trailingControlGap
+                            + ConversationHeaderMetrics.horizontalPadding
+                        XCTAssertGreaterThan(title.width, 0, label)
+                        XCTAssertGreaterThanOrEqual(title.minX, bar.minX + reserved, label)
+                        XCTAssertLessThanOrEqual(title.maxX, bar.maxX - reserved, label)
+                    }
                 }
             }
         }
@@ -32,11 +42,13 @@ final class ConversationHeaderBarLayoutTests: XCTestCase {
     private func render(
         width: CGFloat,
         textSize: DynamicTypeSize,
-        selecting: Bool
+        layoutDirection: LayoutDirection,
+        configuration: HeaderConfiguration
     ) async throws -> [String: CGRect] {
         let report = FrameReport(expecting: ["bar", "title", "control"])
-        let fixture = HeaderFixture(selecting: selecting) { report.record($0, $1) }
+        let fixture = HeaderFixture(configuration: configuration) { report.record($0, $1) }
             .environment(\.dynamicTypeSize, textSize)
+            .environment(\.layoutDirection, layoutDirection)
         let host = UIHostingController(rootView: fixture)
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -51,7 +63,7 @@ final class ConversationHeaderBarLayoutTests: XCTestCase {
         let reported = await report.frames(timeout: .seconds(5))
         _ = try XCTUnwrap(
             reported,
-            "header geometry did not report at \(Int(width))-\(textSize)-selecting:\(selecting)"
+            "header geometry did not report at \(Int(width))-\(textSize)-\(layoutDirection)-\(configuration)"
         )
         // The first complete set can precede the final pass; settle once more
         // and read whatever the callbacks reported since.
@@ -59,6 +71,17 @@ final class ConversationHeaderBarLayoutTests: XCTestCase {
         await Task.yield()
         return report.latest
     }
+}
+
+private enum HeaderConfiguration: CaseIterable {
+    case normalWithOverflowMenu
+    case agentWithOverflowMenu
+    case selecting
+
+    var isSelecting: Bool { self == .selecting }
+    var hasAgentControls: Bool { self == .agentWithOverflowMenu }
+    var hasOverflowMenu: Bool { self != .selecting }
+    var trailingControlCount: Int { self == .agentWithOverflowMenu ? 2 : 1 }
 }
 
 /// Resolves once every expected view has reported a non-empty frame, or with
@@ -93,15 +116,17 @@ private final class FrameReport {
 }
 
 private struct HeaderFixture: View {
-    let selecting: Bool
+    let configuration: HeaderConfiguration
     let record: (String, CGRect) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             ConversationHeaderBar(
-                isSelectingMessages: selecting,
+                isSelectingMessages: configuration.isSelecting,
                 onBack: {},
-                onClose: {}
+                onClose: {},
+                onAgentControls: configuration.hasAgentControls ? {} : nil,
+                onSelectMessages: configuration.hasOverflowMenu ? {} : nil
             ) {
                 HStack(spacing: 10) {
                     Circle()

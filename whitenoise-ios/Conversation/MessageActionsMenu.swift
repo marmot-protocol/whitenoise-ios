@@ -41,7 +41,7 @@ nonisolated enum MessageActionsPresentation {
         canOpenGIF: Bool = false,
         speechActionCount: Int = 0
     ) -> Int {
-        var count = 2 + speechActionCount // Info and Select are always present.
+        var count = 1 + speechActionCount // Info is always present.
         if canCopy { count += 1 }
         if canRetry { count += 1 }
         if canInteract { count += 1 }
@@ -178,7 +178,6 @@ struct MessageActionsMenu: View {
     let onEdit: () -> Void
     let onViewEditHistory: () -> Void
     let onInfo: () -> Void
-    let onSelect: () -> Void
     let onDelete: () -> Void
     let onMoreEmoji: () -> Void
     var onReport: () -> Void = {}
@@ -214,7 +213,6 @@ struct MessageActionsMenu: View {
                         .disabled(item == .transcribing || (item == .transcribe && !canTapTranscribe))
                 }
                 if canCopy { actionRow("Copy", systemImage: "doc.on.doc", action: onCopy) }
-                actionRow("Select", systemImage: "checkmark.circle", action: onSelect)
                 actionRow("Info", systemImage: "info.circle", action: onInfo)
 
                 if canReport {
