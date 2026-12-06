@@ -2906,7 +2906,7 @@ private struct MessageMediaTile: View {
         // the tapped slot's own bytes and acquisition state.
         if let cached, demand == .automatic || item.reference == nil {
             image = cached.image
-            gifData = item.isGIF ? cached.sourceData : nil
+            gifData = item.supportsAnimatedPlayback ? cached.sourceData : nil
             loadedImageID = item.id
             didFail = false
             return cached.sourceData
@@ -2942,7 +2942,7 @@ private struct MessageMediaTile: View {
                 return nil
             }
             image = decoded
-            gifData = item.isGIF ? data : nil
+            gifData = item.supportsAnimatedPlayback ? data : nil
             loadedImageID = item.id
             if cached == nil {
                 MessageMediaThumbnailDecoder.store(decoded, sourceData: data, for: thumbnailCacheKey, maxPixelSize: maxPixelSize)
@@ -5192,7 +5192,7 @@ private struct MessageMediaFullscreenImagePage: View {
                 WNMediaSurface().ignoresSafeArea()
 
                 if let image {
-                    AttachmentGIFPlayback(contentID: item.id, data: item.isGIF ? imageData : nil,
+                    AttachmentGIFPlayback(contentID: item.id, data: item.supportsAnimatedPlayback ? imageData : nil,
                         activity: isSelected ? .active : .inactive) { playback in
                         ZoomableMediaImage(image: image, isSelected: isSelected,
                             onTap: onToggleChrome, onZoomChanged: onZoomChanged,
