@@ -1308,6 +1308,70 @@ struct AppStateBootstrapTests {
         await unlinkedAppState.startRuntimeSuspension().value
     }
 
+    @Test func refreshAccountsSweepsUnlinkedAccountExcludedByCheckpointError() async throws {
+        let unlinkedId = hex("cc")
+        let removedDelivered = Mutex<[String]>([])
+        let swept = TestLatch()
+        let notifications = AppNotifications(
+            authorizationStatusProvider: { .authorized },
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: {
+                [
+                    DeliveredNotificationDescriptor(
+                        identifier: "unlinked-checkpoint-err",
+                        route: LocalNotificationRoute(
+                            accountRef: "carol",
+                            groupIdHex: hex("30"),
+                            notificationKey: "k-carol",
+                            messageIdHex: nil
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        accountIdHex: unlinkedId
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { _ in },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+                swept.signal()
+            }
+        )
+
+        let unlinkedSummary = AccountSummaryFfi(
+            label: "carol",
+            accountIdHex: unlinkedId,
+            localSigning: true,
+            externalSigning: false,
+            signedOut: true,
+            running: false,
+            unlinked: true
+        )
+        let reads = AccountRefreshReads(
+            listAccounts: { _ in [unlinkedSummary] },
+            onboardingSnapshot: { _, _ in
+                struct CheckpointError: Error {}
+                throw CheckpointError()
+            }
+        )
+
+        try await withTestClient { client in
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: reads
+            )
+
+            try await appState.refreshAccounts(refreshUnreadSummaries: false)
+
+            // Excluded from readyAccounts because checkpoint inspection failed, yet still swept.
+            #expect(appState.accounts.isEmpty)
+            #expect(appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: "carol"))
+            try await swept.wait()
+            #expect(removedDelivered.withLock { $0 } == ["unlinked-checkpoint-err"])
+        }
+    }
+
     @Test func interruptedImportStaysGatedWithoutRestoringSetup() async throws {
         let appState = try testAppState()
         appState.setAppSceneActive(true)

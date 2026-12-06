@@ -586,6 +586,8 @@ final class AppState {
     let historyNotices = HistoryNoticeStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
+    @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
+    @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
@@ -638,6 +640,9 @@ final class AppState {
         }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
+        }
+        if case .deviceUnlinked(let accountID, let accountLabel) = event {
+            markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)
         }
         deviceLinks.observe(event, using: self)
         let noticeAccountID: String
@@ -1527,6 +1532,8 @@ final class AppState {
 
     func resetInMemoryStateForErasure() {
         deviceLinks.resetForErasure()
+        unlinkedNotificationAccountIds.removeAll()
+        unlinkedNotificationAccountRefsById.removeAll()
         historyNotices.clear()
         recentDirectChatPeers = RecentDirectChatPeerStore()
         recentCreatedChatRows = RecentCreatedChatRowStore()
@@ -1957,6 +1964,12 @@ final class AppState {
         onboardingRecoveryAccounts = recoveryAccounts
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
+            for account in localAccounts where account.unlinked {
+                markAccountUnlinkedAndSweepNotifications(
+                    accountIdHex: account.accountIdHex,
+                    accountRef: account.label
+                )
+            }
         }
         if let current = pendingAccountSetup {
             if let currentSetupSnapshot {
@@ -2480,9 +2493,49 @@ final class AppState {
         return summary
     }
 
+    func isAccountUnlinked(accountIdHex: String?, accountRef: String?) -> Bool {
+        if let accountIdHex, !accountIdHex.isEmpty {
+            return unlinkedNotificationAccountIds.contains(accountIdHex)
+        }
+        if let accountRef, !accountRef.isEmpty {
+            return unlinkedNotificationAccountRefsById.values.contains(where: { $0.contains(accountRef) })
+        }
+        return false
+    }
+
+    @discardableResult
+    func markAccountUnlinkedAndSweepNotifications(
+        accountIdHex: String,
+        accountRef: String?
+    ) -> Task<Void, Never>? {
+        guard !accountIdHex.isEmpty else { return nil }
+        var refs = unlinkedNotificationAccountRefsById[accountIdHex] ?? []
+        if let accountRef, !accountRef.isEmpty {
+            refs.insert(accountRef)
+        }
+        if let knownLabel = accountStore.accounts.first(where: { $0.accountIdHex == accountIdHex })?.label,
+           !knownLabel.isEmpty {
+            refs.insert(knownLabel)
+        }
+        if !refs.isEmpty {
+            unlinkedNotificationAccountRefsById[accountIdHex] = refs
+        }
+        guard unlinkedNotificationAccountIds.insert(accountIdHex).inserted else { return nil }
+        return Task { @MainActor [notifications] in
+            await notifications.removeNotifications(
+                forAccountIdHexes: [accountIdHex],
+                accountRefs: refs
+            )
+        }
+    }
+
     @MainActor
     private func activateNewIdentity(_ summary: AccountSummaryFfi) async {
         guard !blocksAccountWork else { return }
+        if !summary.unlinked {
+            unlinkedNotificationAccountIds.remove(summary.accountIdHex)
+            unlinkedNotificationAccountRefsById.removeValue(forKey: summary.accountIdHex)
+        }
         cacheActivatedAccountSummaryIfNeeded(summary)
         activeAccountRef = summary.label
         updateProfileProjectionLocalAccountLabels()
