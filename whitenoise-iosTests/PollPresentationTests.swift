@@ -349,7 +349,7 @@ struct PollPresentationTests {
             received = submission
             sent.signal()
         }
-        try await sent.wait(timeout: .seconds(5))
+        try await sent.wait()
 
         #expect(received?.endsAt == 2_090 + 20)
     }
@@ -370,8 +370,8 @@ struct PollPresentationTests {
             defer { failed.signal() }
             throw SendFailure.offline
         }
-        try await failed.wait(timeout: .seconds(5))
-        try await eventually(timeout: .seconds(5)) { !controller.isSending }
+        try await failed.wait()
+        try await eventually { !controller.isSending }
 
         #expect(controller.sendError != nil)
         #expect(controller.draft.question == "Retain me?")
@@ -389,13 +389,13 @@ struct PollPresentationTests {
             callCount += 1
             started.signal()
             do {
-                try await parkUntilCancelled(timeout: .seconds(5))
+                try await parkUntilCancelled()
             } catch is CancellationError {
                 cancelled.signal()
                 throw CancellationError()
             }
         }
-        try await started.wait(timeout: .seconds(5))
+        try await started.wait()
         #expect(controller.isSending)
 
         // Second tap while in flight must not start a second request.
@@ -405,7 +405,7 @@ struct PollPresentationTests {
         #expect(callCount == 1)
 
         controller.cancel()
-        try await cancelled.wait(timeout: .seconds(5))
+        try await cancelled.wait()
         #expect(!controller.isSending)
         #expect(controller.sendError == nil)
     }
