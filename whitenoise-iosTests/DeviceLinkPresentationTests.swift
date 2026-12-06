@@ -53,24 +53,16 @@ struct DeviceLinkPresentationTests {
 
     // MARK: Requests on a device already signed in
 
-    @Test func theNewestRequestNeedingAttentionPresentsItself() {
+    @Test func incomingRequestsNeverAutoPresentWithoutUserTap() {
         let prompts = [
             linkPrompt("limited", .rateLimited(retryAt: 1)),
             linkPrompt("old", .comparing(code: linkCode())),
             linkPrompt("new", .preparing),
             linkPrompt("done", .ended(reason: .cancelled)),
         ]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: nil, dismissedIDs: []) == "new")
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new"]
-        ) == "old")
-        // One MDK can't link yet still presents itself, to say why.
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new", "old"]
-        ) == "limited")
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new", "old", "limited"]
-        ) == nil)
+        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: nil) == nil)
+        // Waiting requests remain discoverable through pending() for the banner and Devices screen.
+        #expect(DeviceLinkPromptPolicy.pending(prompts).map(\.promptId) == ["new", "old", "limited"])
     }
 
     @Test func aRequestThatCantBeLinkedYetOffersOnlyNotNow() {
@@ -87,13 +79,54 @@ struct DeviceLinkPresentationTests {
         }
     }
 
-    @Test func aRequestOnScreenStaysThroughItsOutcome() {
+    @Test func aRequestOnScreenStaysThroughItsOutcomeAndClosesInsteadOfAutoAdvancing() {
         let prompts = [linkPrompt("a", .linked), linkPrompt("b", .preparing)]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: "a", dismissedIDs: []) == "a")
-        // Once MDK stops listing it, the sheet moves on.
+        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: "a") == "a")
+        // An expired request already open stays visible until MDK removes it, never auto-advancing.
         #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: [linkPrompt("b", .preparing)], presentedID: "a", dismissedIDs: []
-        ) == "b")
+            prompts: [linkPrompt("a", .ended(reason: .timedOut)), linkPrompt("b", .preparing)],
+            presentedID: "a"
+        ) == "a")
+        // Once MDK stops listing the user-opened request, the sheet closes instead of opening another.
+        #expect(DeviceLinkPromptPolicy.promptToPresent(
+            prompts: [linkPrompt("b", .preparing)], presentedID: "a"
+        ) == nil)
+    }
+
+    @Test func repeatedLinkRequestsEscalateToWarningBannerWithinOneHour() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        var tracker = DeviceLinkRepeatedRequestTracker()
+
+        tracker.record(promptIDs: ["req-1"], at: base)
+        #expect(!tracker.hasRepeatedRequests(at: base))
+
+        // Re-observing the same prompt does not trigger the repeated warning.
+        tracker.record(promptIDs: ["req-1"], at: base.addingTimeInterval(60))
+        #expect(!tracker.hasRepeatedRequests(at: base.addingTimeInterval(60)))
+
+        // A second distinct request within one hour triggers the repeated warning banner.
+        tracker.record(promptIDs: ["req-2"], at: base.addingTimeInterval(120))
+        #expect(tracker.hasRepeatedRequests(at: base.addingTimeInterval(120)))
+
+        let banner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: ["req-2"],
+            presentedPromptID: nil,
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(banner == .repeatedLinkRequests)
+
+        // After the one-hour window passes, old entries age out.
+        #expect(!tracker.hasRepeatedRequests(at: base.addingTimeInterval(3_721)))
+
+        // Approving a request removes it so user-initiated links don't trigger the warning.
+        var approved = DeviceLinkRepeatedRequestTracker()
+        approved.record(promptIDs: ["req-a", "req-b"], at: base)
+        #expect(approved.hasRepeatedRequests(at: base))
+        approved.recordApproved(promptID: "req-a")
+        #expect(!approved.hasRepeatedRequests(at: base))
     }
 
     @Test func pendingRequestsListNewestFirstAndSkipFinishedOnes() {

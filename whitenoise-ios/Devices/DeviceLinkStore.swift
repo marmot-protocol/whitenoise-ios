@@ -86,7 +86,9 @@ final class DeviceLinkStore {
     private var pendingOwnLabel: String?
     private var applyingOwnLabel = false
 
-    private var dismissedPromptIDs: Set<String> = []
+    /// Per-account rolling repeated-request trackers keyed by `accountIdHex`
+    /// so switching profiles neither leaks nor wipes another account's window.
+    private var repeatedRequestsByAccount: [String: DeviceLinkRepeatedRequestTracker] = [:]
     private var scope: Scope?
     private var tickets: [Part: UUID] = [:]
     private var postLinkNoticeDismissalRevision = 0
@@ -171,6 +173,7 @@ final class DeviceLinkStore {
             compromiseWarningCount: compromiseWarning.count,
             pendingPromptIDs: pendingPrompts.map(\.promptId),
             presentedPromptID: presentedPromptID,
+            hasRepeatedLinkRequests: currentRepeatedRequestTracker().hasRepeatedRequests(),
             newDeviceStep: newDeviceStep,
             newDeviceFlowVisible: sheet == .linkThisDevice,
             otherProfileRequest: otherProfileRequest(using: appState),
@@ -270,29 +273,25 @@ final class DeviceLinkStore {
     // MARK: - Sheets
 
     func present(_ sheet: Sheet) {
-        if case .approve(let promptID) = sheet { dismissedPromptIDs.remove(promptID) }
         self.sheet = sheet
     }
 
     /// The user closed the sheet. A request put away this way stays listed on
-    /// the Devices screen and the Chats banner but no longer presents itself.
-    /// `promptID` names the request whose sheet is closing, when answering it
-    /// may already have presented the next one, which then stays up.
+    /// the Devices screen and the Chats banner.
     func sheetDismissed(promptID: String? = nil) {
-        if let closing = promptID ?? presentedPromptID { dismissedPromptIDs.insert(closing) }
         guard promptID == nil || presentedPromptID == promptID else { return }
         sheet = nil
     }
 
     private func updatePromptPresentation() {
-        // Never replace the new-device flow with a request; Add a New Device waits for one.
-        guard sheet == nil || sheet == .addDevice || presentedPromptID != nil else { return }
+        // Incoming requests surface in the Chats banner instead of opening sheets
+        // on their own; keep an already-opened approval sheet alive until MDK clears it.
+        guard let presentedPromptID else { return }
         let next = DeviceLinkPromptPolicy.promptToPresent(
             prompts: snapshot?.prompts ?? [],
-            presentedID: presentedPromptID,
-            dismissedIDs: dismissedPromptIDs
+            presentedID: presentedPromptID
         )
-        if next != presentedPromptID, next != nil || sheet != .addDevice {
+        if next != presentedPromptID {
             sheet = next.map { .approve(promptID: $0) }
         }
     }
@@ -443,8 +442,41 @@ final class DeviceLinkStore {
         }
     }
 
+    private func currentRepeatedRequestTracker() -> DeviceLinkRepeatedRequestTracker {
+        guard let accountIdHex = scope?.accountIdHex else { return DeviceLinkRepeatedRequestTracker() }
+        return repeatedRequestsByAccount[accountIdHex] ?? DeviceLinkRepeatedRequestTracker()
+    }
+
+    private func updateCurrentRepeatedRequestTracker(_ body: (inout DeviceLinkRepeatedRequestTracker) -> Void) {
+        guard let accountIdHex = scope?.accountIdHex else { return }
+        var tracker = repeatedRequestsByAccount[accountIdHex] ?? DeviceLinkRepeatedRequestTracker()
+        body(&tracker)
+        repeatedRequestsByAccount[accountIdHex] = tracker
+    }
+
     private func apply(_ next: DeviceLinkSnapshotFfi) {
         snapshot = next
+        let waitingIDs = next.prompts
+            .filter { DeviceLinkPromptPresentation.canDecline($0.state) }
+            .map(\.promptId)
+        let approvedIDs = next.prompts.compactMap { prompt -> String? in
+            switch prompt.state {
+            case .linking, .linked, .addedElsewhere:
+                return prompt.promptId
+            default:
+                return nil
+            }
+        }
+        if !waitingIDs.isEmpty || !approvedIDs.isEmpty {
+            updateCurrentRepeatedRequestTracker { tracker in
+                if !waitingIDs.isEmpty {
+                    tracker.record(promptIDs: waitingIDs)
+                }
+                for promptID in approvedIDs {
+                    tracker.recordApproved(promptID: promptID)
+                }
+            }
+        }
         if let request = promptAfterSwitch, request.accountIdHex == scope?.accountIdHex {
             promptAfterSwitch = nil
             if next.prompts.contains(where: { $0.promptId == request.promptID }) {
@@ -457,7 +489,6 @@ final class DeviceLinkStore {
     func clear(keepingPresentation: Bool = false) {
         if !keepingPresentation {
             sheet = nil
-            dismissedPromptIDs = []
             startsLinkOnPresent = false
             pendingOwnLabel = nil
             // A new runtime for the same account keeps the roster until it's
@@ -483,6 +514,7 @@ final class DeviceLinkStore {
     /// Full reset for app-data erasure, clearing cross-profile prompts, unlinked
     /// reminders, and setup-launch offers in addition to active-account state.
     func resetForErasure() {
+        repeatedRequestsByAccount = [:]
         clear()
         otherProfilePrompts = [:]
         dismissedOtherProfilePromptIDs = []
@@ -621,6 +653,7 @@ final class DeviceLinkStore {
 
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
+        updateCurrentRepeatedRequestTracker { $0.recordDeclined(promptID: promptID) }
         try await mutateSnapshot(using: appState) { marmot, account in
             try await marmot.declineDeviceLink(accountRef: account, promptId: promptID)
         }

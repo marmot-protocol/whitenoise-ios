@@ -14,6 +14,7 @@ struct DeviceLinkApprovalView: View {
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var showsMismatchAlert = false
+    @State private var linkReadyForCodeKey: String?
 
     private var store: DeviceLinkStore { appState.deviceLinks }
     private var prompt: DeviceLinkPromptFfi? { store.prompt(promptID) }
@@ -125,9 +126,17 @@ struct DeviceLinkApprovalView: View {
                         }
                     }
                     .disabled(
-                        DeviceLabelInput.validated(label) == nil
+                        linkReadyForCodeKey != code.map(\.emoji).joined()
+                            || DeviceLabelInput.validated(label) == nil
                             || (needsOwnName && DeviceLabelInput.validated(ownLabel) == nil)
                     )
+                    .task(id: code.map(\.emoji).joined()) {
+                        let key = code.map(\.emoji).joined()
+                        linkReadyForCodeKey = nil
+                        try? await Task.sleep(for: DeviceLinkApprovalGuard.linkEnableDelay)
+                        guard !Task.isCancelled else { return }
+                        linkReadyForCodeKey = key
+                    }
                     WNButton(title: "They Don’t Match", emphasis: .secondary, size: .standard) {
                         showsMismatchAlert = true
                     }

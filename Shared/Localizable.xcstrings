@@ -109143,6 +109143,71 @@
         }
       }
     },
+    "Only approve a link request if you started it yourself." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bestätige eine Verknüpfungsanfrage nur, wenn du sie selbst gestartet hast."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aprueba una solicitud de vinculación solo si la iniciaste tú."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hyväksy linkityspyyntö vain, jos aloitit sen itse."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "N’approuvez une demande de liaison que si vous l’avez lancée vous-même."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approva una richiesta di collegamento solo se l’hai avviata tu."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aprove um pedido de vinculação somente se você mesmo o iniciou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Одобряйте запрос на связывание, только если вы сами его начали."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir bağlama isteğini yalnızca kendin başlattıysan onayla."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅在你本人发起关联请求时才批准。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅在你本人發起連結請求時才核准。"
+          }
+        }
+      }
+    },
     "Only mentions" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -127990,6 +128055,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新命名為%@"
+          }
+        }
+      }
+    },
+    "Repeated link requests: someone may have your key" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wiederholte Verknüpfungsanfragen: Jemand hat möglicherweise deinen Schlüssel"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solicitudes de vinculación repetidas: alguien podría tener tu clave"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toistuvia linkityspyyntöjä: jollakulla voi olla avaimesi"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demandes de liaison répétées : quelqu’un a peut-être votre clé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Richieste di collegamento ripetute: qualcuno potrebbe avere la tua chiave"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedidos de vinculação repetidos: alguém pode ter sua chave"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторные запросы на связывание: возможно, у кого-то есть ваш ключ"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tekrarlanan bağlama istekleri: birisi anahtarına sahip olabilir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重复的关联请求：可能有人掌握了你的密钥"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重複的連結請求：可能有人掌握了你的金鑰"
           }
         }
       }

@@ -210,22 +210,21 @@ nonisolated enum DeviceLinkPromptPresentation {
     }
 }
 
-/// Which link request, if any, presents itself on the device already signed in.
+/// Which link request, if any, stays open on the device already signed in.
+/// Incoming requests never auto-present a sheet on their own; they surface in
+/// the Chats banner and Devices screen until the user explicitly opens one.
 nonisolated enum DeviceLinkPromptPolicy {
-    /// Keeps the request already on screen while MDK still lists it, through
-    /// its finished states, so the user sees the outcome. Otherwise the newest
-    /// request that needs attention and that the user hasn't put away.
+    /// Keeps the request already opened by the user while MDK still lists it,
+    /// through its finished states, so the user sees the outcome. Never
+    /// auto-presents a new sheet without a user tap.
     static func promptToPresent(
         prompts: [DeviceLinkPromptFfi],
-        presentedID: String?,
-        dismissedIDs: Set<String>
+        presentedID: String?
     ) -> String? {
-        if let presentedID, prompts.contains(where: { $0.promptId == presentedID }) {
-            return presentedID
+        guard let presentedID, prompts.contains(where: { $0.promptId == presentedID }) else {
+            return nil
         }
-        return prompts.last {
-            !dismissedIDs.contains($0.promptId) && DeviceLinkPromptPresentation.needsAttention($0.state)
-        }?.promptId
+        return presentedID
     }
 
     /// Requests still waiting here, newest first, for the Devices screen and
@@ -233,6 +232,51 @@ nonisolated enum DeviceLinkPromptPolicy {
     static func pending(_ prompts: [DeviceLinkPromptFfi]) -> [DeviceLinkPromptFfi] {
         prompts.filter { DeviceLinkPromptPresentation.needsAttention($0.state) }.reversed()
     }
+}
+
+/// Tracks unanswered or declined link requests in a rolling window so repeated
+/// prompts escalate to a single warning banner instead of wearing the user down.
+nonisolated struct DeviceLinkRepeatedRequestTracker: Equatable, Sendable {
+    static let windowSeconds: TimeInterval = 3_600
+    static let warningThreshold = 2
+
+    private(set) var seenRequests: [String: Date] = [:]
+
+    mutating func record(promptIDs: [String], at now: Date = .now) {
+        prune(before: now.addingTimeInterval(-Self.windowSeconds))
+        for promptID in promptIDs where seenRequests[promptID] == nil {
+            seenRequests[promptID] = now
+        }
+    }
+
+    mutating func recordDeclined(promptID: String, at now: Date = .now) {
+        prune(before: now.addingTimeInterval(-Self.windowSeconds))
+        seenRequests[promptID] = now
+    }
+
+    /// Approved requests are expected user-initiated links, not suspicious
+    /// unanswered/declined attempts, so remove them from the tracker.
+    mutating func recordApproved(promptID: String) {
+        seenRequests.removeValue(forKey: promptID)
+    }
+
+    func hasRepeatedRequests(at now: Date = .now) -> Bool {
+        let cutoff = now.addingTimeInterval(-Self.windowSeconds)
+        return seenRequests.values.count(where: { $0 >= cutoff }) >= Self.warningThreshold
+    }
+
+    private mutating func prune(before cutoff: Date) {
+        seenRequests = seenRequests.filter { $0.value >= cutoff }
+    }
+}
+
+/// Guardrails on the manual link-approval sheet.
+nonisolated enum DeviceLinkApprovalGuard {
+    /// Brief delay after emoji appear before the Link action can be tapped
+    /// (per #1391), reducing accidental or rushed taps. This is a UI friction
+    /// guardrail only and does not replace user-intent verification or device
+    /// authentication (tracked in #1390).
+    static let linkEnableDelay: Duration = .seconds(1)
 }
 
 /// The name a user gives the new device on the device that links it.
@@ -471,6 +515,7 @@ nonisolated struct ChatSyncProgressBanner: Equatable {
 /// The one device item the Chats list shows above the chats, most urgent first.
 nonisolated enum DeviceAttentionBanner: Equatable {
     case compromiseWarning
+    case repeatedLinkRequests
     case linkRequest(promptID: String)
     case linkingThisDevice
     case otherProfileLinkRequest(OtherProfileLinkRequest)
@@ -481,6 +526,7 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         compromiseWarningCount: Int,
         pendingPromptIDs: [String],
         presentedPromptID: String?,
+        hasRepeatedLinkRequests: Bool = false,
         newDeviceStep: NewDeviceLinkStep,
         newDeviceFlowVisible: Bool,
         otherProfileRequest: OtherProfileLinkRequest? = nil,
@@ -489,7 +535,11 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         postLinkClosedChats: UInt32 = 0
     ) -> DeviceAttentionBanner? {
         if compromiseWarningCount > 0 { return .compromiseWarning }
-        if let promptID = pendingPromptIDs.first(where: { $0 != presentedPromptID }) {
+        let unpresentedPromptID = pendingPromptIDs.first(where: { $0 != presentedPromptID })
+        if hasRepeatedLinkRequests, presentedPromptID == nil || unpresentedPromptID != nil {
+            return .repeatedLinkRequests
+        }
+        if let promptID = unpresentedPromptID {
             return .linkRequest(promptID: promptID)
         }
         if newDeviceStep.isInProgress, !newDeviceFlowVisible { return .linkingThisDevice }
