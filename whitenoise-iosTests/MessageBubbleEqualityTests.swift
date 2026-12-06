@@ -142,4 +142,11 @@ import Testing
         #expect(first.displayItem.isSameDocumentSource(as: reconstructed.displayItem))
         #expect(!first.displayItem.isSameDocumentSource(as: modified.displayItem))
     }
+
+    @Test func gainingOrLosingReactionPickerHandlerRedraws() {
+        let record = message(id: hex("01"))
+        let readOnly = MessageBubble(record: record, status: .sent, onOpenReactionPicker: nil)
+        let interactive = MessageBubble(record: record, status: .sent, onOpenReactionPicker: {})
+        #expect(readOnly != interactive)
+    }
 }

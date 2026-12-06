@@ -3064,6 +3064,7 @@ struct ConversationView: View {
         let incompleteMarkdown = viewModel.timelineStore.markdownProjections.isTruncated(for: item)
         let mediaScope = MessageBubble.MediaOpenScope(viewModel, appState: appState)
         let mediaItems = viewModel.mediaItems(for: item)
+        let canReact = viewModel.canSendMessages && !isSelectingMessages && !viewModel.search.isActive && !record.messageIdHex.isEmpty
         return MessageBubble(
             record: record,
             status: status,
@@ -3096,8 +3097,12 @@ struct ConversationView: View {
             identityName: viewModel.windowDisplayName,
             identityAvatar: viewModel.windowAvatarURL,
             identityAvatarAsset: { viewModel.hasPendingInvite ? nil : viewModel.windowIdentities[$0]?.avatarAsset },
-            onTapReaction: viewModel.canSendMessages && !isSelectingMessages && !viewModel.search.isActive && !record.messageIdHex.isEmpty ? { tally in
+            onTapReaction: canReact ? { tally in
                 Task { await handleReactionTap(tally, on: record, viewModel: viewModel) }
+            } : nil,
+            onOpenReactionPicker: canReact ? {
+                Haptics.tap()
+                emojiPickerTarget = ActionsTarget(record: record, status: status)
             } : nil,
             onShowReactionDetails: { emoji in
                 reactionDetailsTarget = ReactionDetailsTarget(
