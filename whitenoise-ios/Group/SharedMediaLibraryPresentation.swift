@@ -4,7 +4,10 @@ import MarmotKit
 /// Pure projection rules for the shared-media library: category split,
 /// month grouping, and link extraction from message history.
 nonisolated enum SharedMediaLibraryPresentation {
-    enum Category: String, CaseIterable, Identifiable {
+    static let linkScanMessageLimit = 2000
+    static let linkScanPageLimit: UInt32 = 200
+
+    enum Category: String, CaseIterable, Identifiable, Hashable, Sendable {
         case media
         case voice
         case files
@@ -84,6 +87,58 @@ nonisolated enum SharedMediaLibraryPresentation {
         let timelineAt: UInt64
         /// True for `xn--` (IDN) hosts so the view can flag lookalike domains.
         let hasInternationalizedHost: Bool
+    }
+
+    struct LinkScanPage: Equatable, Sendable {
+        let messages: [LinkScanRecord]
+        let hasMoreBefore: Bool
+    }
+
+    struct LinkScanResult: Equatable, Sendable {
+        let links: [LinkItem]
+        let isTruncated: Bool
+    }
+
+    /// Walks ascending timeline pages backwards using each page's oldest
+    /// (`.first`) row as the exclusive `before` cursor per MDK's pagination
+    /// contract. Reverses each ascending page so extracted links preserve
+    /// newest-first order. Any early stop while `hasMoreBefore` is true
+    /// (message cap, empty page, or stalled cursor) marks `isTruncated = true`.
+    static func scanLinks(
+        messageLimit: Int = linkScanMessageLimit,
+        fetchPage: (_ before: UInt64?, _ beforeMessageId: String?) async throws -> LinkScanPage?
+    ) async throws -> LinkScanResult? {
+        var scanned: [LinkScanRecord] = []
+        var before: UInt64?
+        var beforeMessageId: String?
+        var truncated = false
+        while true {
+            try Task.checkCancellation()
+            guard let page = try await fetchPage(before, beforeMessageId) else { return nil }
+            scanned.append(contentsOf: page.messages.reversed())
+            guard page.hasMoreBefore else { break }
+            if scanned.count >= messageLimit {
+                truncated = true
+                break
+            }
+            guard let oldest = page.messages.first else {
+                truncated = true
+                break
+            }
+            let nextBefore = oldest.timelineAt
+            let nextBeforeMessageId = oldest.messageIdHex
+            if before == nextBefore, beforeMessageId == nextBeforeMessageId {
+                truncated = true
+                break
+            }
+            before = nextBefore
+            beforeMessageId = nextBeforeMessageId
+        }
+        try Task.checkCancellation()
+        return LinkScanResult(
+            links: linkItems(from: scanned),
+            isTruncated: truncated
+        )
     }
 
     static let chatMessageKind: UInt64 = 9

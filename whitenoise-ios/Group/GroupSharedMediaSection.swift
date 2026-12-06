@@ -13,6 +13,15 @@ nonisolated struct GroupSharedMediaItem: Identifiable, Equatable {
     }
 }
 
+nonisolated struct GroupSharedMediaPreview {
+    let items: [GroupSharedMediaItem]
+    let version: AttachmentHistoryVersion?
+    let hasMoreAttachments: Bool
+    /// `nil` when links weren't scanned or the bounded scan couldn't rule out
+    /// older links (truncated or failed).
+    let authoritativeLinkCount: Int?
+}
+
 nonisolated enum GroupSharedMediaPresentation {
     /// Pages to read past while every entry is custom-emoji artwork, so a long
     /// run of emoji can't leave the gallery empty while more history exists.
@@ -86,6 +95,154 @@ nonisolated enum GroupSharedMediaPresentation {
         items.filter(\.isVisual)
     }
 
+    enum FallbackRow: Equatable, Sendable {
+        case voice(count: Int)
+        case files(count: Int)
+        case links(count: Int)
+        case generic
+
+        var category: SharedMediaLibraryPresentation.Category {
+            switch self {
+            case .voice: .voice
+            case .files: .files
+            case .links: .links
+            case .generic: .media
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .voice: "waveform"
+            case .files: "doc"
+            case .links: "link"
+            case .generic: "photo.on.rectangle.angled"
+            }
+        }
+
+        @MainActor
+        var title: String {
+            switch self {
+            case .voice(let count): L10n.plural("%lld voice messages", Int64(count))
+            case .files(let count): L10n.plural("%lld files", Int64(count))
+            case .links(let count): L10n.plural("%lld links", Int64(count))
+            case .generic: L10n.string("View Shared Media")
+            }
+        }
+    }
+
+    enum SectionContent: Equatable {
+        case hidden
+        case previewStrip([GroupSharedMediaItem])
+        case fallback(FallbackRow)
+    }
+
+    /// Link scanning is needed only when attachment history is complete with no
+    /// visual media and isn't already mixed between voice and files.
+    static func needsLinkScan(
+        items: [GroupSharedMediaItem],
+        hasMoreAttachments: Bool
+    ) -> Bool {
+        guard !hasMoreAttachments, visualItems(from: items).isEmpty else { return false }
+        let hasVoice = !SharedMediaLibraryPresentation.voiceItems(from: items).isEmpty
+        let hasFiles = !SharedMediaLibraryPresentation.fileItems(from: items).isEmpty
+        return !(hasVoice && hasFiles)
+    }
+
+    /// True when a runtime timeline projection update for this account and
+    /// group could have added, edited, deleted, or removed a link in chat
+    /// history. Skips reactions, receipts, delivery updates, system events, and
+    /// new messages that contain no HTTP(S) links so Group Info never runs
+    /// unnecessary rescans.
+    static func invalidatesLinkSummary(
+        _ update: RuntimeProjectionUpdateFfi,
+        accountIdHex: String?,
+        accountRef: String? = nil,
+        groupIdHex: String
+    ) -> Bool {
+        guard update.update.groupIdHex == groupIdHex else { return false }
+        if let accountIdHex {
+            guard update.accountIdHex.lowercased() == accountIdHex.lowercased() else { return false }
+        } else if let accountRef {
+            guard update.accountLabel == accountRef else { return false }
+        } else {
+            return false
+        }
+
+        if !update.update.changes.isEmpty {
+            return update.update.changes.contains { change in
+                switch change {
+                case .remove:
+                    return true
+                case .upsert(let trigger, let message):
+                    switch trigger {
+                    case .newMessage:
+                        guard message.kind == SharedMediaLibraryPresentation.chatMessageKind,
+                              !message.deleted else { return false }
+                        let record = SharedMediaLibraryPresentation.LinkScanRecord(
+                            messageIdHex: message.messageIdHex,
+                            kind: message.kind,
+                            content: message.plaintext,
+                            timelineAt: message.timelineAt
+                        )
+                        return !SharedMediaLibraryPresentation.linkItems(from: [record]).isEmpty
+                    case .messageEditedOrReprojected, .messageDeleted:
+                        return message.kind == SharedMediaLibraryPresentation.chatMessageKind
+                    case .snapshotRefresh:
+                        return true
+                    case .reactionAdded, .reactionRemoved, .replyPreviewChanged,
+                         .agentItem, .groupSystem, .customEvent,
+                         .deliveryOrSendStateChanged, .receiptChanged:
+                        return false
+                    }
+                }
+            }
+        }
+
+        if update.update.messages.contains(where: { $0.kind == SharedMediaLibraryPresentation.chatMessageKind }) {
+            return true
+        }
+        switch update.update.chatListTrigger {
+        case .newLastMessage, .lastMessageDeleted, .lastMessageContentChanged, .snapshotRefresh:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func sectionContent(
+        items: [GroupSharedMediaItem],
+        hasMoreAttachments: Bool,
+        authoritativeLinkCount: Int?
+    ) -> SectionContent {
+        let visual = visualItems(from: items)
+        if !visual.isEmpty {
+            return .previewStrip(visual)
+        }
+        guard !hasMoreAttachments else {
+            return .fallback(.generic)
+        }
+        let voiceCount = SharedMediaLibraryPresentation.voiceItems(from: items).count
+        let fileCount = SharedMediaLibraryPresentation.fileItems(from: items).count
+        if voiceCount > 0 && fileCount > 0 {
+            return .fallback(.generic)
+        }
+        guard let linkCount = authoritativeLinkCount else {
+            return .fallback(.generic)
+        }
+        switch (voiceCount > 0, fileCount > 0, linkCount > 0) {
+        case (false, false, false):
+            return .hidden
+        case (true, false, false):
+            return .fallback(.voice(count: voiceCount))
+        case (false, true, false):
+            return .fallback(.files(count: fileCount))
+        case (false, false, true):
+            return .fallback(.links(count: linkCount))
+        default:
+            return .fallback(.generic)
+        }
+    }
+
     @MainActor
     static func subtitle(for item: GroupSharedMediaItem) -> String {
         let mediaType = ContentSanitizer.compactSingleLine(item.attachment.mediaType, maxLength: 100)
@@ -104,26 +261,39 @@ nonisolated enum GroupSharedMediaPresentation {
 /// videos plus the entry point into the full library (voice, files, links).
 struct GroupSharedMediaSection: View {
     let items: [GroupSharedMediaItem]
+    let didLoad: Bool
+    let hasMoreAttachments: Bool
+    let authoritativeLinkCount: Int?
     let isLoading: Bool
     let error: String?
     let onRetry: () -> Void
     let onLoadMedia: ConversationMediaLoader
     let onOpenGallery: (MessageMediaGallery) -> Void
-    let onSeeAll: () -> Void
+    let onSeeAll: (SharedMediaLibraryPresentation.Category) -> Void
 
     static let previewCount = 12
     private static let thumbnailSize: CGFloat = 92
 
     var body: some View {
-        Section {
-            if isLoading && items.isEmpty {
+        let content: GroupSharedMediaPresentation.SectionContent = didLoad
+            ? GroupSharedMediaPresentation.sectionContent(
+                items: items,
+                hasMoreAttachments: hasMoreAttachments,
+                authoritativeLinkCount: authoritativeLinkCount
+            )
+            : .fallback(.generic)
+
+        if isLoading && items.isEmpty {
+            section {
                 HStack {
                     Spacer()
                     ProgressView()
                     Spacer()
                 }
                 .padding(.vertical, 20)
-            } else if let error, items.isEmpty {
+            }
+        } else if let error, items.isEmpty {
+            section {
                 ContentUnavailableView {
                     Label("Shared media unavailable", systemImage: "exclamationmark.triangle")
                 } description: {
@@ -131,31 +301,49 @@ struct GroupSharedMediaSection: View {
                 } actions: {
                     Button("Retry", action: onRetry)
                 }
-            } else {
-                let visualItems = GroupSharedMediaPresentation.visualItems(from: items)
-
-                if !visualItems.isEmpty {
+            }
+        } else {
+            switch content {
+            case .hidden:
+                EmptyView()
+            case .previewStrip(let visualItems):
+                section {
                     previewStrip(visualItems: visualItems)
                         .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
                         .listRowBackground(Color.clear)
+                    fallbackButton(.generic)
                 }
-
-                Button(action: onSeeAll) {
-                    HStack {
-                        Label("View Shared Media", systemImage: "photo.on.rectangle.angled")
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .contentShape(.rect)
+            case .fallback(let row):
+                section {
+                    fallbackButton(row)
                 }
-                .buttonStyle(.plain)
             }
+        }
+    }
+
+    private func section<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        Section {
+            content()
         } header: {
             Text("Shared Media")
         }
         .id(AttachmentPresentationState.shared.revision)
+    }
+
+    private func fallbackButton(_ row: GroupSharedMediaPresentation.FallbackRow) -> some View {
+        Button {
+            onSeeAll(row.category)
+        } label: {
+            HStack {
+                Label(row.title, systemImage: row.systemImage)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 
     private func previewStrip(visualItems: [GroupSharedMediaItem]) -> some View {

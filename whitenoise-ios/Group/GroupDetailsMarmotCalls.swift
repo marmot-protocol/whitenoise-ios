@@ -17,10 +17,14 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
     var clearGroupImage: @MainActor (
         MarmotClient, _ accountRef: String, _ groupIdHex: String
     ) async throws -> SendSummaryFfi
-    /// The first page of shared media, and the history version it was read at.
+    /// The first page of shared media, history version, and optional link count.
     var sharedMedia: @MainActor (
         MarmotClient, _ accountRef: String, _ groupIdHex: String
-    ) async throws -> (items: [GroupSharedMediaItem], version: AttachmentHistoryVersion?)
+    ) async throws -> GroupSharedMediaPreview
+    /// Authoritative link count when message history is complete, or `nil` when truncated/unavailable.
+    var sharedMediaLinks: @MainActor (
+        MarmotClient, _ accountRef: String, _ groupIdHex: String
+    ) async throws -> Int?
     var setGroupArchived: @MainActor (
         AppState, _ accountRef: String, _ groupIdHex: String, _ archived: Bool
     ) async throws -> AppGroupRecordFfi
@@ -69,7 +73,33 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
         },
         sharedMedia: { client, accountRef, groupIdHex in
             let page = try await client.attachmentPreview(accountRef: accountRef, groupID: groupIdHex)
-            return (GroupSharedMediaPresentation.items(entries: page.entries), page.version)
+            let items = GroupSharedMediaPresentation.items(entries: page.entries)
+            let authoritativeLinkCount: Int?
+            if GroupSharedMediaPresentation.needsLinkScan(
+                items: items,
+                hasMoreAttachments: page.hasMore
+            ) {
+                authoritativeLinkCount = try await Self.scanAuthoritativeLinkCount(
+                    client: client,
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex
+                )
+            } else {
+                authoritativeLinkCount = nil
+            }
+            return GroupSharedMediaPreview(
+                items: items,
+                version: page.version,
+                hasMoreAttachments: page.hasMore,
+                authoritativeLinkCount: authoritativeLinkCount
+            )
+        },
+        sharedMediaLinks: { client, accountRef, groupIdHex in
+            try await Self.scanAuthoritativeLinkCount(
+                client: client,
+                accountRef: accountRef,
+                groupIdHex: groupIdHex
+            )
         },
         setGroupArchived: { appState, accountRef, groupIdHex, archived in
             try await appState.currentMarmotClient().setGroupArchived(
@@ -106,4 +136,23 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
             try await client.cancelLeave(accountRef: accountRef, groupIdHex: groupIdHex)
         }
     )
+
+    @MainActor
+    private static func scanAuthoritativeLinkCount(
+        client: MarmotClient,
+        accountRef: String,
+        groupIdHex: String
+    ) async throws -> Int? {
+        do {
+            guard let scan = try await client.scanSharedMediaLinks(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex
+            ), !scan.isTruncated else { return nil }
+            return scan.links.count
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
 }

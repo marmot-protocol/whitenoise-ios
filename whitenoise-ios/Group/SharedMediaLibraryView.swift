@@ -38,8 +38,8 @@ final class SharedMediaLibraryViewModel {
         visualMonthSections = SharedMediaLibraryPresentation.monthSections(visualItems)
     }
 
-    static let linkScanMessageLimit = 2000
-    static let linkScanPageLimit: UInt32 = 200
+    static let linkScanMessageLimit = SharedMediaLibraryPresentation.linkScanMessageLimit
+    static let linkScanPageLimit = SharedMediaLibraryPresentation.linkScanPageLimit
 
     func load(groupIdHex: String, using appState: AppState, force: Bool = false, nextPage: Bool = false) async {
         guard let newScope = AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex) else {
@@ -151,52 +151,18 @@ final class SharedMediaLibraryViewModel {
         defer { if linkRequest == request { linkRequest = nil } }
         do {
             let client = try scope.currentClient(in: appState)
-            var scanned: [SharedMediaLibraryPresentation.LinkScanRecord] = []
-            var before: UInt64?
-            var beforeMessageId: String?
-            var truncated = false
-            while true {
-                try Task.checkCancellation()
-                let page = try await client.timelineMessages(
-                    accountRef: scope.account,
-                    query: TimelineMessageQueryFfi(
-                        groupIdHex: groupIdHex,
-                        search: nil,
-                        sender: nil,
-                        since: nil,
-                        until: nil,
-                        cursorGroupId: nil,
-                        before: before,
-                        beforeMessageId: beforeMessageId,
-                        after: nil,
-                        afterMessageId: nil,
-                        limit: Self.linkScanPageLimit
-                    )
-                )
-                _ = try scope.currentClient(in: appState)
-                guard linkRequest == request else { return }
-                scanned.append(contentsOf: page.messages.map {
-                    SharedMediaLibraryPresentation.LinkScanRecord(
-                        messageIdHex: $0.messageIdHex,
-                        kind: $0.kind,
-                        content: $0.deleted ? "" : $0.plaintext,
-                        timelineAt: $0.timelineAt
-                    )
-                })
-                guard page.hasMoreBefore, let oldest = page.messages.last else { break }
-                if scanned.count >= Self.linkScanMessageLimit {
-                    truncated = true
-                    break
+            guard let scan = try await client.scanSharedMediaLinks(
+                accountRef: scope.account,
+                groupIdHex: groupIdHex,
+                messageLimit: Self.linkScanMessageLimit,
+                pageLimit: Self.linkScanPageLimit,
+                shouldContinue: { [weak self] in
+                    _ = try scope.currentClient(in: appState)
+                    return self?.linkRequest == request
                 }
-                let nextBefore = oldest.timelineAt
-                let nextBeforeMessageId = oldest.messageIdHex
-                if before == nextBefore, beforeMessageId == nextBeforeMessageId { break }
-                before = nextBefore
-                beforeMessageId = nextBeforeMessageId
-            }
-            try Task.checkCancellation()
-            links = SharedMediaLibraryPresentation.linkItems(from: scanned)
-            linksTruncated = truncated
+            ) else { return }
+            links = scan.links
+            linksTruncated = scan.isTruncated
             didLoadLinks = true
         } catch is CancellationError {
             return

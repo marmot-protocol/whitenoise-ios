@@ -174,7 +174,7 @@ SHARED_WORDS = {
     "%1$@ (HTTP %2$lld)": "fi", "Epoch": "fi", "epoch %llu → %llu": "fi", "Fanout": "fi",
     "Lightning (lud16)": "fi", "NIP-05 (name@domain)": "fi",
     "%@ (IDN/punycode)": "es fi fr it pt ru tr", "%@ (IDN/punycode: %@)": "es fi it pt ru tr", "%lld images": "fr",
-    "%lld stickers": "es", "%lld videos": "es", "%lld votes": "fr", "Actions": "fr", "Admin": "de",
+    "%lld links": "pt", "%lld stickers": "es", "%lld videos": "es", "%lld votes": "fr", "Actions": "fr", "Admin": "de",
     "App": "de it zh-Hant", "Audio": "de es fr it",
     "Cache": "de fr it pt", "Chats": "de es", "Contact": "fr", "Conversation": "fr",
     "Description": "fr", "Documents": "fr", "Downloads": "de pt", "Fanouts": "de es fr pt", "Filter": "de",
@@ -200,6 +200,7 @@ SHARED_SPELLINGS = frozenset(
 SHARED_FORMS = {
     **{("%lld emoji", locale): frozenset({"%lld emoji"}) for locale in ("es", "fr", "it", "pt", "tr")},
     ("%lld files", "it"): frozenset({"%lld file"}),
+    ("%lld links", "it"): frozenset({"%lld link"}),
     ("%lld stickers", "it"): frozenset({"%lld sticker"}),
     ("%lld videos", "fi"): frozenset({"%lld video"}),
     ("%lld videos", "it"): frozenset({"%lld video"}),
