@@ -69,6 +69,9 @@ struct GroupRetentionControlTests {
         applyRole(to: conversation, isAdmin: false)
 
         #expect(!model.canEditRetention)
+        #expect(model.retentionPresentation.readOnlyReason == L10n.string("Only admins can change this."))
+        model.reconcileRetentionEditorAccess()
+        #expect(!model.showRetentionEditor)
         #expect(!model.openRetentionEditor())
 
         let updated = await model.updateRetention(seconds: 300, using: appState)

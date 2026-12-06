@@ -885,15 +885,9 @@ final class GroupDetailsViewModel {
         using appState: AppState,
         _ change: (MarmotClient) async throws -> Result
     ) async throws -> Result {
-        guard let groupIdHex = conversation?.group.groupIdHex else { throw GroupDetailsActionError.noActiveAccount }
-        return try await GroupChangeAdvisoryRetry.perform(
-            prompter: advisoryPrompter,
-            isInvite: isInvite,
-            client: { try appState.currentMarmotClient() },
-            accountRef: accountRef,
-            groupIdHex: groupIdHex,
-            change
-        )
+        try await performGroupChange(accountRef: accountRef, isInvite: isInvite, using: appState) {
+            try await change(appState.currentMarmotClient())
+        }
     }
 
     private func performGroupChange<Result>(
