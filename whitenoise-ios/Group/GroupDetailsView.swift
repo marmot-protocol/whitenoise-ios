@@ -66,14 +66,7 @@ struct GroupDetailsView: View {
     }
     private var isDirectMessage: Bool { viewModel.groupDisplay.isDirectMessage }
     private var retentionPresentation: GroupRetentionControlPresentation {
-        GroupRetentionControlPresentation.resolve(
-            canEditGroup: viewModel.canEditGroup,
-            isActiveParticipant: viewModel.isActiveParticipant,
-            isGroupDisbandingOrDisbanded: viewModel.isGroupDisbandingOrDisbanded,
-            isGroupUnrecoverable: viewModel.isGroupUnrecoverable,
-            membershipActionInFlight: model.membershipActionInFlight,
-            disappearingMessageSecs: viewModel.group.disappearingMessageSecs
-        )
+        model.retentionPresentation
     }
     /// Membership or epoch changes can change which leaves advertise linked devices
     /// or reflect an automatic activation commit.
@@ -680,15 +673,9 @@ struct GroupDetailsView: View {
 
     // MARK: - Actions
 
-    private var groupActionsLayout: AnyLayout {
-        dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(DetailsQuickActionsGridLayout(spacing: 12))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-    }
-
     private var actionsRowSection: some View {
         Section {
-            groupActionsLayout {
+            dynamicTypeSize.detailsQuickActionsLayout {
                 if isDirectMessage {
                     DetailsActionButton(
                         title: "About",
@@ -717,13 +704,11 @@ struct GroupDetailsView: View {
                 case .readOnlyStatus(
                     let compactDuration,
                     let showsLockBadge,
-                    let accessibilityLabel,
                     let accessibilityValue
                 ):
                     readOnlyRetentionHeaderStatus(
                         compactDuration: compactDuration,
                         showsLockBadge: showsLockBadge,
-                        accessibilityLabel: accessibilityLabel,
                         accessibilityValue: accessibilityValue
                     )
                 }
@@ -744,7 +729,6 @@ struct GroupDetailsView: View {
     private func readOnlyRetentionHeaderStatus(
         compactDuration: String,
         showsLockBadge: Bool,
-        accessibilityLabel: String,
         accessibilityValue: String
     ) -> some View {
         let borderOpacity = colorSchemeContrast == .increased ? 1.0 : 0.7
@@ -765,7 +749,8 @@ struct GroupDetailsView: View {
                     }
                 if showsLockBadge {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .foregroundStyle(.secondary)
                         .padding(3)
                         .background(
@@ -792,7 +777,7 @@ struct GroupDetailsView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityLabel("Disappearing messages")
         .accessibilityValue(accessibilityValue)
         .accessibilityAddTraits(.isStaticText)
     }

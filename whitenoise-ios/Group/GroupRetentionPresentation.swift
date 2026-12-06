@@ -109,7 +109,6 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
         case readOnlyStatus(
             compactDuration: String,
             showsLockBadge: Bool,
-            accessibilityLabel: String,
             accessibilityValue: String
         )
     }
@@ -148,7 +147,6 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
             : .readOnlyStatus(
                 compactDuration: compactDuration,
                 showsLockBadge: isAdminRestricted,
-                accessibilityLabel: L10n.string("Disappearing messages"),
                 accessibilityValue: accessibilityValue
             )
         return Self(

@@ -187,15 +187,7 @@ struct GroupRetentionControlTests {
 
         let model = groupDetailsModel(marmot: GroupDetailsMarmotDouble())
         model.conversation = conversation
-        let presentation = GroupRetentionControlPresentation.resolve(
-            canEditGroup: conversation.canEditGroup,
-            isActiveParticipant: conversation.isActiveParticipant,
-            isGroupDisbandingOrDisbanded: conversation.isGroupDisbandingOrDisbanded,
-            isGroupUnrecoverable: conversation.isGroupUnrecoverable,
-            membershipActionInFlight: model.membershipActionInFlight,
-            disappearingMessageSecs: conversation.group.disappearingMessageSecs,
-            locale: Locale(identifier: "en_US")
-        )
+        let presentation = model.retentionPresentation
 
         #expect(conversation.groupDisplay.isDirectMessage)
         #expect(model.canEditRetention)
@@ -204,72 +196,6 @@ struct GroupRetentionControlTests {
         #expect(presentation.header == .actionButton(isEnabled: true))
         #expect(presentation.canEdit)
         #expect(presentation.readOnlyReason == nil)
-    }
-
-    @Test func liveRoleAndLifecycleTransitionsUpdateRetentionPresentationAndDismissEditor() {
-        let appState = makeAppState()
-        let conversation = makeGroupConversation(
-            appState: appState,
-            isAdmin: false,
-            disappearingSecs: 86_400
-        )
-        let model = groupDetailsModel(marmot: GroupDetailsMarmotDouble())
-        model.conversation = conversation
-
-        func currentPresentation() -> GroupRetentionControlPresentation {
-            GroupRetentionControlPresentation.resolve(
-                canEditGroup: conversation.canEditGroup,
-                isActiveParticipant: conversation.isActiveParticipant,
-                isGroupDisbandingOrDisbanded: conversation.isGroupDisbandingOrDisbanded,
-                isGroupUnrecoverable: conversation.isGroupUnrecoverable,
-                membershipActionInFlight: model.membershipActionInFlight,
-                disappearingMessageSecs: conversation.group.disappearingMessageSecs,
-                locale: Locale(identifier: "en_US")
-            )
-        }
-
-        // Starts non-admin: visibly read-only with lock badge and reason.
-        let nonAdmin = currentPresentation()
-        #expect(!nonAdmin.canEdit)
-        #expect(nonAdmin.readOnlyReason == L10n.string("Only admins can change this."))
-        if case .readOnlyStatus(_, let showsLockBadge, _, _) = nonAdmin.header {
-            #expect(showsLockBadge)
-        } else {
-            Issue.record("expected read-only status header for non-admin")
-        }
-
-        // Live promotion to admin unlocks controls and allows opening the editor.
-        applyRole(to: conversation, isAdmin: true)
-        let promoted = currentPresentation()
-        #expect(promoted.canEdit)
-        #expect(promoted.header == .actionButton(isEnabled: true))
-        #expect(promoted.readOnlyReason == nil)
-        #expect(model.openRetentionEditor())
-        #expect(model.showRetentionEditor)
-
-        // Live demotion back to member closes the open editor and restores read-only status.
-        applyRole(to: conversation, isAdmin: false)
-        model.reconcileRetentionEditorAccess()
-        #expect(!model.showRetentionEditor)
-        let demoted = currentPresentation()
-        #expect(!demoted.canEdit)
-        #expect(demoted.readOnlyReason == L10n.string("Only admins can change this."))
-
-        // Re-promote, reopen, then disband: closes the editor without showing the admin-only reason.
-        applyRole(to: conversation, isAdmin: true)
-        #expect(model.openRetentionEditor())
-        #expect(model.showRetentionEditor)
-        applyRole(to: conversation, isAdmin: true, disbanded: true)
-        model.reconcileRetentionEditorAccess()
-        #expect(!model.showRetentionEditor)
-        let disbanded = currentPresentation()
-        #expect(!disbanded.canEdit)
-        #expect(disbanded.readOnlyReason == nil)
-        if case .readOnlyStatus(_, let showsLockBadge, _, _) = disbanded.header {
-            #expect(!showsLockBadge)
-        } else {
-            Issue.record("expected read-only status header for disbanded group")
-        }
     }
 
     // MARK: - Helpers

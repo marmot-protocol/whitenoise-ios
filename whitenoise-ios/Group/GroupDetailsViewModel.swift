@@ -414,12 +414,29 @@ final class GroupDetailsViewModel {
         }
     }
 
+    var retentionPresentation: GroupRetentionControlPresentation {
+        guard let conversation else {
+            return GroupRetentionControlPresentation.resolve(
+                canEditGroup: false,
+                isActiveParticipant: false,
+                isGroupDisbandingOrDisbanded: false,
+                isGroupUnrecoverable: false,
+                membershipActionInFlight: membershipActionInFlight,
+                disappearingMessageSecs: 0
+            )
+        }
+        return GroupRetentionControlPresentation.resolve(
+            canEditGroup: conversation.canEditGroup,
+            isActiveParticipant: conversation.isActiveParticipant,
+            isGroupDisbandingOrDisbanded: conversation.isGroupDisbandingOrDisbanded,
+            isGroupUnrecoverable: conversation.isGroupUnrecoverable,
+            membershipActionInFlight: membershipActionInFlight,
+            disappearingMessageSecs: conversation.group.disappearingMessageSecs
+        )
+    }
+
     var canEditRetention: Bool {
-        guard let conversation else { return false }
-        return conversation.canEditGroup
-            && conversation.isActiveParticipant
-            && !conversation.isGroupDisbandingOrDisbanded
-            && !conversation.isGroupUnrecoverable
+        retentionPresentation.canEdit
     }
 
     /// Opens the disappearing-messages editor only when the user currently has
@@ -459,26 +476,14 @@ final class GroupDetailsViewModel {
                 message: L10n.string("Publishing group update.")
             ))
             let groupIdHex = conversation.group.groupIdHex
-            let summary = try await GroupChangeAdvisoryRetry.perform(
-                {
-                    try await self.marmotCalls.updateMessageRetention(
-                        appState,
-                        accountRef,
-                        groupIdHex,
-                        seconds
-                    )
-                },
-                consent: { advisory in
-                    await self.advisoryPrompter.requestConsent(for: advisory, isInvite: false)
-                },
-                acknowledge: { advisory in
-                    _ = try await appState.currentMarmotClient().acknowledgeGroupChangeAdvisory(
-                        advisory,
-                        accountRef: accountRef,
-                        groupIdHex: groupIdHex
-                    )
-                }
-            )
+            let summary = try await performGroupChange(accountRef: accountRef, using: appState) {
+                try await self.marmotCalls.updateMessageRetention(
+                    appState,
+                    accountRef,
+                    groupIdHex,
+                    seconds
+                )
+            }
             await refreshGroupManagementAndNotify()
             await refreshVisibleDebugState(using: appState)
             await conversation.refreshTimelineWindowAfterLocalPrune()
@@ -888,6 +893,28 @@ final class GroupDetailsViewModel {
             accountRef: accountRef,
             groupIdHex: groupIdHex,
             change
+        )
+    }
+
+    private func performGroupChange<Result>(
+        accountRef: String,
+        isInvite: Bool = false,
+        using appState: AppState,
+        _ change: () async throws -> Result
+    ) async throws -> Result {
+        guard let groupIdHex = conversation?.group.groupIdHex else { throw GroupDetailsActionError.noActiveAccount }
+        return try await GroupChangeAdvisoryRetry.perform(
+            change,
+            consent: { advisory in
+                await self.advisoryPrompter.requestConsent(for: advisory, isInvite: isInvite)
+            },
+            acknowledge: { advisory in
+                _ = try await appState.currentMarmotClient().acknowledgeGroupChangeAdvisory(
+                    advisory,
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex
+                )
+            }
         )
     }
 

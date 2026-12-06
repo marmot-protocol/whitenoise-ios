@@ -191,6 +191,6 @@ extension DynamicTypeSize {
     var detailsQuickActionsLayout: AnyLayout {
         isAccessibilitySize
             ? AnyLayout(DetailsQuickActionsGridLayout(spacing: 12))
-            : AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
     }
 }

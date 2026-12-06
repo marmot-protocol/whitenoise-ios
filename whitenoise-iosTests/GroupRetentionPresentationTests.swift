@@ -166,23 +166,26 @@ struct GroupRetentionPresentationTests {
 
     @Test func controlPresentationNonAdminActiveResolvesLockedReadOnlyWithDurationAndReason() {
         let locale = Locale(identifier: "en_US")
-        let activeTimer = GroupRetentionControlPresentation.resolve(
-            canEditGroup: false,
-            isGroupDisbandingOrDisbanded: false,
-            membershipActionInFlight: false,
-            disappearingMessageSecs: 86_400,
-            locale: locale
-        )
+        let expectedCompactDay = GroupRetentionPresentation.compactLabel(seconds: 86_400, locale: locale)
         let expectedReason = L10n.string("Only admins can change this.")
 
-        #expect(!activeTimer.canEdit)
-        #expect(activeTimer.header == .readOnlyStatus(
-            compactDuration: "1d",
-            showsLockBadge: true,
-            accessibilityLabel: L10n.string("Disappearing messages"),
-            accessibilityValue: "\(activeTimer.durationLabel). \(expectedReason)"
-        ))
-        #expect(activeTimer.readOnlyReason == expectedReason)
+        for inFlight in [false, true] {
+            let activeTimer = GroupRetentionControlPresentation.resolve(
+                canEditGroup: false,
+                isGroupDisbandingOrDisbanded: false,
+                membershipActionInFlight: inFlight,
+                disappearingMessageSecs: 86_400,
+                locale: locale
+            )
+
+            #expect(!activeTimer.canEdit)
+            #expect(activeTimer.header == .readOnlyStatus(
+                compactDuration: expectedCompactDay,
+                showsLockBadge: true,
+                accessibilityValue: "\(activeTimer.durationLabel). \(expectedReason)"
+            ))
+            #expect(activeTimer.readOnlyReason == expectedReason)
+        }
 
         let offTimer = GroupRetentionControlPresentation.resolve(
             canEditGroup: false,
@@ -196,34 +199,14 @@ struct GroupRetentionPresentationTests {
         #expect(offTimer.header == .readOnlyStatus(
             compactDuration: L10n.string("Off"),
             showsLockBadge: true,
-            accessibilityLabel: L10n.string("Disappearing messages"),
             accessibilityValue: "\(L10n.string("Off")). \(expectedReason)"
         ))
         #expect(offTimer.readOnlyReason == expectedReason)
     }
 
-    @Test func controlPresentationNonAdminInFlightRemainsLockedReadOnly() {
-        let presentation = GroupRetentionControlPresentation.resolve(
-            canEditGroup: false,
-            isGroupDisbandingOrDisbanded: false,
-            membershipActionInFlight: true,
-            disappearingMessageSecs: 86_400,
-            locale: Locale(identifier: "en_US")
-        )
-        let expectedReason = L10n.string("Only admins can change this.")
-
-        #expect(!presentation.canEdit)
-        #expect(presentation.header == .readOnlyStatus(
-            compactDuration: "1d",
-            showsLockBadge: true,
-            accessibilityLabel: L10n.string("Disappearing messages"),
-            accessibilityValue: "\(presentation.durationLabel). \(expectedReason)"
-        ))
-        #expect(presentation.readOnlyReason == expectedReason)
-    }
-
     @Test func controlPresentationDisbandedLeftAndUnrecoverableOmitAdminOnlyReasonAndLockBadge() {
         let locale = Locale(identifier: "en_US")
+        let expectedCompactDay = GroupRetentionPresentation.compactLabel(seconds: 86_400, locale: locale)
         let cases: [(isActiveParticipant: Bool, isDisbandingOrDisbanded: Bool, isUnrecoverable: Bool)] = [
             (true, true, false),
             (false, false, false),
@@ -243,9 +226,8 @@ struct GroupRetentionPresentationTests {
 
                 #expect(!presentation.canEdit)
                 #expect(presentation.header == .readOnlyStatus(
-                    compactDuration: "1d",
+                    compactDuration: expectedCompactDay,
                     showsLockBadge: false,
-                    accessibilityLabel: L10n.string("Disappearing messages"),
                     accessibilityValue: presentation.durationLabel
                 ))
                 #expect(presentation.readOnlyReason == nil)
