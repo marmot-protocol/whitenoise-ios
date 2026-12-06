@@ -4018,6 +4018,104 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    @Test func failedExplicitPushEnablePreservesPendingRestoreIntent() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: deniedNotifications())
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        appState.activeAccountRef = account.label
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        let marmot = try #require(appState.client?.marmot)
+        appState.nativePushRestoreIntents.mark(account.label)
+        _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
+
+        // An explicit enable that throws before enabling must not discard the restore intent.
+        do {
+            _ = try await appState.setNativePushEnabled(true)
+            Issue.record("Expected explicit enable with denied notifications to fail")
+        } catch {
+            // Expected failure (permission denied or unconfigured push server).
+        }
+        #expect(appState.nativePushRestoreIntents.accountRefs.contains(account.label))
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+
+        // The next restore pass still recovers push and clears the intent.
+        await appState.restorePendingNativePush()
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == true)
+        #expect(appState.nativePushRestoreIntents.accountRefs.isEmpty)
+
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func concurrentDrainAndRescheduleWaitForInFlightRegistrationTask() async throws {
+        let checkpoint = AsyncTestCheckpoint()
+        let cancelled = TestLatch()
+        let listAccountsCalls = Mutex(0)
+        let restoreOperations = NativePushRestoreOperations(
+            listAccounts: { client in
+                let callNumber = listAccountsCalls.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if callNumber == 1 {
+                    await withTaskCancellationHandler {
+                        await checkpoint.pause()
+                    } onCancel: {
+                        cancelled.signal()
+                    }
+                }
+                return try await client.listAccounts()
+            }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(
+            notifications: deniedNotifications(),
+            nativePushRestoreOperations: restoreOperations
+        )
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        appState.activeAccountRef = account.label
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        let marmot = try #require(appState.client?.marmot)
+        appState.nativePushRestoreIntents.mark(account.label)
+        _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
+
+        // Start a scheduled registration sync whose restore pass pauses inside `listAccounts`.
+        appState.scheduleNativePushRegistrationIfEnabled()
+        await checkpoint.waitUntilPaused()
+
+        // Start a first drain; wait until it cancels the in-flight task and suspends on its value.
+        let drain = Task { @MainActor in
+            await appState.cancelNativePushRegistrationTask()
+        }
+        try await cancelled.wait(timeout: .seconds(5))
+
+        // While the first drain is awaiting the in-flight task, both a reschedule and an explicit
+        // disable arrive; neither may run concurrently with the draining task.
+        appState.scheduleNativePushRegistrationIfEnabled()
+        let disable = Task { @MainActor in
+            try await appState.setNativePushEnabled(false)
+        }
+        try await eventually {
+            !appState.nativePushRestoreIntents.accountRefs.contains(account.label)
+        }
+        #expect(listAccountsCalls.withLock { $0 } == 1)
+
+        await checkpoint.release()
+        await drain.value
+        _ = try await disable.value
+
+        #expect(listAccountsCalls.withLock { $0 } == 1)
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+        #expect(appState.nativePushRestoreIntents.accountRefs.isEmpty)
+
+        await stopReadyRuntime(appState)
+    }
+
     /// Suspension closes storage before draining account exit. Sign-out and
     /// wipe must therefore keep one captured client across awaits; re-reading
     /// the former non-optional AppState handle here was a fatal-error race.

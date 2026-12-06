@@ -973,9 +973,12 @@ final class AppState {
 
     @discardableResult
     func setNativePushEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi {
-        // A newer explicit choice supersedes a rollback left by an interrupted exit.
-        if let accountRef = activeAccountRef { nativePushRestoreIntents.clear(accountRef) }
-        return try await notificationCoordinator.setNativePushEnabled(enabled, host: self)
+        let accountRef = activeAccountRef
+        // A disable supersedes a pending restore before it writes; an enable clears it once it succeeds.
+        if !enabled, let accountRef { nativePushRestoreIntents.clear(accountRef) }
+        let settings = try await notificationCoordinator.setNativePushEnabled(enabled, host: self)
+        if enabled, let accountRef { nativePushRestoreIntents.clear(accountRef) }
+        return settings
     }
 
     private func enableNotificationsByDefault(for accountRef: String) async {
