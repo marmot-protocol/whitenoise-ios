@@ -718,9 +718,17 @@ final class ConversationComposerState {
     @ObservationIgnored let voiceRecorder = VoiceMessageRecorder()
     @ObservationIgnored var voiceBaseline: ComposerHoldSnapshot?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
+    @ObservationIgnored var pasteImportTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var fileProductTicket: ProductAnalyticsRecorder.Ticket?
     @ObservationIgnored var isInputFocused = false
     @ObservationIgnored var focusSuspendedForActions = false
+
+    func cancelPasteImports() {
+        for task in pasteImportTasks.values {
+            task.cancel()
+        }
+        pasteImportTasks.removeAll()
+    }
 }
 
 private struct ConversationComposerInputView: View {
@@ -745,6 +753,7 @@ private struct ConversationComposerInputView: View {
     let onShareContact: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
+    let onPasteFiles: ([ComposerPastedFileItem]) -> Void
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelVoiceRecording: () -> Void
@@ -810,6 +819,7 @@ private struct ConversationComposerInputView: View {
                 onShareContact: onShareContact,
                 onSearchGIFs: onSearchGIFs,
                 onPasteImage: onPasteImage,
+                onPasteFiles: onPasteFiles,
                 onRemoveAudioDraft: onRemoveMediaDraft,
                 onRemovePreparedAttachment: onRemoveMediaDraft,
                 onPreviewPreparedMedia: onPreviewPreparedMedia,
@@ -1886,6 +1896,12 @@ struct ConversationView: View {
             .onChange(of: acceptsIncomingFiles, initial: true) { _, accepts in
                 if accepts { attachIncomingFiles() }
             }
+            .onChange(of: appState.activeAccountRef) { _, _ in
+                composer.cancelPasteImports()
+            }
+            .onChange(of: appState.runtimeGeneration) { _, _ in
+                composer.cancelPasteImports()
+            }
             .onDisappear {
                 isConversationOnScreen = false
                 if let visibleChatRoute {
@@ -1895,6 +1911,7 @@ struct ConversationView: View {
                 composer.dictation.cancel()
                 composer.dictationInstallWatch?.cancel()
                 composer.dictationInstallWatch = nil
+                composer.cancelPasteImports()
                 viewModel?.search.end()
                 cancelPendingTimelineFollowUpWork()
                 actionsTarget = nil
@@ -2032,6 +2049,7 @@ struct ConversationView: View {
                     onShareContact: openContactPicker,
                     onSearchGIFs: openGiphySearch,
                     onPasteImage: pasteImage,
+                    onPasteFiles: pasteFiles,
                     onRemoveMediaDraft: removeMediaDraft,
                     onPreviewPreparedMedia: previewPreparedMedia,
                     onCancelVoiceRecording: cancelVoiceRecording,
@@ -4214,6 +4232,123 @@ struct ConversationView: View {
         guard composer.editSession == nil else { return }
         guard canBeginMediaSelection() else { return }
         addCameraImage(image)
+    }
+
+    private func currentPasteSessionContext() -> ComposerPasteSessionContext {
+        ComposerPasteSessionContext(
+            accountRef: appState.activeAccountRef,
+            groupIdHex: chat.groupIdHex,
+            runtimeGeneration: appState.runtimeGeneration,
+            viewModelID: viewModel.map(ObjectIdentifier.init)
+        )
+    }
+
+    private func isPasteSessionValid(_ captured: ComposerPasteSessionContext) -> Bool {
+        captured.isValid(
+            current: currentPasteSessionContext(),
+            isOnScreen: isConversationOnScreen,
+            isEditing: composer.editSession != nil,
+            hasSavedDraft: composerHasSavedDraft,
+            admitsNewAttachments: viewModel?.composerAdmitsNewAttachments != false,
+            canAddMediaAttachments: viewModel?.canAddMediaAttachments == true
+        )
+    }
+
+    private func pasteFiles(_ items: [ComposerPastedFileItem]) {
+        guard !items.isEmpty, composer.editSession == nil else { return }
+        guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return }
+        guard let viewModel, viewModel.canAddMediaAttachments else {
+            let message = L10n.string("Media is not available in this group")
+            appState.present(.warning(message))
+            UIAccessibility.post(notification: .announcement, argument: message)
+            return
+        }
+        guard remainingMediaDraftSlots > 0 else {
+            presentMaxAttachmentWarning()
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: L10n.plural("You can send up to %lld attachments at once", Int64(MediaDraftProcessor.maxAttachmentCount))
+            )
+            return
+        }
+
+        let selected = Array(items.prefix(remainingMediaDraftSlots))
+        if selected.count < items.count {
+            presentMaxAttachmentWarning()
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: L10n.plural("You can send up to %lld attachments at once", Int64(MediaDraftProcessor.maxAttachmentCount))
+            )
+        }
+
+        let captured = currentPasteSessionContext()
+        let taskID = UUID()
+        composer.pasteImportTasks[taskID] = Task { @MainActor in
+            defer { composer.pasteImportTasks.removeValue(forKey: taskID) }
+            var addedCount = 0
+            var addedAudio = false
+            var skippedAudio = false
+            var lastErrorAnnouncement: String?
+
+            for item in selected {
+                guard !Task.isCancelled, isPasteSessionValid(captured) else { return }
+                if case .supportedFile(_, .audio) = item.classification, addedAudio {
+                    skippedAudio = true
+                    continue
+                }
+                let addingAudio: Bool
+                if case .supportedFile(_, .audio) = item.classification {
+                    addingAudio = true
+                } else {
+                    addingAudio = false
+                }
+                let existingByteCounts = MediaDraftProcessor.draftsKept(
+                    composer.mediaDrafts,
+                    addingAudio: addingAudio
+                ).map(\.data.count)
+                do {
+                    let attachment = try await ComposerPasteFileImporter.prepare(
+                        item,
+                        alongsideByteCounts: existingByteCounts
+                    )
+                    guard !Task.isCancelled, isPasteSessionValid(captured) else { return }
+                    if attachment.kind == .audio, addedAudio {
+                        skippedAudio = true
+                        continue
+                    }
+                    if try appendMediaDraft(attachment) {
+                        addedCount += 1
+                        if attachment.kind == .audio { addedAudio = true }
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled, isPasteSessionValid(captured) else { return }
+                    let safeError = ComposerPasteFileImporter.sanitizedError(error)
+                    let presentation = UserFacingError.present(
+                        title: L10n.string("Couldn't add attachment"),
+                        error: safeError
+                    )
+                    appState.present(.error(presentation.title, message: presentation.message))
+                    lastErrorAnnouncement = presentation.message
+                }
+            }
+
+            guard !Task.isCancelled, isPasteSessionValid(captured) else { return }
+            if skippedAudio {
+                let warning = L10n.string("A message can carry one audio file, so only the first was added")
+                appState.present(.warning(warning))
+                lastErrorAnnouncement = warning
+            }
+            if addedCount > 0 {
+                UIAccessibility.post(
+                    notification: .announcement,
+                    argument: L10n.plural("%lld attachments added", Int64(addedCount))
+                )
+            } else if let lastErrorAnnouncement {
+                UIAccessibility.post(notification: .announcement, argument: lastErrorAnnouncement)
+            }
+        }
     }
 
     private func sendSharedLocation(latitude: Double, longitude: Double) {

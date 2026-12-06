@@ -2206,3 +2206,26 @@ Marmot root. Automated simulator checks do not replace these device checks.
       Share exports the same text. Turning capture off clears it.
 - [ ] Leave or get removed from a group on this device while its conversation
       is open: the composer and recovery banner update without reopening it.
+
+## Pasting file attachments into the composer
+
+Needs a physical iPhone (and a nearby signed-in Mac for Universal Clipboard) to
+exercise cross-app paste permission prompts and Handoff file transfers.
+
+- [ ] Copy a PDF, DOCX, ZIP, CSV, M4A, MP3, or MP4 file in the Files app, open
+      a conversation, tap the message field, and confirm Paste appears without
+      triggering an unexpected iOS paste prompt before tapping Paste.
+- [ ] Tap Paste: the file stages into the composer's attachment strip with its
+      filename preserved, can be previewed or removed before sending, and sends
+      encrypted via the normal attachment flow (including retry on a failed send).
+- [ ] Copy a file on a nearby Mac via Universal Clipboard and paste it into the
+      composer on iPhone; verify the file imports without blocking the UI and
+      cancels cleanly if you leave the chat mid-transfer.
+- [ ] Paste ordinary plain text, a web URL, and a Notes/Safari mixed image +
+      caption selection: plain text stays inline text, and mixed image + caption
+      still attaches the image and inserts the caption.
+- [ ] Paste an unsupported file (such as an SVG or disk image) or an oversized
+      file: verify a recoverable error toast appears, no private file path is
+      shown, and the existing composer draft remains intact.
+- [ ] With VoiceOver enabled, paste a supported file and an unsupported file and
+      verify VoiceOver announces added attachment counts and validation errors.
