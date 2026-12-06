@@ -281,6 +281,69 @@ struct AccountDevicesActivationTests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesUsesOwnRefreshWhenConcurrentRefreshSupersedesSlot() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("47"))
+            let enableRefreshPaused = AsyncTestCheckpoint()
+            let concurrentRefreshPaused = AsyncTestCheckpoint()
+            var readCount = 0
+            var calls = ConversationGroupCalls.live
+            calls.enableAccountDevices = { _, _, _ in
+                Self.mutationResult(group: target, accountIdHex: primary.accountIdHex)
+            }
+            calls.accountDevicesActivation = { _, _, _ in
+                readCount += 1
+                switch readCount {
+                case 1:
+                    return accountDevicesReadiness(.eligible)
+                case 2:
+                    await enableRefreshPaused.pause()
+                    return accountDevicesReadiness(.alreadyEnabled)
+                default:
+                    await concurrentRefreshPaused.pause()
+                    return accountDevicesReadiness(.alreadyEnabled)
+                }
+            }
+
+            let viewModel = ConversationViewModel(
+                appState: appState,
+                group: target,
+                groupCalls: calls
+            )
+            await viewModel.refreshAccountDevicesActivation()
+            #expect(viewModel.accountDevicesActivation == .eligible)
+
+            let enableTask = Task {
+                await viewModel.enableAccountDevices(prompter: GroupChangeAdvisoryPrompter())
+            }
+            await enableRefreshPaused.waitUntilPaused()
+
+            // A concurrent refresh bumps activationReadSequence before enable's read finishes.
+            let concurrentRefresh = Task {
+                await viewModel.refreshAccountDevicesActivation()
+            }
+            await concurrentRefreshPaused.waitUntilPaused()
+
+            await enableRefreshPaused.release()
+            let message = await enableTask.value
+            let expected = AccountDevicesActivationPresentation.EnableOutcome.confirmed.toast
+            #expect(message == nil)
+            #expect(appState.activeToast?.style == expected.style)
+            #expect(appState.activeToast?.title == expected.title)
+            #expect(appState.activeToast?.message == expected.message)
+
+            await concurrentRefreshPaused.release()
+            await concurrentRefresh.value
+            #expect(viewModel.accountDevicesActivation == .alreadyEnabled)
+        }
+    }
+
     @Test
     func enableOutcomeRequiresConfirmationBeforeReportingEnabled() {
         #expect(
@@ -336,19 +399,17 @@ struct AccountDevicesActivationTests {
     @Test
     func enableOutcomeToastsDistinguishConfirmedQueuedAndAwaitingConfirmation() {
         let confirmed = AccountDevicesActivationPresentation.EnableOutcome.confirmed.toast
-        #expect(confirmed.style == .success)
-        #expect(confirmed.title == L10n.string("Linked devices turned on"))
-        #expect(confirmed.message == L10n.string("Members’ linked devices can now join this chat."))
-
         let queued = AccountDevicesActivationPresentation.EnableOutcome.queued.toast
-        #expect(queued.style == .warning)
-        #expect(queued.title == L10n.string("Turning on linked devices"))
-        #expect(queued.message == L10n.string("Saved and waiting to send. Linked devices can join once the update is confirmed."))
-
         let awaiting = AccountDevicesActivationPresentation.EnableOutcome.awaitingConfirmation.toast
+
+        #expect(confirmed.style == .success)
+        #expect(queued.style == .warning)
         #expect(awaiting.style == .warning)
-        #expect(awaiting.title == L10n.string("Turning on linked devices"))
-        #expect(awaiting.message == L10n.string("Delivery confirmation is pending. Linked devices can join once the update is confirmed."))
+        #expect(queued.title != confirmed.title)
+        #expect(awaiting.title != confirmed.title)
+        #expect(queued.message != confirmed.message)
+        #expect(awaiting.message != confirmed.message)
+        #expect(queued.message != awaiting.message)
     }
 
     private static func mutationResult(

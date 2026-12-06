@@ -3174,22 +3174,25 @@ final class ConversationViewModel {
 
     /// Reads what turning on linked devices waits on for this chat.
     /// Advisory: `enableAccountDevices` checks again under the engine lock.
-    func refreshAccountDevicesActivation() async {
+    @discardableResult
+    func refreshAccountDevicesActivation() async -> AccountDevicesActivationFfi? {
         activationReadSequence &+= 1
         let sequence = activationReadSequence
         guard let appState, let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient() else {
             accountDevicesReadiness = nil
-            return
+            return nil
         }
         let groupIdHex = group.groupIdHex
         let generation = appState.runtimeGeneration
         let readiness = try? await groupCalls.accountDevicesActivation(client, accountRef, groupIdHex)
-        // A read from a replaced runtime, another profile, or superseded refresh is stale.
+        // A read from a replaced runtime or another profile is stale.
         guard group.groupIdHex == groupIdHex, appState.runtimeGeneration == generation,
-              appState.activeAccountRef == accountRef,
-              sequence == activationReadSequence else { return }
-        accountDevicesReadiness = readiness
+              appState.activeAccountRef == accountRef else { return nil }
+        if sequence == activationReadSequence {
+            accountDevicesReadiness = readiness
+        }
+        return readiness?.activation
     }
 
     /// Optional admin shortcut to turn on linked devices immediately (one
@@ -3223,12 +3226,12 @@ final class ConversationViewModel {
                   group.groupIdHex == groupIdHex else { return nil }
             applyGroupMutation(result)
             onGroupChanged(group)
-            await refreshAccountDevicesActivation()
+            let refreshedActivation = await refreshAccountDevicesActivation()
             guard appState.activeAccountRef == accountRef,
                   group.groupIdHex == groupIdHex else { return nil }
             let outcome = AccountDevicesActivationPresentation.enableOutcome(
                 disposition: result.summary.acceptDisposition,
-                refreshedActivation: accountDevicesActivation
+                refreshedActivation: refreshedActivation
             )
             if outcome == .confirmed {
                 Haptics.success()

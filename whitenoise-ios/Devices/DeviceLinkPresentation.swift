@@ -544,12 +544,12 @@ nonisolated enum AccountDevicesActivationPresentation {
                 )
             case .queued:
                 return .warning(
-                    L10n.string("Turning on linked devices"),
+                    L10n.string("Linked devices pending"),
                     message: L10n.string("Saved and waiting to send. Linked devices can join once the update is confirmed.")
                 )
             case .awaitingConfirmation:
                 return .warning(
-                    L10n.string("Turning on linked devices"),
+                    L10n.string("Linked devices pending"),
                     message: L10n.string("Delivery confirmation is pending. Linked devices can join once the update is confirmed.")
                 )
             }
