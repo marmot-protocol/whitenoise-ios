@@ -14,6 +14,12 @@ struct DeviceLinkApprovalView: View {
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var showsMismatchAlert = false
+    @State private var showsRefusedAlert = false
+    @State private var ownershipAnswer: DeviceLinkOwnershipAnswer?
+    @State private var authenticated = false
+    @State private var authenticating = false
+    @State private var confirmationUnlocked = false
+    @State private var callMonitor = DeviceLinkCallMonitor()
 
     private var store: DeviceLinkStore { appState.deviceLinks }
     private var prompt: DeviceLinkPromptFfi? { store.prompt(promptID) }
@@ -64,13 +70,20 @@ struct DeviceLinkApprovalView: View {
             } message: {
                 Text("If you didn’t try to link a device, someone else may have your private key. Review sign-ins in Settings → Devices.")
             }
+            .alert("Link Stopped", isPresented: $showsRefusedAlert) {
+                Button("OK") { store.sheetDismissed(promptID: promptID) }
+            } message: {
+                Text("The link was stopped. If you didn’t start it, someone else may have your private key. Review sign-ins in Settings → Devices.")
+            }
         }
     }
 
     @ViewBuilder
     private func content(_ prompt: DeviceLinkPromptFfi) -> some View {
         switch prompt.state {
-        case .comparing(let code):
+        case .comparing(let code) where DeviceLinkOwnershipPolicy.revealsCode(
+            answer: ownershipAnswer, authenticated: authenticated
+        ):
             Section {
                 DeviceLinkStatusHeader(
                     systemImage: "eyes",
@@ -136,6 +149,10 @@ struct DeviceLinkApprovalView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
             .disabled(busy)
+        case .comparing where ownershipAnswer == .newDeviceIsWithMe:
+            authenticationSection
+        case .comparing:
+            ownershipSections
         case .preparing:
             statusSection(
                 header: DeviceLinkStatusHeader(
@@ -238,6 +255,97 @@ struct DeviceLinkApprovalView: View {
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
+        }
+    }
+
+    /// Asked before any emoji: the user must say the new device is with them.
+    @ViewBuilder
+    private var ownershipSections: some View {
+        Section {
+            DeviceLinkStatusHeader(
+                systemImage: "person.crop.circle.badge.questionmark",
+                tint: .orange,
+                title: L10n.string("Did You Start This?"),
+                message: L10n.string("Only continue if you are setting up White Noise on another device yourself and it is in front of you now. White Noise never contacts you to ask you to link a device or check emoji. If someone asked you to do this, it’s a scam.")
+            )
+            .padding(.vertical, 8)
+            if callMonitor.isOnCall {
+                Label(
+                    "You’re on a phone call. Scammers often call to get you to approve a link. Hang up and check first.",
+                    systemImage: "phone.fill"
+                )
+                .font(.footnote)
+                .foregroundStyle(.orange)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: DeviceLinkOwnershipPolicy.confirmationDelay)
+            confirmationUnlocked = true
+        }
+        Section {
+            VStack(spacing: 12) {
+                WNButton(title: "The New Device Is With Me", size: .standard) {
+                    ownershipAnswer = .newDeviceIsWithMe
+                }
+                .disabled(!confirmationUnlocked)
+                WNButton(title: "I Didn’t Start This", emphasis: .destructive, size: .standard) {
+                    refuseLink()
+                }
+                WNButton(title: "Someone Asked Me to Do This", emphasis: .secondary, size: .standard) {
+                    refuseLink()
+                }
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+        .disabled(busy)
+    }
+
+    /// Asked after "with me" and before the emoji: the device owner must unlock.
+    @ViewBuilder
+    private var authenticationSection: some View {
+        Section {
+            DeviceLinkStatusHeader(
+                systemImage: "lock.shield",
+                title: L10n.string("Unlock to Compare Emoji"),
+                message: L10n.string("Use Face ID, Touch ID or your passcode to show the emoji for this link.")
+            )
+            .padding(.vertical, 8)
+        }
+        Section {
+            WNButton(title: "Unlock to Show Emoji", size: .standard, isLoading: authenticating) {
+                authenticate()
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
+
+    private func refuseLink() {
+        run {
+            try await store.decline(promptID: promptID, using: appState)
+            // Pulls the sign-in and compromise state so the Devices screen shows it.
+            await store.refresh(using: appState)
+            showsRefusedAlert = true
+        }
+    }
+
+    private func authenticate() {
+        guard !authenticating else { return }
+        authenticating = true
+        Task {
+            defer { authenticating = false }
+            switch await DeviceOwnerAuthentication.authenticate(
+                reason: L10n.string("Show the emoji to link a device")
+            ) {
+            case .succeeded:
+                authenticated = true
+                errorMessage = nil
+            case .failed:
+                break
+            case .unavailable:
+                errorMessage = L10n.string("Set a passcode on this device to link another device.")
+            }
         }
     }
 
