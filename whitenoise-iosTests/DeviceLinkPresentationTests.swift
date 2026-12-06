@@ -118,15 +118,23 @@ struct DeviceLinkPresentationTests {
         )
         #expect(banner == .repeatedLinkRequests)
 
-        // After the one-hour window passes, old entries age out.
-        #expect(!tracker.hasRepeatedRequests(at: base.addingTimeInterval(3_721)))
+        // After the one-hour window passes, old entries age out and re-observing or declining
+        // a >1h-old prompt does not re-count it as a new request.
+        let afterWindow = base.addingTimeInterval(3_721)
+        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
+        tracker.record(promptIDs: ["req-1", "req-3"], at: afterWindow)
+        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
+        tracker.recordDeclined(promptID: "req-1", at: afterWindow.addingTimeInterval(10))
+        #expect(!tracker.hasRepeatedRequests(at: afterWindow.addingTimeInterval(10)))
 
-        // Approving a request removes it so user-initiated links don't trigger the warning.
+        // Approving a request removes it and ignores stale re-observations of that prompt ID.
         var approved = DeviceLinkRepeatedRequestTracker()
         approved.record(promptIDs: ["req-a", "req-b"], at: base)
         #expect(approved.hasRepeatedRequests(at: base))
         approved.recordApproved(promptID: "req-a")
         #expect(!approved.hasRepeatedRequests(at: base))
+        approved.record(promptIDs: ["req-a", "req-b"], at: base.addingTimeInterval(30))
+        #expect(!approved.hasRepeatedRequests(at: base.addingTimeInterval(30)))
     }
 
     @Test func pendingRequestsListNewestFirstAndSkipFinishedOnes() {

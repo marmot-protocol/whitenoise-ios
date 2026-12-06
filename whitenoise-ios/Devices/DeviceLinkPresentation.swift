@@ -241,22 +241,30 @@ nonisolated struct DeviceLinkRepeatedRequestTracker: Equatable, Sendable {
     static let warningThreshold = 2
 
     private(set) var seenRequests: [String: Date] = [:]
+    private(set) var approvedRequests: Set<String> = []
 
     mutating func record(promptIDs: [String], at now: Date = .now) {
-        prune(before: now.addingTimeInterval(-Self.windowSeconds))
-        for promptID in promptIDs where seenRequests[promptID] == nil {
+        let currentIDs = Set(promptIDs)
+        prune(before: now.addingTimeInterval(-Self.windowSeconds), keeping: currentIDs)
+        for promptID in promptIDs
+        where seenRequests[promptID] == nil && !approvedRequests.contains(promptID) {
             seenRequests[promptID] = now
         }
     }
 
     mutating func recordDeclined(promptID: String, at now: Date = .now) {
-        prune(before: now.addingTimeInterval(-Self.windowSeconds))
-        seenRequests[promptID] = now
+        prune(before: now.addingTimeInterval(-Self.windowSeconds), keeping: [promptID])
+        guard !approvedRequests.contains(promptID) else { return }
+        if seenRequests[promptID] == nil {
+            seenRequests[promptID] = now
+        }
     }
 
     /// Approved requests are expected user-initiated links, not suspicious
-    /// unanswered/declined attempts, so remove them from the tracker.
+    /// unanswered/declined attempts, so remove them from the tracker and ignore
+    /// stale snapshots that still list them.
     mutating func recordApproved(promptID: String) {
+        approvedRequests.insert(promptID)
         seenRequests.removeValue(forKey: promptID)
     }
 
@@ -265,8 +273,8 @@ nonisolated struct DeviceLinkRepeatedRequestTracker: Equatable, Sendable {
         return seenRequests.values.count(where: { $0 >= cutoff }) >= Self.warningThreshold
     }
 
-    private mutating func prune(before cutoff: Date) {
-        seenRequests = seenRequests.filter { $0.value >= cutoff }
+    private mutating func prune(before cutoff: Date, keeping activeIDs: Set<String>) {
+        seenRequests = seenRequests.filter { $0.value >= cutoff || activeIDs.contains($0.key) }
     }
 }
 

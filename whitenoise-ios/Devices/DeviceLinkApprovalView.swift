@@ -114,6 +114,7 @@ struct DeviceLinkApprovalView: View {
             Section {
                 // One row, so the list doesn't butt two inset-free rows together.
                 VStack(spacing: 12) {
+                    let approvalDelayKey = "\(promptID):\(code.map(\.emoji).joined())"
                     WNButton(title: "They Match — Link Device", size: .standard, isLoading: busy) {
                         guard let label = DeviceLabelInput.validated(label) else { return }
                         let thisDeviceLabel = needsOwnName ? DeviceLabelInput.validated(ownLabel) : nil
@@ -126,16 +127,15 @@ struct DeviceLinkApprovalView: View {
                         }
                     }
                     .disabled(
-                        linkReadyForCodeKey != code.map(\.emoji).joined()
+                        linkReadyForCodeKey != approvalDelayKey
                             || DeviceLabelInput.validated(label) == nil
                             || (needsOwnName && DeviceLabelInput.validated(ownLabel) == nil)
                     )
-                    .task(id: code.map(\.emoji).joined()) {
-                        let key = code.map(\.emoji).joined()
+                    .task(id: approvalDelayKey) {
                         linkReadyForCodeKey = nil
                         try? await Task.sleep(for: DeviceLinkApprovalGuard.linkEnableDelay)
                         guard !Task.isCancelled else { return }
-                        linkReadyForCodeKey = key
+                        linkReadyForCodeKey = approvalDelayKey
                     }
                     WNButton(title: "They Don’t Match", emphasis: .secondary, size: .standard) {
                         showsMismatchAlert = true
