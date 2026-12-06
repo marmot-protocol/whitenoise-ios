@@ -321,8 +321,106 @@ struct ChatSurfacePresentationTests {
             canDelete: true
         )
 
-        #expect(compactCount == 3)
-        #expect(expandedCount == 9)
+        #expect(compactCount == 2)
+        #expect(expandedCount == 8)
+    }
+
+    @Test func messageSelectionStartsEmptyTogglesRowsAndRestoresComposerFocusOnExit() {
+        var selection = MessageSelectionState()
+
+        #expect(!selection.isSelecting)
+        #expect(selection.selectedMessageIds.isEmpty)
+
+        // Entering selection mode starts with zero implicitly selected messages.
+        selection.begin(composerWasFocused: true)
+        #expect(selection.isSelecting)
+        #expect(selection.selectedMessageIds.isEmpty)
+
+        // Toggling rows adds and removes IDs while ignoring empty IDs.
+        let ignoredEmpty = selection.toggle("")
+        #expect(ignoredEmpty == nil)
+        let afterFirst = selection.toggle("msg-1")
+        #expect(afterFirst == 1)
+        let afterSecond = selection.toggle("msg-2")
+        #expect(afterSecond == 2)
+        #expect(selection.selectedMessageIds == ["msg-1", "msg-2"])
+        let afterDeselect = selection.toggle("msg-1")
+        #expect(afterDeselect == 1)
+        #expect(selection.selectedMessageIds == ["msg-2"])
+
+        // Pruning drops messages no longer in the timeline.
+        selection.prune(keeping: ["msg-3"])
+        #expect(selection.selectedMessageIds.isEmpty)
+
+        // Cancel/exit clears selection and reports that composer focus should return.
+        let shouldRestore = selection.exit(restoreComposerFocus: true)
+        #expect(shouldRestore)
+        #expect(!selection.isSelecting)
+        #expect(selection.selectedMessageIds.isEmpty)
+
+        // Toggling outside selection mode is ignored.
+        let ignoredWhenInactive = selection.toggle("msg-3")
+        #expect(ignoredWhenInactive == nil)
+    }
+
+    @Test func messageSelectionSuppressesFocusRestoreWhenExitingForSearchOrNavigation() {
+        var selection = MessageSelectionState()
+        selection.begin(composerWasFocused: true)
+        let selectedCount = selection.toggle("msg-1")
+        #expect(selectedCount == 1)
+
+        // Search activation or navigation exits cleanly without raising the keyboard.
+        let shouldRestore = selection.exit(restoreComposerFocus: false)
+        #expect(!shouldRestore)
+        #expect(!selection.isSelecting)
+        #expect(selection.selectedMessageIds.isEmpty)
+
+        // Entering when composer wasn't focused never requests focus on close.
+        selection.begin(composerWasFocused: false)
+        let restoreWhenUnfocused = selection.exit(restoreComposerFocus: true)
+        #expect(!restoreWhenUnfocused)
+    }
+
+    @Test func overflowMenuAllowsSelectionAcrossConversationTypesExceptInviteSearchOrActiveSelection() {
+        // Joined DM/group/archived/read-only conversations expose Select Messages.
+        #expect(MessageSelectionState.allowsEntry(
+            hasConversation: true,
+            hasPendingInvite: false,
+            isSearching: false,
+            isSelecting: false
+        ))
+        // Pending invite, unloaded conversation, active search, or active selection hide entry.
+        #expect(!MessageSelectionState.allowsEntry(
+            hasConversation: false,
+            hasPendingInvite: false,
+            isSearching: false,
+            isSelecting: false
+        ))
+        #expect(!MessageSelectionState.allowsEntry(
+            hasConversation: true,
+            hasPendingInvite: true,
+            isSearching: false,
+            isSelecting: false
+        ))
+        #expect(!MessageSelectionState.allowsEntry(
+            hasConversation: true,
+            hasPendingInvite: false,
+            isSearching: true,
+            isSelecting: false
+        ))
+        #expect(!MessageSelectionState.allowsEntry(
+            hasConversation: true,
+            hasPendingInvite: false,
+            isSearching: false,
+            isSelecting: true
+        ))
+    }
+
+    @Test func selectionRowAccessibilityLabelDescribesMessageWithoutDuplicatingSelectedState() {
+        let labeled = MessageSelectionState.rowAccessibilityLabel(body: "  Hello\nworld  ")
+        #expect(labeled == "Hello world")
+        let fallback = MessageSelectionState.rowAccessibilityLabel(body: "   ")
+        #expect(fallback == L10n.string("Message"))
     }
 
     @Test func reactionSurfaceCanBeWiderThanTheActionPanelWithoutLeavingScreenMargins() {
