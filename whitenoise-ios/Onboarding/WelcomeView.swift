@@ -8,6 +8,14 @@ nonisolated struct WelcomeBrandBoundsKey: PreferenceKey {
     }
 }
 
+nonisolated struct WelcomeActionsBoundsKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 /// First-launch and add-profile entry point. First launch presents bounded
 /// sheets; Add Profile pushes into the sheet's existing navigation stack.
 struct WelcomeView: View {
@@ -64,6 +72,13 @@ struct WelcomeView: View {
         !isAddingProfile && !hasAcceptedTerms
     }
 
+    /// Accessibility text sizes and compact-height landscape can make the
+    /// agreement notice plus both buttons taller than the viewport, so keep
+    /// them inside the ScrollView there instead of a fixed bottom inset.
+    private var placesActionsInScrollContent: Bool {
+        dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact
+    }
+
     var body: some View {
         GeometryReader { geometry in
             // Match LaunchScreen's centered, half-width mark independently of the copy and actions.
@@ -88,16 +103,23 @@ struct WelcomeView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 32)
                     }
+
+                    if placesActionsInScrollContent {
+                        welcomeActions
+                            .padding(.top, 24)
+                    }
                 }
                 .padding(.horizontal)
-                .padding(.bottom, 32)
+                .padding(.bottom, placesActionsInScrollContent ? 24 : 32)
                 .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                welcomeActions
-                    .padding(.horizontal)
-                    .padding(.bottom)
+                if !placesActionsInScrollContent {
+                    welcomeActions
+                        .padding(.horizontal)
+                        .padding(.bottom)
+                }
             }
         }
         .background(.background)
@@ -175,6 +197,7 @@ struct WelcomeView: View {
                     .accessibilityIdentifier("welcome.sign-up")
             }
         }
+        .anchorPreference(key: WelcomeActionsBoundsKey.self, value: .bounds) { $0 }
     }
 
     private func open(_ route: SheetRoute) {

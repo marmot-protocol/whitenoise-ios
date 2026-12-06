@@ -29248,7 +29248,7 @@
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Napauttamalla Kirjaudu sisään tai Luo tili hyväksyt [käyttöehtomme](https://whitenoise.chat/terms) ja [hyväksyttävän käytön käytäntömme](https://whitenoise.chat/terms#section-7)."
+            "value" : "Napauttamalla Kirjaudu sisään tai Rekisteröidy hyväksyt [käyttöehtomme](https://whitenoise.chat/terms) ja [hyväksyttävän käytön käytäntömme](https://whitenoise.chat/terms#section-7)."
           }
         },
         "fr" : {
@@ -29266,7 +29266,7 @@
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ao tocar em Entrar ou Criar conta, você concorda com nossos [Termos de Serviço](https://whitenoise.chat/terms) e nossa [Política de Uso Aceitável](https://whitenoise.chat/terms#section-7)."
+            "value" : "Ao tocar em Entrar ou Cadastrar-se, você concorda com nossos [Termos de Serviço](https://whitenoise.chat/terms) e nossa [Política de Uso Aceitável](https://whitenoise.chat/terms#section-7)."
           }
         },
         "ru" : {
@@ -29278,7 +29278,7 @@
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Giriş Yap veya Kaydol seçeneğine dokunarak [Hizmet Şartlarımızı](https://whitenoise.chat/terms) ve [Kabul Edilebilir Kullanım Politikamızı](https://whitenoise.chat/terms#section-7) kabul etmiş olursun."
+            "value" : "Oturum Aç veya Kaydol seçeneğine dokunarak [Hizmet Şartlarımızı](https://whitenoise.chat/terms) ve [Kabul Edilebilir Kullanım Politikamızı](https://whitenoise.chat/terms#section-7) kabul etmiş olursun."
           }
         },
         "zh-Hans" : {
