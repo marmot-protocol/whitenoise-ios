@@ -110,8 +110,11 @@ nonisolated enum GroupSystemEventPresentation {
         )
     }
 
-    static func retentionSettingLabel(seconds: UInt64) -> String {
-        seconds == 0 ? L10n.string("Off") : retentionDurationText(seconds: seconds)
+    static func retentionSettingLabel(
+        seconds: UInt64,
+        locale: Locale = AppLanguage.currentLocale
+    ) -> String {
+        seconds == 0 ? L10n.string("Off") : retentionDurationText(seconds: seconds, locale: locale)
     }
 
     static func retentionDurationText(
