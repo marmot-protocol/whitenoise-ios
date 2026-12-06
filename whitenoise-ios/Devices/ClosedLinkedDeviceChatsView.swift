@@ -177,13 +177,14 @@ struct ClosedLinkedDeviceChatsView: View {
               let accountRef = appState.activeAccountRef else { return }
         enablingGroupId = row.groupIdHex
         errorMessage = nil
+        let generation = appState.runtimeGeneration
         defer { enablingGroupId = nil }
         do {
             appState.present(.warning(
                 L10n.string("Turning on linked devices…"),
                 message: L10n.string("Publishing group update.")
             ))
-            _ = try await GroupChangeAdvisoryRetry.perform(
+            let result = try await GroupChangeAdvisoryRetry.perform(
                 prompter: advisoryPrompter,
                 client: { try appState.currentMarmotClient() },
                 accountRef: accountRef,
@@ -194,17 +195,39 @@ struct ClosedLinkedDeviceChatsView: View {
                     groupIdHex: row.groupIdHex
                 )
             }
-            guard appState.activeAccountRef == accountRef else { return }
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
+            let refreshedActivation = try? await appState.currentMarmotClient()
+                .marmot
+                .accountDevicesActivation(accountRef: accountRef, groupIdHex: row.groupIdHex)
+                .activation
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             await store.refresh(using: appState)
             await loadChatTitles()
-            Haptics.success()
-            appState.present(.success(
-                L10n.string("Linked devices turned on"),
-                message: L10n.string("Members’ linked devices can now join this chat.")
-            ))
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
+            let outcome = AccountDevicesActivationPresentation.enableOutcome(
+                disposition: result.summary.acceptDisposition,
+                refreshedActivation: refreshedActivation
+            )
+            if outcome == .confirmed {
+                Haptics.success()
+            } else {
+                Haptics.warning()
+            }
+            appState.present(outcome.toast)
         } catch {
-            guard appState.activeAccountRef == accountRef else { return }
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             await store.refresh(using: appState)
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             if error is GroupChangeAdvisoryDeclined { return }
             let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             errorMessage = message
