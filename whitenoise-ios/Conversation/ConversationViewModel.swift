@@ -1447,8 +1447,18 @@ final class ConversationViewModel {
         canSendMessages
     }
 
-    func createPoll(_ submission: PollDraft.Submission) async throws {
+    func createPoll(
+        _ submission: PollDraft.Submission,
+        expectedAccountRef: String? = nil,
+        expectedGroupIdHex: String? = nil
+    ) async throws {
         guard canCreatePolls, let appState, let accountRef = appState.activeAccountRef else {
+            throw PollActionError.unavailable
+        }
+        if let expectedAccountRef, accountRef != expectedAccountRef {
+            throw PollActionError.unavailable
+        }
+        if let expectedGroupIdHex, group.groupIdHex != expectedGroupIdHex {
             throw PollActionError.unavailable
         }
         let client = try appState.currentMarmotClient()
@@ -1462,6 +1472,7 @@ final class ConversationViewModel {
             endsAt: submission.endsAt,
             messageTags: ComposerModel.replyTags(to: replyTarget)
         )
+        guard appState.activeAccountRef == accountRef, appState.client === client else { return }
         clearReply(ifTargeting: replyTarget)
     }
 

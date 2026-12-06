@@ -206,4 +206,241 @@ struct PollPresentationTests {
         #expect(!ComposerAttachmentOption.available(cameraAvailable: true, gifsAvailable: true).contains(.poll))
         #expect(ComposerAttachmentOption.available(cameraAvailable: true, gifsAvailable: true, pollsAvailable: true).last == .poll)
     }
+
+    // MARK: Custom closing durations
+
+    @Test func customDurationConvertsAllUnitsAndHonorsInclusiveBounds() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+
+        var draft = PollDraft()
+        draft.question = "Ship?"
+        draft.options = ["Yes", "No"]
+        draft.duration = .custom
+
+        // Minimum inclusive bound: 1 second.
+        draft.customDurationAmount = "1"
+        draft.customDurationUnit = .seconds
+        #expect(try draft.validated(now: now).get().endsAt == 10_001)
+
+        // Minutes, hours, days conversions.
+        draft.customDurationAmount = "15"
+        draft.customDurationUnit = .minutes
+        #expect(try draft.validated(now: now).get().endsAt == 10_000 + 15 * 60)
+
+        draft.customDurationAmount = "3"
+        draft.customDurationUnit = .hours
+        #expect(try draft.validated(now: now).get().endsAt == 10_000 + 3 * 3_600)
+
+        draft.customDurationAmount = "2"
+        draft.customDurationUnit = .days
+        #expect(try draft.validated(now: now).get().endsAt == 10_000 + 2 * 86_400)
+
+        // Maximum inclusive bound: 30 days in every unit.
+        draft.customDurationAmount = "30"
+        draft.customDurationUnit = .days
+        #expect(try draft.validated(now: now).get().endsAt == 10_000 + 2_592_000)
+
+        draft.customDurationAmount = "720"
+        draft.customDurationUnit = .hours
+        #expect(try draft.validated(now: now).get().endsAt == 10_000 + 2_592_000)
+
+        draft.customDurationAmount = "43200"
+        draft.customDurationUnit = .minutes
+        #expect(try draft.validated(now: now).get().endsAt == 10_000 + 2_592_000)
+
+        draft.customDurationAmount = "2592000"
+        draft.customDurationUnit = .seconds
+        #expect(try draft.validated(now: now).get().endsAt == 10_000 + 2_592_000)
+    }
+
+    @Test func customDurationAcceptsLocaleDecimalDigitsAndRejectsInvalidOrOverflowingValues() throws {
+        let now = Date(timeIntervalSince1970: 5_000)
+
+        var draft = PollDraft()
+        draft.question = "When?"
+        draft.options = ["Now", "Later"]
+        draft.duration = .custom
+        draft.customDurationUnit = .minutes
+
+        // Arabic-Indic, Persian, and Devanagari decimal digits parse consistently.
+        draft.customDurationAmount = " ١٥ "
+        #expect(try draft.validated(now: now).get().endsAt == 5_000 + 15 * 60)
+        #expect(!draft.hasInvalidTypedCustomDuration)
+
+        draft.customDurationAmount = "۳۰"
+        #expect(try draft.validated(now: now).get().endsAt == 5_000 + 30 * 60)
+
+        draft.customDurationAmount = "१२"
+        #expect(try draft.validated(now: now).get().endsAt == 5_000 + 12 * 60)
+
+        // Blank, zero, negative, fractional, malformed, out-of-range, and overflowing values are rejected without clamping.
+        let invalidInputs: [(String, PollDraft.CustomDurationUnit)] = [
+            ("", .minutes),
+            ("   ", .hours),
+            ("0", .seconds),
+            ("٠", .minutes),
+            ("-5", .minutes),
+            ("+5", .minutes),
+            ("1.5", .hours),
+            ("1,5", .hours),
+            ("1,000", .seconds),
+            ("10m", .minutes),
+            ("abc", .days),
+            ("²", .hours),
+            ("31", .days),
+            ("721", .hours),
+            ("43201", .minutes),
+            ("2592001", .seconds),
+            ("18446744073709551615", .seconds),
+            ("99999999999999999999999999999", .days)
+        ]
+
+        for (amount, unit) in invalidInputs {
+            draft.customDurationAmount = amount
+            draft.customDurationUnit = unit
+            #expect(draft.validated(now: now) == .failure(.invalidCustomDuration))
+            let expectedTypedInvalid = !amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            #expect(draft.hasInvalidTypedCustomDuration == expectedTypedInvalid)
+        }
+    }
+
+    @Test func switchingBetweenPresetsAndCustomPreservesCustomInputAndPollFields() throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+
+        var draft = PollDraft()
+        draft.question = "Coffee?"
+        draft.options = ["Espresso", "Matcha"]
+        draft.allowsMultipleAnswers = true
+        draft.duration = .custom
+        draft.customDurationAmount = "45"
+        draft.customDurationUnit = .minutes
+
+        // Switch to a preset: preset wins, custom fields and question/options remain intact.
+        draft.duration = .oneHour
+        let presetSubmission = try draft.validated(now: now).get()
+        #expect(presetSubmission.question == "Coffee?")
+        #expect(presetSubmission.options == ["Espresso", "Matcha"])
+        #expect(presetSubmission.endsAt == 1_000 + 3_600)
+        #expect(draft.customDurationAmount == "45")
+        #expect(draft.customDurationUnit == .minutes)
+
+        // Switch back to custom: previous custom input is restored verbatim.
+        draft.duration = .custom
+        let customSubmission = try draft.validated(now: now).get()
+        #expect(customSubmission.endsAt == 1_000 + 45 * 60)
+        #expect(customSubmission.pollType == .multipleChoice)
+    }
+
+    @MainActor @Test func composerComputesDeadlineAtSendTimeNotOpenTime() async throws {
+        var clock = Date(timeIntervalSince1970: 2_000)
+        let controller = PollComposerController(now: { clock })
+        controller.draft.question = "Dinner?"
+        controller.draft.options = ["Pizza", "Sushi"]
+        controller.draft.duration = .custom
+        controller.draft.customDurationAmount = "20"
+        controller.draft.customDurationUnit = .seconds
+
+        // User spends 90 seconds composing before tapping Send.
+        clock = Date(timeIntervalSince1970: 2_090)
+
+        let sent = TestLatch()
+        var received: PollDraft.Submission?
+        controller.submit { submission in
+            received = submission
+            sent.signal()
+        }
+        try await sent.wait(timeout: .seconds(5))
+
+        #expect(received?.endsAt == 2_090 + 20)
+    }
+
+    @MainActor @Test func composerRetainsInputOnFailureIgnoresDuplicateTapsAndHandlesCancellation() async throws {
+        let controller = PollComposerController(now: { Date(timeIntervalSince1970: 10_000) })
+        controller.draft.question = "Retain me?"
+        controller.draft.options = ["One", "Two"]
+        controller.draft.allowsMultipleAnswers = true
+        controller.draft.duration = .custom
+        controller.draft.customDurationAmount = "5"
+        controller.draft.customDurationUnit = .hours
+
+        // Failed send retains every field for retry and sets an inline error.
+        enum SendFailure: Error { case offline }
+        let failed = TestLatch()
+        controller.submit { _ in
+            defer { failed.signal() }
+            throw SendFailure.offline
+        }
+        try await failed.wait(timeout: .seconds(5))
+        try await eventually(timeout: .seconds(5)) { !controller.isSending }
+
+        #expect(controller.sendError != nil)
+        #expect(controller.draft.question == "Retain me?")
+        #expect(controller.draft.options == ["One", "Two"])
+        #expect(controller.draft.allowsMultipleAnswers)
+        #expect(controller.draft.duration == .custom)
+        #expect(controller.draft.customDurationAmount == "5")
+        #expect(controller.draft.customDurationUnit == .hours)
+
+        // Duplicate tap while a send is in flight is ignored; cancelling clears sending without surfacing a send error.
+        let started = TestLatch()
+        let cancelled = TestLatch()
+        var callCount = 0
+        controller.submit { _ in
+            callCount += 1
+            started.signal()
+            do {
+                try await parkUntilCancelled(timeout: .seconds(5))
+            } catch is CancellationError {
+                cancelled.signal()
+                throw CancellationError()
+            }
+        }
+        try await started.wait(timeout: .seconds(5))
+        #expect(controller.isSending)
+
+        // Second tap while in flight must not start a second request.
+        controller.submit { _ in
+            callCount += 1
+        }
+        #expect(callCount == 1)
+
+        controller.cancel()
+        try await cancelled.wait(timeout: .seconds(5))
+        #expect(!controller.isSending)
+        #expect(controller.sendError == nil)
+    }
+
+    @Test func composerSessionRejectsStaleAccountGroupOrNewerPresentation() {
+        let original = PollComposerSession(accountRef: "account-a", groupIdHex: "group-1")
+        let newer = PollComposerSession(accountRef: "account-a", groupIdHex: "group-1")
+
+        #expect(original.isCurrent(
+            activeAccountRef: "account-a",
+            groupIdHex: "group-1",
+            activeSessionID: original.id
+        ))
+        // Different account cannot match.
+        #expect(!original.isCurrent(
+            activeAccountRef: "account-b",
+            groupIdHex: "group-1",
+            activeSessionID: original.id
+        ))
+        // Different conversation cannot match.
+        #expect(!original.isCurrent(
+            activeAccountRef: "account-a",
+            groupIdHex: "group-2",
+            activeSessionID: original.id
+        ))
+        // A newly opened composer session cannot be dismissed or conflated with an older one.
+        #expect(!original.isCurrent(
+            activeAccountRef: "account-a",
+            groupIdHex: "group-1",
+            activeSessionID: newer.id
+        ))
+        #expect(!original.isCurrent(
+            activeAccountRef: "account-a",
+            groupIdHex: "group-1",
+            activeSessionID: nil
+        ))
+    }
 }
