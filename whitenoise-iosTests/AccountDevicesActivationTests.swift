@@ -412,6 +412,90 @@ struct AccountDevicesActivationTests {
         #expect(queued.message != awaiting.message)
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesSuppressesStaleToastWhenCancelledDuringRefresh() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(client: client)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let target = group(name: "Design Team", id: hex("48"))
+            let refreshCheckpoint = AsyncTestCheckpoint()
+            var calls = ConversationGroupCalls.live
+            calls.enableAccountDevices = { _, _, _ in
+                Self.mutationResult(group: target, accountIdHex: primary.accountIdHex, acceptDisposition: .published)
+            }
+            calls.accountDevicesActivation = { _, _, _ in
+                await refreshCheckpoint.pause()
+                return accountDevicesReadiness(.alreadyEnabled)
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            let enableTask = Task {
+                await viewModel.enableAccountDevices(prompter: GroupChangeAdvisoryPrompter())
+            }
+            await refreshCheckpoint.waitUntilPaused()
+            appState.dismissToast()
+            enableTask.cancel()
+            await refreshCheckpoint.release()
+
+            let message = await enableTask.value
+            #expect(message == nil)
+            #expect(appState.activeToast == nil)
+            #expect(!viewModel.isEnablingAccountDevices)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func enableAccountDevicesSuppressesStaleToastWhenRuntimeGenerationChangesDuringRefresh() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(
+                client: client,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            // Onboarding owns a runtime without launching chat maintenance.
+            appState.setPhase(.onboarding)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+            let initialGeneration = appState.runtimeGeneration
+
+            let target = group(name: "Design Team", id: hex("49"))
+            let refreshCheckpoint = AsyncTestCheckpoint()
+            var calls = ConversationGroupCalls.live
+            calls.enableAccountDevices = { _, _, _ in
+                Self.mutationResult(group: target, accountIdHex: primary.accountIdHex, acceptDisposition: .published)
+            }
+            calls.accountDevicesActivation = { _, _, _ in
+                await refreshCheckpoint.pause()
+                return accountDevicesReadiness(.alreadyEnabled)
+            }
+
+            let viewModel = ConversationViewModel(appState: appState, group: target, groupCalls: calls)
+            let enableTask = Task {
+                await viewModel.enableAccountDevices(prompter: GroupChangeAdvisoryPrompter())
+            }
+            await refreshCheckpoint.waitUntilPaused()
+            appState.dismissToast()
+
+            await appState.runtimeLifecycle.startRuntimeSuspension().value
+            await appState.runtimeLifecycle.startForegroundActivation().value
+            #expect(appState.runtimeGeneration > initialGeneration)
+            // Restore the active profile so only runtimeGeneration distinguishes the stale refresh.
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            await refreshCheckpoint.release()
+            let message = await enableTask.value
+            #expect(message == nil)
+            #expect(appState.activeToast == nil)
+            #expect(!viewModel.isEnablingAccountDevices)
+        }
+    }
+
     private static func mutationResult(
         group: AppGroupRecordFfi,
         accountIdHex: String,

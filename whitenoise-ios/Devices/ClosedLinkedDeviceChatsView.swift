@@ -177,6 +177,7 @@ struct ClosedLinkedDeviceChatsView: View {
               let accountRef = appState.activeAccountRef else { return }
         enablingGroupId = row.groupIdHex
         errorMessage = nil
+        let generation = appState.runtimeGeneration
         defer { enablingGroupId = nil }
         do {
             appState.present(.warning(
@@ -194,15 +195,21 @@ struct ClosedLinkedDeviceChatsView: View {
                     groupIdHex: row.groupIdHex
                 )
             }
-            guard appState.activeAccountRef == accountRef else { return }
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             let refreshedActivation = try? await appState.currentMarmotClient()
                 .marmot
                 .accountDevicesActivation(accountRef: accountRef, groupIdHex: row.groupIdHex)
                 .activation
-            guard appState.activeAccountRef == accountRef else { return }
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             await store.refresh(using: appState)
             await loadChatTitles()
-            guard appState.activeAccountRef == accountRef, !Task.isCancelled else { return }
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             let outcome = AccountDevicesActivationPresentation.enableOutcome(
                 disposition: result.summary.acceptDisposition,
                 refreshedActivation: refreshedActivation
@@ -214,9 +221,13 @@ struct ClosedLinkedDeviceChatsView: View {
             }
             appState.present(outcome.toast)
         } catch {
-            guard appState.activeAccountRef == accountRef, !Task.isCancelled else { return }
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             await store.refresh(using: appState)
-            guard appState.activeAccountRef == accountRef, !Task.isCancelled else { return }
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return }
             if error is GroupChangeAdvisoryDeclined { return }
             let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             errorMessage = message

@@ -3209,6 +3209,7 @@ final class ConversationViewModel {
         isEnablingAccountDevices = true
         defer { isEnablingAccountDevices = false }
         let groupIdHex = group.groupIdHex
+        let generation = appState.runtimeGeneration
         do {
             appState.present(.warning(
                 L10n.string("Turning on linked devices…"),
@@ -3223,12 +3224,16 @@ final class ConversationViewModel {
                 try await self.groupCalls.enableAccountDevices(client, accountRef, groupIdHex)
             }
             guard appState.activeAccountRef == accountRef,
-                  group.groupIdHex == groupIdHex else { return nil }
+                  group.groupIdHex == groupIdHex,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return nil }
             applyGroupMutation(result)
             onGroupChanged(group)
             let refreshedActivation = await refreshAccountDevicesActivation()
             guard appState.activeAccountRef == accountRef,
-                  group.groupIdHex == groupIdHex else { return nil }
+                  group.groupIdHex == groupIdHex,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return nil }
             let outcome = AccountDevicesActivationPresentation.enableOutcome(
                 disposition: result.summary.acceptDisposition,
                 refreshedActivation: refreshedActivation
@@ -3242,11 +3247,15 @@ final class ConversationViewModel {
             return nil
         } catch {
             guard appState.activeAccountRef == accountRef,
-                  group.groupIdHex == groupIdHex else { return nil }
+                  group.groupIdHex == groupIdHex,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return nil }
             _ = await refreshGroupManagement()
             await refreshAccountDevicesActivation()
             guard appState.activeAccountRef == accountRef,
-                  group.groupIdHex == groupIdHex else { return nil }
+                  group.groupIdHex == groupIdHex,
+                  appState.runtimeGeneration == generation,
+                  !Task.isCancelled else { return nil }
             let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             // Choosing Wait is not a failure.
             if !(error is GroupChangeAdvisoryDeclined) {
