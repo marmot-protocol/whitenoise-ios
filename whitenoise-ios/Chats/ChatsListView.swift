@@ -64,6 +64,8 @@ struct ChatsListView: View {
     @State private var identifierQuery = RecipientQueryModel()
     @State private var scope: ChatScope = .active
     @State private var listViewport = ChatListViewport()
+    @State private var isJumpToTopVisible = false
+    @State private var jumpToTopTask: Task<Void, Never>?
     @State private var selectedChatIds = Set<String>()
     @State private var chatListEditMode: EditMode = .inactive
     @State private var showBulkDeleteConfirmation = false
@@ -495,12 +497,27 @@ struct ChatsListView: View {
                 exitSearch()
                 pendingMute = nil
                 endSelectionMode()
+                resetJumpToTop()
             }
             .onChange(of: appState.runtimeGeneration) { _, _ in
                 pendingMute = nil
                 bulkLeave.cancelConfirmation()
                 showBulkLeaveConfirmation = false
                 bulkLeaveRequest = nil
+                resetJumpToTop()
+            }
+            .onChange(of: scope) { _, _ in
+                resetJumpToTop()
+            }
+            .onChange(of: search.query) { _, _ in
+                resetJumpToTop()
+            }
+            .onChange(of: selectionMode) { _, isSelecting in
+                if isSelecting {
+                    jumpToTopTask?.cancel()
+                    jumpToTopTask = nil
+                    isJumpToTopVisible = false
+                }
             }
             .onChange(of: path.count) { oldCount, count in
                 if count > 0 || (oldCount > 0 && count == 0) {
@@ -700,57 +717,103 @@ struct ChatsListView: View {
             let canReorderPinnedRows = selectionMode && groupsPinnedRows
             let pinnedRows = groupsPinnedRows ? rows.filter(\.isPinned) : []
             let otherRows = groupsPinnedRows ? rows.filter { !$0.isPinned } : []
+            let displayedRows = groupsPinnedRows ? (pinnedRows + otherRows) : rows
+            let displayedRowIDs = displayedRows.map(\.id)
+            let hasMoreBefore = viewModel.windowSnapshot?.hasMoreBefore == true
 
-            List {
-                if viewModel.windowSnapshot?.hasMoreBefore == true {
-                    windowPageButton(.backward, viewModel: viewModel)
-                    Button("Return to newest chats") {
+            ScrollViewReader { proxy in
+                List {
+                    if hasMoreBefore {
+                        windowPageButton(.backward, viewModel: viewModel)
+                        Button("Return to newest chats") {
+                            listViewport.requestTop()
+                            Task { await viewModel.returnWindowToTop() }
+                        }
+                    }
+                    if groupsPinnedRows {
+                        ForEach(pinnedRows) { item in
+                            chatListRow(item)
+                                .id(item.id)
+                                .moveDisabled(!canReorderPinnedRows)
+                        }
+                        .onMove { source, destination in
+                            guard canReorderPinnedRows else { return }
+                            movePinnedRows(pinnedRows, from: source, to: destination)
+                        }
+
+                        ForEach(otherRows) { item in
+                            chatListRow(item)
+                                .id(item.id)
+                        }
+                    } else {
+                        ForEach(rows) { item in
+                            chatListRow(item)
+                                .id(item.id)
+                        }
+                    }
+                    if viewModel.windowSnapshot?.hasMoreAfter == true {
+                        windowPageButton(.forward, viewModel: viewModel)
+                    }
+                    if let error = viewModel.pageError {
+                        Text(error).foregroundStyle(.secondary)
+                    }
+                }
+                .onScrollGeometryChange(for: Int.self) { geometry in
+                    Int(max(0, geometry.contentOffset.y + geometry.contentInsets.top) / 24)
+                } action: { _, _ in
+                    updateJumpToTopVisibility(
+                        displayedRowIDs: displayedRowIDs,
+                        hasMoreBefore: hasMoreBefore
+                    )
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .idle {
+                        if let id = listViewport.visibleAnchor() {
+                            viewModel.setVisibleWindowAnchor(id)
+                        }
+                        updateJumpToTopVisibility(
+                            displayedRowIDs: displayedRowIDs,
+                            hasMoreBefore: hasMoreBefore
+                        )
+                    }
+                }
+                .onChange(of: hasMoreBefore) { _, newValue in
+                    updateJumpToTopVisibility(
+                        displayedRowIDs: displayedRowIDs,
+                        hasMoreBefore: newValue
+                    )
+                }
+                .onChange(of: displayedRowIDs) { _, newIDs in
+                    updateJumpToTopVisibility(
+                        displayedRowIDs: newIDs,
+                        hasMoreBefore: hasMoreBefore
+                    )
+                }
+                .environment(\.editMode, $chatListEditMode)
+                .listStyle(.plain)
+                .compatibleBottomScrollEdgeEffect()
+                .overlay {
+                    if rows.isEmpty { emptyState }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    jumpToTopButton(
+                        proxy: proxy,
+                        viewModel: viewModel,
+                        displayedRowIDs: displayedRowIDs,
+                        hasMoreBefore: hasMoreBefore
+                    )
+                }
+                .animation(
+                    reduceMotion ? nil : .smooth(duration: 0.2),
+                    value: isJumpToTopVisible
+                )
+                .refreshable {
+                    if case .window = viewModel.listMode {
                         listViewport.requestTop()
-                        Task { await viewModel.returnWindowToTop() }
+                        await viewModel.returnWindowToTop()
+                    } else {
+                        await viewModel.refreshRows()
                     }
-                }
-                if groupsPinnedRows {
-                    ForEach(pinnedRows) { item in
-                        chatListRow(item)
-                            .moveDisabled(!canReorderPinnedRows)
-                    }
-                    .onMove { source, destination in
-                        guard canReorderPinnedRows else { return }
-                        movePinnedRows(pinnedRows, from: source, to: destination)
-                    }
-
-                    ForEach(otherRows) { item in
-                        chatListRow(item)
-                    }
-                } else {
-                    ForEach(rows) { item in
-                        chatListRow(item)
-                    }
-                }
-                if viewModel.windowSnapshot?.hasMoreAfter == true {
-                    windowPageButton(.forward, viewModel: viewModel)
-                }
-                if let error = viewModel.pageError {
-                    Text(error).foregroundStyle(.secondary)
-                }
-            }
-            .onScrollPhaseChange { _, phase in
-                if phase == .idle, let id = listViewport.visibleAnchor() {
-                    viewModel.setVisibleWindowAnchor(id)
-                }
-            }
-            .environment(\.editMode, $chatListEditMode)
-            .listStyle(.plain)
-            .compatibleBottomScrollEdgeEffect()
-            .overlay {
-                if rows.isEmpty { emptyState }
-            }
-            .refreshable {
-                if case .window = viewModel.listMode {
-                    listViewport.requestTop()
-                    await viewModel.returnWindowToTop()
-                } else {
-                    await viewModel.refreshRows()
                 }
             }
         }
@@ -777,6 +840,111 @@ struct ChatsListView: View {
     private func requestWindowPage(_ direction: ChatListPageDirectionFfi, viewModel: ChatsListViewModel) {
         if let id = listViewport.visibleAnchor() { viewModel.setVisibleWindowAnchor(id) }
         Task { await viewModel.pageWindow(direction) }
+    }
+
+    private func resetJumpToTop() {
+        jumpToTopTask?.cancel()
+        jumpToTopTask = nil
+        isJumpToTopVisible = false
+    }
+
+    private func updateJumpToTopVisibility(displayedRowIDs: [String], hasMoreBefore: Bool) {
+        let firstVisibleIndex = ChatListJumpToTopPresentation.firstVisibleIndex(
+            anchorID: listViewport.visibleAnchor(),
+            in: displayedRowIDs
+        )
+        let nextVisible = ChatListJumpToTopPresentation.isVisible(
+            previous: isJumpToTopVisible,
+            firstVisibleIndex: firstVisibleIndex,
+            hasMoreBefore: hasMoreBefore,
+            selectionActive: selectionMode,
+            rowCount: displayedRowIDs.count
+        )
+        if nextVisible != isJumpToTopVisible {
+            isJumpToTopVisible = nextVisible
+        }
+    }
+
+    @ViewBuilder
+    private func jumpToTopButton(
+        proxy: ScrollViewProxy,
+        viewModel: ChatsListViewModel,
+        displayedRowIDs: [String],
+        hasMoreBefore: Bool
+    ) -> some View {
+        if isJumpToTopVisible, !selectionMode, !displayedRowIDs.isEmpty {
+            WNIconButton(title: "Scroll to top", systemImage: "arrow.up") {
+                Haptics.tap()
+                performJumpToTop(
+                    proxy: proxy,
+                    viewModel: viewModel,
+                    displayedRowIDs: displayedRowIDs,
+                    hasMoreBefore: hasMoreBefore
+                )
+            }
+            .accessibilityLabel(L10n.string("Scroll to top"))
+            .padding(.trailing, 16)
+            .padding(.bottom, 12)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+        }
+    }
+
+    private func performJumpToTop(
+        proxy: ScrollViewProxy,
+        viewModel: ChatsListViewModel,
+        displayedRowIDs: [String],
+        hasMoreBefore: Bool
+    ) {
+        let firstVisibleIndex = ChatListJumpToTopPresentation.firstVisibleIndex(
+            anchorID: listViewport.visibleAnchor(),
+            in: displayedRowIDs
+        )
+        let action = ChatListJumpToTopPresentation.action(
+            firstVisibleIndex: firstVisibleIndex,
+            hasMoreBefore: hasMoreBefore,
+            rowCount: displayedRowIDs.count,
+            reduceMotion: reduceMotion
+        )
+        jumpToTopTask?.cancel()
+        jumpToTopTask = nil
+        isJumpToTopVisible = false
+
+        switch action {
+        case .none:
+            return
+        case .returnWindowToTop:
+            listViewport.requestTop()
+            jumpToTopTask = Task { @MainActor in
+                await viewModel.returnWindowToTop()
+            }
+        case .scrollToTop(let snapIndex, let animated):
+            guard let topID = displayedRowIDs.first else { return }
+            jumpToTopTask = Task { @MainActor in
+                let token = listViewport.beginProgrammaticScroll()
+                defer { listViewport.endProgrammaticScroll(token) }
+                if let snapIndex, displayedRowIDs.indices.contains(snapIndex) {
+                    var snapTransaction = Transaction()
+                    snapTransaction.disablesAnimations = true
+                    withTransaction(snapTransaction) {
+                        proxy.scrollTo(displayedRowIDs[snapIndex], anchor: .top)
+                    }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                }
+                if animated {
+                    withAnimation(.smooth(duration: 0.25)) {
+                        proxy.scrollTo(topID, anchor: .top)
+                    }
+                } else {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo(topID, anchor: .top)
+                    }
+                }
+                viewModel.setVisibleWindowAnchor(topID)
+            }
+        }
     }
 
     private func chatListRow(_ item: ChatsListViewModel.Item) -> some View {
@@ -812,9 +980,11 @@ struct ChatsListView: View {
             }
         }
         .background {
-            if let sequence = viewModel?.windowSnapshot?.sequence {
-                ChatListRowAnchor(groupId: item.id, sequence: sequence, viewport: listViewport)
-            }
+            ChatListRowAnchor(
+                groupId: item.id,
+                sequence: viewModel?.windowSnapshot?.sequence ?? 0,
+                viewport: listViewport
+            )
         }
         .contentShape(.rect)
         .onTapGesture {
