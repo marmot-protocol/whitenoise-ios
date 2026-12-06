@@ -55,20 +55,22 @@ final class PollComposerController {
         sendError = nil
     }
 
+    @discardableResult
     func submit(
         using onSend: @escaping @MainActor (PollDraft.Submission) async throws -> Void
-    ) {
-        guard !isSending else { return }
+    ) -> Task<Void, Never>? {
+        guard !isSending else { return nil }
         switch draft.validated(now: now()) {
         case .failure(let failure):
             issue = failure
+            return nil
         case .success(let submission):
             sendGeneration &+= 1
             let generation = sendGeneration
             isSending = true
             issue = nil
             sendError = nil
-            sendTask = Task { @MainActor [weak self] in
+            let task = Task { @MainActor [weak self] in
                 guard let self else { return }
                 defer {
                     if self.sendGeneration == generation {
@@ -77,6 +79,9 @@ final class PollComposerController {
                     }
                 }
                 do {
+                    // Prevents a send cancelled before the task body starts from dispatching;
+                    // once MDK accepts a poll, cancellation cannot undo it.
+                    guard !Task.isCancelled, self.sendGeneration == generation else { return }
                     try await onSend(submission)
                 } catch is CancellationError {
                     return
@@ -86,6 +91,8 @@ final class PollComposerController {
                     self.sendError = L10n.string("Couldn’t send the poll. Try again.")
                 }
             }
+            sendTask = task
+            return task
         }
     }
 
@@ -102,6 +109,7 @@ struct PollComposerView: View {
     let onSend: (PollDraft.Submission) async throws -> Void
     let onCancel: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var controller = PollComposerController()
     @FocusState private var focusedField: Field?
 
@@ -166,10 +174,13 @@ struct PollComposerView: View {
                         }
                     }
                     if controller.draft.duration == .custom {
-                        TextField(L10n.string("Duration"), text: $controller.draft.customDurationAmount)
-                            .focused($focusedField, equals: .customDuration)
-                            .keyboardType(.numberPad)
-                            .accessibilityLabel(L10n.string("Duration"))
+                        LabeledContent(L10n.string("Duration")) {
+                            TextField(L10n.string("Duration"), text: $controller.draft.customDurationAmount)
+                                .focused($focusedField, equals: .customDuration)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                                .accessibilityLabel(L10n.string("Duration"))
+                        }
                         Picker(L10n.string("Unit"), selection: $controller.draft.customDurationUnit) {
                             ForEach(PollDraft.CustomDurationUnit.allCases) { unit in
                                 Text(unit.label).tag(unit)

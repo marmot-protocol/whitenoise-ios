@@ -410,6 +410,37 @@ struct PollPresentationTests {
         #expect(controller.sendError == nil)
     }
 
+    @MainActor @Test func cancellingImmediatelyAfterSubmitPreventsSendDispatch() async throws {
+        let controller = PollComposerController(now: { Date(timeIntervalSince1970: 10_000) })
+        controller.draft.question = "Cancel before dispatch?"
+        controller.draft.options = ["Yes", "No"]
+        controller.draft.duration = .custom
+        controller.draft.customDurationAmount = "15"
+        controller.draft.customDurationUnit = .minutes
+
+        var cancelledCallCount = 0
+        let cancelledTask = controller.submit { _ in
+            cancelledCallCount += 1
+        }
+        controller.cancel()
+
+        #expect(cancelledTask != nil)
+        await cancelledTask?.value
+        #expect(cancelledCallCount == 0)
+        #expect(!controller.isSending)
+        #expect(controller.sendError == nil)
+
+        // A subsequent submit on the new generation still dispatches cleanly.
+        let sent = TestLatch()
+        var subsequentSubmission: PollDraft.Submission?
+        controller.submit { submission in
+            subsequentSubmission = submission
+            sent.signal()
+        }
+        try await sent.wait()
+        #expect(subsequentSubmission?.endsAt == 10_000 + 15 * 60)
+    }
+
     @Test func composerSessionRejectsStaleAccountGroupOrNewerPresentation() {
         let original = PollComposerSession(accountRef: "account-a", groupIdHex: "group-1")
         let newer = PollComposerSession(accountRef: "account-a", groupIdHex: "group-1")
