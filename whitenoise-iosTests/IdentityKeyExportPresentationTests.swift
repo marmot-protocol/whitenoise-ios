@@ -68,5 +68,7 @@ struct IdentityKeyExportPresentationTests {
         #expect(IdentityKeyExportPresentation.strength(of: "PasswordPassword123!") == .fair)
         #expect(IdentityKeyExportPresentation.strength(of: "correct Horse 7!") == .strong)
         #expect(IdentityKeyExportPresentation.strength(of: "Tricky-Maple-94!Orbit") == .strong)
+        // Caseless Unicode letters (e.g. Kana/CJK) are not counted as symbols, matching Android's !isLetterOrDigit().
+        #expect(IdentityKeyExportPresentation.strength(of: "あいうえおかきくけこさしすせそた") == .weak)
     }
 }

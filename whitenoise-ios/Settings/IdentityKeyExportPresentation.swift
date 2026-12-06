@@ -66,7 +66,7 @@ nonisolated enum IdentityKeyExportPresentation {
                 hasUpper = true
             } else if CharacterSet.decimalDigits.contains(scalar) {
                 hasDigit = true
-            } else {
+            } else if !CharacterSet.alphanumerics.contains(scalar) {
                 hasSymbol = true
             }
         }
