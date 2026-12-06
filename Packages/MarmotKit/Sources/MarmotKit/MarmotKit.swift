@@ -4750,10 +4750,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func inviteDeliveries(accountRef: String, groupIdHex: String?) async throws  -> [InviteDeliveryFfi]
 
     /**
-     * Invite eligible accounts from `member_refs` and report each account's
-     * resolution outcome. A nonempty request with no eligible account creates
-     * no operation or Commit. Empty requests and native membership-edit
-     * refusals remain errors.
+     * Invite eligible accounts from `member_refs` atomically in a single Commit
+     * and report each account's resolution outcome. A nonempty request with no
+     * eligible account creates no operation or Commit. Empty requests, oversized
+     * or mixed-limit invites, active-plan conflicts, and native membership-edit
+     * refusals fail atomically; use [`Self::invite_members_with_plan`] for
+     * durable size-driven batching and per-invitee execution failures.
      */
     func inviteMembers(accountRef: String, groupIdHex: String, memberRefs: [String]) async throws  -> InviteMembersResultFfi
 
@@ -4770,12 +4772,37 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func inviteMembersDetailedWithInitialAdmins(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String]) async throws  -> GroupInviteResultFfi
 
     /**
-     * Invite `member_refs` and grant admin to `initial_admin_refs` in the
-     * same invite commit. Each initial admin must be requested as an invitee;
-     * only selected accounts receive the grant. Inspect ordered member outcomes
-     * even when the optional operation is present.
+     * Invite `member_refs` and grant admin to `initial_admin_refs` atomically
+     * in one invite commit. Each initial admin must be requested as an invitee;
+     * only selected accounts receive the grant. Use [`Self::invite_members_with_plan`]
+     * for durable size-driven batching and per-invitee execution failures.
      */
     func inviteMembersWithInitialAdmins(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String]) async throws  -> InviteMembersResultFfi
+
+    /**
+     * Invite `member_refs` (and promote `initial_admin_refs`), automatically
+     * splitting into a durable SQLite-backed multi-batch invite plan when
+     * relay limits, mixed target limits, or an already-active plan require it.
+     *
+     * Small invites whose single Commit and inline Welcomes fit relay limits
+     * execute on the fast single-Commit path with `plan = None`. Larger,
+     * mixed-limit, or queued invites return `plan = Some(...)` carrying the
+     * durable `plan_id`, `held_reason`, and typed per-invitee statuses; poll
+     * [`Self::invite_plan`] or [`Self::invite_plans`] to observe background
+     * batch completion.
+     */
+    func inviteMembersWithPlan(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String]) async throws  -> InviteMembersWithPlanResultFfi
+
+    /**
+     * Read one durable batched invite plan by `plan_id`.
+     */
+    func invitePlan(accountRef: String, planId: String) async throws  -> AppInvitePlanFfi?
+
+    /**
+     * List durable batched invite plans for `group_id_hex`, or all active
+     * durable invite plans for the account when `group_id_hex` is `None`.
+     */
+    func invitePlans(accountRef: String, groupIdHex: String?) async throws  -> [AppInvitePlanFfi]
 
     /**
      * Return whether `account_ref` currently follows `user_ref`, using the
@@ -5506,10 +5533,10 @@ public protocol MarmotProtocol: AnyObject, Sendable {
 
     /**
      * Fetch one referenced event from relays when it is missing or stale,
-     * then return its local state. An event-ID preview never refetches once
-     * every relay answered the fetch that cached it; otherwise, and for
-     * `naddr` previews, it refetches after 30 minutes. Calls within 30
-     * seconds of a finished fetch for the same reference return local state.
+     * then return its local state. An event-ID preview refetches after 30
+     * minutes if relay coverage was incomplete or the preview predates
+     * relay hint retention. `naddr` previews also refetch after 30 minutes.
+     * Calls within 30 seconds of a finished fetch for the same reference return local state.
      * A failed or empty fetch keeps prior content.
      */
     func resolvePublicEventPreview(accountRef: String, reference: String) async throws  -> PublicEventPreviewFfi
@@ -10102,10 +10129,12 @@ open func inviteDeliveries(accountRef: String, groupIdHex: String?)async throws 
 }
 
     /**
-     * Invite eligible accounts from `member_refs` and report each account's
-     * resolution outcome. A nonempty request with no eligible account creates
-     * no operation or Commit. Empty requests and native membership-edit
-     * refusals remain errors.
+     * Invite eligible accounts from `member_refs` atomically in a single Commit
+     * and report each account's resolution outcome. A nonempty request with no
+     * eligible account creates no operation or Commit. Empty requests, oversized
+     * or mixed-limit invites, active-plan conflicts, and native membership-edit
+     * refusals fail atomically; use [`Self::invite_members_with_plan`] for
+     * durable size-driven batching and per-invitee execution failures.
      */
 open func inviteMembers(accountRef: String, groupIdHex: String, memberRefs: [String])async throws  -> InviteMembersResultFfi  {
     return
@@ -10170,10 +10199,10 @@ open func inviteMembersDetailedWithInitialAdmins(accountRef: String, groupIdHex:
 }
 
     /**
-     * Invite `member_refs` and grant admin to `initial_admin_refs` in the
-     * same invite commit. Each initial admin must be requested as an invitee;
-     * only selected accounts receive the grant. Inspect ordered member outcomes
-     * even when the optional operation is present.
+     * Invite `member_refs` and grant admin to `initial_admin_refs` atomically
+     * in one invite commit. Each initial admin must be requested as an invitee;
+     * only selected accounts receive the grant. Use [`Self::invite_members_with_plan`]
+     * for durable size-driven batching and per-invitee execution failures.
      */
 open func inviteMembersWithInitialAdmins(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String])async throws  -> InviteMembersResultFfi  {
     return
@@ -10189,6 +10218,79 @@ open func inviteMembersWithInitialAdmins(accountRef: String, groupIdHex: String,
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeInviteMembersResultFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Invite `member_refs` (and promote `initial_admin_refs`), automatically
+     * splitting into a durable SQLite-backed multi-batch invite plan when
+     * relay limits, mixed target limits, or an already-active plan require it.
+     *
+     * Small invites whose single Commit and inline Welcomes fit relay limits
+     * execute on the fast single-Commit path with `plan = None`. Larger,
+     * mixed-limit, or queued invites return `plan = Some(...)` carrying the
+     * durable `plan_id`, `held_reason`, and typed per-invitee statuses; poll
+     * [`Self::invite_plan`] or [`Self::invite_plans`] to observe background
+     * batch completion.
+     */
+open func inviteMembersWithPlan(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String])async throws  -> InviteMembersWithPlanResultFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_invite_members_with_plan(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterSequenceString.lower(memberRefs),FfiConverterSequenceString.lower(initialAdminRefs)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeInviteMembersWithPlanResultFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Read one durable batched invite plan by `plan_id`.
+     */
+open func invitePlan(accountRef: String, planId: String)async throws  -> AppInvitePlanFfi?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_invite_plan(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(planId)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterOptionTypeAppInvitePlanFfi.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * List durable batched invite plans for `group_id_hex`, or all active
+     * durable invite plans for the account when `group_id_hex` is `None`.
+     */
+open func invitePlans(accountRef: String, groupIdHex: String?)async throws  -> [AppInvitePlanFfi]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_invite_plans(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterOptionString.lower(groupIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeAppInvitePlanFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -12332,10 +12434,10 @@ open func resetIncompleteAccountSetup(nsec: String, acknowledgePossibleKeyPackag
 
     /**
      * Fetch one referenced event from relays when it is missing or stale,
-     * then return its local state. An event-ID preview never refetches once
-     * every relay answered the fetch that cached it; otherwise, and for
-     * `naddr` previews, it refetches after 30 minutes. Calls within 30
-     * seconds of a finished fetch for the same reference return local state.
+     * then return its local state. An event-ID preview refetches after 30
+     * minutes if relay coverage was incomplete or the preview predates
+     * relay hint retention. `naddr` previews also refetch after 30 minutes.
+     * Calls within 30 seconds of a finished fetch for the same reference return local state.
      * A failed or empty fetch keeps prior content.
      */
 open func resolvePublicEventPreview(accountRef: String, reference: String)async throws  -> PublicEventPreviewFfi  {
@@ -20448,6 +20550,454 @@ public func FfiConverterTypeAppGroupRecordFfi_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeAppGroupRecordFfi_lower(_ value: AppGroupRecordFfi) -> RustBuffer {
     return FfiConverterTypeAppGroupRecordFfi.lower(value)
+}
+
+
+public struct AppInvitePlanBatchFfi {
+    public var members: [String]
+    public var treeMode: AppInviteTreeModeFfi
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(members: [String], treeMode: AppInviteTreeModeFfi) {
+        self.members = members
+        self.treeMode = treeMode
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanBatchFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanBatchFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanBatchFfi, rhs: AppInvitePlanBatchFfi) -> Bool {
+        if lhs.members != rhs.members {
+            return false
+        }
+        if lhs.treeMode != rhs.treeMode {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(members)
+        hasher.combine(treeMode)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanBatchFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanBatchFfi {
+        return
+            try AppInvitePlanBatchFfi(
+                members: FfiConverterSequenceString.read(from: &buf),
+                treeMode: FfiConverterTypeAppInviteTreeModeFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanBatchFfi, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.members, into: &buf)
+        FfiConverterTypeAppInviteTreeModeFfi.write(value.treeMode, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanBatchFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanBatchFfi {
+    return try FfiConverterTypeAppInvitePlanBatchFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanBatchFfi_lower(_ value: AppInvitePlanBatchFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanBatchFfi.lower(value)
+}
+
+
+public struct AppInvitePlanFfi {
+    public var planId: String
+    public var groupIdHex: String
+    public var source: AppInvitePlanSourceFfi
+    public var status: AppInvitePlanStatusFfi
+    public var heldReason: AppInvitePlanHoldReasonFfi?
+    public var createdAtMs: UInt64
+    public var updatedAtMs: UInt64
+    public var nextAttemptAtMs: UInt64
+    public var retryAttempts: UInt32
+    public var directoryIncompleteAttempts: UInt32
+    public var nextBatchSeq: UInt64
+    public var inFlight: AppInvitePlanInFlightFfi?
+    public var pendingBatches: [AppInvitePlanBatchFfi]
+    public var terminalFailureKind: String?
+    public var members: [AppInvitePlanMemberFfi]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(planId: String, groupIdHex: String, source: AppInvitePlanSourceFfi, status: AppInvitePlanStatusFfi, heldReason: AppInvitePlanHoldReasonFfi?, createdAtMs: UInt64, updatedAtMs: UInt64, nextAttemptAtMs: UInt64, retryAttempts: UInt32, directoryIncompleteAttempts: UInt32, nextBatchSeq: UInt64, inFlight: AppInvitePlanInFlightFfi?, pendingBatches: [AppInvitePlanBatchFfi], terminalFailureKind: String?, members: [AppInvitePlanMemberFfi]) {
+        self.planId = planId
+        self.groupIdHex = groupIdHex
+        self.source = source
+        self.status = status
+        self.heldReason = heldReason
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+        self.nextAttemptAtMs = nextAttemptAtMs
+        self.retryAttempts = retryAttempts
+        self.directoryIncompleteAttempts = directoryIncompleteAttempts
+        self.nextBatchSeq = nextBatchSeq
+        self.inFlight = inFlight
+        self.pendingBatches = pendingBatches
+        self.terminalFailureKind = terminalFailureKind
+        self.members = members
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanFfi, rhs: AppInvitePlanFfi) -> Bool {
+        if lhs.planId != rhs.planId {
+            return false
+        }
+        if lhs.groupIdHex != rhs.groupIdHex {
+            return false
+        }
+        if lhs.source != rhs.source {
+            return false
+        }
+        if lhs.status != rhs.status {
+            return false
+        }
+        if lhs.heldReason != rhs.heldReason {
+            return false
+        }
+        if lhs.createdAtMs != rhs.createdAtMs {
+            return false
+        }
+        if lhs.updatedAtMs != rhs.updatedAtMs {
+            return false
+        }
+        if lhs.nextAttemptAtMs != rhs.nextAttemptAtMs {
+            return false
+        }
+        if lhs.retryAttempts != rhs.retryAttempts {
+            return false
+        }
+        if lhs.directoryIncompleteAttempts != rhs.directoryIncompleteAttempts {
+            return false
+        }
+        if lhs.nextBatchSeq != rhs.nextBatchSeq {
+            return false
+        }
+        if lhs.inFlight != rhs.inFlight {
+            return false
+        }
+        if lhs.pendingBatches != rhs.pendingBatches {
+            return false
+        }
+        if lhs.terminalFailureKind != rhs.terminalFailureKind {
+            return false
+        }
+        if lhs.members != rhs.members {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(planId)
+        hasher.combine(groupIdHex)
+        hasher.combine(source)
+        hasher.combine(status)
+        hasher.combine(heldReason)
+        hasher.combine(createdAtMs)
+        hasher.combine(updatedAtMs)
+        hasher.combine(nextAttemptAtMs)
+        hasher.combine(retryAttempts)
+        hasher.combine(directoryIncompleteAttempts)
+        hasher.combine(nextBatchSeq)
+        hasher.combine(inFlight)
+        hasher.combine(pendingBatches)
+        hasher.combine(terminalFailureKind)
+        hasher.combine(members)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanFfi {
+        return
+            try AppInvitePlanFfi(
+                planId: FfiConverterString.read(from: &buf),
+                groupIdHex: FfiConverterString.read(from: &buf),
+                source: FfiConverterTypeAppInvitePlanSourceFfi.read(from: &buf),
+                status: FfiConverterTypeAppInvitePlanStatusFfi.read(from: &buf),
+                heldReason: FfiConverterOptionTypeAppInvitePlanHoldReasonFfi.read(from: &buf),
+                createdAtMs: FfiConverterUInt64.read(from: &buf),
+                updatedAtMs: FfiConverterUInt64.read(from: &buf),
+                nextAttemptAtMs: FfiConverterUInt64.read(from: &buf),
+                retryAttempts: FfiConverterUInt32.read(from: &buf),
+                directoryIncompleteAttempts: FfiConverterUInt32.read(from: &buf),
+                nextBatchSeq: FfiConverterUInt64.read(from: &buf),
+                inFlight: FfiConverterOptionTypeAppInvitePlanInFlightFfi.read(from: &buf),
+                pendingBatches: FfiConverterSequenceTypeAppInvitePlanBatchFfi.read(from: &buf),
+                terminalFailureKind: FfiConverterOptionString.read(from: &buf),
+                members: FfiConverterSequenceTypeAppInvitePlanMemberFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.planId, into: &buf)
+        FfiConverterString.write(value.groupIdHex, into: &buf)
+        FfiConverterTypeAppInvitePlanSourceFfi.write(value.source, into: &buf)
+        FfiConverterTypeAppInvitePlanStatusFfi.write(value.status, into: &buf)
+        FfiConverterOptionTypeAppInvitePlanHoldReasonFfi.write(value.heldReason, into: &buf)
+        FfiConverterUInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterUInt64.write(value.updatedAtMs, into: &buf)
+        FfiConverterUInt64.write(value.nextAttemptAtMs, into: &buf)
+        FfiConverterUInt32.write(value.retryAttempts, into: &buf)
+        FfiConverterUInt32.write(value.directoryIncompleteAttempts, into: &buf)
+        FfiConverterUInt64.write(value.nextBatchSeq, into: &buf)
+        FfiConverterOptionTypeAppInvitePlanInFlightFfi.write(value.inFlight, into: &buf)
+        FfiConverterSequenceTypeAppInvitePlanBatchFfi.write(value.pendingBatches, into: &buf)
+        FfiConverterOptionString.write(value.terminalFailureKind, into: &buf)
+        FfiConverterSequenceTypeAppInvitePlanMemberFfi.write(value.members, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanFfi {
+    return try FfiConverterTypeAppInvitePlanFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanFfi_lower(_ value: AppInvitePlanFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanFfi.lower(value)
+}
+
+
+public struct AppInvitePlanInFlightFfi {
+    public var batchSeq: UInt64
+    public var state: AppInvitePlanInFlightStateFfi
+    public var treeMode: AppInviteTreeModeFfi
+    public var commitIdHex: String?
+    public var members: [String]
+    public var initialAdmins: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(batchSeq: UInt64, state: AppInvitePlanInFlightStateFfi, treeMode: AppInviteTreeModeFfi, commitIdHex: String?, members: [String], initialAdmins: [String]) {
+        self.batchSeq = batchSeq
+        self.state = state
+        self.treeMode = treeMode
+        self.commitIdHex = commitIdHex
+        self.members = members
+        self.initialAdmins = initialAdmins
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanInFlightFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanInFlightFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanInFlightFfi, rhs: AppInvitePlanInFlightFfi) -> Bool {
+        if lhs.batchSeq != rhs.batchSeq {
+            return false
+        }
+        if lhs.state != rhs.state {
+            return false
+        }
+        if lhs.treeMode != rhs.treeMode {
+            return false
+        }
+        if lhs.commitIdHex != rhs.commitIdHex {
+            return false
+        }
+        if lhs.members != rhs.members {
+            return false
+        }
+        if lhs.initialAdmins != rhs.initialAdmins {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(batchSeq)
+        hasher.combine(state)
+        hasher.combine(treeMode)
+        hasher.combine(commitIdHex)
+        hasher.combine(members)
+        hasher.combine(initialAdmins)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanInFlightFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanInFlightFfi {
+        return
+            try AppInvitePlanInFlightFfi(
+                batchSeq: FfiConverterUInt64.read(from: &buf),
+                state: FfiConverterTypeAppInvitePlanInFlightStateFfi.read(from: &buf),
+                treeMode: FfiConverterTypeAppInviteTreeModeFfi.read(from: &buf),
+                commitIdHex: FfiConverterOptionString.read(from: &buf),
+                members: FfiConverterSequenceString.read(from: &buf),
+                initialAdmins: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanInFlightFfi, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.batchSeq, into: &buf)
+        FfiConverterTypeAppInvitePlanInFlightStateFfi.write(value.state, into: &buf)
+        FfiConverterTypeAppInviteTreeModeFfi.write(value.treeMode, into: &buf)
+        FfiConverterOptionString.write(value.commitIdHex, into: &buf)
+        FfiConverterSequenceString.write(value.members, into: &buf)
+        FfiConverterSequenceString.write(value.initialAdmins, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanInFlightFfi {
+    return try FfiConverterTypeAppInvitePlanInFlightFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightFfi_lower(_ value: AppInvitePlanInFlightFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanInFlightFfi.lower(value)
+}
+
+
+public struct AppInvitePlanMemberFfi {
+    public var position: UInt32
+    public var accountIdHex: String
+    public var initialAdmin: Bool
+    public var treeMode: AppInviteTreeModeFfi
+    public var status: AppInvitePlanMemberStatusFfi
+    public var updatedAtMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(position: UInt32, accountIdHex: String, initialAdmin: Bool, treeMode: AppInviteTreeModeFfi, status: AppInvitePlanMemberStatusFfi, updatedAtMs: UInt64) {
+        self.position = position
+        self.accountIdHex = accountIdHex
+        self.initialAdmin = initialAdmin
+        self.treeMode = treeMode
+        self.status = status
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanMemberFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanMemberFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanMemberFfi, rhs: AppInvitePlanMemberFfi) -> Bool {
+        if lhs.position != rhs.position {
+            return false
+        }
+        if lhs.accountIdHex != rhs.accountIdHex {
+            return false
+        }
+        if lhs.initialAdmin != rhs.initialAdmin {
+            return false
+        }
+        if lhs.treeMode != rhs.treeMode {
+            return false
+        }
+        if lhs.status != rhs.status {
+            return false
+        }
+        if lhs.updatedAtMs != rhs.updatedAtMs {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(position)
+        hasher.combine(accountIdHex)
+        hasher.combine(initialAdmin)
+        hasher.combine(treeMode)
+        hasher.combine(status)
+        hasher.combine(updatedAtMs)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanMemberFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanMemberFfi {
+        return
+            try AppInvitePlanMemberFfi(
+                position: FfiConverterUInt32.read(from: &buf),
+                accountIdHex: FfiConverterString.read(from: &buf),
+                initialAdmin: FfiConverterBool.read(from: &buf),
+                treeMode: FfiConverterTypeAppInviteTreeModeFfi.read(from: &buf),
+                status: FfiConverterTypeAppInvitePlanMemberStatusFfi.read(from: &buf),
+                updatedAtMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanMemberFfi, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.position, into: &buf)
+        FfiConverterString.write(value.accountIdHex, into: &buf)
+        FfiConverterBool.write(value.initialAdmin, into: &buf)
+        FfiConverterTypeAppInviteTreeModeFfi.write(value.treeMode, into: &buf)
+        FfiConverterTypeAppInvitePlanMemberStatusFfi.write(value.status, into: &buf)
+        FfiConverterUInt64.write(value.updatedAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanMemberFfi {
+    return try FfiConverterTypeAppInvitePlanMemberFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFfi_lower(_ value: AppInvitePlanMemberFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanMemberFfi.lower(value)
 }
 
 
@@ -34103,6 +34653,76 @@ public func FfiConverterTypeInviteMembersResultFfi_lower(_ value: InviteMembersR
 }
 
 
+public struct InviteMembersWithPlanResultFfi {
+    public var invite: InviteMembersResultFfi
+    public var plan: AppInvitePlanFfi?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(invite: InviteMembersResultFfi, plan: AppInvitePlanFfi?) {
+        self.invite = invite
+        self.plan = plan
+    }
+}
+
+#if compiler(>=6)
+extension InviteMembersWithPlanResultFfi: Sendable {}
+#endif
+
+
+extension InviteMembersWithPlanResultFfi: Equatable, Hashable {
+    public static func ==(lhs: InviteMembersWithPlanResultFfi, rhs: InviteMembersWithPlanResultFfi) -> Bool {
+        if lhs.invite != rhs.invite {
+            return false
+        }
+        if lhs.plan != rhs.plan {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(invite)
+        hasher.combine(plan)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInviteMembersWithPlanResultFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InviteMembersWithPlanResultFfi {
+        return
+            try InviteMembersWithPlanResultFfi(
+                invite: FfiConverterTypeInviteMembersResultFfi.read(from: &buf),
+                plan: FfiConverterOptionTypeAppInvitePlanFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: InviteMembersWithPlanResultFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeInviteMembersResultFfi.write(value.invite, into: &buf)
+        FfiConverterOptionTypeAppInvitePlanFfi.write(value.plan, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInviteMembersWithPlanResultFfi_lift(_ buf: RustBuffer) throws -> InviteMembersWithPlanResultFfi {
+    return try FfiConverterTypeInviteMembersWithPlanResultFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInviteMembersWithPlanResultFfi_lower(_ value: InviteMembersWithPlanResultFfi) -> RustBuffer {
+    return FfiConverterTypeInviteMembersWithPlanResultFfi.lower(value)
+}
+
+
 /**
  * How the Welcome's inbox relays answered, as counts, never names: `total`
  * relays it is sent to and `accepted` that stored it; of the rest, by the
@@ -41429,6 +42049,10 @@ public struct PublicEventPreviewFfi {
      * When a relay last confirmed the event, in Unix seconds.
      */
     public var fetchedAt: UInt64?
+    /**
+     * A `nostr:` URI with public relay hints for the verified event, when available.
+     */
+    public var shareReference: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -41441,11 +42065,15 @@ public struct PublicEventPreviewFfi {
          */eventJson: String?,
         /**
          * When a relay last confirmed the event, in Unix seconds.
-         */fetchedAt: UInt64?) {
+         */fetchedAt: UInt64?,
+        /**
+         * A `nostr:` URI with public relay hints for the verified event, when available.
+         */shareReference: String? = nil) {
         self.reference = reference
         self.state = state
         self.eventJson = eventJson
         self.fetchedAt = fetchedAt
+        self.shareReference = shareReference
     }
 }
 
@@ -41468,6 +42096,9 @@ extension PublicEventPreviewFfi: Equatable, Hashable {
         if lhs.fetchedAt != rhs.fetchedAt {
             return false
         }
+        if lhs.shareReference != rhs.shareReference {
+            return false
+        }
         return true
     }
 
@@ -41476,6 +42107,7 @@ extension PublicEventPreviewFfi: Equatable, Hashable {
         hasher.combine(state)
         hasher.combine(eventJson)
         hasher.combine(fetchedAt)
+        hasher.combine(shareReference)
     }
 }
 
@@ -41491,7 +42123,8 @@ public struct FfiConverterTypePublicEventPreviewFfi: FfiConverterRustBuffer {
                 reference: FfiConverterString.read(from: &buf),
                 state: FfiConverterTypePublicEventPreviewStateFfi.read(from: &buf),
                 eventJson: FfiConverterOptionString.read(from: &buf),
-                fetchedAt: FfiConverterOptionUInt64.read(from: &buf)
+                fetchedAt: FfiConverterOptionUInt64.read(from: &buf),
+                shareReference: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -41500,6 +42133,7 @@ public struct FfiConverterTypePublicEventPreviewFfi: FfiConverterRustBuffer {
         FfiConverterTypePublicEventPreviewStateFfi.write(value.state, into: &buf)
         FfiConverterOptionString.write(value.eventJson, into: &buf)
         FfiConverterOptionUInt64.write(value.fetchedAt, into: &buf)
+        FfiConverterOptionString.write(value.shareReference, into: &buf)
     }
 }
 
@@ -48745,6 +49379,597 @@ public func FfiConverterTypeAppGroupHydrationQuarantineReasonFfi_lower(_ value: 
 
 
 extension AppGroupHydrationQuarantineReasonFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanHoldReasonFfi {
+
+    case groupCommitUndelivered
+    case groupCatchingUp
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanHoldReasonFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanHoldReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanHoldReasonFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanHoldReasonFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .groupCommitUndelivered
+
+        case 2: return .groupCatchingUp
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanHoldReasonFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .groupCommitUndelivered:
+            writeInt(&buf, Int32(1))
+
+
+        case .groupCatchingUp:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanHoldReasonFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanHoldReasonFfi {
+    return try FfiConverterTypeAppInvitePlanHoldReasonFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanHoldReasonFfi_lower(_ value: AppInvitePlanHoldReasonFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanHoldReasonFfi.lower(value)
+}
+
+
+extension AppInvitePlanHoldReasonFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanInFlightStateFfi {
+
+    case staging
+    case publishing
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanInFlightStateFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanInFlightStateFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanInFlightStateFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanInFlightStateFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .staging
+
+        case 2: return .publishing
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanInFlightStateFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .staging:
+            writeInt(&buf, Int32(1))
+
+
+        case .publishing:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightStateFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanInFlightStateFfi {
+    return try FfiConverterTypeAppInvitePlanInFlightStateFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightStateFfi_lower(_ value: AppInvitePlanInFlightStateFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanInFlightStateFfi.lower(value)
+}
+
+
+extension AppInvitePlanInFlightStateFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanMemberFailureFfi {
+
+    case missingKeyPackage
+    case obsoleteKeyPackage
+    case invalidKeyPackage
+    case incompatibleKeyPackage
+    case missingInboxRoute
+    case directoryLookupIncomplete
+    case eventTooLarge(artifact: OversizedArtifactFfi, sizeClass: EventSizeClassFfi
+    )
+    case notGroupAdmin
+    case groupTerminal
+    case groupUnavailable
+    case noUsableRelay
+    case stageFailed
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanMemberFailureFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanMemberFailureFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanMemberFailureFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanMemberFailureFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .missingKeyPackage
+
+        case 2: return .obsoleteKeyPackage
+
+        case 3: return .invalidKeyPackage
+
+        case 4: return .incompatibleKeyPackage
+
+        case 5: return .missingInboxRoute
+
+        case 6: return .directoryLookupIncomplete
+
+        case 7: return .eventTooLarge(artifact: try FfiConverterTypeOversizedArtifactFfi.read(from: &buf), sizeClass: try FfiConverterTypeEventSizeClassFfi.read(from: &buf)
+        )
+
+        case 8: return .notGroupAdmin
+
+        case 9: return .groupTerminal
+
+        case 10: return .groupUnavailable
+
+        case 11: return .noUsableRelay
+
+        case 12: return .stageFailed
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanMemberFailureFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .missingKeyPackage:
+            writeInt(&buf, Int32(1))
+
+
+        case .obsoleteKeyPackage:
+            writeInt(&buf, Int32(2))
+
+
+        case .invalidKeyPackage:
+            writeInt(&buf, Int32(3))
+
+
+        case .incompatibleKeyPackage:
+            writeInt(&buf, Int32(4))
+
+
+        case .missingInboxRoute:
+            writeInt(&buf, Int32(5))
+
+
+        case .directoryLookupIncomplete:
+            writeInt(&buf, Int32(6))
+
+
+        case let .eventTooLarge(artifact,sizeClass):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeOversizedArtifactFfi.write(artifact, into: &buf)
+            FfiConverterTypeEventSizeClassFfi.write(sizeClass, into: &buf)
+
+
+        case .notGroupAdmin:
+            writeInt(&buf, Int32(8))
+
+
+        case .groupTerminal:
+            writeInt(&buf, Int32(9))
+
+
+        case .groupUnavailable:
+            writeInt(&buf, Int32(10))
+
+
+        case .noUsableRelay:
+            writeInt(&buf, Int32(11))
+
+
+        case .stageFailed:
+            writeInt(&buf, Int32(12))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFailureFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanMemberFailureFfi {
+    return try FfiConverterTypeAppInvitePlanMemberFailureFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFailureFfi_lower(_ value: AppInvitePlanMemberFailureFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanMemberFailureFfi.lower(value)
+}
+
+
+extension AppInvitePlanMemberFailureFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanMemberStatusFfi {
+
+    case pending
+    case inFlight
+    case confirmed(commitIdHex: String
+    )
+    case alreadyMember
+    case failed(failure: AppInvitePlanMemberFailureFfi
+    )
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanMemberStatusFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanMemberStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanMemberStatusFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanMemberStatusFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .pending
+
+        case 2: return .inFlight
+
+        case 3: return .confirmed(commitIdHex: try FfiConverterString.read(from: &buf)
+        )
+
+        case 4: return .alreadyMember
+
+        case 5: return .failed(failure: try FfiConverterTypeAppInvitePlanMemberFailureFfi.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanMemberStatusFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .pending:
+            writeInt(&buf, Int32(1))
+
+
+        case .inFlight:
+            writeInt(&buf, Int32(2))
+
+
+        case let .confirmed(commitIdHex):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(commitIdHex, into: &buf)
+
+
+        case .alreadyMember:
+            writeInt(&buf, Int32(4))
+
+
+        case let .failed(failure):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeAppInvitePlanMemberFailureFfi.write(failure, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberStatusFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanMemberStatusFfi {
+    return try FfiConverterTypeAppInvitePlanMemberStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberStatusFfi_lower(_ value: AppInvitePlanMemberStatusFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanMemberStatusFfi.lower(value)
+}
+
+
+extension AppInvitePlanMemberStatusFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanSourceFfi {
+
+    case invite
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanSourceFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanSourceFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanSourceFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanSourceFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .invite
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanSourceFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .invite:
+            writeInt(&buf, Int32(1))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanSourceFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanSourceFfi {
+    return try FfiConverterTypeAppInvitePlanSourceFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanSourceFfi_lower(_ value: AppInvitePlanSourceFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanSourceFfi.lower(value)
+}
+
+
+extension AppInvitePlanSourceFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanStatusFfi {
+
+    case active
+    case completed
+    case completedWithFailures
+    case failed
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanStatusFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanStatusFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanStatusFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .active
+
+        case 2: return .completed
+
+        case 3: return .completedWithFailures
+
+        case 4: return .failed
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanStatusFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .active:
+            writeInt(&buf, Int32(1))
+
+
+        case .completed:
+            writeInt(&buf, Int32(2))
+
+
+        case .completedWithFailures:
+            writeInt(&buf, Int32(3))
+
+
+        case .failed:
+            writeInt(&buf, Int32(4))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanStatusFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanStatusFfi {
+    return try FfiConverterTypeAppInvitePlanStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanStatusFfi_lower(_ value: AppInvitePlanStatusFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanStatusFfi.lower(value)
+}
+
+
+extension AppInvitePlanStatusFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInviteTreeModeFfi {
+
+    case inline
+}
+
+
+#if compiler(>=6)
+extension AppInviteTreeModeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInviteTreeModeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInviteTreeModeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInviteTreeModeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .inline
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInviteTreeModeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .inline:
+            writeInt(&buf, Int32(1))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInviteTreeModeFfi_lift(_ buf: RustBuffer) throws -> AppInviteTreeModeFfi {
+    return try FfiConverterTypeAppInviteTreeModeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInviteTreeModeFfi_lower(_ value: AppInviteTreeModeFfi) -> RustBuffer {
+    return FfiConverterTypeAppInviteTreeModeFfi.lower(value)
+}
+
+
+extension AppInviteTreeModeFfi: Equatable, Hashable {}
 
 
 
@@ -66079,6 +67304,54 @@ fileprivate struct FfiConverterOptionTypeAppGroupRecordFfi: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAppInvitePlanFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAppInvitePlanFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAppInvitePlanFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAppInvitePlanInFlightFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanInFlightFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAppInvitePlanInFlightFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAppInvitePlanInFlightFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAttachmentEntryFfi: FfiConverterRustBuffer {
     typealias SwiftType = AttachmentEntryFfi?
 
@@ -67375,6 +68648,30 @@ fileprivate struct FfiConverterOptionTypeAccountDevicesBlockFfi: FfiConverterRus
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAppInvitePlanHoldReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanHoldReasonFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAppInvitePlanHoldReasonFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAppInvitePlanHoldReasonFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAttachmentAcquisitionModeFfi: FfiConverterRustBuffer {
     typealias SwiftType = AttachmentAcquisitionModeFfi?
 
@@ -68369,6 +69666,81 @@ fileprivate struct FfiConverterSequenceTypeAppGroupRecordFfi: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAppGroupRecordFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAppInvitePlanBatchFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AppInvitePlanBatchFfi]
+
+    public static func write(_ value: [AppInvitePlanBatchFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppInvitePlanBatchFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppInvitePlanBatchFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppInvitePlanBatchFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppInvitePlanBatchFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAppInvitePlanFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AppInvitePlanFfi]
+
+    public static func write(_ value: [AppInvitePlanFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppInvitePlanFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppInvitePlanFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppInvitePlanFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppInvitePlanFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAppInvitePlanMemberFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AppInvitePlanMemberFfi]
+
+    public static func write(_ value: [AppInvitePlanMemberFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppInvitePlanMemberFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppInvitePlanMemberFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppInvitePlanMemberFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppInvitePlanMemberFfi.read(from: &buf))
         }
         return seq
     }
@@ -71879,7 +73251,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_invite_deliveries() != 15380) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members() != 5727) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members() != 3457) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_detailed() != 38676) {
@@ -71888,7 +73260,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_detailed_with_initial_admins() != 42855) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_with_initial_admins() != 18640) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_with_initial_admins() != 1988) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_with_plan() != 61936) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_plan() != 29580) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_plans() != 3852) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_is_following() != 21250) {
@@ -72209,7 +73590,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_reset_incomplete_account_setup() != 58104) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_resolve_public_event_preview() != 26469) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_resolve_public_event_preview() != 17479) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_resume_maintenance() != 1654) {

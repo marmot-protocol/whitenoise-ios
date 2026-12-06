@@ -530,6 +530,52 @@ nonisolated struct AccountDevicesBlockerRow: Identifiable, Equatable {
 }
 
 nonisolated enum AccountDevicesActivationPresentation {
+    enum EnableOutcome: Equatable, Sendable {
+        case confirmed
+        case queued
+        case awaitingConfirmation
+
+        @MainActor var toast: Toast {
+            switch self {
+            case .confirmed:
+                return .success(
+                    L10n.string("Linked devices turned on"),
+                    message: L10n.string("Members’ linked devices can now join this chat.")
+                )
+            case .queued:
+                return .warning(
+                    L10n.string("Linked devices pending"),
+                    message: L10n.string("Saved and waiting to send. Linked devices can join once the update is confirmed.")
+                )
+            case .awaitingConfirmation:
+                return .warning(
+                    L10n.string("Linked devices pending"),
+                    message: L10n.string("Delivery confirmation is pending. Linked devices can join once the update is confirmed.")
+                )
+            }
+        }
+    }
+
+    /// Resolves the user-facing outcome after `enableAccountDevices` returns.
+    /// Linked devices are reported as enabled only once MDK confirms the commit
+    /// in group state (`refreshedActivation == .alreadyEnabled`). A missing,
+    /// failed, or non-`.alreadyEnabled` refresh—even after `.published`—must
+    /// report a pending outcome rather than claiming linked devices can join.
+    static func enableOutcome(
+        disposition: SendAcceptDispositionFfi,
+        refreshedActivation: AccountDevicesActivationFfi?
+    ) -> EnableOutcome {
+        if refreshedActivation == .alreadyEnabled {
+            return .confirmed
+        }
+        switch disposition {
+        case .acceptedPending:
+            return .queued
+        case .published, .completionUnknown:
+            return .awaitingConfirmation
+        }
+    }
+
     /// Why MDK refused to turn it on. Group details offers the action only on
     /// `eligible`, so this words a refusal that raced a membership change.
     static func blocker(_ activation: AccountDevicesActivationFfi) -> String? {

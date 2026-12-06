@@ -66,6 +66,331 @@
         }
       }
     },
+    "You're the only member left, so no one else can be made an admin. Open Group Info and tap Archive to hide this group." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Öffne „Gruppeninfo“ und tippe auf „Archivieren“, um diese Gruppe auszublenden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Abre Información del grupo y toca Archivar para ocultar este grupo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Avaa Ryhmän tiedot ja piilota tämä ryhmä napauttamalla Arkistoi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Ouvrez Infos du groupe et appuyez sur Archiver pour masquer ce groupe."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Apri Info gruppo e tocca Archivia per nascondere questo gruppo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Abra Dados do grupo e toque em Arquivar para ocultar este grupo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Откройте «Данные группы» и нажмите «Архивировать», чтобы скрыть эту группу."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grubu gizlemek için Grup bilgisi bölümünü açıp Arşivle'ye dokunun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。请打开“群组信息”并轻点“归档”来隐藏此群组。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。請開啟「群組資訊」並點一下「封存」來隱藏此群組。"
+          }
+        }
+      }
+    },
+    "You're the only member left, so no one else can be made an admin. This group is already archived." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Diese Gruppe ist bereits archiviert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Este grupo ya está archivado."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Tämä ryhmä on jo arkistoitu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Ce groupe est déjà archivé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Questo gruppo è già archiviato."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Este grupo já está arquivado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Эта группа уже в архиве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grup zaten arşivlendi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。此群组已归档。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。此群組已封存。"
+          }
+        }
+      }
+    },
+    "You're the only member left, so no one else can be made an admin. Use Archive above to hide this group." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Nutze oben „Archivieren“, um diese Gruppe auszublenden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Usa Archivar arriba para ocultar este grupo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Piilota tämä ryhmä käyttämällä yllä olevaa Arkistoi-toimintoa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Utilisez Archiver ci-dessus pour masquer ce groupe."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Usa Archivia qui sopra per nascondere questo gruppo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Use Arquivar acima para ocultar este grupo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Используйте «Архивировать» выше, чтобы скрыть эту группу."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grubu gizlemek için yukarıdaki Arşivle seçeneğini kullanın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。请使用上方的“归档”来隐藏此群组。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。請使用上方的「封存」來隱藏此群組。"
+          }
+        }
+      }
+    },
+    "You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied. Öffne Gruppeninfo und tippe auf „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend auf „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda. Abre Información del grupo y toca Finalizar grupo para disolver este grupo, y luego Eliminar copia local para borrar el historial local."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja napauta Lopeta ryhmä purkaaksesi tämän ryhmän, ja valitse sitten Poista paikallinen kopio poistaaksesi paikallisen historian."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Mettre fin au groupe pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Termina gruppo per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Finalizar grupo para dissolver este grupo, e depois em Excluir cópia local para remover o histórico local."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник. Откройте «Данные группы» и нажмите «Завершить группу», чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin. Grup bilgisi ekranını açıp bu grubu dağıtmak için Grubu Sonlandır seçeneğine dokun, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğini kullan."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
+          }
+        }
+      },
+      "extractionState" : "manual"
+    },
+    "You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda. Usa Finalizar grupo arriba para disolver este grupo y luego Eliminar copia local para borrar el historial local."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen. Pura tämä ryhmä yllä olevalla Lopeta ryhmä -toiminnolla ja poista sitten paikallinen historia valitsemalla Poista paikallinen kopio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant. Utilisez Mettre fin au groupe ci-dessus pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto. Usa Termina gruppo qui sopra per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante. Use Finalizar grupo acima para dissolver este grupo e depois Excluir cópia local para remover o histórico local."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник. Используйте «Завершить группу» выше, чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin. Bu grubu dağıtmak için yukarıdaki Grubu Sonlandır seçeneğini kullan, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğine dokun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员。请使用上方的“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員。請使用上方的「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
+          }
+        }
+      },
+      "extractionState" : "manual"
+    },
     "·" : {
       "comment" : "A period.",
       "isCommentAutoGenerated" : true,
@@ -55756,6 +56081,71 @@
         }
       }
     },
+    "Delivery confirmation is pending. Linked devices can join once the update is confirmed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zustellbestätigung steht noch aus. Verknüpfte Geräte können beitreten, sobald das Update bestätigt ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La confirmación de entrega está pendiente. Los dispositivos vinculados podrán unirse cuando se confirme la actualización."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toimitusvahvistus odottaa. Linkitetyt laitteet voivat liittyä, kun päivitys on vahvistettu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmation de livraison en attente. Les appareils associés pourront rejoindre la discussion une fois la mise à jour confirmée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conferma di consegna in sospeso. I dispositivi collegati potranno unirsi una volta confermato l’aggiornamento."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmação de entrega pendente. Os dispositivos vinculados poderão entrar assim que a atualização for confirmada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидается подтверждение доставки. Связанные устройства смогут присоединиться после подтверждения обновления."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teslimat onayı bekleniyor. Güncelleme onaylandığında bağlı cihazlar katılabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待送达确认。更新确认后，已关联设备即可加入。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待送達確認。更新確認後，已連結裝置即可加入。"
+          }
+        }
+      }
+    },
     "Delivery record too large" : {
       "comment" : "Log upload failure: the local delivery record outgrew its limit.",
       "extractionState" : "manual",
@@ -68206,6 +68596,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連續失敗次數"
+          }
+        }
+      }
+    },
+    "Fair" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mittel"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aceptable"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kohtalainen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moyen"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discreta"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Razoável"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Средний"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Orta"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中等"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中等"
           }
         }
       }
@@ -88200,6 +88655,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目前無法為此聊天開啟已連結裝置。"
+          }
+        }
+      }
+    },
+    "Linked devices pending" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verknüpfte Geräte ausstehend"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dispositivos vinculados pendientes"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linkitetyt laitteet odottavat"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Appareils associés en attente"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dispositivi collegati in sospeso"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dispositivos vinculados pendentes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Связанные устройства ожидают"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlı cihazlar bekleniyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已关联设备等待确认"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已連結裝置等待確認"
           }
         }
       }
@@ -111973,6 +112493,71 @@
         }
       }
     },
+    "Password strength" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwortstärke"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguridad de la contraseña"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salasanan vahvuus"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Force du mot de passe"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sicurezza della password"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Força da senha"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Надёжность пароля"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parola gücü"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "密码强度"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "密碼強度"
+          }
+        }
+      }
+    },
     "Passwords don’t match." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -133166,6 +133751,71 @@
         }
       }
     },
+    "Saved and waiting to send. Linked devices can join once the update is confirmed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gespeichert und bereit zum Senden. Verknüpfte Geräte können beitreten, sobald das Update bestätigt ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardado y en espera de envío. Los dispositivos vinculados podrán unirse cuando se confirme la actualización."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallennettu ja odottaa lähetystä. Linkitetyt laitteet voivat liittyä, kun päivitys on vahvistettu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistré et en attente d’envoi. Les appareils associés pourront rejoindre la discussion une fois la mise à jour confirmée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvato e in attesa di invio. I dispositivi collegati potranno unirsi una volta confermato l’aggiornamento."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvo e aguardando envio. Os dispositivos vinculados poderão entrar assim que a atualização for confirmada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранено и ожидает отправки. Связанные устройства смогут присоединиться после подтверждения обновления."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydedildi ve gönderilmeyi bekliyor. Güncelleme onaylandığında bağlı cihazlar katılabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存并等待发送。更新确认后，已关联设备即可加入。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存並等待傳送。更新確認後，已連結裝置即可加入。"
+          }
+        }
+      }
+    },
     "Saved locally." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -150635,6 +151285,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在本機儲存技術活動記錄以便排查問題。"
+          }
+        }
+      }
+    },
+    "Strong" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stark"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fuerte"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vahva"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fort"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forte"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forte"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Надёжный"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Güçlü"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "强"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強"
           }
         }
       }
@@ -173541,6 +174256,136 @@
         }
       }
     },
+    "Use at least 12 characters." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende mindestens 12 Zeichen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa al menos 12 caracteres."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käytä vähintään 12 merkkiä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez au moins 12 caractères."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa almeno 12 caratteri."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use pelo menos 12 caracteres."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте не менее 12 символов."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En az 12 karakter kullanın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请至少使用 12 个字符。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請至少使用 12 個字元。"
+          }
+        }
+      }
+    },
+    "Use at least 12 characters. You’ll need this password to open the encrypted backup. White Noise never stores it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende mindestens 12 Zeichen. Du benötigst dieses Passwort, um das verschlüsselte Backup zu öffnen. White Noise speichert es niemals."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa al menos 12 caracteres. Necesitarás esta contraseña para abrir la copia de seguridad cifrada. White Noise nunca la guarda."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käytä vähintään 12 merkkiä. Tarvitset tämän salasanan salatun varmuuskopion avaamiseen. White Noise ei koskaan tallenna sitä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez au moins 12 caractères. Vous aurez besoin de ce mot de passe pour ouvrir la sauvegarde chiffrée. White Noise ne le stocke jamais."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa almeno 12 caratteri. Ti servirà questa password per aprire il backup crittografato. White Noise non la salva mai."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use pelo menos 12 caracteres. Você precisará desta senha para abrir o backup criptografado. O White Noise nunca a armazena."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте не менее 12 символов. Этот пароль понадобится для открытия зашифрованной резервной копии. White Noise никогда его не сохраняет."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En az 12 karakter kullanın. Şifreli yedeği açmak için bu parolaya ihtiyacınız olacak. White Noise bunu asla saklamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请至少使用 12 个字符。打开加密备份时需要此密码。White Noise 绝不会存储它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請至少使用 12 個字元。開啟加密備份時需要此密碼。White Noise 絕不會儲存它。"
+          }
+        }
+      }
+    },
     "Use default relays" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -178627,6 +179472,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "我們會在背景繼續嘗試。"
+          }
+        }
+      }
+    },
+    "Weak" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schwach"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Débil"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Heikko"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faible"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Debole"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fraca"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Слабый"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zayıf"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "弱"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "弱"
           }
         }
       }

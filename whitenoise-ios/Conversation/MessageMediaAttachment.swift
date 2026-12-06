@@ -363,6 +363,14 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/gif"
     }
 
+    var isWebP: Bool {
+        MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/webp"
+    }
+
+    var supportsAnimatedPlayback: Bool {
+        isGIF || isWebP
+    }
+
     /// GIFs play inline. Rejected slots retain their original unavailable row.
     var isTranscriptGalleryMedia: Bool {
         rejectionKind == nil && !isGIF && (isImage || isVideo)

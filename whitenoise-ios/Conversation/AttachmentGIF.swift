@@ -46,25 +46,67 @@ nonisolated enum AttachmentGIF {
         return signature == Data("GIF87a".utf8) || signature == Data("GIF89a".utf8)
     }
 
+    static func hasWebPSignature(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        return data.prefix(4) == Data("RIFF".utf8) && data.dropFirst(8).prefix(4) == Data("WEBP".utf8)
+    }
+
+    private static func gifHeaderCanvas(_ data: Data) -> (width: Int, height: Int)? {
+        let dimensions = Array(data.dropFirst(6).prefix(4))
+        guard dimensions.count == 4 else { return nil }
+        return (
+            Int(dimensions[0]) | (Int(dimensions[1]) << 8),
+            Int(dimensions[2]) | (Int(dimensions[3]) << 8)
+        )
+    }
+
+    private static func webPVP8XCanvasSize(_ data: Data) -> (width: Int, height: Int)? {
+        guard data.count >= 30,
+              data.dropFirst(12).prefix(4) == Data("VP8X".utf8),
+              let flags = data.dropFirst(20).first,
+              (flags & 0x02) != 0 else { return nil }
+        let bytes = Array(data.dropFirst(24).prefix(6))
+        guard bytes.count == 6 else { return nil }
+        let width = (Int(bytes[0]) | (Int(bytes[1]) << 8) | (Int(bytes[2]) << 16)) + 1
+        let height = (Int(bytes[3]) | (Int(bytes[4]) << 8) | (Int(bytes[5]) << 16)) + 1
+        return (width, height)
+    }
+
     static func source(from data: Data) throws -> CGImageSource? {
         guard hasSignature(data) else { return nil }
+        return try validatedSource(data, type: .gif, canvas: gifHeaderCanvas(data))
+    }
+
+    static func animatedSource(from data: Data) throws -> CGImageSource? {
+        if hasSignature(data) {
+            return try source(from: data)
+        }
+        // Only extended (VP8X) WebP can carry ANIM frames; simple WebP stays a still.
+        guard hasWebPSignature(data), let canvas = webPVP8XCanvasSize(data) else { return nil }
+        return try validatedSource(data, type: .webP, canvas: canvas)
+    }
+
+    private static func validatedSource(
+        _ data: Data,
+        type: UTType,
+        canvas: (width: Int, height: Int)?
+    ) throws -> CGImageSource {
         guard data.count <= MediaDraftProcessor.maxImageAttachmentBytes else {
             throw MediaDraftProcessor.Failure.attachmentTooLarge(data.count)
         }
+        // The container header owns the canvas size; validate edge limits before
+        // invoking ImageIO and enforce total pixel budget once frame count is known.
+        guard let canvas,
+              (1...Int(maxPixelEdge)).contains(canvas.width),
+              (1...Int(maxPixelEdge)).contains(canvas.height)
+        else { throw MediaDraftProcessor.Failure.unsupportedImage }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetType(source) as String? == UTType.gif.identifier
+              CGImageSourceGetType(source) as String? == type.identifier
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
         let count = CGImageSourceGetCount(source)
-        guard (1...maxFrames).contains(count), CGImageSourceGetStatus(source) == .statusComplete else {
-            throw MediaDraftProcessor.Failure.unsupportedImage
-        }
-        // The GIF header owns the canvas size; container properties may omit it.
-        let dimensions = Array(data.dropFirst(6).prefix(4))
-        guard dimensions.count == 4 else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        let width = Int(dimensions[0]) | (Int(dimensions[1]) << 8)
-        let height = Int(dimensions[2]) | (Int(dimensions[3]) << 8)
-        guard (1...Int(maxPixelEdge)).contains(width), (1...Int(maxPixelEdge)).contains(height),
-              width * height <= maxTotalPixels / count
+        guard (1...maxFrames).contains(count),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              canvas.width * canvas.height <= maxTotalPixels / count
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
         var remainingPixels = maxTotalPixels
         for index in 0..<count {
@@ -107,7 +149,7 @@ struct AttachmentGIFPlayback<Content: View>: View {
                 stop()
                 guard taskID.isEligible, let data else { return }
                 let canPlay = await Task.detached(priority: .utility) {
-                    guard let source = try? AttachmentGIF.source(from: data) else { return false }
+                    guard let source = try? AttachmentGIF.animatedSource(from: data) else { return false }
                     return CGImageSourceGetCount(source) > 1
                 }.value
                 guard canPlay, !Task.isCancelled, let id = await GiphyPlaybackBudget.shared.acquire() else { return }

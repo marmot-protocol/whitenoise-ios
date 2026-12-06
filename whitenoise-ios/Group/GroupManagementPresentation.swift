@@ -187,9 +187,45 @@ nonisolated enum GroupManagementPresentation {
         return L10n.string("You'll stop receiving messages from this group. Other members will see a system message.")
     }
 
+    /// Returns `true` when membership data confirms this account is the only
+    /// active member in the group (so no other member exists to promote).
+    /// Returns `false` when another member is present or membership is unknown.
+    static func isSoloMember(
+        state: GroupManagementStateFfi?,
+        otherMemberCount: Int? = nil
+    ) -> Bool {
+        if let otherMemberCount {
+            return otherMemberCount == 0
+        }
+        guard let memberActions = state?.memberActions, !memberActions.isEmpty else {
+            return false
+        }
+        return memberActions.allSatisfy(\.isSelf)
+    }
+
+    static func soloLeaveGuidance(
+        state: GroupManagementStateFfi?,
+        inGroupDetails: Bool,
+        isArchived: Bool = false
+    ) -> String {
+        if shouldShowEndGroup(state: state), canEndGroup(state: state) {
+            return inGroupDetails
+                ? L10n.string("You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history.")
+                : L10n.string("You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history.")
+        }
+        if isArchived {
+            return L10n.string("You're the only member left, so no one else can be made an admin. This group is already archived.")
+        }
+        return inGroupDetails
+            ? L10n.string("You're the only member left, so no one else can be made an admin. Use Archive above to hide this group.")
+            : L10n.string("You're the only member left, so no one else can be made an admin. Open Group Info and tap Archive to hide this group.")
+    }
+
     static func leaveHelpMessage(
         state: GroupManagementStateFfi?,
-        fallbackIsLastAdmin: Bool
+        fallbackIsLastAdmin: Bool,
+        otherMemberCount: Int? = nil,
+        isArchived: Bool = false
     ) -> String {
         if BlockedLeavePresentation.isBlocked(state) {
             return BlockedLeavePresentation.title
@@ -198,12 +234,20 @@ nonisolated enum GroupManagementPresentation {
             return leavingGroupComposerMessage
         }
         if state?.isLastAdmin == true || fallbackIsLastAdmin {
+            if isSoloMember(state: state, otherMemberCount: otherMemberCount) {
+                return soloLeaveGuidance(state: state, inGroupDetails: false, isArchived: isArchived)
+            }
             return L10n.string("You're the only admin. Make another member an admin before you leave.")
         }
         return leaveConfirmationMessage(state: state)
     }
 
-    static func leaveFooter(state: GroupManagementStateFfi?, fallbackIsLastAdmin: Bool) -> String? {
+    static func leaveFooter(
+        state: GroupManagementStateFfi?,
+        fallbackIsLastAdmin: Bool,
+        otherMemberCount: Int? = nil,
+        isArchived: Bool = false
+    ) -> String? {
         if BlockedLeavePresentation.isBlocked(state) {
             return BlockedLeavePresentation.detail
         }
@@ -211,6 +255,9 @@ nonisolated enum GroupManagementPresentation {
             return leavingGroupComposerMessage
         }
         if state?.isLastAdmin == true || fallbackIsLastAdmin {
+            if isSoloMember(state: state, otherMemberCount: otherMemberCount) {
+                return soloLeaveGuidance(state: state, inGroupDetails: true, isArchived: isArchived)
+            }
             return L10n.string("You're the only admin. Make another member an admin before you leave.")
         }
         if shouldSelfDemoteBeforeLeave(state: state) {

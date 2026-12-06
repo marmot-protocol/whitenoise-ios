@@ -664,10 +664,13 @@ final class NotificationCoordinator {
     }
 
     func cancelNativePushRegistrationTask() async {
-        let task = nativePushRegistrationTask
-        nativePushRegistrationTask = nil
-        task?.cancel()
-        await task?.value
+        while let task = nativePushRegistrationTask {
+            task.cancel()
+            await task.value
+            if nativePushRegistrationTask == task {
+                nativePushRegistrationTask = nil
+            }
+        }
     }
 
     func catchUpAfterForegroundActivation(host: NotificationCoordinatorHost) async {

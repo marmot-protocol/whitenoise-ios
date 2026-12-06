@@ -1,17 +1,17 @@
-mdk-sha: abf100f10bcea1a1766210cfd85b2af559478682
+mdk-sha: 6ef5a3480b93e1f7ba7ab2f12b997b6ce535b91b
 mdk-branch: release
-mdk-tag: marmotkit-v0.21.0
+mdk-tag: marmotkit-v0.22.0
 channel: stable
-published-at: 2026-12-04T18:08:16Z
+published-at: 2026-12-06T19:46:21Z
 uniffi-version: 0.29.4
 features: otlp-export,product-analytics-export,app-performance-telemetry
 ios-targets: aarch64-apple-ios, aarch64-apple-ios-sim
 ios-deployment-target: 18.0
 rust-release-opt-level: 3
 rust-release-codegen-units: 1
-swiftpm-checksum: df388b87f57490eaae2b9cbd1d8ffd7fea9a4fe9ae4101ef0f902571ced83668
-swift-published-sha256: f3695448fd1091d8498d587805b1b449023f6cc53f9aec32632106808b9d2724
-swift-vendored-sha256: b087c4c52f4631ebc248ba7dcc776b0c3174c16fecc90352513e518f052c1b97
+swiftpm-checksum: 014d3973b57586a9fb1bc9c07ad2e2620d3ca7f3faa5755f8515d0cf5d8ea254
+swift-published-sha256: 19d1cb3f1792971c11e8fff61c1f492bce72f9e8d88996c70dc243789530e37b
+swift-vendored-sha256: 4a9960f142a4ac63bd011d652dab104d08f90fe3b83f0c42417b8c7d6f1c1339
 distribution: static-library-and-privacy-v1
 privacy-sha256: 3759ff2493741386342599b39673989a461f491ad1fb207a7133a2b0035140f7
 
