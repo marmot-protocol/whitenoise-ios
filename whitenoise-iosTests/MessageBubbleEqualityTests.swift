@@ -149,12 +149,4 @@ import Testing
         let interactive = MessageBubble(record: record, status: .sent, onOpenReactionPicker: {})
         #expect(readOnly != interactive)
     }
-
-    @Test func reactionChipGesturePolicyOpensDetailsOnTapAndPickerOnHoldWhenEditable() {
-        #expect(ReactionChipGesturePolicy.tapAction(for: "👍") == .showDetails(emoji: "👍"))
-        #expect(ReactionChipGesturePolicy.tapAction(for: ":party:") == .showDetails(emoji: ":party:"))
-        #expect(ReactionChipGesturePolicy.tapAction(for: nil) == .showDetails(emoji: nil))
-        #expect(ReactionChipGesturePolicy.longPressAction(canReact: true) == .openReactionPicker)
-        #expect(ReactionChipGesturePolicy.longPressAction(canReact: false) == nil)
-    }
 }

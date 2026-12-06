@@ -1741,7 +1741,7 @@ struct MessageBubble: View {
                     .accessibilityAddTraits(mine ? .isSelected : [])
                     .accessibilityActions {
                         if let onOpenReactionPicker {
-                            Button(L10n.string("Add Reaction")) { onOpenReactionPicker() }
+                            Button(L10n.string("More reactions")) { onOpenReactionPicker() }
                         }
                         if let onTapReaction {
                             ForEach(pills, id: \.emoji) { tally in
@@ -1766,12 +1766,7 @@ struct MessageBubble: View {
 
     private func reactionChip<Label: View>(emoji: String?, mine: Bool,
                                            @ViewBuilder label: () -> Label) -> some View {
-        let onTap = {
-            if case .showDetails(let targetEmoji) = ReactionChipGesturePolicy.tapAction(for: emoji) {
-                onShowReactionDetails(targetEmoji)
-            }
-        }
-        let base = label()
+        label()
             .font(.system(size: 12, weight: .bold, design: .monospaced))
             .foregroundStyle(Color.primary)
             .padding(.horizontal, 7)
@@ -1785,19 +1780,11 @@ struct MessageBubble: View {
             .frame(minWidth: 0, maxWidth: .infinity)
             .clipped()
             .contentShape(.rect)
-
-        return Group {
-            if ReactionChipGesturePolicy.longPressAction(canReact: onOpenReactionPicker != nil) == .openReactionPicker,
-               let onOpenReactionPicker {
-                base.gesture(
-                    LongPressGesture()
-                        .onEnded { _ in onOpenReactionPicker() }
-                        .exclusively(before: TapGesture().onEnded(onTap))
-                )
-            } else {
-                base.onTapGesture(perform: onTap)
-            }
-        }
+            .gesture(
+                LongPressGesture()
+                    .onEnded { _ in onOpenReactionPicker?() }
+                    .exclusively(before: TapGesture().onEnded { onShowReactionDetails(emoji) })
+            )
     }
 
     private func reactionLabel(_ tally: ConversationViewModel.ReactionTally) -> some View {
@@ -5313,23 +5300,5 @@ private struct MessageMediaFullscreenImagePage: View {
             didFail = demand.failureOffersRetry
             waitingForTap = !didFail
         }
-    }
-}
-
-/// Routes reaction-chip gestures so tapping an existing chip always opens the
-/// reactor list (never mutating reactions) while holding offers the reaction
-/// picker when the message allows reactions.
-nonisolated enum ReactionChipGesturePolicy {
-    enum Action: Equatable, Sendable {
-        case showDetails(emoji: String?)
-        case openReactionPicker
-    }
-
-    static func tapAction(for emoji: String?) -> Action {
-        .showDetails(emoji: emoji)
-    }
-
-    static func longPressAction(canReact: Bool) -> Action? {
-        canReact ? .openReactionPicker : nil
     }
 }
