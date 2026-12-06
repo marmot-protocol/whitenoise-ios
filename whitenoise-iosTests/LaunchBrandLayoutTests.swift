@@ -128,13 +128,14 @@ struct LaunchBrandLayoutTests {
                 #expect(actions.width > 0)
                 #expect(actions.height > 0)
                 #expect(actions.minX >= -1 && actions.maxX <= window.bounds.width + 1)
-                if !textSize.isAccessibilitySize && size.height >= 500 {
-                    // Standard portrait keeps the notice and both buttons pinned on screen.
+                if !textSize.isAccessibilitySize {
+                    // Standard text sizes keep the notice and both buttons pinned on screen in portrait and landscape.
                     #expect(window.bounds.insetBy(dx: -1, dy: -1).contains(actions))
-                } else if actions.maxY > window.bounds.height + 1 {
-                    // Accessibility text or compact landscape scrolls overflowing actions into reach.
+                } else {
+                    // Accessibility text sizes place actions inside the ScrollView so their full height is reachable.
                     let scrollView = try #require(Self.firstScrollView(in: welcome.view))
-                    #expect(scrollView.contentSize.height >= actions.height)
+                    let actionsInScrollContent = scrollView.convert(actions, from: welcome.view)
+                    #expect(actionsInScrollContent.maxY <= scrollView.contentSize.height + 1)
                 }
             }
         }

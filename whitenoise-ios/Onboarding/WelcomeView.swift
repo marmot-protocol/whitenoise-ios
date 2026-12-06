@@ -72,11 +72,11 @@ struct WelcomeView: View {
         !isAddingProfile && !hasAcceptedTerms
     }
 
-    /// Accessibility text sizes and compact-height landscape can make the
-    /// agreement notice plus both buttons taller than the viewport, so keep
-    /// them inside the ScrollView there instead of a fixed bottom inset.
+    /// Accessibility text sizes can make the agreement notice plus both buttons
+    /// taller than the viewport, so keep them inside the ScrollView there
+    /// instead of a fixed bottom inset.
     private var placesActionsInScrollContent: Bool {
-        dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact
+        dynamicTypeSize.isAccessibilitySize
     }
 
     var body: some View {
