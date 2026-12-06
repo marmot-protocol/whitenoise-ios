@@ -22,12 +22,15 @@ final class ConversationHeaderBarLayoutTests: XCTestCase {
                         let bar = try XCTUnwrap(frames["bar"])
                         let title = try XCTUnwrap(frames["title"])
                         let control = try XCTUnwrap(frames["control"])
+                        let menuControl = try XCTUnwrap(frames["menuControl"])
                         let label = "\(Int(width))-\(textSize)-\(layoutDirection)-\(configuration)"
 
+                        XCTAssertEqual(menuControl.width, control.width, accuracy: 0.5, label)
+                        XCTAssertEqual(menuControl.height, control.height, accuracy: 0.5, label)
                         XCTAssertEqual(title.midX, bar.midX, accuracy: 1, label)
 
                         let trailingCount = configuration.trailingControlCount
-                        let reserved = CGFloat(trailingCount) * control.width
+                        let reserved = CGFloat(trailingCount) * max(control.width, menuControl.width)
                             + CGFloat(max(0, trailingCount - 1)) * ConversationHeaderMetrics.trailingControlGap
                             + ConversationHeaderMetrics.horizontalPadding
                         XCTAssertGreaterThan(title.width, 0, label)
@@ -45,7 +48,7 @@ final class ConversationHeaderBarLayoutTests: XCTestCase {
         layoutDirection: LayoutDirection,
         configuration: HeaderConfiguration
     ) async throws -> [String: CGRect] {
-        let report = FrameReport(expecting: ["bar", "title", "control"])
+        let report = FrameReport(expecting: ["bar", "title", "control", "menuControl"])
         let fixture = HeaderFixture(configuration: configuration) { report.record($0, $1) }
             .environment(\.dynamicTypeSize, textSize)
             .environment(\.layoutDirection, layoutDirection)
@@ -149,6 +152,9 @@ private struct HeaderFixture: View {
             // control width at this text size.
             WNIconButton(title: "Back", systemImage: "chevron.backward") {}
                 .measured("control", record: record)
+
+            WNIconMenuLabel(title: "More", systemImage: "ellipsis")
+                .measured("menuControl", record: record)
 
             Spacer(minLength: 0)
         }

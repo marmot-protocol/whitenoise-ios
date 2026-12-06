@@ -46,7 +46,11 @@ struct WNIconMenuLabel: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
-    @ScaledMetric(relativeTo: .body) private var diameter = WNSecondaryButtonStyle.Metrics.circleDiameter
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var diameter: CGFloat {
+        WNChromeDynamicType.scaled(WNSecondaryButtonStyle.Metrics.circleDiameter, at: dynamicTypeSize)
+    }
 
     var body: some View {
         Label(title, systemImage: systemImage)

@@ -4932,6 +4932,10 @@ struct ConversationView: View {
         cancelEdit()
         viewModel.replyingTo = nil
         dismissKeyboard()
+        // Reset the focus counter before selection unmounts ComposerBar so a
+        // previously consumed focus request cannot replay when ComposerBar
+        // re-mounts with a fresh Coordinator on an unfocused exit.
+        composer.focusRequest = 0
         messageSelection.begin(composerWasFocused: wasFocused)
         Haptics.tap()
     }

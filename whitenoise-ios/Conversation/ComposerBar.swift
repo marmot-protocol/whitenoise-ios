@@ -459,7 +459,8 @@ struct ComposerBar: View {
         .onChange(of: isTextInputFocused) { _, focused in
             onInputFocusChange(focused)
         }
-        .onChange(of: focusRequest) { _, _ in
+        .onChange(of: focusRequest) { previous, current in
+            guard current > previous else { return }
             showSystemKeyboard()
         }
         .onChange(of: dismissRequest) { _, _ in
