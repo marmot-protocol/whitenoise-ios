@@ -64,6 +64,8 @@ struct ChatsListView: View {
     @State private var identifierQuery = RecipientQueryModel()
     @State private var scope: ChatScope = .active
     @State private var listViewport = ChatListViewport()
+    @State private var pendingChatGate = PendingChatNavigationGate()
+    @State private var pendingChatTask: Task<Void, Never>?
     @State private var selectedChatIds = Set<String>()
     @State private var chatListEditMode: EditMode = .inactive
     @State private var showBulkDeleteConfirmation = false
@@ -176,6 +178,10 @@ struct ChatsListView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background {
+                PendingChatNavigationObserver(gate: pendingChatGate)
+                    .accessibilityHidden(true)
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -396,16 +402,24 @@ struct ChatsListView: View {
                     "A device wants to link %@.", appState.displayName(forAccountIdHex: request.accountIdHex)
                 ))
             }
-            .sheet(isPresented: $showDiagnosticsPrompt) {
+            .sheet(isPresented: $showDiagnosticsPrompt, onDismiss: {
+                pendingChatGate.signalChange()
+            }) {
                 DiagnosticsConsentSheet()
                     .appAppearance()
             }
-            .sheet(isPresented: $showNewChat, onDismiss: { secondarySheetVisible = false }) {
+            .sheet(isPresented: $showNewChat, onDismiss: {
+                secondarySheetVisible = false
+                pendingChatGate.signalChange()
+            }) {
                 NewChatFlowView()
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()
             }
-            .sheet(isPresented: $showChatSyncInfo, onDismiss: { secondarySheetVisible = false }) {
+            .sheet(isPresented: $showChatSyncInfo, onDismiss: {
+                secondarySheetVisible = false
+                pendingChatGate.signalChange()
+            }) {
                 let closedInfo = appState.deviceLinks.infoSheetClosedChats
                 LinkedDevicesChatSyncInfoSheet(
                     closedChats: closedInfo.count,
@@ -414,7 +428,10 @@ struct ChatsListView: View {
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()
             }
-            .sheet(item: incomingFileShareBinding, onDismiss: { secondarySheetVisible = false }) { _ in
+            .sheet(item: incomingFileShareBinding, onDismiss: {
+                secondarySheetVisible = false
+                pendingChatGate.signalChange()
+            }) { _ in
                 IncomingFileChatPicker(
                     readiness: "\(viewModel?.currentAccount ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)",
                     loadDestinations: { try await viewModel?.incomingFileDestinations() },
@@ -438,6 +455,7 @@ struct ChatsListView: View {
             .sheet(isPresented: $showAddProfile, onDismiss: {
                 secondarySheetVisible = false
                 dismissAddProfileAfterSettingsRemoval = false
+                pendingChatGate.signalChange()
             }) {
                 AddProfileSheet(onCompletion: completeAddedProfile)
             }
@@ -544,49 +562,41 @@ struct ChatsListView: View {
     /// presenting sheets (composer, account switcher and its nested QR/profile
     /// sheets) so the pushed conversation lands on top.
     ///
-    /// Two-phase on purpose: replacing the path in one shot while a deep
-    /// stack (details → profile → flow sheet) is tearing down makes
-    /// NavigationStack silently restore the old path. Popping to root always
-    /// sticks; the clean push follows once the unwind has settled. The
-    /// pending id stays set until the final phase so deeper views' unwind
-    /// observers are guaranteed to see it.
+    /// Waits for UIKit's actual modal dismissal and pop-to-root transitions to
+    /// settle via `PendingChatNavigationGate` before pushing once. Pushing
+    /// mid-dismissal or retrying with rapid push/pop cycles can desynchronize
+    /// `NavigationStack` from `UINavigationController`, leaving the system
+    /// navigation bar visible above the conversation header (#1309).
     private func consumePendingChat() {
         guard let newId = appState.pendingChatId else { return }
         let performance = appState.navigation.pendingChatPerformance
+        pendingChatTask?.cancel()
         showNewChat = false
         showAddProfile = false
         showSettings = false
         showDevices = false
         showChatSyncInfo = false
+        showDiagnosticsPrompt = false
+        appState.clearPendingProfile()
         exitSearch()
         scope = .active
         path = []
-        Task { @MainActor in
-            // Cascaded dismissals (flow sheet → profile → details) each take
-            // an animation beat, and a push landing mid-cascade gets
-            // reverted. No fixed delay wins that race, so push, observe
-            // whether the stack kept it, and retry until it sticks.
-            for attempt in 0..<8 {
-                try? await Task.sleep(nanoseconds: attempt == 0 ? 350_000_000 : 450_000_000)
-                guard appState.pendingChatId == newId,
-                      appState.navigation.pendingChatPerformance === performance else { return }
-                // Re-read the anchor so a newer jump for the same chat wins.
-                let target = ChatNavigationTarget(
-                    groupIdHex: newId,
-                    messageIdHex: appState.pendingChatMessageIdHex,
-                    performance: performance
-                )
-                path = [target]
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                guard appState.pendingChatId == newId,
-                      appState.navigation.pendingChatPerformance === performance else { return }
-                if path == [target] {
-                    appState.clearPendingChat()
-                    return
-                }
-                path = []
+        pendingChatTask = Task { @MainActor in
+            await pendingChatGate.waitUntilReadyToPush {
+                showNewChat || showAddProfile || showChatSyncInfo || showDiagnosticsPrompt
+                    || secondarySheetVisible || appState.pendingProfile != nil
             }
-            performance?.finish(.cancelled, recorder: appState.productAnalytics)
+            guard !Task.isCancelled,
+                  appState.pendingChatId == newId,
+                  appState.navigation.pendingChatPerformance === performance
+            else { return }
+            // Re-read the anchor so a newer jump for the same chat wins.
+            let target = ChatNavigationTarget(
+                groupIdHex: newId,
+                messageIdHex: appState.pendingChatMessageIdHex,
+                performance: performance
+            )
+            path = [target]
             appState.clearPendingChat()
         }
     }
