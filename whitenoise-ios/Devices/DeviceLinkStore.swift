@@ -328,6 +328,7 @@ final class DeviceLinkStore {
             // A newer read of this profile owns its requests.
             guard otherProfileTickets[account.accountIdHex] == tickets[account.accountIdHex] else { continue }
             otherProfilePrompts[account.accountIdHex] = snapshot.prompts
+            recordPrompts(snapshot.prompts, for: account.accountIdHex)
         }
     }
 
@@ -447,19 +448,20 @@ final class DeviceLinkStore {
         return repeatedRequestsByAccount[accountIdHex] ?? DeviceLinkRepeatedRequestTracker()
     }
 
-    private func updateCurrentRepeatedRequestTracker(_ body: (inout DeviceLinkRepeatedRequestTracker) -> Void) {
-        guard let accountIdHex = scope?.accountIdHex else { return }
+    private func updateRepeatedRequestTracker(
+        for accountIdHex: String,
+        _ body: (inout DeviceLinkRepeatedRequestTracker) -> Void
+    ) {
         var tracker = repeatedRequestsByAccount[accountIdHex] ?? DeviceLinkRepeatedRequestTracker()
         body(&tracker)
         repeatedRequestsByAccount[accountIdHex] = tracker
     }
 
-    private func apply(_ next: DeviceLinkSnapshotFfi) {
-        snapshot = next
-        let waitingIDs = next.prompts
+    private func recordPrompts(_ prompts: [DeviceLinkPromptFfi], for accountIdHex: String) {
+        let waitingIDs = prompts
             .filter { DeviceLinkPromptPresentation.canDecline($0.state) }
             .map(\.promptId)
-        let approvedIDs = next.prompts.compactMap { prompt -> String? in
+        let approvedIDs = prompts.compactMap { prompt -> String? in
             switch prompt.state {
             case .linking, .linked, .addedElsewhere:
                 return prompt.promptId
@@ -467,15 +469,21 @@ final class DeviceLinkStore {
                 return nil
             }
         }
-        if !waitingIDs.isEmpty || !approvedIDs.isEmpty {
-            updateCurrentRepeatedRequestTracker { tracker in
-                if !waitingIDs.isEmpty {
-                    tracker.record(promptIDs: waitingIDs)
-                }
-                for promptID in approvedIDs {
-                    tracker.recordApproved(promptID: promptID)
-                }
+        guard !waitingIDs.isEmpty || !approvedIDs.isEmpty else { return }
+        updateRepeatedRequestTracker(for: accountIdHex) { tracker in
+            if !waitingIDs.isEmpty {
+                tracker.record(promptIDs: waitingIDs)
             }
+            for promptID in approvedIDs {
+                tracker.recordApproved(promptID: promptID)
+            }
+        }
+    }
+
+    private func apply(_ next: DeviceLinkSnapshotFfi) {
+        snapshot = next
+        if let accountIdHex = scope?.accountIdHex {
+            recordPrompts(next.prompts, for: accountIdHex)
         }
         if let request = promptAfterSwitch, request.accountIdHex == scope?.accountIdHex {
             promptAfterSwitch = nil
@@ -653,7 +661,9 @@ final class DeviceLinkStore {
 
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
-        updateCurrentRepeatedRequestTracker { $0.recordDeclined(promptID: promptID) }
+        if let accountIdHex = scope?.accountIdHex {
+            updateRepeatedRequestTracker(for: accountIdHex) { $0.recordDeclined(promptID: promptID) }
+        }
         try await mutateSnapshot(using: appState) { marmot, account in
             try await marmot.declineDeviceLink(accountRef: account, promptId: promptID)
         }

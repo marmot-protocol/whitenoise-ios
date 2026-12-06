@@ -232,6 +232,92 @@ struct DeviceLinkStoreTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
+    func inactiveProfileRequestsContributeToRepeatedRequestWarningAfterSwitch() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+            await store.refresh(using: f.appState)
+
+            // While primary is active, secondary receives a request that expires before switching.
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-1", .comparing(code: linkCode()))]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-1" }
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .otherProfileLinkRequest(OtherProfileLinkRequest(
+                        accountIdHex: f.secondary.accountIdHex,
+                        accountRef: f.secondary.label,
+                        promptID: "sec-1"
+                    ))
+            )
+
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-1", .ended(reason: .timedOut))]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState) == nil }
+
+            // A second request arrives on inactive secondary; switching to secondary shows the warning.
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-2", .preparing)]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-2" }
+
+            f.appState.activeAccountRef = f.secondary.label
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            // Primary's own tracker stayed isolated from secondary's requests.
+            f.appState.activeAccountRef = f.primary.label
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .otherProfileLinkRequest(OtherProfileLinkRequest(
+                        accountIdHex: f.secondary.accountIdHex,
+                        accountRef: f.secondary.label,
+                        promptID: "sec-2"
+                    ))
+            )
+
+            // An inactive-profile request approved on another device does not trigger the warning.
+            store.resetForErasure()
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-a", .preparing)])
+            await store.refresh(using: f.appState)
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-a", .addedElsewhere(deviceLabel: "iPad", addedByLabel: "Mac"))]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState) == nil }
+
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-b", .preparing)])
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-b" }
+
+            f.appState.activeAccountRef = f.secondary.label
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "sec-b"))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
     func setupOfferIsAccountBoundAndStartsLinkOnlyOnce() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)
