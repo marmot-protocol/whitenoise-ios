@@ -273,6 +273,11 @@ struct GIFAttachmentTests {
 
         let still = try makeStaticWebP()
         #expect(try AttachmentGIF.animatedSource(from: still) == nil)
+
+        // Extended VP8X WebP without the animation flag (0x02) stays a still without invoking ImageIO.
+        var staticVP8X = try makeAnimatedWebP(frameCount: 2, loopCount: 0)
+        staticVP8X[20] &= ~0x02
+        #expect(try AttachmentGIF.animatedSource(from: staticVP8X) == nil)
     }
 
     @Test func animatedSourceRejectsUnsafeOrCorruptWebP() throws {

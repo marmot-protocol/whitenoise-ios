@@ -61,7 +61,10 @@ nonisolated enum AttachmentGIF {
     }
 
     private static func webPVP8XCanvasSize(_ data: Data) -> (width: Int, height: Int)? {
-        guard data.count >= 30, data.dropFirst(12).prefix(4) == Data("VP8X".utf8) else { return nil }
+        guard data.count >= 30,
+              data.dropFirst(12).prefix(4) == Data("VP8X".utf8),
+              let flags = data.dropFirst(20).first,
+              (flags & 0x02) != 0 else { return nil }
         let bytes = Array(data.dropFirst(24).prefix(6))
         guard bytes.count == 6 else { return nil }
         let width = (Int(bytes[0]) | (Int(bytes[1]) << 8) | (Int(bytes[2]) << 16)) + 1
@@ -91,17 +94,18 @@ nonisolated enum AttachmentGIF {
         guard data.count <= MediaDraftProcessor.maxImageAttachmentBytes else {
             throw MediaDraftProcessor.Failure.attachmentTooLarge(data.count)
         }
+        // The container header owns the canvas size; validate edge limits before
+        // invoking ImageIO and enforce total pixel budget once frame count is known.
+        guard let canvas,
+              (1...Int(maxPixelEdge)).contains(canvas.width),
+              (1...Int(maxPixelEdge)).contains(canvas.height)
+        else { throw MediaDraftProcessor.Failure.unsupportedImage }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetType(source) as String? == type.identifier
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
         let count = CGImageSourceGetCount(source)
-        guard (1...maxFrames).contains(count), CGImageSourceGetStatus(source) == .statusComplete else {
-            throw MediaDraftProcessor.Failure.unsupportedImage
-        }
-        // The container header owns the canvas size; ImageIO properties may omit it.
-        guard let canvas,
-              (1...Int(maxPixelEdge)).contains(canvas.width),
-              (1...Int(maxPixelEdge)).contains(canvas.height),
+        guard (1...maxFrames).contains(count),
+              CGImageSourceGetStatus(source) == .statusComplete,
               canvas.width * canvas.height <= maxTotalPixels / count
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
         var remainingPixels = maxTotalPixels
