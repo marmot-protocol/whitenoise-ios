@@ -13,17 +13,46 @@ Format:
 
 ## Unreleased
 
+## 2026.12.04
+
 ### Added
 
-- Added this changelog.
+- Offer White Noise in the iOS share sheet for sendable files.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.21.0` (from `0.20.0`), including durable slow-group recovery route pacing, NIP-77 recheck storm fixes, stalled-relay member lookup fixes, Blossom upload token preflight, and Welcome send/size-check performance improvements.
 
 ### Fixed
 
-- Filled missing localized strings for shared app copy and Info.plist privacy
-  prompts across the supported languages.
-- Removed a bogus empty-string localization catalog entry.
-- Cleaned up Swift concurrency build warnings by marking pure presentation and
-  helper types as `nonisolated`.
+- Prevented duplicate attachments and sends across draft restore, media retry, and timeline binding.
+- Fixed Swift concurrency isolation for AVFoundation media objects and main-actor default arguments.
+
+## 2026.12.01
+
+### Added
+
+- AI agent chats with interactive session controls, slash commands, approval/question prompts, and subagent thread views.
+- Multi-device readiness UI, in-chat linked-devices prompts, and post-link chat sync status banners.
+- Save gallery images and videos directly to the Photos library.
+- Retry failed media sends from their staged bytes without re-picking attachments.
+- Profile name setup prompt when signing in with an `nsec` that has no published profile.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.20.0` (from `0.19.0`).
+
+### Fixed
+
+- Kept filled button labels legible in dark mode across controls.
+- Kept the 7-emoji device-linking verification grid formatted 4 over 3 across all screen sizes and Dynamic Type settings, and stacked the "More info" action cleanly under the post-link banner.
+- Prevented chats from hanging on the opening spinner or landing past the end of the timeline.
+- Restored large video drafts without creating a second copy and cancelled in-flight copies when leaving a chat.
+- Showed clear free-space guidance when saving media fails because Photos storage is full.
+- Showed each undelivered group change notice before acknowledging it.
+- Kept joined emoji sequences intact in chat list previews and kept message reactions anchored as the picker opens.
+- Deduplicated message edit history versions before numbering.
+- Scoped attachment policy bridges to their runtime owners and fixed concurrency isolation in link preview waiters and the notification extension wake queue.
 
 ## 2026-07-08
 
