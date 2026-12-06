@@ -4116,6 +4116,84 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    @Test func explicitPushDisableWaitsForInFlightRestoreEnableWriteDuringConcurrentDrain() async throws {
+        let checkpoint = AsyncTestCheckpoint()
+        let writeEntered = TestLatch()
+        let cancelled = TestLatch()
+        let writeCompleted = Mutex(false)
+        let disableCompleted = Mutex(false)
+        let restoreOperations = NativePushRestoreOperations(
+            enableNativePush: { client, accountRef in
+                writeEntered.signal()
+                await withTaskCancellationHandler {
+                    await checkpoint.pause()
+                } onCancel: {
+                    cancelled.signal()
+                }
+                // Model a native FFI write that was already in flight when Swift
+                // cancellation arrived and therefore commits before returning.
+                let settings = try await Task {
+                    try await client.marmot.setNativePushEnabled(
+                        accountRef: accountRef,
+                        enabled: true
+                    )
+                }.value
+                writeCompleted.withLock { $0 = true }
+                return settings
+            }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(
+            notifications: deniedNotifications(),
+            nativePushRestoreOperations: restoreOperations
+        )
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        appState.activeAccountRef = account.label
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        let marmot = try #require(appState.client?.marmot)
+        appState.nativePushRestoreIntents.mark(account.label)
+        _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
+
+        // Start scheduled sync and pause inside the actual restore enable write.
+        appState.scheduleNativePushRegistrationIfEnabled()
+        try await writeEntered.wait(timeout: .seconds(5))
+        await checkpoint.waitUntilPaused()
+
+        // Start an earlier drain and confirm it is awaiting the in-flight enable write.
+        let drain = Task { @MainActor in
+            await appState.cancelNativePushRegistrationTask()
+        }
+        try await cancelled.wait(timeout: .seconds(5))
+
+        // Explicit disable arrives while the earlier drain is waiting on the in-flight enable write.
+        let disable = Task { @MainActor in
+            let settings = try await appState.setNativePushEnabled(false)
+            disableCompleted.withLock { $0 = true }
+            return settings
+        }
+        try await eventually {
+            !appState.nativePushRestoreIntents.accountRefs.contains(account.label)
+        }
+        // Disable must wait for the in-flight restore enable write rather than bypassing the drain.
+        await Task.yield()
+        #expect(!disableCompleted.withLock { $0 })
+        #expect(!writeCompleted.withLock { $0 })
+
+        await checkpoint.release()
+        await drain.value
+        _ = try await disable.value
+
+        #expect(writeCompleted.withLock { $0 })
+        #expect(disableCompleted.withLock { $0 })
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+        #expect(appState.nativePushRestoreIntents.accountRefs.isEmpty)
+
+        await stopReadyRuntime(appState)
+    }
+
     /// Suspension closes storage before draining account exit. Sign-out and
     /// wipe must therefore keep one captured client across awaits; re-reading
     /// the former non-optional AppState handle here was a fatal-error race.

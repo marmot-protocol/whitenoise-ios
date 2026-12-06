@@ -1574,7 +1574,7 @@ final class AppState {
             guard nativePushRestoreIntents.accountRefs.contains(accountRef) else { continue }
             switch NativePushRestoreIntents.action(for: presence) {
             case .restore:
-                if (try? await restoringClient.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil {
+                if (try? await nativePushRestoreOperations.enableNativePush(restoringClient, accountRef)) != nil {
                     nativePushRestoreIntents.clear(accountRef)
                 }
             case .discard:
@@ -2634,9 +2634,20 @@ nonisolated enum GroupEventPresentationPolicy {
 /// concurrency tests can coordinate around the await boundary without
 /// test-only hooks in `AppState`.
 struct NativePushRestoreOperations: Sendable {
-    let listAccounts: @Sendable (MarmotClient) async throws -> [AccountSummaryFfi]
+    var listAccounts: @Sendable (MarmotClient) async throws -> [AccountSummaryFfi]
+    var enableNativePush: @Sendable (MarmotClient, String) async throws -> NotificationSettingsFfi
 
-    static let live = Self(
-        listAccounts: { try await $0.listAccounts() }
-    )
+    init(
+        listAccounts: @escaping @Sendable (MarmotClient) async throws -> [AccountSummaryFfi] = {
+            try await $0.listAccounts()
+        },
+        enableNativePush: @escaping @Sendable (MarmotClient, String) async throws -> NotificationSettingsFfi = {
+            try await $0.marmot.setNativePushEnabled(accountRef: $1, enabled: true)
+        }
+    ) {
+        self.listAccounts = listAccounts
+        self.enableNativePush = enableNativePush
+    }
+
+    static let live = Self()
 }
