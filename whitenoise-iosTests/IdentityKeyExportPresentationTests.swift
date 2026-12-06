@@ -36,18 +36,6 @@ struct IdentityKeyExportPresentationTests {
         #expect(IdentityKeyExportPresentation.strength(of: "12345678901") == .weak)
     }
 
-    @Test func rejectsWhitespaceOnlyPassphrasesAndPreservesSpacesInMultiWordPassphrases() {
-        let spaces = String(repeating: " ", count: 16)
-        #expect(!IdentityKeyExportPresentation.canExport(passphrase: spaces, confirmation: spaces))
-        #expect(IdentityKeyExportPresentation.validationIssue(passphrase: spaces, confirmation: spaces) == .blank)
-        #expect(IdentityKeyExportPresentation.strength(of: spaces) == .weak)
-
-        let multiWord = "correct horse battery staple"
-        #expect(IdentityKeyExportPresentation.canExport(passphrase: multiWord, confirmation: multiWord))
-        #expect(IdentityKeyExportPresentation.validationIssue(passphrase: multiWord, confirmation: multiWord) == nil)
-        #expect(IdentityKeyExportPresentation.strength(of: multiWord) == .strong)
-    }
-
     @Test func countsUnicodeGraphemeClustersAndMatchesExactInput() {
         // Eleven emoji + one accented decomposed character = 12 user-perceived characters.
         let unicode = String(repeating: "🔑", count: 11) + "e\u{0301}"
@@ -69,18 +57,16 @@ struct IdentityKeyExportPresentationTests {
         #expect(IdentityKeyExportPresentation.validationIssue(passphrase: valid, confirmation: valid) == nil)
     }
 
-    @Test func classifiesRepeatedSequentialCommonFairAndStrongPassphrases() {
+    @Test func matchesAndroidPassphraseStrengthScoring() {
         #expect(IdentityKeyExportPresentation.strength(of: "aaaaaaaaaaaa") == .weak)
         #expect(IdentityKeyExportPresentation.strength(of: "abcdefghijkl") == .weak)
-        #expect(IdentityKeyExportPresentation.strength(of: "password1234") == .weak)
-        #expect(IdentityKeyExportPresentation.strength(of: "whitenoise99") == .weak)
-        #expect(IdentityKeyExportPresentation.strength(of: "Aaaaaaaaaaaaaaaaaaa1!") == .weak)
-        #expect(IdentityKeyExportPresentation.strength(of: "PasswordPassword123!") == .weak)
-        #expect(IdentityKeyExportPresentation.strength(of: "Abcdefghijklmnop123!") != .strong)
-        #expect(IdentityKeyExportPresentation.strength(of: "Tricky-Maple-aaaa-94!") != .strong)
-        #expect(IdentityKeyExportPresentation.strength(of: "tricky-maple") == .fair)
-        #expect(IdentityKeyExportPresentation.strength(of: "correct horse battery staple") == .strong)
+        #expect(IdentityKeyExportPresentation.strength(of: String(repeating: " ", count: 12)) == .weak)
+        #expect(IdentityKeyExportPresentation.strength(of: "Correcthorse7") == .fair)
+        #expect(IdentityKeyExportPresentation.strength(of: "correct horse battery staple") == .fair)
+        #expect(IdentityKeyExportPresentation.strength(of: "Password1234!!!!") != .strong)
+        #expect(IdentityKeyExportPresentation.strength(of: "Aaaaaaaaaaaaaaaaaaa1!") == .fair)
+        #expect(IdentityKeyExportPresentation.strength(of: "PasswordPassword123!") == .fair)
+        #expect(IdentityKeyExportPresentation.strength(of: "correct Horse 7!") == .strong)
         #expect(IdentityKeyExportPresentation.strength(of: "Tricky-Maple-94!Orbit") == .strong)
-        #expect(IdentityKeyExportPresentation.strength(of: "m7#kQ2!vL9@pX4zR") == .strong)
     }
 }

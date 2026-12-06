@@ -84,10 +84,6 @@ struct EncryptedNsecExportSheet: View {
                 }
             }
             .onAppear { focusedField = .password }
-            .onDisappear {
-                password = ""
-                confirmation = ""
-            }
         }
         .interactiveDismissDisabled(isExporting)
     }
@@ -112,7 +108,7 @@ struct EncryptedNsecExportSheet: View {
             .accessibilityHidden(true)
             Text(strength.label)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(strengthColor)
+                .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.string("Password strength"))
