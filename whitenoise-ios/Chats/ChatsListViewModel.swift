@@ -733,24 +733,46 @@ final class ChatsListViewModel {
     /// the visit. A chat with unread messages is left to the read marker, whose
     /// mark also clears the reminder. Best-effort: Mark Read still clears it.
     func clearManualUnreadReminderOnOpen(groupIdHex: String) async {
-        guard let accountRef = currentAccount, let appState, appState.canUseLiveRuntimeWork,
-              let previousItem = item(groupIdHex: groupIdHex),
+        guard let previousItem = item(groupIdHex: groupIdHex),
               previousItem.row.manuallyMarkedUnread, previousItem.row.unreadCount == 0
         else { return }
+        // A newer row from the subscription wins; it carries the change too.
+        // A failure leaves the reminder; the chat list's Mark Read clears it.
+        await setManuallyUnread(
+            groupIdHex: groupIdHex,
+            manuallyUnread: false,
+            unlessRowChangedFrom: previousItem
+        )
+    }
+
+    /// Sets or clears a chat's manual unread reminder and applies the row Marmot
+    /// returns. Returns false when the call failed or its answer was dropped:
+    /// the runtime is not ready, the account or runtime changed during the call,
+    /// the task was cancelled, or the chat's row changed from `unlessRowChangedFrom`.
+    @discardableResult
+    func setManuallyUnread(
+        groupIdHex: String,
+        manuallyUnread: Bool,
+        unlessRowChangedFrom expectedItem: Item? = nil
+    ) async -> Bool {
+        guard let accountRef = currentAccount, let appState, appState.canUseLiveRuntimeWork else { return false }
         do {
             let generation = appState.runtimeGeneration
-            guard let row = try await projectionClient(appState).setChatManuallyUnread(
+            let row = try await projectionClient(appState).setChatManuallyUnread(
                 accountRef: accountRef,
                 groupIdHex: groupIdHex,
-                manuallyUnread: false
-            ), !Task.isCancelled, currentAccount == accountRef,
-               appState.runtimeGeneration == generation,
-               // A newer row from the subscription wins; it carries the change too.
-               item(groupIdHex: groupIdHex) == previousItem
-            else { return }
-            applyChatListRow(row)
+                manuallyUnread: manuallyUnread
+            )
+            guard !Task.isCancelled, currentAccount == accountRef,
+                  appState.runtimeGeneration == generation,
+                  expectedItem == nil || item(groupIdHex: groupIdHex) == expectedItem
+            else { return false }
+            if let row {
+                applyChatListRow(row)
+            }
+            return true
         } catch {
-            // The reminder stays; the chat list's Mark Read clears it.
+            return false
         }
     }
 

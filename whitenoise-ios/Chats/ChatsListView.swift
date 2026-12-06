@@ -1371,21 +1371,11 @@ struct ChatsListView: View {
         _ item: ChatsListViewModel.Item,
         manuallyUnread: Bool
     ) async -> Bool {
-        guard let ref = appState.activeAccountRef else { return false }
-        do {
-            let client = try appState.currentMarmotClient()
-            if let row = try await client.setChatManuallyUnread(
-                accountRef: ref,
-                groupIdHex: item.id,
-                manuallyUnread: manuallyUnread
-            ) {
-                viewModel?.applyChatListRow(row)
-            }
-            await viewModel?.refreshRow(groupIdHex: item.id, retainAsDestination: false)
-            return true
-        } catch {
-            return false
-        }
+        guard let viewModel,
+              await viewModel.setManuallyUnread(groupIdHex: item.id, manuallyUnread: manuallyUnread)
+        else { return false }
+        await viewModel.refreshRow(groupIdHex: item.id, retainAsDestination: false)
+        return true
     }
 
     @MainActor
