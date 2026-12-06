@@ -177,9 +177,17 @@ struct DeviceLinkStoreTests {
             store.present(.approve(promptID: "first"))
             #expect(store.presentedPromptID == "first")
 
+            // An opened sheet stays visible through its outcome while MDK still lists it.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("first", .ended(reason: .timedOut)), linkPrompt("next", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.presentedPromptID == "first")
+
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("next", .preparing)])
             await store.refresh(using: f.appState)
-            // Once MDK stops listing "first", the sheet closes and repeated requests escalate in the banner.
+            // Once MDK stops listing "first", the sheet closes instead of advancing to "next",
+            // and repeated requests escalate in the banner while "next" is waiting.
             #expect(store.sheet == nil)
             #expect(
                 store.attentionBanner(using: f.appState, hasVisibleChats: false)
@@ -224,10 +232,32 @@ struct DeviceLinkStoreTests {
             await store.refresh(using: f.appState)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
 
-            // Erasure clears every account's repeated-request history.
+            // Once primary's waiting request ends, the repeated-request warning clears
+            // instead of lingering and shadowing lower-priority banners (such as other profiles).
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-2", .ended(reason: .cancelled))])
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .otherProfileLinkRequest(OtherProfileLinkRequest(
+                        accountIdHex: f.secondary.accountIdHex,
+                        accountRef: f.secondary.label,
+                        promptID: "sec-1"
+                    ))
+            )
+
+            // When no other profile has a waiting request either, the banner clears completely.
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-1", .ended(reason: .timedOut))])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // A fresh request within the same window re-escalates, and erasure clears every account's history.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-3", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
             store.resetForErasure()
             await store.refresh(using: f.appState)
-            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "req-2"))
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "req-3"))
         }
     }
 

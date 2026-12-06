@@ -4,6 +4,9 @@ import SwiftUI
 /// On a device already signed in: a new device asks to be linked. The user
 /// compares the emoji, names the device, and links it or says Not Now.
 struct DeviceLinkApprovalView: View {
+    /// Brief delay after confirmation emoji appear before Link enables, reducing rushed taps.
+    private static let linkEnableDelay: Duration = .seconds(1)
+
     let promptID: String
 
     @Environment(AppState.self) private var appState
@@ -133,7 +136,7 @@ struct DeviceLinkApprovalView: View {
                     )
                     .task(id: approvalDelayKey) {
                         linkReadyForCodeKey = nil
-                        try? await Task.sleep(for: DeviceLinkApprovalGuard.linkEnableDelay)
+                        try? await Task.sleep(for: Self.linkEnableDelay)
                         guard !Task.isCancelled else { return }
                         linkReadyForCodeKey = approvalDelayKey
                     }

@@ -53,14 +53,13 @@ struct DeviceLinkPresentationTests {
 
     // MARK: Requests on a device already signed in
 
-    @Test func incomingRequestsNeverAutoPresentWithoutUserTap() {
+    @Test func pendingRequestsIncludeBlockedStatesNewestFirst() {
         let prompts = [
             linkPrompt("limited", .rateLimited(retryAt: 1)),
             linkPrompt("old", .comparing(code: linkCode())),
             linkPrompt("new", .preparing),
             linkPrompt("done", .ended(reason: .cancelled)),
         ]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: nil) == nil)
         // Waiting requests remain discoverable through pending() for the banner and Devices screen.
         #expect(DeviceLinkPromptPolicy.pending(prompts).map(\.promptId) == ["new", "old", "limited"])
     }
@@ -79,21 +78,7 @@ struct DeviceLinkPresentationTests {
         }
     }
 
-    @Test func aRequestOnScreenStaysThroughItsOutcomeAndClosesInsteadOfAutoAdvancing() {
-        let prompts = [linkPrompt("a", .linked), linkPrompt("b", .preparing)]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: "a") == "a")
-        // An expired request already open stays visible until MDK removes it, never auto-advancing.
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: [linkPrompt("a", .ended(reason: .timedOut)), linkPrompt("b", .preparing)],
-            presentedID: "a"
-        ) == "a")
-        // Once MDK stops listing the user-opened request, the sheet closes instead of opening another.
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: [linkPrompt("b", .preparing)], presentedID: "a"
-        ) == nil)
-    }
-
-    @Test func repeatedLinkRequestsEscalateToWarningBannerWithinOneHour() {
+    @Test func repeatedLinkRequestsEscalateToWarningBannerOnlyWhileARequestWaits() {
         let base = Date(timeIntervalSince1970: 1_700_000_000)
         var tracker = DeviceLinkRepeatedRequestTracker()
 
@@ -108,7 +93,7 @@ struct DeviceLinkPresentationTests {
         tracker.record(promptIDs: ["req-2"], at: base.addingTimeInterval(120))
         #expect(tracker.hasRepeatedRequests(at: base.addingTimeInterval(120)))
 
-        let banner = DeviceAttentionBanner.select(
+        let waitingBanner = DeviceAttentionBanner.select(
             compromiseWarningCount: 0,
             pendingPromptIDs: ["req-2"],
             presentedPromptID: nil,
@@ -116,16 +101,35 @@ struct DeviceLinkPresentationTests {
             newDeviceStep: .intro,
             newDeviceFlowVisible: false
         )
-        #expect(banner == .repeatedLinkRequests)
+        #expect(waitingBanner == .repeatedLinkRequests)
 
-        // After the one-hour window passes, old entries age out and re-observing or declining
+        // When no actionable unpresented request remains, the escalated banner does not persist.
+        let clearedBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: [],
+            presentedPromptID: nil,
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(clearedBanner == nil)
+
+        let presentedBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: ["req-2"],
+            presentedPromptID: "req-2",
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(presentedBanner == nil)
+
+        // After the one-hour window passes, old entries age out and re-observing
         // a >1h-old prompt does not re-count it as a new request.
         let afterWindow = base.addingTimeInterval(3_721)
         #expect(!tracker.hasRepeatedRequests(at: afterWindow))
         tracker.record(promptIDs: ["req-1", "req-3"], at: afterWindow)
         #expect(!tracker.hasRepeatedRequests(at: afterWindow))
-        tracker.recordDeclined(promptID: "req-1", at: afterWindow.addingTimeInterval(10))
-        #expect(!tracker.hasRepeatedRequests(at: afterWindow.addingTimeInterval(10)))
 
         // Approving a request removes it and ignores stale re-observations of that prompt ID.
         var approved = DeviceLinkRepeatedRequestTracker()

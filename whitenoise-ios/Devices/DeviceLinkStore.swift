@@ -284,15 +284,12 @@ final class DeviceLinkStore {
     }
 
     private func updatePromptPresentation() {
-        // Incoming requests surface in the Chats banner instead of opening sheets
-        // on their own; keep an already-opened approval sheet alive until MDK clears it.
+        // Incoming requests surface in the Chats banner and Devices screen instead
+        // of opening sheets on their own; close an already-opened sheet once MDK
+        // stops listing its request, without advancing to another one.
         guard let presentedPromptID else { return }
-        let next = DeviceLinkPromptPolicy.promptToPresent(
-            prompts: snapshot?.prompts ?? [],
-            presentedID: presentedPromptID
-        )
-        if next != presentedPromptID {
-            sheet = next.map { .approve(promptID: $0) }
+        if !(snapshot?.prompts ?? []).contains(where: { $0.promptId == presentedPromptID }) {
+            sheet = nil
         }
     }
 
@@ -661,9 +658,6 @@ final class DeviceLinkStore {
 
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
-        if let accountIdHex = scope?.accountIdHex {
-            updateRepeatedRequestTracker(for: accountIdHex) { $0.recordDeclined(promptID: promptID) }
-        }
         try await mutateSnapshot(using: appState) { marmot, account in
             try await marmot.declineDeviceLink(accountRef: account, promptId: promptID)
         }
