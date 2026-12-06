@@ -2489,14 +2489,10 @@ final class AppState {
 
     func isAccountUnlinked(accountIdHex: String?, accountRef: String?) -> Bool {
         if let accountIdHex, !accountIdHex.isEmpty {
-            if unlinkedNotificationAccountIds.contains(accountIdHex) { return true }
-            return accounts.first(where: { $0.accountIdHex == accountIdHex })?.unlinked ?? false
+            return unlinkedNotificationAccountIds.contains(accountIdHex)
         }
         if let accountRef, !accountRef.isEmpty {
-            if unlinkedNotificationAccountRefsById.values.contains(where: { $0.contains(accountRef) }) {
-                return true
-            }
-            return accounts.first(where: { $0.label == accountRef })?.unlinked ?? false
+            return unlinkedNotificationAccountRefsById.values.contains(where: { $0.contains(accountRef) })
         }
         return false
     }
@@ -2519,21 +2515,16 @@ final class AppState {
             unlinkedNotificationAccountRefsById[accountIdHex] = refs
         }
         guard unlinkedNotificationAccountIds.insert(accountIdHex).inserted else { return nil }
-        let cancelledBatches = notifications.cancelForegroundBatches(
-            accountIdHexes: [accountIdHex],
-            accountRefs: refs
-        )
         return Task { @MainActor [notifications] in
             await notifications.removeNotifications(
                 forAccountIdHexes: [accountIdHex],
-                accountRefs: refs,
-                includingIdentifiers: cancelledBatches
+                accountRefs: refs
             )
         }
     }
 
     @MainActor
-    func activateNewIdentity(_ summary: AccountSummaryFfi) async {
+    private func activateNewIdentity(_ summary: AccountSummaryFfi) async {
         guard !blocksAccountWork else { return }
         if !summary.unlinked {
             unlinkedNotificationAccountIds.remove(summary.accountIdHex)
@@ -2621,11 +2612,7 @@ final class AppState {
 
     @MainActor
     private func cacheActivatedAccountSummaryIfNeeded(_ summary: AccountSummaryFfi) {
-        if let existingIndex = accountStore.accounts.firstIndex(where: { $0.accountIdHex == summary.accountIdHex })
-            ?? accountStore.accounts.firstIndex(where: { $0.label == summary.label }) {
-            accountStore.accounts[existingIndex] = summary
-            return
-        }
+        guard !accountStore.accounts.contains(where: { $0.label == summary.label }) else { return }
         accountStore.accounts.append(summary)
     }
 
