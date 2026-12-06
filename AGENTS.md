@@ -351,15 +351,21 @@ either device may look new to the other, so the Devices screen offers both sides
 Add a New Device (steps for the new device, waiting for its request) and Link to
 Another Device; sign-in rows open Add a New Device. "Signed in on another
 device?" is offered only on the device that finished setup in this launch
-(`NewDeviceLinkOffer`), and its Link action starts the link directly. Requests for
-the device's other signed-in profiles are read on their own `DeviceLinkChanged`,
-never answered, and offered as "Link a New Device?" (alert, Chats banner, Devices →
-Other Profiles); Review activates that profile, then presents the request there. A
-link request presents itself over any
-screen until the user acts or puts it away; it stays on the Devices screen and the
-Chats banner. As on the Mac, so does one MDK can't link yet (rate limited, needs an
-update, too many devices, competing requests): it says why and offers only Not Now,
-which declines it. Link to Another Device stays offered on a device that already has a
+(`NewDeviceLinkOffer`), and its Link action starts the link directly. Requests for the device's other signed-in profiles are read on their own
+`DeviceLinkChanged`, never answered automatically, and surfaced only through
+explicit entry points (the Chats banner and Devices → Other Profiles), never an
+unsolicited alert; Review activates that profile, then presents the request
+there. Incoming link requests never auto-present an approval sheet over the
+current screen; they surface in the Chats banner and Devices → Link Requests and
+open only when the user explicitly taps one (including one MDK can't link yet—rate
+limited, needs an update, too many devices, competing requests—which explains why
+and offers only Not Now to decline it). An already-opened approval sheet stays
+open until MDK clears its request or the user dismisses it, never advancing
+automatically to another request; Link waits 1 second after confirmation emoji
+appear before enabling. Repeated unanswered or declined requests within a 1-hour
+window escalate a waiting Chats banner to the repeated-request warning
+(`DeviceLinkRepeatedRequestTracker` is an in-memory UI heuristic cleared on
+relaunch, not durable MDK security state). Link to Another Device stays offered on a device that already has a
 device list; linking it there moves it. Devices → Moving This Device shows each of MDK's
 `moves` and, for old devices it recognizes (`questionSuppressed`), says to link them from
 that device, with Dismiss (`dismissDeviceGroupMoveSibling`). While a link this device
