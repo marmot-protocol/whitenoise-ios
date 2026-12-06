@@ -13,6 +13,24 @@ Format:
 
 ## Unreleased
 
+## 2026.12.06
+
+### Added
+
+- Play animated WebP attachments in message bubbles and the media viewer.
+- Tap a reaction to see who reacted; touch and hold to open the reaction picker.
+- Show a passphrase strength meter when exporting a key, and require at least 12 characters.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.22.0` (from `0.21.0`), including smaller per-recipient Welcome messages, notifications for messages that arrived before their push, withheld notifications for messages deleted or expired before display, sends no longer held up by other groups' subscription repairs, and shorter catch-up work slices.
+
+### Fixed
+
+- Explain what to do in a group where you are the only member, instead of asking you to promote another admin.
+- Turning on linked devices for a chat now shows as pending until the change is confirmed.
+- Kept native push notifications off when they are turned off while being restored.
+
 ## 2026.12.04
 
 ### Added
