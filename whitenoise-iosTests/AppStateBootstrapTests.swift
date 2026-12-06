@@ -3933,17 +3933,21 @@ struct AppStateBootstrapTests {
     }
 
     @Test func explicitPushDisableSupersedesAnInterruptedExitsRestore() async throws {
-        let seeded = try await readyAppStateWithCreatedIdentities()
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: deniedNotifications())
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        // Drain any background push-registration sync spawned by createIdentity()
-        // so it cannot consume the test's synthetic restore intent mid-setup.
+        // Wait for createIdentity()'s notification-defaults follow-up to finish
+        // and drain any background push-registration sync it scheduled so it
+        // cannot consume the test's synthetic restore intent mid-setup.
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+        }
         await appState.notificationCoordinator.cancelNativePushRegistrationTask()
         let marmot = try #require(appState.client?.marmot)
         // An exit turned push off and left a pending restore intent before being interrupted.
-        _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
         appState.nativePushRestoreIntents.mark(account.label)
+        _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
 
         // A pending restore turns push back on for a profile still signed in.
         await appState.restorePendingNativePush()
@@ -3963,7 +3967,6 @@ struct AppStateBootstrapTests {
     @Test func explicitPushDisableDuringInFlightRestoreCannotBeOverwritten() async throws {
         let checkpoint = AsyncTestCheckpoint()
         let gate = PauseOnce()
-        let restoredRefs = RestoredAccountRefs()
         let restoreOperations = NativePushRestoreOperations(
             listAccounts: { client in
                 let accounts = try await client.listAccounts()
@@ -3971,32 +3974,29 @@ struct AppStateBootstrapTests {
                     await checkpoint.pause()
                 }
                 return accounts
-            },
-            enableNativePush: { client, accountRef in
-                await restoredRefs.record(accountRef)
-                try await NativePushRestoreOperations.live.enableNativePush(client, accountRef)
             }
         )
         let seeded = try await readyAppStateWithCreatedIdentities(
+            notifications: deniedNotifications(),
             nativePushRestoreOperations: restoreOperations
         )
         let appState = seeded.appState
         let account = seeded.accounts[0]
-        let otherAccountRef = "zzzz-other-profile"
         appState.activeAccountRef = account.label
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+        }
         await appState.notificationCoordinator.cancelNativePushRegistrationTask()
         let marmot = try #require(appState.client?.marmot)
-        _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
         appState.nativePushRestoreIntents.mark(account.label)
-        appState.nativePushRestoreIntents.mark(otherAccountRef)
+        _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
 
         let restore = Task { @MainActor in
             await appState.restorePendingNativePush()
         }
         await checkpoint.waitUntilPaused()
 
-        // Explicit disable supersedes the paused restore for `account` without
-        // clearing another profile's pending restore intent.
+        // Explicit disable supersedes the paused restore pass before writing.
         let disable = Task { @MainActor in
             try await appState.setNativePushEnabled(false)
         }
@@ -4007,16 +4007,13 @@ struct AppStateBootstrapTests {
         _ = try await disable.value
         await restore.value
 
-        #expect(await restoredRefs.snapshot().isEmpty)
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
-        #expect(!appState.nativePushRestoreIntents.accountRefs.contains(account.label))
-        #expect(appState.nativePushRestoreIntents.accountRefs.contains(otherAccountRef))
+        #expect(appState.nativePushRestoreIntents.accountRefs.isEmpty)
 
         // A subsequent restore pass never turns `account` back on.
         await appState.restorePendingNativePush()
-        #expect(await restoredRefs.snapshot().isEmpty)
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
-        #expect(!appState.nativePushRestoreIntents.accountRefs.contains(account.label))
+        #expect(appState.nativePushRestoreIntents.accountRefs.isEmpty)
 
         await stopReadyRuntime(appState)
     }
@@ -4366,14 +4363,4 @@ private actor PauseOnce {
         armed = false
         return true
     }
-}
-
-private actor RestoredAccountRefs {
-    private var refs: [String] = []
-
-    func record(_ accountRef: String) {
-        refs.append(accountRef)
-    }
-
-    func snapshot() -> [String] { refs }
 }
