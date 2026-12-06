@@ -261,7 +261,10 @@ struct GroupDetailsView: View {
             isEnabled: !model.showAddMembers && !model.showProfileEditor && !model.showRetentionEditor
                 && memberProfileTarget == nil
         )
-        .onDisappear { model.advisoryPrompter.cancelPending() }
+        .onDisappear {
+            model.advisoryPrompter.cancelPending()
+            model.cancelSharedMediaLinkRefresh()
+        }
         .fullScreenCover(item: $sharedMediaGallery) { gallery in
             MessageMediaFullscreenGalleryView(
                 gallery: gallery,
@@ -312,6 +315,15 @@ struct GroupDetailsView: View {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 await model.refreshSharedMediaVersion(using: appState)
             }
+        }
+        .onReceive(appState.attachmentProjectionUpdates) { update in
+            guard !isDirectMessage else { return }
+            model.observeProjectionUpdate(update, using: appState)
+        }
+        .onChange(of: appState.retentionSweepGeneration) { _, _ in
+            guard !isDirectMessage,
+                  appState.retentionSweepPrunedGroupIds.contains(viewModel.group.groupIdHex) else { return }
+            model.invalidateLinkSummary(using: appState)
         }
         .task(id: muteStateKey) {
             model.loadMuteState(using: appState)

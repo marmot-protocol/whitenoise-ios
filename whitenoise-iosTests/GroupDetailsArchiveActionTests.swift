@@ -576,6 +576,176 @@ struct GroupDetailsArchiveActionTests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit) func linkSummaryInvalidatesOnNewLinksDeletionExpirationAndDiscardsStaleResults() async throws {
+        try await withTestClient { client in
+            try await withTestClient { replacementClient in
+                let appState = AppState.test(
+                    client: client,
+                    runtimeClientFactory: { _, _, _, _ in replacementClient },
+                    runtimeStarter: { _ in },
+                    runtimeCloser: { _ in }
+                )
+                // Onboarding keeps runtime lifecycle transitions deterministic without launching chat maintenance.
+                appState.setPhase(.onboarding)
+                appState.activeAccountRef = "account-1"
+                let groupIdHex = String(repeating: "ab", count: 32)
+                let conversation = ConversationViewModel(
+                    appState: appState,
+                    group: archiveTestGroup(groupIdHex: groupIdHex, archived: false)
+                )
+                let marmot = GroupDetailsMarmotDouble()
+                let model = groupDetailsModel(marmot: marmot)
+                model.conversation = conversation
+
+                // Start with an empty attachment-free group (hidden section).
+                marmot.sharedMediaPreview = { _, _ in
+                    GroupSharedMediaPreview(
+                        items: [],
+                        version: nil,
+                        hasMoreAttachments: false,
+                        authoritativeLinkCount: 0
+                    )
+                }
+                await model.loadSharedMedia(using: appState)
+                #expect(GroupSharedMediaPresentation.sectionContent(
+                    items: model.sharedMediaItems,
+                    hasMoreAttachments: model.sharedMediaHasMoreAttachments,
+                    authoritativeLinkCount: model.sharedMediaAuthoritativeLinkCount
+                ) == .hidden)
+
+                // Receiving the first text-only link reveals Shared Media with 1 link.
+                @MainActor
+                final class LinkScanProbe {
+                    var nextCount: Int? = 1
+                    var scanCount = 0
+                }
+                let probe = LinkScanProbe()
+                marmot.sharedMediaLinks = { _, _ in
+                    probe.scanCount += 1
+                    return probe.nextCount
+                }
+                let firstLink = timelineRecord(
+                    messageIdHex: "m-1", groupIdHex: groupIdHex, plaintext: "https://one.example", timelineAt: 10
+                )
+                let firstUpdate = RuntimeProjectionUpdateFfi(
+                    accountIdHex: String(repeating: "aa", count: 32),
+                    accountLabel: "account-1",
+                    update: TimelineProjectionUpdateFfi(
+                        groupIdHex: groupIdHex,
+                        messages: [],
+                        changes: [.upsert(trigger: .newMessage, message: firstLink)],
+                        chatListRow: nil,
+                        chatListTrigger: .newLastMessage
+                    )
+                )
+                model.observeProjectionUpdate(firstUpdate, using: appState)
+                try await eventually { model.sharedMediaAuthoritativeLinkCount == 1 }
+                #expect(probe.scanCount == 1)
+                #expect(GroupSharedMediaPresentation.sectionContent(
+                    items: model.sharedMediaItems,
+                    hasMoreAttachments: model.sharedMediaHasMoreAttachments,
+                    authoritativeLinkCount: model.sharedMediaAuthoritativeLinkCount
+                ) == .fallback(.links(count: 1)))
+
+                // Additional link updates the displayed count to 2.
+                probe.nextCount = 2
+                let secondLink = timelineRecord(
+                    messageIdHex: "m-2", groupIdHex: groupIdHex, plaintext: "https://two.example", timelineAt: 20
+                )
+                let secondUpdate = RuntimeProjectionUpdateFfi(
+                    accountIdHex: String(repeating: "aa", count: 32),
+                    accountLabel: "account-1",
+                    update: TimelineProjectionUpdateFfi(
+                        groupIdHex: groupIdHex,
+                        messages: [],
+                        changes: [.upsert(trigger: .newMessage, message: secondLink)],
+                        chatListRow: nil,
+                        chatListTrigger: .newLastMessage
+                    )
+                )
+                model.observeProjectionUpdate(secondUpdate, using: appState)
+                try await eventually { model.sharedMediaAuthoritativeLinkCount == 2 }
+                #expect(probe.scanCount == 2)
+
+                // Deletion updates the count down to 1.
+                probe.nextCount = 1
+                let deletedUpdate = RuntimeProjectionUpdateFfi(
+                    accountIdHex: String(repeating: "aa", count: 32),
+                    accountLabel: "account-1",
+                    update: TimelineProjectionUpdateFfi(
+                        groupIdHex: groupIdHex,
+                        messages: [],
+                        changes: [.upsert(trigger: .messageDeleted, message: timelineRecord(
+                            messageIdHex: "m-2", groupIdHex: groupIdHex, plaintext: "", timelineAt: 20, deleted: true
+                        ))],
+                        chatListRow: nil,
+                        chatListTrigger: .lastMessageDeleted
+                    )
+                )
+                model.observeProjectionUpdate(deletedUpdate, using: appState)
+                try await eventually { model.sharedMediaAuthoritativeLinkCount == 1 }
+
+                // Expiration sweep hides the section again when 0 links remain.
+                probe.nextCount = 0
+                model.invalidateLinkSummary(using: appState)
+                try await eventually { model.sharedMediaAuthoritativeLinkCount == 0 }
+                #expect(GroupSharedMediaPresentation.sectionContent(
+                    items: model.sharedMediaItems,
+                    hasMoreAttachments: model.sharedMediaHasMoreAttachments,
+                    authoritativeLinkCount: model.sharedMediaAuthoritativeLinkCount
+                ) == .hidden)
+
+                // Truncated/incomplete scan yields nil -> generic fallback (never hidden or partial count).
+                probe.nextCount = nil
+                model.invalidateLinkSummary(using: appState)
+                try await eventually { model.sharedMediaAuthoritativeLinkCount == nil }
+                #expect(GroupSharedMediaPresentation.sectionContent(
+                    items: model.sharedMediaItems,
+                    hasMoreAttachments: model.sharedMediaHasMoreAttachments,
+                    authoritativeLinkCount: model.sharedMediaAuthoritativeLinkCount
+                ) == .fallback(.generic))
+
+                // Account switch while a link refresh is in flight discards the stale result.
+                probe.nextCount = 1
+                await model.refreshLinkSummary(using: appState)
+                #expect(model.sharedMediaAuthoritativeLinkCount == 1)
+
+                let startedSwitch = TestLatch()
+                let releaseSwitch = TestLatch()
+                marmot.sharedMediaLinks = { _, _ in
+                    startedSwitch.signal()
+                    try await releaseSwitch.wait()
+                    return 99
+                }
+                let staleAccountTask = Task { await model.refreshLinkSummary(using: appState) }
+                try await startedSwitch.wait()
+                appState.activeAccountRef = "account-2"
+                releaseSwitch.signal()
+                await staleAccountTask.value
+                #expect(model.sharedMediaAuthoritativeLinkCount == 1)
+
+                // Runtime replacement while a link refresh is in flight also discards the stale result.
+                appState.activeAccountRef = "account-1"
+                let startedRuntime = TestLatch()
+                let releaseRuntime = TestLatch()
+                marmot.sharedMediaLinks = { _, _ in
+                    startedRuntime.signal()
+                    try await releaseRuntime.wait()
+                    return 88
+                }
+                let staleRuntimeTask = Task { await model.refreshLinkSummary(using: appState) }
+                try await startedRuntime.wait()
+                await appState.runtimeLifecycle.startRuntimeSuspension().value
+                await appState.runtimeLifecycle.startForegroundActivation().value
+                #expect(appState.client === replacementClient)
+                appState.activeAccountRef = "account-1"
+                releaseRuntime.signal()
+                await staleRuntimeTask.value
+                #expect(model.sharedMediaAuthoritativeLinkCount == 1)
+            }
+        }
+    }
+
     @Test(.marmotRuntimeConcurrencyLimit) func leaveMarksConversationInactiveAndNotifiesParent() async throws {
         try await withTestClient { client in
             let appState = AppState.test(client: client)

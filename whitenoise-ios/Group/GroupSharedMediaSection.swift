@@ -148,6 +148,67 @@ nonisolated enum GroupSharedMediaPresentation {
         return !(hasVoice && hasFiles)
     }
 
+    /// True when a runtime timeline projection update for this account and
+    /// group could have added, edited, deleted, or removed a link in chat
+    /// history. Skips reactions, receipts, delivery updates, system events, and
+    /// new messages that contain no HTTP(S) links so Group Info never runs
+    /// unnecessary rescans.
+    static func invalidatesLinkSummary(
+        _ update: RuntimeProjectionUpdateFfi,
+        accountIdHex: String?,
+        accountRef: String? = nil,
+        groupIdHex: String
+    ) -> Bool {
+        guard update.update.groupIdHex == groupIdHex else { return false }
+        if let accountIdHex {
+            guard update.accountIdHex.lowercased() == accountIdHex.lowercased() else { return false }
+        } else if let accountRef {
+            guard update.accountLabel == accountRef else { return false }
+        } else {
+            return false
+        }
+
+        if !update.update.changes.isEmpty {
+            return update.update.changes.contains { change in
+                switch change {
+                case .remove:
+                    return true
+                case .upsert(let trigger, let message):
+                    switch trigger {
+                    case .newMessage:
+                        guard message.kind == SharedMediaLibraryPresentation.chatMessageKind,
+                              !message.deleted else { return false }
+                        let record = SharedMediaLibraryPresentation.LinkScanRecord(
+                            messageIdHex: message.messageIdHex,
+                            kind: message.kind,
+                            content: message.plaintext,
+                            timelineAt: message.timelineAt
+                        )
+                        return !SharedMediaLibraryPresentation.linkItems(from: [record]).isEmpty
+                    case .messageEditedOrReprojected, .messageDeleted:
+                        return message.kind == SharedMediaLibraryPresentation.chatMessageKind
+                    case .snapshotRefresh:
+                        return true
+                    case .reactionAdded, .reactionRemoved, .replyPreviewChanged,
+                         .agentItem, .groupSystem, .customEvent,
+                         .deliveryOrSendStateChanged, .receiptChanged:
+                        return false
+                    }
+                }
+            }
+        }
+
+        if update.update.messages.contains(where: { $0.kind == SharedMediaLibraryPresentation.chatMessageKind }) {
+            return true
+        }
+        switch update.update.chatListTrigger {
+        case .newLastMessage, .lastMessageDeleted, .lastMessageContentChanged, .snapshotRefresh:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func sectionContent(
         items: [GroupSharedMediaItem],
         hasMoreAttachments: Bool,

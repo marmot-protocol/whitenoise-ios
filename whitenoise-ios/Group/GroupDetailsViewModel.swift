@@ -39,6 +39,9 @@ final class GroupDetailsViewModel {
     private(set) var sharedMediaAuthoritativeLinkCount: Int?
     var isLoadingSharedMedia = false
     var sharedMediaError: String?
+    @ObservationIgnored private var sharedMediaLoadGeneration = 0
+    @ObservationIgnored private var sharedMediaLinkRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingLinkSummaryRefresh = false
     var notifyMode: ChatNotifyMode = .all
     var isMuteStateLoaded = false
     var notifyModeError: String?
@@ -318,26 +321,136 @@ final class GroupDetailsViewModel {
     func loadSharedMedia(using appState: AppState, force: Bool = false) async {
         guard let conversation, let accountRef = appState.activeAccountRef else { return }
         guard !membershipActionInFlight, !localResetCompleted,
-              !isLoadingSharedMedia, force || !didLoadSharedMedia else { return }
+              force || (!isLoadingSharedMedia && !didLoadSharedMedia) else { return }
+        sharedMediaLoadGeneration &+= 1
+        let generation = sharedMediaLoadGeneration
+        sharedMediaLinkRefreshTask?.cancel()
+        sharedMediaLinkRefreshTask = nil
+        pendingLinkSummaryRefresh = false
         isLoadingSharedMedia = true
         sharedMediaError = nil
-        defer { isLoadingSharedMedia = false }
+        defer {
+            if sharedMediaLoadGeneration == generation {
+                isLoadingSharedMedia = false
+            }
+        }
 
+        let capturedRuntimeGeneration = appState.runtimeGeneration
+        var capturedClient: MarmotClient?
         do {
             let client = try appState.currentMarmotClient()
+            capturedClient = client
             let preview = try await marmotCalls.sharedMedia(client, accountRef, conversation.group.groupIdHex)
             try Task.checkCancellation()
-            guard appState.activeAccountRef == accountRef, appState.client === client,
+            guard sharedMediaLoadGeneration == generation,
+                  appState.runtimeGeneration == capturedRuntimeGeneration,
+                  appState.activeAccountRef == accountRef, appState.client === client,
                   !localResetCompleted, !conversation.isLocallyReset else { return }
             sharedMediaVersion = preview.version
             sharedMediaItems = preview.items
             sharedMediaHasMoreAttachments = preview.hasMoreAttachments
             sharedMediaAuthoritativeLinkCount = preview.authoritativeLinkCount
             didLoadSharedMedia = true
+            let shouldRescanLinks = pendingLinkSummaryRefresh
+            pendingLinkSummaryRefresh = false
+            if shouldRescanLinks,
+               GroupSharedMediaPresentation.needsLinkScan(
+                items: sharedMediaItems,
+                hasMoreAttachments: sharedMediaHasMoreAttachments
+               ) {
+                isLoadingSharedMedia = false
+                scheduleLinkSummaryRefresh(using: appState)
+            }
         } catch is CancellationError {
             return
         } catch {
+            guard sharedMediaLoadGeneration == generation,
+                  appState.runtimeGeneration == capturedRuntimeGeneration,
+                  appState.activeAccountRef == accountRef,
+                  capturedClient == nil || appState.client === capturedClient else { return }
             sharedMediaError = L10n.string("Couldn't load shared media.")
+        }
+    }
+
+    func observeProjectionUpdate(_ update: RuntimeProjectionUpdateFfi, using appState: AppState) {
+        guard let conversation,
+              GroupSharedMediaPresentation.invalidatesLinkSummary(
+                update,
+                accountIdHex: appState.activeAccount?.accountIdHex,
+                accountRef: appState.activeAccountRef,
+                groupIdHex: conversation.group.groupIdHex
+              ) else { return }
+        invalidateLinkSummary(using: appState)
+    }
+
+    func invalidateLinkSummary(using appState: AppState) {
+        guard !localResetCompleted, let conversation, !conversation.isLocallyReset,
+              appState.activeAccountRef != nil else { return }
+        if isLoadingSharedMedia {
+            pendingLinkSummaryRefresh = true
+            return
+        }
+        guard didLoadSharedMedia,
+              GroupSharedMediaPresentation.needsLinkScan(
+                items: sharedMediaItems,
+                hasMoreAttachments: sharedMediaHasMoreAttachments
+              ) else { return }
+        scheduleLinkSummaryRefresh(using: appState)
+    }
+
+    func cancelSharedMediaLinkRefresh() {
+        sharedMediaLinkRefreshTask?.cancel()
+        sharedMediaLinkRefreshTask = nil
+        pendingLinkSummaryRefresh = false
+    }
+
+    private func scheduleLinkSummaryRefresh(using appState: AppState) {
+        sharedMediaLinkRefreshTask?.cancel()
+        sharedMediaLinkRefreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshLinkSummary(using: appState)
+        }
+    }
+
+    func refreshLinkSummary(using appState: AppState) async {
+        guard !localResetCompleted, didLoadSharedMedia, !isLoadingSharedMedia,
+              let conversation, !conversation.isLocallyReset,
+              let accountRef = appState.activeAccountRef,
+              GroupSharedMediaPresentation.needsLinkScan(
+                items: sharedMediaItems,
+                hasMoreAttachments: sharedMediaHasMoreAttachments
+              ) else { return }
+        sharedMediaLoadGeneration &+= 1
+        let generation = sharedMediaLoadGeneration
+        let capturedRuntimeGeneration = appState.runtimeGeneration
+        var capturedClient: MarmotClient?
+        do {
+            let client = try appState.currentMarmotClient()
+            capturedClient = client
+            let linkCount = try await marmotCalls.sharedMediaLinks(
+                client,
+                accountRef,
+                conversation.group.groupIdHex
+            )
+            try Task.checkCancellation()
+            guard sharedMediaLoadGeneration == generation,
+                  appState.runtimeGeneration == capturedRuntimeGeneration,
+                  appState.activeAccountRef == accountRef, appState.client === client,
+                  !localResetCompleted, !conversation.isLocallyReset,
+                  GroupSharedMediaPresentation.needsLinkScan(
+                    items: sharedMediaItems,
+                    hasMoreAttachments: sharedMediaHasMoreAttachments
+                  ) else { return }
+            sharedMediaAuthoritativeLinkCount = linkCount
+        } catch is CancellationError {
+            return
+        } catch {
+            guard sharedMediaLoadGeneration == generation,
+                  appState.runtimeGeneration == capturedRuntimeGeneration,
+                  appState.activeAccountRef == accountRef,
+                  capturedClient == nil || appState.client === capturedClient,
+                  !localResetCompleted, !conversation.isLocallyReset else { return }
+            sharedMediaAuthoritativeLinkCount = nil
         }
     }
 
@@ -445,6 +558,7 @@ final class GroupDetailsViewModel {
             await refreshGroupManagementAndNotify()
             await refreshVisibleDebugState(using: appState)
             await conversation.refreshTimelineWindowAfterLocalPrune()
+            invalidateLinkSummary(using: appState)
             Haptics.success()
             appState.present(.success(
                 L10n.string("Disappearing messages updated"),
@@ -777,6 +891,8 @@ final class GroupDetailsViewModel {
             _ = try await marmotCalls.forgetGroupLocal(lease.client, accountRef, groupId)
             localResetCompleted = true
             appState.conversationDraftStore.finishGroupReset(accountRef: accountRef, groupIdHex: groupId, succeeded: true)
+            sharedMediaLoadGeneration &+= 1
+            cancelSharedMediaLinkRefresh()
             sharedMediaVersion = nil
             sharedMediaItems = []
             sharedMediaHasMoreAttachments = false

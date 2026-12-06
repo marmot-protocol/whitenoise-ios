@@ -181,4 +181,63 @@ extension SharedMediaLibraryPresentationTests {
         #expect(sections.flatMap(\.items).map(\.id) == canonical.map(\.id))
         #expect(Set(sections.map(\.id)).count == sections.count)
     }
+
+    @Test func scanLinksWalksAscendingPagesBackwardsUsingFirstRowAndPreservesNewestFirstOrder() async throws {
+        // 210 ascending messages across two pages (newest page: 11...210, older page: 1...10).
+        let newerPage = (11...210).map { index in
+            SharedMediaLibraryPresentation.LinkScanRecord(
+                messageIdHex: "m-\(index)",
+                kind: 9,
+                content: index == 205 ? "check https://newer.example" : "hello \(index)",
+                timelineAt: UInt64(index)
+            )
+        }
+        let olderPage = (1...10).map { index in
+            SharedMediaLibraryPresentation.LinkScanRecord(
+                messageIdHex: "m-\(index)",
+                kind: 9,
+                content: index == 3 ? "see https://older.example" : "hello \(index)",
+                timelineAt: UInt64(index)
+            )
+        }
+
+        var cursors: [(UInt64?, String?)] = []
+        let result = try #require(await SharedMediaLibraryPresentation.scanLinks(messageLimit: 2000) { before, beforeId in
+            cursors.append((before, beforeId))
+            if before == nil {
+                return .init(messages: newerPage, hasMoreBefore: true)
+            }
+            #expect(before == 11)
+            #expect(beforeId == "m-11")
+            return .init(messages: olderPage, hasMoreBefore: false)
+        })
+
+        #expect(cursors.count == 2)
+        #expect(!result.isTruncated)
+        #expect(result.links.map(\.urlString) == ["https://newer.example", "https://older.example"])
+    }
+
+    @Test func scanLinksMarksIncompletePagesEmptyOverflowAndStalledCursorsAsTruncated() async throws {
+        // Empty page with hasMoreBefore == true must be treated as truncated, never complete.
+        let emptyOverflow = try #require(await SharedMediaLibraryPresentation.scanLinks { _, _ in
+            .init(messages: [], hasMoreBefore: true)
+        })
+        #expect(emptyOverflow.isTruncated)
+        #expect(emptyOverflow.links.isEmpty)
+
+        // Stalled cursor while hasMoreBefore == true must be treated as truncated.
+        let stuck = SharedMediaLibraryPresentation.LinkScanRecord(
+            messageIdHex: "m-1", kind: 9, content: "https://stuck.example", timelineAt: 10
+        )
+        let stalled = try #require(await SharedMediaLibraryPresentation.scanLinks { _, _ in
+            .init(messages: [stuck], hasMoreBefore: true)
+        })
+        #expect(stalled.isTruncated)
+
+        // Reaching messageLimit while hasMoreBefore == true marks the scan truncated.
+        let capped = try #require(await SharedMediaLibraryPresentation.scanLinks(messageLimit: 1) { _, _ in
+            .init(messages: [stuck], hasMoreBefore: true)
+        })
+        #expect(capped.isTruncated)
+    }
 }

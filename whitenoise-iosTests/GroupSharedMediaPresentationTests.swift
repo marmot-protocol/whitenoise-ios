@@ -288,4 +288,90 @@ extension GroupSharedMediaPresentationTests {
         #expect(!link.title.isEmpty && link.title != links.title)
         #expect(!generic.title.isEmpty)
     }
+
+    @Test func projectionUpdateInvalidatesLinkSummaryOnlyForRelevantAccountGroupAndContentChanges() {
+        let accountID = String(repeating: "aa", count: 32)
+        let otherAccountID = String(repeating: "bb", count: 32)
+        let groupID = String(repeating: "ab", count: 32)
+        let otherGroupID = String(repeating: "cd", count: 32)
+
+        func makeUpdate(
+            accountIdHex: String = accountID,
+            groupIdHex: String = groupID,
+            changes: [TimelineMessageChangeFfi]
+        ) -> RuntimeProjectionUpdateFfi {
+            RuntimeProjectionUpdateFfi(
+                accountIdHex: accountIdHex,
+                accountLabel: "account-1",
+                update: TimelineProjectionUpdateFfi(
+                    groupIdHex: groupIdHex,
+                    messages: [],
+                    changes: changes,
+                    chatListRow: nil,
+                    chatListTrigger: .newLastMessage
+                )
+            )
+        }
+
+        let linkMessage = timelineRecord(
+            messageIdHex: "m-link", groupIdHex: groupID, plaintext: "See https://example.com", timelineAt: 100
+        )
+        let plainMessage = timelineRecord(
+            messageIdHex: "m-plain", groupIdHex: groupID, plaintext: "No links here", timelineAt: 101
+        )
+        let deletedMessage = timelineRecord(
+            messageIdHex: "m-del", groupIdHex: groupID, plaintext: "", timelineAt: 102, deleted: true
+        )
+
+        // New link message invalidates; plain non-link new message does not.
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .newMessage, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .newMessage, message: plainMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+
+        // Edits, deletions, and removals/prunes invalidate because they can remove existing links.
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .messageEditedOrReprojected, message: plainMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .messageDeleted, message: deletedMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.remove(messageIdHex: "m-link", reason: .pruned)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+
+        // Reactions, delivery/receipts, other groups, and other accounts are ignored.
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .reactionAdded, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .receiptChanged, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(groupIdHex: otherGroupID, changes: [.upsert(trigger: .newMessage, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(accountIdHex: otherAccountID, changes: [.upsert(trigger: .newMessage, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+    }
 }

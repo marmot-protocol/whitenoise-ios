@@ -41,6 +41,8 @@ final class GroupDetailsMarmotDouble {
 
     /// Optional full preview override when a test needs pagination or link-count metadata.
     var sharedMediaPreview: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> GroupSharedMediaPreview)?
+    /// Optional override for targeted link-summary rescans.
+    var sharedMediaLinks: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> Int?)?
 
     var setGroupArchived: @MainActor (
         _ accountRef: String, _ groupIdHex: String, _ archived: Bool
@@ -118,6 +120,12 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
                 hasMoreAttachments: false,
                 authoritativeLinkCount: 0
             )
+        },
+        sharedMediaLinks: { _, accountRef, groupIdHex in
+            if let override = marmot.sharedMediaLinks {
+                return try await override(accountRef, groupIdHex)
+            }
+            return 0
         },
         setGroupArchived: { _, accountRef, groupIdHex, archived in
             try await marmot.setGroupArchived(accountRef, groupIdHex, archived)
