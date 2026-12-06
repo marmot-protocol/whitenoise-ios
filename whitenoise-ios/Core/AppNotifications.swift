@@ -25,6 +25,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         (() async -> [DeliveredNotificationDescriptor])?
     private let deliveredNotificationDescriptorsProvider:
         (() async -> [DeliveredNotificationDescriptor])?
+    private let localNotificationsEnabledProvider: ((String) async -> Bool)?
     private let pendingNotificationRequestsRemover: @Sendable ([String]) -> Void
     private let deliveredNotificationIdentifiersRemover: @Sendable ([String]) -> Void
     /// Notification Center mutations make a synchronous XPC round trip, so they
@@ -63,6 +64,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             (() async -> [DeliveredNotificationDescriptor])? = nil,
         deliveredNotificationDescriptorsProvider:
             (() async -> [DeliveredNotificationDescriptor])? = nil,
+        localNotificationsEnabledProvider: ((String) async -> Bool)? = nil,
         pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
@@ -79,6 +81,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.applicationBadgeCountSetter = applicationBadgeCountSetter
         self.pendingNotificationDescriptorsProvider = pendingNotificationDescriptorsProvider
         self.deliveredNotificationDescriptorsProvider = deliveredNotificationDescriptorsProvider
+        self.localNotificationsEnabledProvider = localNotificationsEnabledProvider
         let centerReference = self.centerReference
         self.pendingNotificationRequestsRemover = pendingNotificationRequestsRemover ?? { identifiers in
             centerReference.value.removePendingNotificationRequests(withIdentifiers: identifiers)
@@ -342,7 +345,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let userInfo = notification.request.content.userInfo
+        await presentationOptions(for: notification.request.content.userInfo)
+    }
+
+    func presentationOptions(
+        for userInfo: [AnyHashable: Any]
+    ) async -> UNNotificationPresentationOptions {
         let accountIdHex = LocalNotificationProjection.accountIdHex(from: userInfo)
         let route = LocalNotificationProjection.route(from: userInfo)
         let accountRef = (userInfo[LocalNotificationProjection.accountRefKey] as? String)
@@ -357,16 +365,22 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             return []
         }
         if let route {
-            let localNotificationsEnabled = await appState?.client?
-                .localNotificationsEnabledForPresentation(accountRef: route.accountRef) ?? true
+            let localNotificationsEnabled: Bool
+            if let localNotificationsEnabledProvider {
+                localNotificationsEnabled = await localNotificationsEnabledProvider(route.accountRef)
+            } else {
+                localNotificationsEnabled = await appState?.client?
+                    .localNotificationsEnabledForPresentation(accountRef: route.accountRef) ?? true
+            }
             let isArchived = await routeIsArchived(route)
+            if appState?.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef) ?? false {
+                return []
+            }
             guard NotificationPresentationPolicy.shouldPresent(
                 localNotificationsEnabled: localNotificationsEnabled,
                 isArchived: isArchived,
                 notifyMode: routeNotifyMode(route, userInfo: userInfo),
-                isMention: LocalNotificationProjection.isMention(
-                    from: notification.request.content.userInfo
-                ),
+                isMention: LocalNotificationProjection.isMention(from: userInfo),
                 mentionsBreakThroughMute: LocalNotificationSuppressionPolicy.storedNotificationBreaksThroughMute(
                     userInfo: userInfo,
                     preference: MutedChatMentionsStore.mentionsBreakThroughMute()

@@ -238,6 +238,56 @@ struct UnlinkedNotificationSweeperTests {
         #expect(addedIdentifiers.count == 1)
     }
 
+    @Test func willPresentSuppressesBannerWhenUnlinkedDuringAsyncSettingsRead() async {
+        let unlinkedId = hex("aa")
+        let readPaused = AsyncTestCheckpoint()
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            localNotificationsEnabledProvider: { _ in
+                await readPaused.pause()
+                return true
+            },
+            pendingNotificationRequestsRemover: { _ in },
+            deliveredNotificationIdentifiersRemover: { _ in }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        let userInfo: [AnyHashable: Any] = [
+            LocalNotificationProjection.accountIdHexKey: unlinkedId,
+            LocalNotificationProjection.accountRefKey: "alice",
+            LocalNotificationProjection.groupIdHexKey: hex("10"),
+            LocalNotificationProjection.notificationKeyKey: "k-mid-read",
+        ]
+
+        // Start evaluating foreground presentation while linked; unlink arrives mid-read.
+        let evalTask = Task { @MainActor in
+            await notifications.presentationOptions(for: userInfo)
+        }
+        await readPaused.waitUntilPaused()
+        let sweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: unlinkedId,
+            accountRef: "alice"
+        )
+        await readPaused.release()
+        let options = await evalTask.value
+        if let sweep {
+            await sweep.value
+        }
+
+        #expect(options.isEmpty)
+
+        // Action-failure alerts for an unlinked account are suppressed too.
+        let actionFailureInfo: [AnyHashable: Any] = [
+            LocalNotificationProjection.accountRefKey: "alice",
+            LocalNotificationProjection.groupIdHexKey: hex("10"),
+            LocalNotificationProjection.notificationKeyKey: "k-action-fail",
+            LocalNotificationProjection.deliveryDispositionKey:
+                LocalNotificationProjection.actionFailureDisposition,
+        ]
+        #expect(await notifications.presentationOptions(for: actionFailureInfo).isEmpty)
+    }
+
     private static func route(
         accountRef: String,
         groupIdHex: String,
