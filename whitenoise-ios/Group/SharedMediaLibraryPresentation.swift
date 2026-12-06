@@ -4,7 +4,10 @@ import MarmotKit
 /// Pure projection rules for the shared-media library: category split,
 /// month grouping, and link extraction from message history.
 nonisolated enum SharedMediaLibraryPresentation {
-    enum Category: String, CaseIterable, Identifiable {
+    static let linkScanMessageLimit = 2000
+    static let linkScanPageLimit: UInt32 = 200
+
+    enum Category: String, CaseIterable, Identifiable, Hashable, Sendable {
         case media
         case voice
         case files

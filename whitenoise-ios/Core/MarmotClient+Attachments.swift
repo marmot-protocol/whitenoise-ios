@@ -26,6 +26,69 @@ extension MarmotClient {
                                  nextCursor: page.nextCursor, hasMore: page.hasMore)
     }
 
+    struct SharedMediaLinkScan: Equatable, Sendable {
+        let links: [SharedMediaLibraryPresentation.LinkItem]
+        let isTruncated: Bool
+    }
+
+    /// Pages message history newest-first and extracts HTTP(S) links. Returns
+    /// `nil` only when `shouldContinue` signals a superseded caller.
+    func scanSharedMediaLinks(
+        accountRef: String,
+        groupIdHex: String,
+        messageLimit: Int = SharedMediaLibraryPresentation.linkScanMessageLimit,
+        pageLimit: UInt32 = SharedMediaLibraryPresentation.linkScanPageLimit,
+        shouldContinue: @MainActor () throws -> Bool = { true }
+    ) async throws -> SharedMediaLinkScan? {
+        var scanned: [SharedMediaLibraryPresentation.LinkScanRecord] = []
+        var before: UInt64?
+        var beforeMessageId: String?
+        var truncated = false
+        while true {
+            try Task.checkCancellation()
+            let page = try await timelineMessages(
+                accountRef: accountRef,
+                query: TimelineMessageQueryFfi(
+                    groupIdHex: groupIdHex,
+                    search: nil,
+                    sender: nil,
+                    since: nil,
+                    until: nil,
+                    cursorGroupId: nil,
+                    before: before,
+                    beforeMessageId: beforeMessageId,
+                    after: nil,
+                    afterMessageId: nil,
+                    limit: pageLimit
+                )
+            )
+            guard try await shouldContinue() else { return nil }
+            scanned.append(contentsOf: page.messages.map {
+                SharedMediaLibraryPresentation.LinkScanRecord(
+                    messageIdHex: $0.messageIdHex,
+                    kind: $0.kind,
+                    content: $0.deleted ? "" : $0.plaintext,
+                    timelineAt: $0.timelineAt
+                )
+            })
+            guard page.hasMoreBefore, let oldest = page.messages.last else { break }
+            if scanned.count >= messageLimit {
+                truncated = true
+                break
+            }
+            let nextBefore = oldest.timelineAt
+            let nextBeforeMessageId = oldest.messageIdHex
+            if before == nextBefore, beforeMessageId == nextBeforeMessageId { break }
+            before = nextBefore
+            beforeMessageId = nextBeforeMessageId
+        }
+        try Task.checkCancellation()
+        return SharedMediaLinkScan(
+            links: SharedMediaLibraryPresentation.linkItems(from: scanned),
+            isTruncated: truncated
+        )
+    }
+
     /// Every chunk revalidates the opaque reference against current visibility.
     func attachmentData(accountRef: String, groupID: String,
                         target: AttachmentLocalTargetFfi, previewByteLimit: Int? = nil) async throws -> Data? {

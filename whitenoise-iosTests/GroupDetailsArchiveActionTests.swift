@@ -522,6 +522,60 @@ struct GroupDetailsArchiveActionTests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit) func sharedMediaLoadTracksPaginationLinkCountAndFailureState() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            appState.activeAccountRef = "account-1"
+            let groupIdHex = String(repeating: "ab", count: 32)
+            let conversation = ConversationViewModel(
+                appState: appState,
+                group: archiveTestGroup(groupIdHex: groupIdHex, archived: false)
+            )
+            let marmot = GroupDetailsMarmotDouble()
+            let model = groupDetailsModel(marmot: marmot)
+            model.conversation = conversation
+
+            enum StubError: Error { case failed }
+
+            #expect(!model.didLoadSharedMedia)
+
+            // A failed initial load must not mark shared media as loaded (and thus never hides the section).
+            marmot.sharedMediaPreview = { _, _ in throw StubError.failed }
+            await model.loadSharedMedia(using: appState)
+            #expect(!model.didLoadSharedMedia)
+            #expect(model.sharedMediaError != nil)
+
+            // Partial attachment history or truncated link scan preserves metadata cleanly.
+            marmot.sharedMediaPreview = { _, _ in
+                GroupSharedMediaPreview(
+                    items: [],
+                    version: nil,
+                    hasMoreAttachments: true,
+                    authoritativeLinkCount: nil
+                )
+            }
+            await model.loadSharedMedia(using: appState, force: true)
+            #expect(model.didLoadSharedMedia)
+            #expect(model.sharedMediaError == nil)
+            #expect(model.sharedMediaHasMoreAttachments)
+            #expect(model.sharedMediaAuthoritativeLinkCount == nil)
+
+            // Complete empty preview yields authoritative empty state.
+            marmot.sharedMediaPreview = { _, _ in
+                GroupSharedMediaPreview(
+                    items: [],
+                    version: nil,
+                    hasMoreAttachments: false,
+                    authoritativeLinkCount: 0
+                )
+            }
+            await model.loadSharedMedia(using: appState, force: true)
+            #expect(model.didLoadSharedMedia)
+            #expect(!model.sharedMediaHasMoreAttachments)
+            #expect(model.sharedMediaAuthoritativeLinkCount == 0)
+        }
+    }
+
     @Test(.marmotRuntimeConcurrencyLimit) func leaveMarksConversationInactiveAndNotifiesParent() async throws {
         try await withTestClient { client in
             let appState = AppState.test(client: client)

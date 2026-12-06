@@ -49,7 +49,7 @@ struct GroupDetailsView: View {
     @State private var membersExpanded = false
     @State private var showTechnicalDetails = false
     @State private var showNotifications = false
-    @State private var showMediaLibrary = false
+    @State private var mediaLibraryCategory: SharedMediaLibraryPresentation.Category?
     @State private var showRelays = false
     @State private var showContactProfile = false
     @State private var showsAvatarViewer = false
@@ -192,7 +192,7 @@ struct GroupDetailsView: View {
             if pending != nil {
                 showContactProfile = false
                 showNotifications = false
-                showMediaLibrary = false
+                mediaLibraryCategory = nil
                 showRelays = false
                 memberProfileTarget = nil
                 showAddContactToGroup = false
@@ -201,8 +201,8 @@ struct GroupDetailsView: View {
         .navigationDestination(isPresented: $showNotifications) {
             ChatNotificationsView(model: model)
         }
-        .navigationDestination(isPresented: $showMediaLibrary) {
-            SharedMediaLibraryView(conversation: viewModel)
+        .navigationDestination(item: $mediaLibraryCategory) { category in
+            SharedMediaLibraryView(conversation: viewModel, initialCategory: category)
         }
         .navigationDestination(isPresented: $showRelays) {
             GroupRelaysView(relays: viewModel.group.relays)
@@ -303,8 +303,11 @@ struct GroupDetailsView: View {
                 didOpenRequestedAddMembers = true
                 model.showAddMembers = true
             }
-            await model.loadSharedMedia(using: appState, force: true)
+            if !isDirectMessage {
+                await model.loadSharedMedia(using: appState, force: true)
+            }
             await model.loadSharedGroups(using: appState)
+            guard !isDirectMessage else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 await model.refreshSharedMediaVersion(using: appState)
@@ -332,7 +335,9 @@ struct GroupDetailsView: View {
         }
         .refreshable {
             model.loadMuteState(using: appState)
-            await model.loadSharedMedia(using: appState, force: true)
+            if !isDirectMessage {
+                await model.loadSharedMedia(using: appState, force: true)
+            }
             await model.loadSharedGroups(using: appState, force: true)
         }
     }
@@ -716,6 +721,9 @@ struct GroupDetailsView: View {
     private var sharedMediaSection: some View {
         GroupSharedMediaSection(
             items: model.sharedMediaItems,
+            didLoad: model.didLoadSharedMedia,
+            hasMoreAttachments: model.sharedMediaHasMoreAttachments,
+            authoritativeLinkCount: model.sharedMediaAuthoritativeLinkCount,
             isLoading: model.isLoadingSharedMedia,
             error: model.sharedMediaError,
             onRetry: {
@@ -725,7 +733,9 @@ struct GroupDetailsView: View {
             onOpenGallery: { gallery in
                 sharedMediaGallery = gallery
             },
-            onSeeAll: { showMediaLibrary = true }
+            onSeeAll: { category in
+                mediaLibraryCategory = category
+            }
         )
     }
 

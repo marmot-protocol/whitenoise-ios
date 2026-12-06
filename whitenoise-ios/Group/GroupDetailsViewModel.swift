@@ -35,6 +35,8 @@ final class GroupDetailsViewModel {
     var transcriptExportError: String?
     private var sharedMediaVersion: AttachmentHistoryVersion?
     var sharedMediaItems: [GroupSharedMediaItem] = []
+    private(set) var sharedMediaHasMoreAttachments = false
+    private(set) var sharedMediaAuthoritativeLinkCount: Int?
     var isLoadingSharedMedia = false
     var sharedMediaError: String?
     var notifyMode: ChatNotifyMode = .all
@@ -59,7 +61,7 @@ final class GroupDetailsViewModel {
     private let recipientDirectory = RecipientDirectory()
     var isLoadingSharedGroups: Bool { recipientDirectory.isLoading }
     var sharedGroupsLoadError: String? { recipientDirectory.loadError }
-    private var didLoadSharedMedia = false
+    private(set) var didLoadSharedMedia = false
     private var pendingLegacyAvatarClearAfterImageMutation = false
 
     // Bound by the view at the top of `body` (both @ObservationIgnored, so the
@@ -306,6 +308,8 @@ final class GroupDetailsViewModel {
             guard !Task.isCancelled, appState.activeAccountRef == account, appState.client === client else { return }
             if current.changeSince(previous: previous) != .unchanged {
                 sharedMediaItems = []
+                sharedMediaHasMoreAttachments = false
+                sharedMediaAuthoritativeLinkCount = nil
                 await loadSharedMedia(using: appState, force: true)
             }
         } catch { /* Explicit refresh exposes failures. */ }
@@ -321,12 +325,14 @@ final class GroupDetailsViewModel {
 
         do {
             let client = try appState.currentMarmotClient()
-            let (items, pageVersion) = try await marmotCalls.sharedMedia(client, accountRef, conversation.group.groupIdHex)
+            let preview = try await marmotCalls.sharedMedia(client, accountRef, conversation.group.groupIdHex)
             try Task.checkCancellation()
             guard appState.activeAccountRef == accountRef, appState.client === client,
                   !localResetCompleted, !conversation.isLocallyReset else { return }
-            sharedMediaVersion = pageVersion
-            sharedMediaItems = items
+            sharedMediaVersion = preview.version
+            sharedMediaItems = preview.items
+            sharedMediaHasMoreAttachments = preview.hasMoreAttachments
+            sharedMediaAuthoritativeLinkCount = preview.authoritativeLinkCount
             didLoadSharedMedia = true
         } catch is CancellationError {
             return
@@ -771,7 +777,11 @@ final class GroupDetailsViewModel {
             _ = try await marmotCalls.forgetGroupLocal(lease.client, accountRef, groupId)
             localResetCompleted = true
             appState.conversationDraftStore.finishGroupReset(accountRef: accountRef, groupIdHex: groupId, succeeded: true)
+            sharedMediaVersion = nil
             sharedMediaItems = []
+            sharedMediaHasMoreAttachments = false
+            sharedMediaAuthoritativeLinkCount = nil
+            didLoadSharedMedia = false
             cleanupTranscriptExportFile()
             let cacheCleared = await marmotCalls.clearResetMedia()
             guard appState.activeAccountRef == accountRef, appState.runtimeGeneration == runtimeGeneration else { return }
