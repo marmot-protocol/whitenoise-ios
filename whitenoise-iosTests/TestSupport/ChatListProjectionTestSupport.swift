@@ -37,6 +37,32 @@ final class ChatListProjectionDouble: ChatListProjectionClient {
     }
 }
 
+/// A chat list bound to a window feed that starts with `rows`. The view model holds
+/// AppState weakly, so callers keep the returned appState alive for the whole test.
+@MainActor
+func boundChatList(rows: [ChatListRowFfi], account: String = "owner") async throws
+    -> (model: ChatsListViewModel, projection: ChatListProjectionDouble, appState: AppState)
+{
+    let appState = AppState.test()
+    let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+        subscriptionGeneration: "window", sequence: 0, view: .chats,
+        rows: presentedChatSnapshot(rows).rows,
+        hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+    ))
+    let projection = ChatListProjectionDouble()
+    projection.openWindow = { _, _ in feed }
+    let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+    appState.setAppSceneActive(true)
+    await model.bind(accountRef: account, mode: .window(.chats))
+    try await eventually {
+        rows.allSatisfy { row in
+            model.item(groupIdHex: row.groupIdHex) != nil
+                && model.item(groupIdHex: row.groupIdHex)?.row.manuallyMarkedUnread == row.manuallyMarkedUnread
+        }
+    }
+    return (model, projection, appState)
+}
+
 /// An open chat-list window whose updates and command results the test supplies.
 final class ChatListWindowFeedDouble: ChatListWindowFeed {
     private struct State {
