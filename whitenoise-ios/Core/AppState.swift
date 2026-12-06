@@ -1958,7 +1958,7 @@ final class AppState {
         onboardingRecoveryAccounts = recoveryAccounts
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
-            for account in readyAccounts where account.unlinked {
+            for account in localAccounts where account.unlinked {
                 markAccountUnlinkedAndSweepNotifications(
                     accountIdHex: account.accountIdHex,
                     accountRef: account.label
@@ -2533,7 +2533,7 @@ final class AppState {
     }
 
     @MainActor
-    private func activateNewIdentity(_ summary: AccountSummaryFfi) async {
+    func activateNewIdentity(_ summary: AccountSummaryFfi) async {
         guard !blocksAccountWork else { return }
         if !summary.unlinked {
             unlinkedNotificationAccountIds.remove(summary.accountIdHex)
@@ -2621,7 +2621,11 @@ final class AppState {
 
     @MainActor
     private func cacheActivatedAccountSummaryIfNeeded(_ summary: AccountSummaryFfi) {
-        guard !accountStore.accounts.contains(where: { $0.label == summary.label }) else { return }
+        if let existingIndex = accountStore.accounts.firstIndex(where: { $0.accountIdHex == summary.accountIdHex })
+            ?? accountStore.accounts.firstIndex(where: { $0.label == summary.label }) {
+            accountStore.accounts[existingIndex] = summary
+            return
+        }
         accountStore.accounts.append(summary)
     }
 

@@ -64,6 +64,15 @@ struct UnlinkedNotificationSweeperTests {
         )
 
         #expect(removed == ["unlinked-msg", "unlinked-legacy-ref", "explicit-extra"])
+
+        // When target IDs are empty, notifications carrying an explicit accountIdHex
+        // must not fall back to accountRef matching.
+        let refOnlyRemoved = AccountNotificationCleanupPolicy.identifiersToRemove(
+            from: notifications,
+            matchingAccountIdHexes: [],
+            accountRefs: ["alice"]
+        )
+        #expect(refOnlyRemoved == ["unlinked-legacy-ref"])
     }
 
     @Test func foregroundBatchCancelRemovesOnlyUnlinkedAccount() {
@@ -286,6 +295,110 @@ struct UnlinkedNotificationSweeperTests {
                 LocalNotificationProjection.actionFailureDisposition,
         ]
         #expect(await notifications.presentationOptions(for: actionFailureInfo).isEmpty)
+    }
+
+    @Test func activateNewIdentityClearsStaleUnlinkedSummaryImmediately() async {
+        let accountId = hex("aa")
+        let notifications = AppNotifications(
+            authorizationStatusProvider: { .denied },
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            pendingNotificationRequestsRemover: { _ in },
+            deliveredNotificationIdentifiersRemover: { _ in }
+        )
+        let appState = AppState.test(notifications: notifications)
+        let staleUnlinked = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: accountId,
+            localSigning: true,
+            externalSigning: false,
+            signedOut: true,
+            running: false,
+            unlinked: true
+        )
+        appState.accountStore.accounts = [staleUnlinked]
+        let sweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: accountId,
+            accountRef: "alice"
+        )
+        if let sweep {
+            await sweep.value
+        }
+        #expect(appState.isAccountUnlinked(accountIdHex: accountId, accountRef: "alice"))
+
+        let relinked = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: accountId,
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        await appState.activateNewIdentity(relinked)
+
+        #expect(!appState.isAccountUnlinked(accountIdHex: accountId, accountRef: "alice"))
+        #expect(!appState.isAccountUnlinked(accountIdHex: nil, accountRef: "alice"))
+        #expect(appState.accounts.first(where: { $0.accountIdHex == accountId })?.unlinked == false)
+    }
+
+    @Test func refreshAccountsSweepsUnlinkedAccountExcludedByCheckpointError() async throws {
+        let unlinkedId = hex("cc")
+        let removedDelivered = RemovedIdentifiersRecorder()
+        let swept = TestLatch()
+        let notifications = AppNotifications(
+            authorizationStatusProvider: { .authorized },
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: {
+                [
+                    DeliveredNotificationDescriptor(
+                        identifier: "unlinked-checkpoint-err",
+                        route: Self.route(accountRef: "carol", groupIdHex: hex("30"), key: "k-carol"),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        accountIdHex: unlinkedId
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { _ in },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.record(ids)
+                swept.signal()
+            }
+        )
+
+        let unlinkedSummary = AccountSummaryFfi(
+            label: "carol",
+            accountIdHex: unlinkedId,
+            localSigning: true,
+            externalSigning: false,
+            signedOut: true,
+            running: false,
+            unlinked: true
+        )
+        let reads = AccountRefreshReads(
+            listAccounts: { _ in [unlinkedSummary] },
+            onboardingSnapshot: { _, _ in
+                struct CheckpointError: Error {}
+                throw CheckpointError()
+            }
+        )
+
+        try await withTestClient { client in
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: reads
+            )
+
+            try await appState.refreshAccounts(refreshUnreadSummaries: false)
+
+            // Excluded from readyAccounts because checkpoint inspection failed, yet still swept.
+            #expect(appState.accounts.isEmpty)
+            #expect(appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: "carol"))
+            try await swept.wait()
+            #expect(removedDelivered.all() == ["unlinked-checkpoint-err"])
+        }
     }
 
     private static func route(

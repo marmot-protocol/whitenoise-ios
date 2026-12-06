@@ -47,16 +47,16 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
 /// without touching other accounts or account-agnostic fallback alerts.
 nonisolated enum AccountNotificationCleanupPolicy {
     /// True when a notification with the given metadata belongs to any target
-    /// account id or ref. When an explicit `accountIdHex` is present and
-    /// `accountIdHexes` is non-empty, matching uses `accountIdHex` alone so
-    /// label reuse can never cross accounts.
+    /// account id or ref. When an explicit `accountIdHex` is present, matching
+    /// uses `accountIdHex` alone (even when `accountIdHexes` is empty) so label
+    /// reuse can never cross accounts.
     static func matchesAccount(
         accountIdHex: String?,
         accountRef: String?,
         accountIdHexes: Set<String>,
         accountRefs: Set<String>
     ) -> Bool {
-        if let accountIdHex, !accountIdHex.isEmpty, !accountIdHexes.isEmpty {
+        if let accountIdHex, !accountIdHex.isEmpty {
             return accountIdHexes.contains(accountIdHex)
         }
         if let accountRef, !accountRef.isEmpty, accountRefs.contains(accountRef) {
