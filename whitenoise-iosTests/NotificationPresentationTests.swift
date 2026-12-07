@@ -283,6 +283,31 @@ struct NotificationPresentationTests {
         #expect(body.hasSuffix("@Bob done"))
     }
 
+    @Test func textPastTheMentionScanIsKept() throws {
+        let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: hex("b0")))
+        let spaces = String(repeating: " ", count: NotificationMentionText.maxScannedCharacters)
+        let update = notificationUpdate(previewText: "@\(bobNpub)\(spaces)Hello")
+
+        let presentation = LocalNotificationProjection.makePresentation(for: update, knownName: { _ in "Bob" })
+
+        #expect(presentation?.body == "@Bob Hello")
+    }
+
+    @Test func keyShapedNameFallsThroughToTheProfileName() throws {
+        let me = hex("11")
+        let meNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: me))
+        var update = notificationUpdate(accountIdHex: me, previewText: "@\(meNpub) hi")
+        update.receiver = NotificationUserFfi(accountIdHex: me, displayName: hex("ab"), pictureUrl: nil)
+
+        let presentation = LocalNotificationProjection.makePresentation(for: update, knownName: { _ in "Sam" })
+
+        #expect(LocalNotificationProjection.mentionLookupAccountIdHexes(
+            in: [update],
+            previewMode: .senderAndMessage
+        ) == [me])
+        #expect(presentation?.body == "@Sam hi")
+    }
+
     @Test func mentionLikeTextThatIsNotAProfileMentionIsKept() throws {
         let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: hex("b0")))
         let preview = "mail me@\(bobNpub) or see nostr:note1xyz"

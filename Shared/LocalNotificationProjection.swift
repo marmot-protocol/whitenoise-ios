@@ -335,15 +335,21 @@ nonisolated enum LocalNotificationProjection {
         nickname: String?,
         knownName: (String) -> String?
     ) -> String? {
-        ContentSanitizer.displayName(nickname)
+        usableName(nickname)
             ?? namedUser(accountIdHex, in: update)
-            ?? ContentSanitizer.displayName(knownName(accountIdHex))
+            ?? usableName(knownName(accountIdHex))
     }
 
     private static func namedUser(_ accountIdHex: String, in update: NotificationUpdateFfi) -> String? {
         [update.receiver, update.sender]
             .first { $0.accountIdHex.caseInsensitiveCompare(accountIdHex) == .orderedSame }
-            .flatMap { ContentSanitizer.displayName($0.displayName) }
+            .flatMap { usableName($0.displayName) }
+    }
+
+    /// `IdentityPresentation` won't show a name that is itself a 32-byte key,
+    /// so treat one as no name and let the next source answer.
+    private static func usableName(_ raw: String?) -> String? {
+        ContentSanitizer.displayName(raw).flatMap { Hex.is32Bytes($0) ? nil : $0 }
     }
 
     private static func displayName(for user: NotificationUserFfi, nickname: String?) -> String {
