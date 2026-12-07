@@ -270,7 +270,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         lastRegistrationError = UserFacingError.message(for: error)
     }
 
-    func present(update: NotificationUpdateFfi) async {
+    /// `knownNames` names the accounts the preview mentions; the caller reads
+    /// them before its last eligibility check.
+    func present(update: NotificationUpdateFfi, knownNames: [String: String] = [:]) async {
         // A private contact nickname (App-Group-backed, owner→contact keyed)
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
@@ -283,6 +285,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
                     contactAccountIdHex: contactAccountIdHex
                 )
             },
+            knownName: { knownNames[$0] },
             previewMode: previewMode
         ) else {
             return
