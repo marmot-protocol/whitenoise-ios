@@ -1959,6 +1959,11 @@ private struct ChatDestinationConversation: View, Equatable {
         .onAppear {
             HostActionPerformance.conversationBecameVisible(groupIdHex: target.groupIdHex)
         }
+        // Keyed on runtime readiness so a chat opened during foreground resume
+        // still clears its reminder once the runtime is back.
+        .task(id: "\(target.groupIdHex)/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)") {
+            await viewModel.clearManualUnreadReminderOnOpen(groupIdHex: target.groupIdHex)
+        }
     }
 }
 
