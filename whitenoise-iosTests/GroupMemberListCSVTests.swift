@@ -44,6 +44,13 @@ struct GroupMemberListCSVTests {
         #expect(csv == "npub,name,display_name,admin\nnpub1x,\"Smith, Jo\",\"Jo \"\"JJ\"\" Smith\",false\n")
     }
 
+    @Test func commasAndQuotesBeforeCombiningMarksAreStillQuoted() {
+        let csv = GroupMemberListCSV.csv(entries: [
+            entry("npub1x", name: "a,\u{301}b", displayName: "x\"\u{301},y"),
+        ])
+        #expect(csv == "npub,name,display_name,admin\nnpub1x,\"a,\u{301}b\",\"x\"\"\u{301},y\",false\n")
+    }
+
     @Test func spreadsheetFormulasAreNeutralized() {
         let csv = GroupMemberListCSV.csv(entries: [
             entry("npub1a", name: "=HYPERLINK(\"x\")", displayName: "+1"),

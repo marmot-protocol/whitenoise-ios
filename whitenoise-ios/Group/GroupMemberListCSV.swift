@@ -78,8 +78,17 @@ nonisolated enum GroupMemberListCSV {
     }
 
     private static func csvField(_ value: String) -> String {
-        guard value.contains(",") || value.contains("\"") else { return value }
-        return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        guard value.unicodeScalars.contains(where: { $0 == "," || $0 == "\"" }) else { return value }
+        // Scalar by scalar: Swift compares characters, so "," or a quote followed by a combining mark
+        // would otherwise go unquoted or undoubled.
+        var quoted = String.UnicodeScalarView()
+        quoted.append("\"")
+        for scalar in value.unicodeScalars {
+            if scalar == "\"" { quoted.append("\"") }
+            quoted.append(scalar)
+        }
+        quoted.append("\"")
+        return String(quoted)
     }
 
     /// Control and whitespace scalars become spaces, bidirectional formatting scalars are dropped, then runs of
