@@ -275,6 +275,8 @@ final class ConversationViewModel {
     enum WindowRuntime: Equatable { case ready(Int), failed(Int) }
     private(set) var windowRuntime: WindowRuntime?
     private(set) var conversationWindow: ConversationWindowSnapshotFfi?
+    /// Send capability from the last window snapshot that had a live epoch.
+    private(set) var lastLiveCanSend: Bool?
     private var windowSubscription: ConversationWindowSubscription?
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
@@ -696,6 +698,20 @@ final class ConversationViewModel {
             isLocallyReset: isLocallyReset,
             isActiveParticipant: isActiveParticipant,
             hasLoadingGraceExpired: hasLoadingGraceExpired
+        )
+    }
+
+    /// Whether the message menu offers actions that need sending: also true while the
+    /// conversation window is reconnecting (no subscription, or no live epoch yet) and
+    /// the last live snapshot allowed sending.
+    var offersSendActions: Bool {
+        MessageActionsReconnect.offersSendActions(
+            canSendNow: canSendMessages,
+            isSubscribed: windowSubscription != nil,
+            hasLiveEpoch: conversationWindow?.header.epoch != nil,
+            isLocallyReset: isLocallyReset,
+            isInactive: inactiveGroupMessage != nil,
+            lastLiveCanSend: lastLiveCanSend
         )
     }
 
@@ -1943,6 +1959,10 @@ final class ConversationViewModel {
         }
         let previousWindow = conversationWindow
         conversationWindow = snapshot
+        // Only assign on change: this is observed and would invalidate the view.
+        if snapshot.header.epoch != nil, lastLiveCanSend != snapshot.header.capabilities.canSend {
+            lastLiveCanSend = snapshot.header.capabilities.canSend
+        }
         // Mutating an observed property invalidates the whole conversation view,
         // so only touch the admission when a page is actually pending.
         if pageAdmission.unresolvedRevision != nil {
