@@ -87,7 +87,7 @@ struct GroupMemberListCSVTests {
         )
     }
 
-    @Test func readsKindZeroNamesOncePerDistinctMember() async {
+    @Test func readsKindZeroNamesOncePerDistinctMember() async throws {
         let loaded = Mutex<[String]>([])
         let profiles: [String: UserProfileMetadataFfi] = [
             "aa": profile(name: " alice ", displayName: "Alice"),
@@ -100,7 +100,7 @@ struct GroupMemberListCSVTests {
             GroupMemberListMember(memberIdHex: "cc", npub: "npub1cc", admin: false),
         ]
 
-        let csv = await GroupMemberListCSV.csv(
+        let csv = try await GroupMemberListCSV.csv(
             members: members,
             loadProfile: { id in
                 loaded.withLock { $0.append(id) }
@@ -113,6 +113,49 @@ struct GroupMemberListCSVTests {
         )
         #expect(loaded.withLock { $0 } == ["aa", "bb", "cc"])
         #expect(GroupMemberListCSV.distinctCount(of: members) == 3)
+    }
+
+    @Test func failedProfileReadCopiesNothing() async {
+        struct ReadFailed: Error {}
+        let loaded = Mutex<[String]>([])
+        let members = [
+            GroupMemberListMember(memberIdHex: "aa", npub: "npub1aa", admin: false),
+            GroupMemberListMember(memberIdHex: "bb", npub: "npub1bb", admin: false),
+            GroupMemberListMember(memberIdHex: "cc", npub: "npub1cc", admin: false),
+        ]
+
+        await #expect(throws: ReadFailed.self) {
+            _ = try await GroupMemberListCSV.csv(
+                members: members,
+                loadProfile: { id in
+                    loaded.withLock { $0.append(id) }
+                    if id == "bb" { throw ReadFailed() }
+                    return nil
+                }
+            )
+        }
+        #expect(loaded.withLock { $0 } == ["aa", "bb"])
+    }
+
+    @Test func cancelledCopyStopsReadingProfiles() async {
+        let loaded = Mutex<[String]>([])
+        let members = [
+            GroupMemberListMember(memberIdHex: "aa", npub: "npub1aa", admin: false),
+            GroupMemberListMember(memberIdHex: "bb", npub: "npub1bb", admin: false),
+        ]
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await GroupMemberListCSV.csv(
+                members: members,
+                loadProfile: { id in
+                    loaded.withLock { $0.append(id) }
+                    return nil
+                }
+            )
+        }
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(loaded.withLock { $0 }.isEmpty)
     }
 
     private func profile(name: String?, displayName: String?) -> UserProfileMetadataFfi {

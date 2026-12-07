@@ -34,6 +34,7 @@ final class GroupDetailsViewModel {
     var showTranscriptShareSheet = false
     var transcriptExportError: String?
     var isCopyingMemberList = false
+    var memberListCopyError: String?
     private var sharedMediaVersion: AttachmentHistoryVersion?
     var sharedMediaItems: [GroupSharedMediaItem] = []
     var isLoadingSharedMedia = false
@@ -966,11 +967,12 @@ final class GroupDetailsViewModel {
     }
 
     /// Copies the member list CSV to the clipboard. Names come from the stored kind 0 profiles (never private
-    /// nicknames) and the text is built off the main actor. A tap during a running copy is ignored, and the
-    /// clipboard is left alone when the screen's task was cancelled or the account or runtime changed meanwhile.
-    /// Returns whether the clipboard was written.
+    /// nicknames) and the text is built off the main actor. A tap during a running copy or before the roster
+    /// loads is ignored. A failed profile read copies nothing and sets `memberListCopyError`. The clipboard is
+    /// left alone when the screen's task was cancelled or the account or runtime changed meanwhile. Returns
+    /// whether the clipboard was written.
     func copyMemberList(_ roster: [GroupMemberListMember], using appState: AppState) async -> Bool {
-        guard !isCopyingMemberList, !localResetCompleted,
+        guard !isCopyingMemberList, !roster.isEmpty, !localResetCompleted,
               let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient()
         else { return false }
@@ -978,12 +980,20 @@ final class GroupDetailsViewModel {
         isCopyingMemberList = true
         defer { isCopyingMemberList = false }
 
-        let csv = await GroupMemberListCSV.csv(
-            members: roster,
-            loadProfile: { accountIdHex in
-                try? await client.userProfileForEditing(accountIdHex: accountIdHex)
+        let csv: String
+        do {
+            csv = try await GroupMemberListCSV.csv(
+                members: roster,
+                loadProfile: { accountIdHex in
+                    try await client.userProfileForEditing(accountIdHex: accountIdHex)
+                }
+            )
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError) {
+                memberListCopyError = UserFacingError.message(for: error)
             }
-        )
+            return false
+        }
         guard !Task.isCancelled, !localResetCompleted,
               appState.activeAccountRef == accountRef, appState.client === client
         else { return false }

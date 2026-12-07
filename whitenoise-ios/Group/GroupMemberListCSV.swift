@@ -37,16 +37,19 @@ nonisolated enum GroupMemberListCSV {
 
     /// Builds the CSV for `members` off the main actor: one row per distinct member (first occurrence wins,
     /// ids compared case-insensitively), name and display name read from the stored kind 0 profile through
-    /// `loadProfile`. Private nicknames are not part of the kind 0 profile and are never included.
+    /// `loadProfile`. A member without a stored profile gets empty names; a failed read or cancellation throws,
+    /// so a partial list is never returned. Private nicknames are not part of the kind 0 profile and are never
+    /// included.
     @concurrent
     static func csv(
         members: [GroupMemberListMember],
-        loadProfile: @Sendable (String) async -> UserProfileMetadataFfi?
-    ) async -> String {
+        loadProfile: @Sendable (String) async throws -> UserProfileMetadataFfi?
+    ) async throws -> String {
         var seen = Set<String>()
         var entries: [GroupMemberListEntry] = []
         for member in members where seen.insert(member.memberIdHex.lowercased()).inserted {
-            let profile = await loadProfile(member.memberIdHex)
+            try Task.checkCancellation()
+            let profile = try await loadProfile(member.memberIdHex)
             entries.append(
                 GroupMemberListEntry(
                     npub: member.npub,

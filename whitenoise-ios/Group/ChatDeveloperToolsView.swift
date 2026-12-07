@@ -63,6 +63,17 @@ struct ChatDeveloperToolsView: View {
         } message: {
             Text(model.transcriptExportError ?? "")
         }
+        .alert(
+            "Copy failed",
+            isPresented: Binding(
+                get: { model.memberListCopyError != nil },
+                set: { if !$0 { model.memberListCopyError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { model.memberListCopyError = nil }
+        } message: {
+            Text(model.memberListCopyError ?? "")
+        }
         .alert("Delete local group?", isPresented: $showResetConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Delete Local Group", role: .destructive) {
@@ -236,7 +247,7 @@ struct ChatDeveloperToolsView: View {
                 }
             }
         }
-        .disabled(model.isCopyingMemberList || appState.activeAccountRef == nil)
+        .disabled(model.isCopyingMemberList || memberListCount == 0 || appState.activeAccountRef == nil)
         .accessibilityLabel(
             WNCopyFeedback.accessibilityLabel(isCopied: memberListCopied, copyTitle: L10n.string("Copy Member List"))
         )
