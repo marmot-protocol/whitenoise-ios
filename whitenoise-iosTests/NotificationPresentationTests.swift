@@ -236,6 +236,92 @@ struct NotificationPresentationTests {
         #expect(presentation?.body == "Bob mentioned you: Ship it")
     }
 
+    @Test func mentionsInPreviewReadAsNames() throws {
+        let me = hex("11")
+        let bob = hex("b0")
+        let carol = hex("c0")
+        let dave = hex("d0")
+        let meNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: me))
+        let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: bob))
+        let carolNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: carol))
+        let daveNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: dave))
+        let update = notificationUpdate(
+            accountIdHex: me,
+            isDm: false,
+            isMention: true,
+            groupName: "Project Room",
+            senderName: "Alice",
+            previewText: "@\(meNpub) and nostr:\(bobNpub), ask @\(carolNpub) or @\(daveNpub)"
+        )
+
+        let presentation = LocalNotificationProjection.makePresentation(
+            for: update,
+            nickname: { owner, contact in owner == me && contact == carol ? "Caz" : nil },
+            knownName: { [bob: "Bob", carol: "Carol"][$0] }
+        )
+
+        // The receiver is named by the update, a nickname wins over the
+        // profile name, and an unknown account reads as a short npub.
+        #expect(presentation?.body == "Alice mentioned you: @Me and @Bob, ask @Caz or @\(IdentityFormatter.short(daveNpub))")
+    }
+
+    @Test func mentionNamesAreCountedBeforeThePreviewIsCut() throws {
+        let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: hex("b0")))
+        let filler = String(repeating: "word ", count: 40)
+        let update = notificationUpdate(previewText: "\(filler)@\(bobNpub) done")
+
+        let body = try #require(LocalNotificationProjection.makePresentation(
+            for: update,
+            knownName: { _ in "Bob" }
+        )?.body)
+
+        #expect(body.hasSuffix("@Bob done"))
+    }
+
+    @Test func mentionLikeTextThatIsNotAProfileMentionIsKept() throws {
+        let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: hex("b0")))
+        let preview = "mail me@\(bobNpub) or see nostr:note1xyz"
+        let update = notificationUpdate(previewText: preview)
+
+        let presentation = LocalNotificationProjection.makePresentation(for: update, knownName: { _ in "Bob" })
+
+        #expect(presentation?.body == preview)
+    }
+
+    @Test func reactionQuoteReadsMentionsAsNames() throws {
+        let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: hex("b0")))
+        let update = notificationUpdate(
+            senderName: "Alice",
+            reactionEmoji: "👍",
+            reactedToPreview: "thanks @\(bobNpub)"
+        )
+
+        let presentation = LocalNotificationProjection.makePresentation(for: update, knownName: { _ in "Bob" })
+
+        #expect(presentation?.body == "Reacted 👍 to: “thanks @Bob”")
+    }
+
+    @Test func mentionLookupsSkipNamedAccountsAndHiddenPreviews() throws {
+        let me = hex("11")
+        let bob = hex("b0")
+        let meNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: me))
+        let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: bob))
+        let updates = [
+            notificationUpdate(accountIdHex: me, previewText: "@\(meNpub) @\(bobNpub)"),
+            notificationUpdate(accountIdHex: me, reactedToPreview: "nostr:\(bobNpub)"),
+            notificationUpdate(previewText: "@\(bobNpub)", isFromSelf: true),
+        ]
+
+        #expect(LocalNotificationProjection.mentionLookupAccountIdHexes(
+            in: updates,
+            previewMode: .senderAndMessage
+        ) == [bob])
+        #expect(LocalNotificationProjection.mentionLookupAccountIdHexes(
+            in: updates,
+            previewMode: .senderOnly
+        ).isEmpty)
+    }
+
     @Test func groupMentionWithoutPreviewUsesMentionFallback() {
         let update = notificationUpdate(
             isDm: false,

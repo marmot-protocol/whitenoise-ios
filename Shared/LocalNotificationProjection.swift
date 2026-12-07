@@ -77,9 +77,13 @@ nonisolated enum LocalNotificationProjection {
     /// downstream. It defaults to the fully revealing mode to match the
     /// permissive defaults of the other policy inputs; the two production call
     /// sites pass `NotificationPreviewStore.mode()`.
+    ///
+    /// `knownName` names a mentioned account from local profile state that
+    /// the caller read beforehand (see `mentionLookupAccountIdHexes`).
     static func makePresentation(
         for update: NotificationUpdateFfi,
         nickname: (String, String) -> String? = { _, _ in nil },
+        knownName: (String) -> String? = { _ in nil },
         previewMode: NotificationPreviewMode = .senderAndMessage
     ) -> LocalNotificationPresentation? {
         guard !update.isFromSelf else { return nil }
@@ -95,13 +99,23 @@ nonisolated enum LocalNotificationProjection {
             for: update.sender,
             nickname: nickname(update.accountIdHex, update.sender.accountIdHex)
         )
+        let mentionName: (String) -> String? = { accountIdHex in
+            mentionedName(
+                accountIdHex,
+                in: update,
+                nickname: nickname(update.accountIdHex, accountIdHex),
+                knownName: knownName
+            )
+        }
         // A withheld preview reuses the existing "no preview text" wording
         // ("Alice sent a message", "Alice mentioned you"), so sender-only
         // delivery needs no separate copy.
         let preview = previewMode.revealsMessageContent
-            ? notificationPreview(update.previewText, isSticker: update.sticker != nil)
+            ? notificationPreview(update.previewText, isSticker: update.sticker != nil, mentionName: mentionName)
             : nil
-        let reaction = previewMode.revealsMessageContent ? reactionContent(for: update) : nil
+        let reaction = previewMode.revealsMessageContent
+            ? reactionContent(for: update, mentionName: mentionName)
+            : nil
         let content = previewMode.revealsSenderIdentity
             ? contentText(
                 trigger: update.trigger,
@@ -151,6 +165,27 @@ nonisolated enum LocalNotificationProjection {
     /// notification does not disclose that local state existed for it.
     static func genericContentText() -> (title: String, body: String) {
         (title: L10n.string("White Noise"), body: L10n.string("New encrypted message"))
+    }
+
+    /// Accounts mentioned in the previews these updates will show, for one
+    /// local profile read before presenting them. Empty when the preview mode
+    /// hides message text, and skips accounts the update already names.
+    static func mentionLookupAccountIdHexes(
+        in updates: [NotificationUpdateFfi],
+        previewMode: NotificationPreviewMode
+    ) -> [String] {
+        guard previewMode.revealsMessageContent else { return [] }
+        var ids: [String] = []
+        for update in updates where !update.isFromSelf {
+            for text in [update.previewText, update.reactedToPreview].compactMap({ $0 }) {
+                for id in NotificationMentionText.mentionedAccountIdHexes(in: text)
+                where !ids.contains(id) && namedUser(id, in: update) == nil {
+                    ids.append(id)
+                    if ids.count == NotificationMentionText.maxLookups { return ids }
+                }
+            }
+        }
+        return ids
     }
 
     /// Mention bit persisted alongside the route so `willPresent` can
@@ -281,11 +316,34 @@ nonisolated enum LocalNotificationProjection {
         )
     }
 
-    private static func reactionContent(for update: NotificationUpdateFfi) -> (emoji: String, target: String?)? {
+    private static func reactionContent(
+        for update: NotificationUpdateFfi,
+        mentionName: (String) -> String?
+    ) -> (emoji: String, target: String?)? {
         guard let raw = update.reactionEmoji else { return nil }
         let emoji = ContentSanitizer.reactionEmoji(raw)
         guard !emoji.isEmpty else { return nil }
-        return (emoji: emoji, target: notificationPreview(update.reactedToPreview))
+        return (emoji: emoji, target: notificationPreview(update.reactedToPreview, mentionName: mentionName))
+    }
+
+    /// A mention reads as the conversation shows it: the viewer's nickname,
+    /// then the name MDK attached for the receiver or sender, then the
+    /// caller's profile read.
+    private static func mentionedName(
+        _ accountIdHex: String,
+        in update: NotificationUpdateFfi,
+        nickname: String?,
+        knownName: (String) -> String?
+    ) -> String? {
+        ContentSanitizer.displayName(nickname)
+            ?? namedUser(accountIdHex, in: update)
+            ?? ContentSanitizer.displayName(knownName(accountIdHex))
+    }
+
+    private static func namedUser(_ accountIdHex: String, in update: NotificationUpdateFfi) -> String? {
+        [update.receiver, update.sender]
+            .first { $0.accountIdHex.caseInsensitiveCompare(accountIdHex) == .orderedSame }
+            .flatMap { ContentSanitizer.displayName($0.displayName) }
     }
 
     private static func displayName(for user: NotificationUserFfi, nickname: String?) -> String {
@@ -302,14 +360,21 @@ nonisolated enum LocalNotificationProjection {
         ContentSanitizer.compactSingleLine(raw, maxLength: maxPreviewLength)
     }
 
-    private static func notificationPreview(_ raw: String?, isSticker: Bool = false) -> String? {
+    private static func notificationPreview(
+        _ raw: String?,
+        isSticker: Bool = false,
+        mentionName: (String) -> String?
+    ) -> String? {
         // A sticker message's content is empty; its `sticker` tag is the message.
         if isSticker, raw?.isEmpty ?? true { return L10n.string("Sticker") }
         guard let raw else { return nil }
         if let label = RemoteGiphyMedia.envelopePreviewText(for: raw) {
             return label
         }
-        return sanitizedPreview(MarkdownTimestampTokenText.replacingTokens(in: raw))
+        return sanitizedPreview(NotificationMentionText.replacingMentions(
+            in: MarkdownTimestampTokenText.replacingTokens(in: raw),
+            name: mentionName
+        ))
     }
 
     private static func notificationIdentifier(for update: NotificationUpdateFfi) -> String {
