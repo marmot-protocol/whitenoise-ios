@@ -192,7 +192,7 @@ nonisolated struct CanonicalMentionDisplayProjection: Equatable, Sendable {
 
     static func canonicalMention(in text: String, at index: String.Index) -> (npub: String, endIndex: String.Index)? {
         guard text[index] == "@", NostrMentionScanner.leftBoundaryAllowsMention(at: index, in: text) else { return nil }
-        return NostrMentionScanner.canonicalNpub(in: text, at: index)
+        return NostrMentionScanner.canonicalNpub(in: text, at: index).map { ($0.npub, $0.endIndex) }
     }
 }
 

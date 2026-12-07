@@ -274,8 +274,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // A private contact nickname (App-Group-backed, owner→contact keyed)
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
+        let knownNames = await mentionedNames(in: update, previewMode: NotificationPreviewStore.mode())
+        // Read the mode after the profile read: previews may have been hidden meanwhile.
         let previewMode = NotificationPreviewStore.mode()
-        let knownNames = await mentionedNames(in: update, previewMode: previewMode)
         guard var presentation = LocalNotificationProjection.makePresentation(
             for: update,
             nickname: { ownerAccountIdHex, contactAccountIdHex in

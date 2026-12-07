@@ -245,6 +245,10 @@ struct NotificationPresentationTests {
         let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: bob))
         let carolNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: carol))
         let daveNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: dave))
+        let carolProfile = try #require(NostrProfileReference.nprofile(
+            fromAccountIdHex: carol,
+            relayHints: ["wss://relay.example.com"]
+        ))
         let update = notificationUpdate(
             accountIdHex: me,
             isDm: false,
@@ -252,6 +256,7 @@ struct NotificationPresentationTests {
             groupName: "Project Room",
             senderName: "Alice",
             previewText: "@\(meNpub) and nostr:\(bobNpub), ask @\(carolNpub) or @\(daveNpub)"
+                + " (@nostr:\(carolProfile))"
         )
 
         let presentation = LocalNotificationProjection.makePresentation(
@@ -262,7 +267,7 @@ struct NotificationPresentationTests {
 
         // The receiver is named by the update, a nickname wins over the
         // profile name, and an unknown account reads as a short npub.
-        #expect(presentation?.body == "Alice mentioned you: @Me and @Bob, ask @Caz or @\(IdentityFormatter.short(daveNpub))")
+        #expect(presentation?.body == "Alice mentioned you: @Me and @Bob, ask @Caz or @\(IdentityFormatter.short(daveNpub)) (@Caz)")
     }
 
     @Test func mentionNamesAreCountedBeforeThePreviewIsCut() throws {

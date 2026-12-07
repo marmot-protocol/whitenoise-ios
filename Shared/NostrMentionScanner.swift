@@ -35,7 +35,7 @@ nonisolated enum NostrMentionScanner {
     static func canonicalNpub(
         in text: String,
         at atIndex: String.Index
-    ) -> (npub: String, endIndex: String.Index)? {
+    ) -> (npub: String, accountIdHex: String, endIndex: String.Index)? {
         guard text[atIndex] == "@" else { return nil }
         var endIndex = text.index(after: atIndex)
         var byteCount = 0
@@ -47,9 +47,9 @@ nonisolated enum NostrMentionScanner {
         let npub = String(text[text.index(after: atIndex)..<endIndex])
         guard byteCount == canonicalNpubLength,
               npub.hasPrefix("npub1"),
-              NostrProfileReference.pubkeyHex(fromBech32: npub) != nil
+              let accountIdHex = NostrProfileReference.pubkeyHex(fromBech32: npub)
         else { return nil }
-        return (npub, endIndex)
+        return (npub, accountIdHex, endIndex)
     }
 
     /// Any profile mention starting at `index`: `@npub1…`, `nostr:npub1…`,
@@ -60,9 +60,8 @@ nonisolated enum NostrMentionScanner {
               leftBoundaryAllowsMention(at: index, in: text)
         else { return nil }
         if character == "@" {
-            if let match = canonicalNpub(in: text, at: index),
-               let hex = NostrProfileReference.pubkeyHex(fromBech32: match.npub) {
-                return Mention(accountIdHex: hex, endIndex: match.endIndex)
+            if let match = canonicalNpub(in: text, at: index) {
+                return Mention(accountIdHex: match.accountIdHex, endIndex: match.endIndex)
             }
             return uriMention(in: text, at: text.index(after: index))
         }
