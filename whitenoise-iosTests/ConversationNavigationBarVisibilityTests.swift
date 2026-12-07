@@ -1,3 +1,4 @@
+import MarmotKit
 import SwiftUI
 import Testing
 import UIKit
@@ -131,9 +132,10 @@ struct ConversationNavigationBarVisibilityTests {
             state.triggerSheetDismiss += 1
             state.showOuterSheet = false
             state.path = []
-            await state.gate.waitUntilReadyToPush {
+            let outcome = await state.gate.waitUntilReadyToPush {
                 state.showOuterSheet || state.secondarySheetVisible
             }
+            #expect(outcome == .ready)
             state.path = ["chat-1"]
 
             try await eventually {
@@ -180,9 +182,10 @@ struct ConversationNavigationBarVisibilityTests {
             state.triggerSheetDismiss += 1
             state.showOuterSheet = false
             state.path = []
-            await state.gate.waitUntilReadyToPush {
+            let outcome = await state.gate.waitUntilReadyToPush {
                 state.showOuterSheet || state.secondarySheetVisible
             }
+            #expect(outcome == .ready)
             state.path = ["chat-2"]
 
             try await eventually {
@@ -197,6 +200,162 @@ struct ConversationNavigationBarVisibilityTests {
             #expect(nav.isNavigationBarHidden)
             #expect(nav.presentedViewController == nil)
         }
+    }
+
+    @Test func gateReportsNotReadyWithoutNavigationControllerAndWakesOnAttach() async {
+        let gate = PendingChatNavigationGate()
+        #expect(!gate.isSettledAtRoot)
+
+        let missingOutcome = await gate.waitUntilReadyToPush(
+            timeout: .milliseconds(60),
+            pollInterval: .milliseconds(20)
+        )
+        #expect(missingOutcome == .notReady)
+
+        let nav = UINavigationController(rootViewController: UIViewController())
+        let waitTask = Task { @MainActor in
+            await gate.waitUntilReadyToPush(
+                timeout: .seconds(2),
+                pollInterval: .milliseconds(200)
+            )
+        }
+        await Task.yield()
+        gate.attach(to: nav)
+
+        #expect(await waitTask.value == .ready)
+        #expect(gate.isSettledAtRoot)
+    }
+
+    @Test func gateReturnsNotReadyWhenWaitExhaustsWithPendingSheetOrNonRootStack() async {
+        let nav = UINavigationController(rootViewController: UIViewController())
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        // Pending SwiftUI sheet stays true: exhausted wait must return .notReady, never .ready.
+        let pendingSheetOutcome = await gate.waitUntilReadyToPush(
+            timeout: .milliseconds(60),
+            pollInterval: .milliseconds(20)
+        ) { true }
+        #expect(pendingSheetOutcome == .notReady)
+
+        // Non-root navigation stack: exhausted wait must return .notReady.
+        nav.pushViewController(UIViewController(), animated: false)
+        let nonRootOutcome = await gate.waitUntilReadyToPush(
+            timeout: .milliseconds(60),
+            pollInterval: .milliseconds(20)
+        )
+        #expect(nonRootOutcome == .notReady)
+    }
+
+    @Test func gateAwaitsDelayedTransitionAndWakesWhenBlockerClears() async throws {
+        let nav = UINavigationController(rootViewController: UIViewController())
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        var pollCount = 0
+        let enteredWaitLoop = TestLatch()
+        var sheetPending = true
+        let waitTask = Task { @MainActor in
+            await gate.waitUntilReadyToPush(
+                timeout: .seconds(2),
+                pollInterval: .milliseconds(20)
+            ) {
+                pollCount += 1
+                if pollCount >= 2 {
+                    enteredWaitLoop.signal()
+                }
+                return sheetPending
+            }
+        }
+
+        // Wait deterministically until the gate has polled across intervals
+        // without prematurely returning `.ready`, then clear the blocker.
+        try await enteredWaitLoop.wait()
+        sheetPending = false
+        gate.signalChange()
+
+        #expect(await waitTask.value == .ready)
+    }
+
+    @Test func gateSupportsCancellationAndReplacementRequest() async {
+        let nav = UINavigationController(rootViewController: UIViewController())
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        var sheetPending = true
+        let firstTask = Task { @MainActor in
+            await gate.waitUntilReadyToPush(
+                timeout: .seconds(2),
+                pollInterval: .milliseconds(100)
+            ) { sheetPending }
+        }
+        await Task.yield()
+
+        // Cancel the first request and start a replacement request.
+        firstTask.cancel()
+        #expect(await firstTask.value == .cancelled)
+
+        let replacementTask = Task { @MainActor in
+            await gate.waitUntilReadyToPush(
+                timeout: .seconds(2),
+                pollInterval: .milliseconds(100)
+            ) { sheetPending }
+        }
+        await Task.yield()
+        sheetPending = false
+        gate.signalChange()
+
+        #expect(await replacementTask.value == .ready)
+    }
+
+    @Test func diagnosticsDismissalDurablyDeclinesAndPreservesRetryUIOnFailure() async {
+        let source = DiagnosticsTestSource()
+        source.decision = .acceptanceRequired
+        let consent = DeviceDiagnosticsConsent()
+        await consent.reload(using: source)
+
+        // When not presented, navigation proceeds without touching consent.
+        let notPresented = await PendingChatDiagnosticsDismissal.dismissIfPresented(
+            isPresented: false,
+            consent: consent,
+            source: source
+        )
+        #expect(notPresented == .notPresented)
+        #expect(source.writes.isEmpty)
+
+        // Failed save must block dismissal, preserve errorMessage for retry UI, and not record a grant/decline.
+        source.failSave = true
+        let blockedOnFailure = await PendingChatDiagnosticsDismissal.dismissIfPresented(
+            isPresented: true,
+            consent: consent,
+            source: source
+        )
+        #expect(blockedOnFailure == .blocked)
+        #expect(consent.errorMessage != nil)
+        #expect(source.writes.isEmpty)
+
+        // A second arrival while retry error is visible stays blocked and preserves errorMessage.
+        source.failSave = false
+        let blockedWhileErrorVisible = await PendingChatDiagnosticsDismissal.dismissIfPresented(
+            isPresented: true,
+            consent: consent,
+            source: source
+        )
+        #expect(blockedWhileErrorVisible == .blocked)
+        #expect(consent.errorMessage != nil)
+        #expect(source.writes.isEmpty)
+
+        // After user reloads and save succeeds, dismissal durably declines usage consent.
+        await consent.reload(using: source)
+        let completed = await PendingChatDiagnosticsDismissal.dismissIfPresented(
+            isPresented: true,
+            consent: consent,
+            source: source
+        )
+        #expect(completed == .completed)
+        #expect(source.writes == [false])
+        #expect(source.decision == .declined)
+        #expect(!consent.pending)
     }
 
     private static func findNavigationController(in root: UIViewController) -> UINavigationController? {

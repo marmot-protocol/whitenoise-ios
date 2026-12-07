@@ -7,6 +7,24 @@ import UIKit
 /// `UINavigationController`.
 @MainActor
 final class PendingChatNavigationGate {
+    enum ReadinessOutcome: Equatable, Sendable {
+        /// The navigation controller is attached, at root, with no active
+        /// presentation, no running transition coordinator, and no pending
+        /// SwiftUI sheet state.
+        case ready
+        /// The wait budget expired while UIKit or SwiftUI still reported an
+        /// active transition, presentation, non-root stack, pending sheet, or
+        /// missing navigation controller. Callers must preserve the pending
+        /// request instead of pushing.
+        case notReady
+        /// The waiting task was cancelled (for example, by a replacement
+        /// navigation request or teardown).
+        case cancelled
+    }
+
+    nonisolated static let defaultTimeout: Duration = .seconds(3)
+    nonisolated static let defaultPollInterval: Duration = .milliseconds(50)
+
     private weak var navigationController: UINavigationController?
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
@@ -25,7 +43,7 @@ final class PendingChatNavigationGate {
     }
 
     var isSettledAtRoot: Bool {
-        guard let nav = navigationController else { return true }
+        guard let nav = navigationController else { return false }
         return nav.viewControllers.count <= 1
             && Self.activePresentation(from: nav) == nil
             && Self.activeTransitionCoordinator(from: nav) == nil
@@ -33,42 +51,54 @@ final class PendingChatNavigationGate {
 
     /// Waits for UIKit transitions and sheet dismissals triggered by unwinding
     /// to finish before pushing a new destination onto `NavigationStack`.
-    func waitUntilReadyToPush(hasPendingSheet: @MainActor () -> Bool = { false }) async {
+    ///
+    /// Returns `.ready` only when the navigation controller is attached and
+    /// settled at root with no pending sheets or presentations. Returns
+    /// `.notReady` if the timeout expires first so callers can preserve the
+    /// pending chat request and retry when the blocker clears.
+    func waitUntilReadyToPush(
+        timeout: Duration = defaultTimeout,
+        pollInterval: Duration = defaultPollInterval,
+        hasPendingSheet: @MainActor () -> Bool = { false }
+    ) async -> ReadinessOutcome {
         // Let SwiftUI flush the dismissal / path-clear transaction to UIKit first.
         await yieldMainTurn()
-        var idlePassesWithoutTransition = 0
+        if Task.isCancelled { return .cancelled }
+
+        let clock = ContinuousClock()
+        var deadline = clock.now.advanced(by: timeout)
 
         while !Task.isCancelled {
-            guard let nav = navigationController else { return }
-            if let coordinator = Self.activeTransitionCoordinator(from: nav) {
-                idlePassesWithoutTransition = 0
-                await waitForTransition(coordinator)
-                await yieldMainTurn()
-                continue
+            if let nav = navigationController {
+                if let coordinator = Self.activeTransitionCoordinator(from: nav) {
+                    let remaining = clock.now.duration(to: deadline)
+                    if remaining <= .zero { return .notReady }
+                    await waitForTransition(coordinator, maxWait: remaining)
+                    if Task.isCancelled { return .cancelled }
+                    await yieldMainTurn()
+                    if Task.isCancelled { return .cancelled }
+                    // A real UIKit transition finished; refresh the idle budget
+                    // for multi-stage dismissals (e.g., nested -> outer sheet).
+                    deadline = clock.now.advanced(by: timeout)
+                    continue
+                }
+
+                let presentation = Self.activePresentation(from: nav)
+                let atRoot = nav.viewControllers.count <= 1
+                if atRoot, presentation == nil, !hasPendingSheet() {
+                    return .ready
+                }
             }
 
-            let presentation = Self.activePresentation(from: nav)
-            let atRoot = nav.viewControllers.count <= 1
-            if atRoot, presentation == nil, !hasPendingSheet() {
-                return
+            let remaining = clock.now.duration(to: deadline)
+            if remaining <= .zero {
+                return .notReady
             }
 
-            // A sheet or pop has been requested via SwiftUI state, but UIKit may
-            // start its next dismissal beat on the following transaction/runloop
-            // turn (for example, nested sheet -> outer sheet). Wait on UIKit
-            // dismissal/appearance callbacks and transaction completion, bounded
-            // so an unrelated modal that nobody is dismissing can never hang.
-            idlePassesWithoutTransition += 1
-            let isActivelyDismissing = presentation?.isBeingDismissed == true
-                || presentation?.presentedViewController?.isBeingDismissed == true
-            if !isActivelyDismissing && !hasPendingSheet() && idlePassesWithoutTransition > 8 {
-                return
-            }
-            if idlePassesWithoutTransition > 60 {
-                return
-            }
-            await waitForSignalOrNextFrame()
+            let sleepStep = remaining < pollInterval ? remaining : pollInterval
+            await waitForSignalOrInterval(sleepStep)
         }
+        return .cancelled
     }
 
     private func yieldMainTurn() async {
@@ -79,19 +109,23 @@ final class PendingChatNavigationGate {
         }
     }
 
-    private func waitForSignalOrNextFrame() async {
+    private func waitForSignalOrInterval(_ interval: Duration) async {
         let id = UUID()
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: interval)
+            self?.resumeWaiter(id)
+        }
+        defer { timer.cancel() }
+
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 waiters[id] = continuation
-                // Wake on the next runloop turn after the current Core Animation
-                // transaction commits if no explicit UIKit callback fired first.
-                DispatchQueue.main.async { [weak self] in
-                    CATransaction.flush()
-                    self?.resumeWaiter(id)
+                if Task.isCancelled {
+                    resumeWaiter(id)
                 }
             }
         } onCancel: {
+            timer.cancel()
             Task { @MainActor [weak self] in
                 self?.resumeWaiter(id)
             }
@@ -102,19 +136,29 @@ final class PendingChatNavigationGate {
         waiters.removeValue(forKey: id)?.resume()
     }
 
-    private func waitForTransition(_ coordinator: UIViewControllerTransitionCoordinator) async {
+    private func waitForTransition(
+        _ coordinator: UIViewControllerTransitionCoordinator,
+        maxWait: Duration
+    ) async {
         let state = TransitionWaitState()
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(for: maxWait)
+            state.resume()
+        }
+        defer { timeoutTask.cancel() }
+
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 state.install(continuation)
                 let scheduled = coordinator.animate(alongsideTransition: nil) { _ in
                     state.resume()
                 }
-                if !scheduled {
+                if !scheduled || Task.isCancelled {
                     state.resume()
                 }
             }
         } onCancel: {
+            timeoutTask.cancel()
             Task { @MainActor in
                 state.resume()
             }
@@ -166,25 +210,57 @@ final class PendingChatNavigationGate {
     }
 }
 
+/// Routes programmatic dismissal of the diagnostics consent sheet through
+/// `DeviceDiagnosticsConsent.finishPrompt(using:)` so notifications and deep
+/// links never bypass privacy consent or discard a failed-save retry state.
+@MainActor
+enum PendingChatDiagnosticsDismissal {
+    enum Outcome: Equatable, Sendable {
+        /// The consent prompt is not currently presented.
+        case notPresented
+        /// Consent was durably finalized (declined if still pending), so the
+        /// caller may dismiss the sheet and continue navigation.
+        case completed
+        /// Consent could not be finalized (for example, a save failed or is
+        /// already in flight). Keep the sheet and its retry UI visible and
+        /// preserve the pending chat request.
+        case blocked
+    }
+
+    static func dismissIfPresented(
+        isPresented: Bool,
+        consent: DeviceDiagnosticsConsent,
+        source: any DeviceDiagnosticsDataSource
+    ) async -> Outcome {
+        guard isPresented else { return .notPresented }
+        let succeeded = await consent.finishPrompt(using: source)
+        return succeeded ? .completed : .blocked
+    }
+}
+
 /// Attaches a `PendingChatNavigationGate` to the enclosing `UINavigationController`
 /// without touching `UINavigationController.delegate`.
 struct PendingChatNavigationObserver: UIViewControllerRepresentable {
     let gate: PendingChatNavigationGate
+    var onAppearedAtRoot: () -> Void = {}
 
     func makeUIViewController(context: Context) -> Controller {
-        Controller(gate: gate)
+        Controller(gate: gate, onAppearedAtRoot: onAppearedAtRoot)
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.gate = gate
+        controller.onAppearedAtRoot = onAppearedAtRoot
         controller.syncNavigationController()
     }
 
     final class Controller: UIViewController {
         var gate: PendingChatNavigationGate
+        var onAppearedAtRoot: () -> Void
 
-        init(gate: PendingChatNavigationGate) {
+        init(gate: PendingChatNavigationGate, onAppearedAtRoot: @escaping () -> Void) {
             self.gate = gate
+            self.onAppearedAtRoot = onAppearedAtRoot
             super.init(nibName: nil, bundle: nil)
         }
 
@@ -207,6 +283,9 @@ struct PendingChatNavigationObserver: UIViewControllerRepresentable {
             super.viewDidAppear(animated)
             syncNavigationController()
             gate.signalChange()
+            if gate.isSettledAtRoot {
+                onAppearedAtRoot()
+            }
         }
 
         func syncNavigationController() {

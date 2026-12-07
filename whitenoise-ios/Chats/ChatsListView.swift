@@ -66,6 +66,7 @@ struct ChatsListView: View {
     @State private var listViewport = ChatListViewport()
     @State private var pendingChatGate = PendingChatNavigationGate()
     @State private var pendingChatTask: Task<Void, Never>?
+    @State private var pendingChatTaskID = UUID()
     @State private var selectedChatIds = Set<String>()
     @State private var chatListEditMode: EditMode = .inactive
     @State private var showBulkDeleteConfirmation = false
@@ -180,8 +181,10 @@ struct ChatsListView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background {
-                PendingChatNavigationObserver(gate: pendingChatGate)
-                    .accessibilityHidden(true)
+                PendingChatNavigationObserver(gate: pendingChatGate) {
+                    handleNavigationBlockerCleared()
+                }
+                .accessibilityHidden(true)
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -403,14 +406,14 @@ struct ChatsListView: View {
                 ))
             }
             .sheet(isPresented: $showDiagnosticsPrompt, onDismiss: {
-                pendingChatGate.signalChange()
+                handleNavigationBlockerCleared()
             }) {
                 DiagnosticsConsentSheet()
                     .appAppearance()
             }
             .sheet(isPresented: $showNewChat, onDismiss: {
                 secondarySheetVisible = false
-                pendingChatGate.signalChange()
+                handleNavigationBlockerCleared()
             }) {
                 NewChatFlowView()
                     .onAppear { secondarySheetVisible = true }
@@ -418,7 +421,7 @@ struct ChatsListView: View {
             }
             .sheet(isPresented: $showChatSyncInfo, onDismiss: {
                 secondarySheetVisible = false
-                pendingChatGate.signalChange()
+                handleNavigationBlockerCleared()
             }) {
                 let closedInfo = appState.deviceLinks.infoSheetClosedChats
                 LinkedDevicesChatSyncInfoSheet(
@@ -430,7 +433,7 @@ struct ChatsListView: View {
             }
             .sheet(item: incomingFileShareBinding, onDismiss: {
                 secondarySheetVisible = false
-                pendingChatGate.signalChange()
+                handleNavigationBlockerCleared()
             }) { _ in
                 IncomingFileChatPicker(
                     readiness: "\(viewModel?.currentAccount ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)",
@@ -455,7 +458,7 @@ struct ChatsListView: View {
             .sheet(isPresented: $showAddProfile, onDismiss: {
                 secondarySheetVisible = false
                 dismissAddProfileAfterSettingsRemoval = false
-                pendingChatGate.signalChange()
+                handleNavigationBlockerCleared()
             }) {
                 AddProfileSheet(onCompletion: completeAddedProfile)
             }
@@ -510,6 +513,8 @@ struct ChatsListView: View {
             // A query typed against the previous profile's chats must not
             // survive into the next one's list.
             .onChange(of: appState.activeAccountRef) { _, _ in
+                pendingChatTask?.cancel()
+                pendingChatTask = nil
                 exitSearch()
                 pendingMute = nil
                 endSelectionMode()
@@ -526,6 +531,12 @@ struct ChatsListView: View {
                 }
                 if oldCount > 0 && count == 0 {
                     viewModel?.refreshDisplayProjections()
+                    handleNavigationBlockerCleared()
+                }
+            }
+            .onChange(of: appState.pendingProfile == nil) { _, isCleared in
+                if isCleared {
+                    handleNavigationBlockerCleared()
                 }
             }
         }
@@ -562,33 +573,61 @@ struct ChatsListView: View {
     /// presenting sheets (composer, account switcher and its nested QR/profile
     /// sheets) so the pushed conversation lands on top.
     ///
+    /// If the diagnostics consent prompt is open, its dismissal is routed
+    /// through `DeviceDiagnosticsConsent.finishPrompt(using:)` so closing
+    /// without a grant durably declines consent and failed saves keep the retry
+    /// UI open while preserving `AppState.pendingChatId`.
+    ///
     /// Waits for UIKit's actual modal dismissal and pop-to-root transitions to
-    /// settle via `PendingChatNavigationGate` before pushing once. Pushing
-    /// mid-dismissal or retrying with rapid push/pop cycles can desynchronize
-    /// `NavigationStack` from `UINavigationController`, leaving the system
-    /// navigation bar visible above the conversation header (#1309).
+    /// settle via `PendingChatNavigationGate` before pushing once. If the wait
+    /// expires while UIKit is still transitioning or a modal remains presented,
+    /// `AppState.pendingChatId` is preserved so navigation resumes when the
+    /// blocker clears rather than racing mid-dismissal (#1309).
     private func consumePendingChat() {
         guard let newId = appState.pendingChatId else { return }
         let performance = appState.navigation.pendingChatPerformance
+        let token = UUID()
+        pendingChatTaskID = token
         pendingChatTask?.cancel()
         showNewChat = false
         showAddProfile = false
         showSettings = false
         showDevices = false
         showChatSyncInfo = false
-        showDiagnosticsPrompt = false
         appState.clearPendingProfile()
         exitSearch()
         scope = .active
         path = []
         pendingChatTask = Task { @MainActor in
-            await pendingChatGate.waitUntilReadyToPush {
+            defer {
+                if pendingChatTaskID == token {
+                    pendingChatTask = nil
+                }
+            }
+            if showDiagnosticsPrompt {
+                let consentOutcome = await PendingChatDiagnosticsDismissal.dismissIfPresented(
+                    isPresented: showDiagnosticsPrompt,
+                    consent: appState.diagnosticsConsent,
+                    source: appState
+                )
+                guard !Task.isCancelled,
+                      pendingChatTaskID == token,
+                      appState.pendingChatId == newId,
+                      appState.navigation.pendingChatPerformance === performance
+                else { return }
+                guard consentOutcome != .blocked else { return }
+                showDiagnosticsPrompt = false
+            }
+            let readiness = await pendingChatGate.waitUntilReadyToPush {
                 showNewChat || showAddProfile || showChatSyncInfo || showDiagnosticsPrompt
                     || secondarySheetVisible || appState.pendingProfile != nil
             }
-            guard !Task.isCancelled,
+            guard readiness == .ready,
+                  !Task.isCancelled,
+                  pendingChatTaskID == token,
                   appState.pendingChatId == newId,
-                  appState.navigation.pendingChatPerformance === performance
+                  appState.navigation.pendingChatPerformance === performance,
+                  !showDiagnosticsPrompt
             else { return }
             // Re-read the anchor so a newer jump for the same chat wins.
             let target = ChatNavigationTarget(
@@ -598,6 +637,13 @@ struct ChatsListView: View {
             )
             path = [target]
             appState.clearPendingChat()
+        }
+    }
+
+    private func handleNavigationBlockerCleared() {
+        pendingChatGate.signalChange()
+        if appState.pendingChatId != nil, pendingChatTask == nil, !showDiagnosticsPrompt {
+            consumePendingChat()
         }
     }
 
