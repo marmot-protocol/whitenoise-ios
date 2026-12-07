@@ -619,6 +619,13 @@ final class ChatsListViewModel {
         await windowCommandTask?.value
     }
 
+    /// Awaits any currently in-flight window command (such as a forward page)
+    /// without enqueueing a new one, so callers can inspect the reconciled
+    /// window snapshot before choosing a local scroll vs `returnWindowToTop()`.
+    func waitForPendingWindowCommands() async {
+        await windowCommandTask?.value
+    }
+
     private func enqueueWindowCommand(
         _ operation: @escaping (any ChatListWindowFeed, UInt64) async throws -> ChatListWindowSnapshotFfi
     ) {

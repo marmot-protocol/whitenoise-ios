@@ -1,4 +1,6 @@
+import MarmotKit
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 @testable import whitenoise_ios
@@ -187,5 +189,212 @@ struct ChatListJumpToTopTests {
                 #expect(!tapped)
             }
         }
+    }
+
+    @Test func postJumpReconciliationHandlesEvictionAndNewerTopRow() {
+        // Still at the newest row with no earlier pages.
+        #expect(ChatListJumpToTopPresentation.postJumpReconciliation(
+            targetTopID: "chat-0",
+            currentRowIDs: ["chat-0", "chat-1", "chat-2"],
+            hasMoreBefore: false
+        ) == .complete)
+
+        // Concurrent forward page shifted the window and set hasMoreBefore == true:
+        // must reload authoritative top window.
+        #expect(ChatListJumpToTopPresentation.postJumpReconciliation(
+            targetTopID: "chat-0",
+            currentRowIDs: ["chat-50", "chat-51"],
+            hasMoreBefore: true
+        ) == .returnWindowToTop)
+
+        // Live update inserted a newer chat at row 0 while jumping: re-aim to newest.
+        #expect(ChatListJumpToTopPresentation.postJumpReconciliation(
+            targetTopID: "chat-0",
+            currentRowIDs: ["chat-new", "chat-0", "chat-1"],
+            hasMoreBefore: false
+        ) == .reaimTop("chat-new"))
+    }
+
+    @MainActor @Test func programmaticScrollTokenSuppressesWindowRestoreAndIsolatesCancellation() {
+        let viewport = ChatListViewport()
+        let scrollView = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        scrollView.contentSize = CGSize(width: 390, height: 2_400)
+        scrollView.contentOffset = CGPoint(x: 0, y: 500)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        window.addSubview(scrollView)
+        window.makeKeyAndVisible()
+
+        let anchorView = ChatListAnchorView()
+        anchorView.groupId = "chat-5"
+        anchorView.sequence = 1
+        anchorView.frame = CGRect(x: 0, y: 500, width: 390, height: 60)
+        scrollView.addSubview(anchorView)
+        viewport.register(anchorView)
+
+        let token1 = viewport.beginProgrammaticScroll()
+        #expect(viewport.isProgrammaticScrollActive)
+
+        // A live snapshot arriving while programmatic scroll is active must be suppressed.
+        let liveSnapshot = ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window",
+            sequence: 2,
+            view: .chats,
+            rows: presentedChatSnapshot([chatListRow(groupIdHex: "chat-5", title: "Chat 5")]).rows,
+            hasMoreBefore: false,
+            hasMoreAfter: false,
+            anchor: .retained(groupIdHex: "chat-5", index: 0)
+        )
+        viewport.prepare(for: liveSnapshot)
+
+        // Starting a second jump replaces token1; cancelling jump 1 must NOT clear token2.
+        let token2 = viewport.beginProgrammaticScroll()
+        viewport.endProgrammaticScroll(token1)
+        #expect(viewport.isProgrammaticScrollActive)
+
+        // Releasing token2 clears programmatic suppression.
+        viewport.endProgrammaticScroll(token2)
+        #expect(!viewport.isProgrammaticScrollActive)
+    }
+
+    @MainActor @Test func waitForPendingWindowCommandsReconcilesInFlightForwardPageBeforeChoosingAction() async throws {
+        let appState = AppState.test()
+        let account = AccountSummaryFfi(
+            label: "account",
+            accountIdHex: "owner",
+            localSigning: true,
+            signedOut: false,
+            running: true
+        )
+        appState.accountStore.accounts = [account]
+
+        func makeSnapshot(_ range: Range<Int>, sequence: UInt64) -> ChatListWindowSnapshotFfi {
+            ChatListWindowSnapshotFfi(
+                subscriptionGeneration: "window",
+                sequence: sequence,
+                view: .chats,
+                rows: presentedChatSnapshot(range.map { chatListRow(groupIdHex: "chat-\($0)", title: "Chat \($0)") }).rows,
+                hasMoreBefore: range.lowerBound > 0,
+                hasMoreAfter: true,
+                anchor: range.lowerBound == 0 ? .top : .retained(groupIdHex: "chat-\(range.lowerBound)", index: 0)
+            )
+        }
+
+        let initialSnapshot = makeSnapshot(0..<200, sequence: 0)
+        let pagedSnapshot = makeSnapshot(50..<250, sequence: 1)
+        let topSnapshot = makeSnapshot(0..<200, sequence: 2)
+
+        let pageStarted = TestLatch()
+        let pageRelease = TestLatch()
+        let feed = GatedPagingWindowFeed(
+            initial: initialSnapshot,
+            onPage: {
+                pageStarted.signal()
+                try await pageRelease.wait()
+                return pagedSnapshot
+            },
+            onReturnToTop: {
+                topSnapshot
+            }
+        )
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.windowSnapshot?.rows.count == 200 }
+        #expect(model.windowSnapshot?.hasMoreBefore == false)
+
+        // Start a forward page that will evict chat-0 and set hasMoreBefore = true.
+        let pagingTask = Task { @MainActor in
+            await model.pageWindow(.forward)
+        }
+        try await pageStarted.wait()
+
+        // Tapping jump-to-top while paging is in flight must reconcile the pending
+        // page first rather than selecting a stale local scroll to chat-0.
+        let jumpTask = Task { @MainActor in
+            await model.waitForPendingWindowCommands()
+            let hasMoreBefore = model.windowSnapshot?.hasMoreBefore == true
+            let action = ChatListJumpToTopPresentation.action(
+                firstVisibleIndex: 10,
+                hasMoreBefore: hasMoreBefore,
+                rowCount: model.items.count,
+                reduceMotion: false
+            )
+            if action == .returnWindowToTop {
+                await model.returnWindowToTop()
+            }
+            return action
+        }
+
+        pageRelease.signal()
+        await pagingTask.value
+        let chosenAction = await jumpTask.value
+
+        #expect(chosenAction == .returnWindowToTop)
+        #expect(model.windowSnapshot?.hasMoreBefore == false)
+        #expect(model.items.first?.id == "chat-0")
+
+        await model.bind(accountRef: nil)
+    }
+}
+
+private final class GatedPagingWindowFeed: ChatListWindowFeed, Sendable {
+    private let initial: ChatListWindowSnapshotFfi
+    private let onPage: @Sendable () async throws -> ChatListWindowSnapshotFfi
+    private let onReturnToTop: @Sendable () async throws -> ChatListWindowSnapshotFfi
+    private let reader = Mutex<CheckedContinuation<ChatListWindowSnapshotFfi?, any Error>?>(nil)
+
+    init(
+        initial: ChatListWindowSnapshotFfi,
+        onPage: @escaping @Sendable () async throws -> ChatListWindowSnapshotFfi,
+        onReturnToTop: @escaping @Sendable () async throws -> ChatListWindowSnapshotFfi
+    ) {
+        self.initial = initial
+        self.onPage = onPage
+        self.onReturnToTop = onReturnToTop
+    }
+
+    func snapshot() -> ChatListWindowSnapshotFfi? { initial }
+
+    func nextCancellable() async throws -> ChatListWindowSnapshotFfi? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let alreadyCancelled = Task.isCancelled
+                if alreadyCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    reader.withLock { $0 = continuation }
+                }
+            }
+        } onCancel: {
+            let pending = reader.withLock { current -> CheckedContinuation<ChatListWindowSnapshotFfi?, any Error>? in
+                defer { current = nil }
+                return current
+            }
+            pending?.resume(throwing: CancellationError())
+        }
+    }
+
+    func setVisibleAnchor(sequence: UInt64, groupIdHex: String) async throws -> ChatListWindowSnapshotFfi {
+        initial
+    }
+
+    func page(sequence: UInt64, direction: ChatListPageDirectionFfi, count: UInt32) async throws -> ChatListWindowSnapshotFfi {
+        try await onPage()
+    }
+
+    func returnToTop(sequence: UInt64) async throws -> ChatListWindowSnapshotFfi {
+        try await onReturnToTop()
+    }
+
+    func close() {
+        let pending = reader.withLock { current -> CheckedContinuation<ChatListWindowSnapshotFfi?, any Error>? in
+            defer { current = nil }
+            return current
+        }
+        pending?.resume(returning: nil)
     }
 }

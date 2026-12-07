@@ -877,9 +877,7 @@ struct ChatsListView: View {
                 Haptics.tap()
                 performJumpToTop(
                     proxy: proxy,
-                    viewModel: viewModel,
-                    displayedRowIDs: displayedRowIDs,
-                    hasMoreBefore: hasMoreBefore
+                    viewModel: viewModel
                 )
             }
             .accessibilityLabel(L10n.string("Scroll to top"))
@@ -889,60 +887,115 @@ struct ChatsListView: View {
         }
     }
 
+    private func displayedRowIDs(for viewModel: ChatsListViewModel) -> [String] {
+        let rows = currentRows(viewModel)
+        let groupsPinnedRows = scope == .active && !search.isFiltering
+        if groupsPinnedRows {
+            return (rows.filter(\.isPinned) + rows.filter { !$0.isPinned }).map(\.id)
+        }
+        return rows.map(\.id)
+    }
+
     private func performJumpToTop(
         proxy: ScrollViewProxy,
-        viewModel: ChatsListViewModel,
-        displayedRowIDs: [String],
-        hasMoreBefore: Bool
+        viewModel: ChatsListViewModel
     ) {
-        let firstVisibleIndex = ChatListJumpToTopPresentation.firstVisibleIndex(
-            anchorID: listViewport.visibleAnchor(),
-            in: displayedRowIDs
-        )
-        let action = ChatListJumpToTopPresentation.action(
-            firstVisibleIndex: firstVisibleIndex,
-            hasMoreBefore: hasMoreBefore,
-            rowCount: displayedRowIDs.count,
-            reduceMotion: reduceMotion
-        )
+        let capturedScope = subscriptionScope
+        let capturedAccount = viewModel.currentAccount
+        let capturedMode = viewModel.listMode
         jumpToTopTask?.cancel()
         jumpToTopTask = nil
         isJumpToTopVisible = false
 
-        switch action {
-        case .none:
-            return
-        case .returnWindowToTop:
-            listViewport.requestTop()
-            jumpToTopTask = Task { @MainActor in
-                await viewModel.returnWindowToTop()
+        jumpToTopTask = Task { @MainActor in
+            // Reconcile any in-flight forward/backward page before deciding
+            // between a local scroll and an authoritative `returnWindowToTop()`.
+            if viewModel.windowSnapshot != nil {
+                await viewModel.waitForPendingWindowCommands()
             }
-        case .scrollToTop(let snapIndex, let animated):
-            guard let topID = displayedRowIDs.first else { return }
-            jumpToTopTask = Task { @MainActor in
+            guard !Task.isCancelled,
+                  subscriptionScope == capturedScope,
+                  viewModel.currentAccount == capturedAccount,
+                  viewModel.listMode == capturedMode
+            else { return }
+
+            let liveRowIDs = self.displayedRowIDs(for: viewModel)
+            let liveHasMoreBefore = viewModel.windowSnapshot?.hasMoreBefore == true
+            let firstVisibleIndex = ChatListJumpToTopPresentation.firstVisibleIndex(
+                anchorID: listViewport.visibleAnchor(),
+                in: liveRowIDs
+            )
+            let action = ChatListJumpToTopPresentation.action(
+                firstVisibleIndex: firstVisibleIndex,
+                hasMoreBefore: liveHasMoreBefore,
+                rowCount: liveRowIDs.count,
+                reduceMotion: reduceMotion
+            )
+
+            switch action {
+            case .none:
+                return
+            case .returnWindowToTop:
+                listViewport.requestTop()
+                await viewModel.returnWindowToTop()
+            case .scrollToTop(let snapIndex, let animated):
+                guard let topID = liveRowIDs.first else { return }
                 let token = listViewport.beginProgrammaticScroll()
                 defer { listViewport.endProgrammaticScroll(token) }
-                if let snapIndex, displayedRowIDs.indices.contains(snapIndex) {
-                    var snapTransaction = Transaction()
-                    snapTransaction.disablesAnimations = true
-                    withTransaction(snapTransaction) {
-                        proxy.scrollTo(displayedRowIDs[snapIndex], anchor: .top)
+
+                if let snapIndex, liveRowIDs.indices.contains(snapIndex) {
+                    let snapID = liveRowIDs[snapIndex]
+                    await ChatListProgrammaticScrollRunner.runImmediate {
+                        proxy.scrollTo(snapID, anchor: .top)
                     }
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled,
+                          subscriptionScope == capturedScope,
+                          viewModel.currentAccount == capturedAccount,
+                          viewModel.listMode == capturedMode
+                    else { return }
                 }
+
                 if animated {
-                    withAnimation(.smooth(duration: 0.25)) {
+                    await ChatListProgrammaticScrollRunner.runAnimated(duration: 0.25) {
                         proxy.scrollTo(topID, anchor: .top)
                     }
                 } else {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
+                    await ChatListProgrammaticScrollRunner.runImmediate {
                         proxy.scrollTo(topID, anchor: .top)
                     }
                 }
-                viewModel.setVisibleWindowAnchor(topID)
+                guard !Task.isCancelled,
+                      subscriptionScope == capturedScope,
+                      viewModel.currentAccount == capturedAccount,
+                      viewModel.listMode == capturedMode
+                else { return }
+
+                let postRowIDs = self.displayedRowIDs(for: viewModel)
+                let postHasMoreBefore = viewModel.windowSnapshot?.hasMoreBefore == true
+                switch ChatListJumpToTopPresentation.postJumpReconciliation(
+                    targetTopID: topID,
+                    currentRowIDs: postRowIDs,
+                    hasMoreBefore: postHasMoreBefore
+                ) {
+                case .complete:
+                    viewModel.setVisibleWindowAnchor(topID)
+                case .returnWindowToTop:
+                    // Release programmatic-scroll suppression before reloading the
+                    // top window so `ChatListViewport.prepare` can restore `.top`.
+                    listViewport.endProgrammaticScroll(token)
+                    listViewport.requestTop()
+                    await viewModel.returnWindowToTop()
+                case .reaimTop(let newestTopID):
+                    await ChatListProgrammaticScrollRunner.runImmediate {
+                        proxy.scrollTo(newestTopID, anchor: .top)
+                    }
+                    guard !Task.isCancelled,
+                          subscriptionScope == capturedScope,
+                          viewModel.currentAccount == capturedAccount,
+                          viewModel.listMode == capturedMode
+                    else { return }
+                    viewModel.setVisibleWindowAnchor(newestTopID)
+                }
             }
         }
     }
