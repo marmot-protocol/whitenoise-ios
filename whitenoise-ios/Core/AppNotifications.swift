@@ -270,12 +270,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         lastRegistrationError = UserFacingError.message(for: error)
     }
 
-    func present(update: NotificationUpdateFfi) async {
+    /// `knownNames` names the accounts the preview mentions; the caller reads
+    /// them before its last eligibility check.
+    func present(update: NotificationUpdateFfi, knownNames: [String: String] = [:]) async {
         // A private contact nickname (App-Group-backed, owner→contact keyed)
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
-        let knownNames = await mentionedNames(in: update, previewMode: NotificationPreviewStore.mode())
-        // Read the mode after the profile read: previews may have been hidden meanwhile.
         let previewMode = NotificationPreviewStore.mode()
         guard var presentation = LocalNotificationProjection.makePresentation(
             for: update,
@@ -318,20 +318,6 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
                 message: L10n.string("We'll keep trying in the background.")
             ))
         }
-    }
-
-    /// Names for the accounts the preview mentions, read off the main actor
-    /// from MDK's local identity cache, the same read the NSE makes.
-    private func mentionedNames(
-        in update: NotificationUpdateFfi,
-        previewMode: NotificationPreviewMode
-    ) async -> [String: String] {
-        let ids = LocalNotificationProjection.mentionLookupAccountIdHexes(in: [update], previewMode: previewMode)
-        guard !ids.isEmpty, let client = appState?.client else { return [:] }
-        let projections = await client.profileProjections(
-            for: ids.map { ProfileProjectionRequest(accountIdHex: $0, localAccountLabel: nil) }
-        )
-        return projections.compactMapValues(\.knownDisplayName)
     }
 
     func userNotificationCenter(
