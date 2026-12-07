@@ -358,6 +358,159 @@ struct ConversationNavigationBarVisibilityTests {
         #expect(!consent.pending)
     }
 
+    @Test func persistentTransitionTimesOutWithNotReadyPreservesRequestAndIgnoresLateCallback() async throws {
+        let nav = StubTransitionNavigationController(rootViewController: UIViewController())
+        let coordinator = StubTransitionCoordinator()
+        nav.stubTransitionCoordinator = coordinator
+
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        var pendingChatId: String? = "chat-pending"
+        let outcome = await gate.waitUntilReadyToPush(
+            timeout: .milliseconds(80),
+            pollInterval: .milliseconds(20)
+        )
+        if outcome == .ready {
+            pendingChatId = nil
+        }
+
+        #expect(outcome == .notReady)
+        #expect(coordinator.registrationAttempts == 1)
+        #expect(pendingChatId == "chat-pending")
+
+        // A late UIKit completion callback after timeout must not crash or double-resume.
+        nav.stubTransitionCoordinator = nil
+        coordinator.complete()
+
+        // Once the persistent transition finally clears, a retry can establish readiness.
+        let retryOutcome = await gate.waitUntilReadyToPush(
+            timeout: .milliseconds(200),
+            pollInterval: .milliseconds(20)
+        )
+        if retryOutcome == .ready {
+            pendingChatId = nil
+        }
+        #expect(retryOutcome == .ready)
+        #expect(pendingChatId == nil)
+    }
+
+    @Test func failedTransitionRegistrationDoesNotRefreshBudgetOrReportPrematureReady() async throws {
+        let nav = StubTransitionNavigationController(rootViewController: UIViewController())
+        let persistentFailure = StubTransitionCoordinator(shouldSchedule: false)
+        nav.stubTransitionCoordinator = persistentFailure
+
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        let timeoutOutcome = await gate.waitUntilReadyToPush(
+            timeout: .milliseconds(80),
+            pollInterval: .milliseconds(20)
+        )
+        #expect(timeoutOutcome == .notReady)
+        #expect(persistentFailure.registrationAttempts >= 1)
+        #expect(persistentFailure.registrationAttempts < 50)
+
+        // When a failed registration clears before the budget expires, the gate wakes and succeeds.
+        let registered = TestLatch()
+        let transientFailure = StubTransitionCoordinator(shouldSchedule: false) {
+            registered.signal()
+        }
+        nav.stubTransitionCoordinator = transientFailure
+        let waitTask = Task { @MainActor in
+            await gate.waitUntilReadyToPush(
+                timeout: .seconds(2),
+                pollInterval: .milliseconds(100)
+            )
+        }
+        try await registered.wait()
+        nav.stubTransitionCoordinator = nil
+        gate.signalChange()
+        #expect(await waitTask.value == .ready)
+    }
+
+    @Test func multiStageTransitionCompletionRefreshesBudgetAcrossStages() async throws {
+        let nav = StubTransitionNavigationController(rootViewController: UIViewController())
+        let stage1Registered = TestLatch()
+        let stage2Registered = TestLatch()
+        let stage1 = StubTransitionCoordinator { stage1Registered.signal() }
+        let stage2 = StubTransitionCoordinator { stage2Registered.signal() }
+        nav.stubTransitionCoordinator = stage1
+
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let stageBudget: Duration = .milliseconds(300)
+        let waitTask = Task { @MainActor in
+            await gate.waitUntilReadyToPush(
+                timeout: stageBudget,
+                pollInterval: .milliseconds(20)
+            )
+        }
+
+        // Let stage 1 consume more than half a budget before genuinely completing into stage 2.
+        try await stage1Registered.wait()
+        try await eventually { clock.now >= start.advanced(by: .milliseconds(160)) }
+        nav.stubTransitionCoordinator = stage2
+        stage1.complete()
+
+        // Let total elapsed exceed a single stageBudget while stage 2 stays within its refreshed budget.
+        try await stage2Registered.wait()
+        try await eventually { clock.now >= start.advanced(by: .milliseconds(320)) }
+        nav.stubTransitionCoordinator = nil
+        stage2.complete()
+
+        #expect(await waitTask.value == .ready)
+        #expect(stage1.registrationAttempts == 1)
+        #expect(stage2.registrationAttempts == 1)
+    }
+
+    @Test func cancellingActiveTransitionReturnsCancelledAndIgnoresLateCallback() async throws {
+        let nav = StubTransitionNavigationController(rootViewController: UIViewController())
+        let registered = TestLatch()
+        let coordinator = StubTransitionCoordinator { registered.signal() }
+        nav.stubTransitionCoordinator = coordinator
+
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        let waitTask = Task { @MainActor in
+            await gate.waitUntilReadyToPush(
+                timeout: .seconds(5),
+                pollInterval: .milliseconds(50)
+            )
+        }
+
+        try await registered.wait()
+        waitTask.cancel()
+        #expect(await waitTask.value == .cancelled)
+
+        // Late UIKit completion after cancellation must be a safe no-op.
+        nav.stubTransitionCoordinator = nil
+        coordinator.complete()
+    }
+
+    @Test func synchronousTransitionCompletionHandlesFalseReturnWithoutDoubleResume() async {
+        let nav = StubTransitionNavigationController(rootViewController: UIViewController())
+        let coordinator = StubTransitionCoordinator(shouldSchedule: false, completeSynchronously: true)
+        coordinator.onSynchronousComplete = {
+            nav.stubTransitionCoordinator = nil
+        }
+        nav.stubTransitionCoordinator = coordinator
+
+        let gate = PendingChatNavigationGate()
+        gate.attach(to: nav)
+
+        let outcome = await gate.waitUntilReadyToPush(
+            timeout: .milliseconds(200),
+            pollInterval: .milliseconds(20)
+        )
+        #expect(outcome == .ready)
+        #expect(coordinator.registrationAttempts == 1)
+    }
+
     private static func findNavigationController(in root: UIViewController) -> UINavigationController? {
         if let nav = root as? UINavigationController { return nav }
         for child in root.children {
@@ -365,6 +518,98 @@ struct ConversationNavigationBarVisibilityTests {
         }
         return nil
     }
+}
+
+private final class StubTransitionNavigationController: UINavigationController {
+    var stubTransitionCoordinator: (any UIViewControllerTransitionCoordinator)?
+
+    override var transitionCoordinator: (any UIViewControllerTransitionCoordinator)? {
+        stubTransitionCoordinator ?? super.transitionCoordinator
+    }
+}
+
+@MainActor
+private final class StubTransitionCoordinator: NSObject, UIViewControllerTransitionCoordinator {
+    let shouldSchedule: Bool
+    let completeSynchronously: Bool
+    var onRegister: (() -> Void)?
+    var onSynchronousComplete: (() -> Void)?
+    private(set) var registrationAttempts = 0
+    private var completions: [(any UIViewControllerTransitionCoordinatorContext) -> Void] = []
+    private let dummyContainer = UIView()
+
+    init(
+        shouldSchedule: Bool = true,
+        completeSynchronously: Bool = false,
+        onRegister: (() -> Void)? = nil
+    ) {
+        self.shouldSchedule = shouldSchedule
+        self.completeSynchronously = completeSynchronously
+        self.onRegister = onRegister
+    }
+
+    func complete() {
+        let pending = completions
+        completions.removeAll()
+        for completion in pending {
+            completion(self)
+        }
+    }
+
+    var isAnimated: Bool { true }
+    var presentationStyle: UIModalPresentationStyle { .automatic }
+    var initiallyInteractive: Bool { false }
+    var isInterruptible: Bool { true }
+    var isInteractive: Bool { false }
+    var isCancelled: Bool { false }
+    var transitionDuration: TimeInterval { 0.3 }
+    var percentComplete: CGFloat { 0 }
+    var completionVelocity: CGFloat { 1 }
+    var completionCurve: UIView.AnimationCurve { .easeInOut }
+    var containerView: UIView { dummyContainer }
+    var targetTransform: CGAffineTransform { .identity }
+
+    func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? {
+        nil
+    }
+
+    func view(forKey key: UITransitionContextViewKey) -> UIView? {
+        nil
+    }
+
+    func animate(
+        alongsideTransition animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+        completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)? = nil
+    ) -> Bool {
+        registrationAttempts += 1
+        onRegister?()
+        if completeSynchronously {
+            onSynchronousComplete?()
+            completion?(self)
+            return shouldSchedule
+        }
+        guard shouldSchedule else { return false }
+        if let completion {
+            completions.append(completion)
+        }
+        return true
+    }
+
+    func animateAlongsideTransition(
+        in view: UIView?,
+        animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+        completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)? = nil
+    ) -> Bool {
+        animate(alongsideTransition: animation, completion: completion)
+    }
+
+    func notifyWhenInteractionEnds(
+        _ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void
+    ) {}
+
+    func notifyWhenInteractionChanges(
+        _ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void
+    ) {}
 }
 
 private final class ManualAppearanceScreen: UIViewController {

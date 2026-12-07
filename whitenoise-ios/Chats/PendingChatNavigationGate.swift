@@ -22,6 +22,13 @@ final class PendingChatNavigationGate {
         case cancelled
     }
 
+    private enum TransitionWaitOutcome: Equatable, Sendable {
+        case completed
+        case registrationFailed
+        case timedOut
+        case cancelled
+    }
+
     nonisolated static let defaultTimeout: Duration = .seconds(3)
     nonisolated static let defaultPollInterval: Duration = .milliseconds(50)
 
@@ -73,14 +80,31 @@ final class PendingChatNavigationGate {
                 if let coordinator = Self.activeTransitionCoordinator(from: nav) {
                     let remaining = clock.now.duration(to: deadline)
                     if remaining <= .zero { return .notReady }
-                    await waitForTransition(coordinator, maxWait: remaining)
-                    if Task.isCancelled { return .cancelled }
-                    await yieldMainTurn()
-                    if Task.isCancelled { return .cancelled }
-                    // A real UIKit transition finished; refresh the idle budget
-                    // for multi-stage dismissals (e.g., nested -> outer sheet).
-                    deadline = clock.now.advanced(by: timeout)
-                    continue
+                    switch await waitForTransition(coordinator, maxWait: remaining) {
+                    case .completed:
+                        if Task.isCancelled { return .cancelled }
+                        await yieldMainTurn()
+                        if Task.isCancelled { return .cancelled }
+                        // A real UIKit transition finished; refresh the idle budget
+                        // for multi-stage dismissals (e.g., nested -> outer sheet).
+                        deadline = clock.now.advanced(by: timeout)
+                        continue
+                    case .timedOut:
+                        return Task.isCancelled ? .cancelled : .notReady
+                    case .cancelled:
+                        return .cancelled
+                    case .registrationFailed:
+                        if Task.isCancelled { return .cancelled }
+                        let remainingAfterFailure = clock.now.duration(to: deadline)
+                        if remainingAfterFailure <= .zero {
+                            return .notReady
+                        }
+                        let sleepStep = remainingAfterFailure < pollInterval
+                            ? remainingAfterFailure
+                            : pollInterval
+                        await waitForSignalOrInterval(sleepStep)
+                        continue
+                    }
                 }
 
                 let presentation = Self.activePresentation(from: nav)
@@ -139,28 +163,39 @@ final class PendingChatNavigationGate {
     private func waitForTransition(
         _ coordinator: UIViewControllerTransitionCoordinator,
         maxWait: Duration
-    ) async {
+    ) async -> TransitionWaitOutcome {
+        if Task.isCancelled { return .cancelled }
+
         let state = TransitionWaitState()
         let timeoutTask = Task { @MainActor in
-            try? await Task.sleep(for: maxWait)
-            state.resume()
+            do {
+                try await Task.sleep(for: maxWait)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            state.resume(with: .timedOut)
         }
         defer { timeoutTask.cancel() }
 
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                state.install(continuation)
-                let scheduled = coordinator.animate(alongsideTransition: nil) { _ in
-                    state.resume()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<TransitionWaitOutcome, Never>) in
+                guard state.install(continuation) else { return }
+                if Task.isCancelled {
+                    state.resume(with: .cancelled)
+                    return
                 }
-                if !scheduled || Task.isCancelled {
-                    state.resume()
+                let scheduled = coordinator.animate(alongsideTransition: nil) { _ in
+                    state.resume(with: .completed)
+                }
+                if !scheduled {
+                    state.resume(with: .registrationFailed)
                 }
             }
         } onCancel: {
             timeoutTask.cancel()
             Task { @MainActor in
-                state.resume()
+                state.resume(with: .cancelled)
             }
         }
     }
@@ -197,15 +232,30 @@ final class PendingChatNavigationGate {
 
     @MainActor
     private final class TransitionWaitState {
-        private var continuation: CheckedContinuation<Void, Never>?
+        private var continuation: CheckedContinuation<TransitionWaitOutcome, Never>?
+        private var pendingOutcome: TransitionWaitOutcome?
+        private var isResolved = false
 
-        func install(_ continuation: CheckedContinuation<Void, Never>) {
+        func install(_ continuation: CheckedContinuation<TransitionWaitOutcome, Never>) -> Bool {
+            if let outcome = pendingOutcome {
+                pendingOutcome = nil
+                continuation.resume(returning: outcome)
+                return false
+            }
+            guard !isResolved else { return false }
             self.continuation = continuation
+            return true
         }
 
-        func resume() {
-            continuation?.resume()
-            continuation = nil
+        func resume(with outcome: TransitionWaitOutcome) {
+            guard !isResolved else { return }
+            isResolved = true
+            if let continuation {
+                self.continuation = nil
+                continuation.resume(returning: outcome)
+            } else {
+                pendingOutcome = outcome
+            }
         }
     }
 }
