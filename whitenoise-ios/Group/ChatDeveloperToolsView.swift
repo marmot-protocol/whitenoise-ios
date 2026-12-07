@@ -24,6 +24,9 @@ nonisolated enum ChatDeveloperToolsPresentation {
 struct ChatDeveloperToolsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showResetConfirmation = false
+    @State private var memberListCopyTask: Task<Void, Never>?
+    @State private var memberListCopied = false
+    @State private var memberListCopiedResetTask: Task<Void, Never>?
     @Environment(AppState.self) private var appState
     @Bindable var model: GroupDetailsViewModel
     @Bindable var conversation: ConversationViewModel
@@ -38,6 +41,10 @@ struct ChatDeveloperToolsView: View {
         }
         .navigationTitle("Chat Developer Tools")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            memberListCopyTask?.cancel()
+            memberListCopiedResetTask?.cancel()
+        }
         .task(id: conversation.groupMlsRefreshGeneration) {
             await model.refreshVisibleDebugState(using: appState)
         }
@@ -197,11 +204,93 @@ struct ChatDeveloperToolsView: View {
                 }
             }
             .disabled(model.isExportingTranscript || appState.activeAccountRef == nil)
+            copyMemberListRow
         } header: {
             Text("Diagnostics")
         } footer: {
             Text("Exports the raw inner Nostr event history for this group as protected JSON, ordered by time.")
         }
+    }
+
+    private var copyMemberListRow: some View {
+        Button {
+            guard memberListCopyTask == nil else { return }
+            memberListCopyTask = Task {
+                let copied = await model.copyMemberList(memberListRoster(), using: appState)
+                memberListCopyTask = nil
+                if copied { showMemberListCopied() }
+            }
+        } label: {
+            HStack {
+                Label(
+                    "Copy Member List",
+                    systemImage: WNCopyFeedback.symbolName(isCopied: memberListCopied)
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if model.isCopyingMemberList {
+                    ProgressView()
+                } else {
+                    Text(LocalizedNumberLabel.decimal(UInt64(memberListCount)))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+        }
+        .disabled(model.isCopyingMemberList || appState.activeAccountRef == nil)
+        .accessibilityLabel(
+            WNCopyFeedback.accessibilityLabel(isCopied: memberListCopied, copyTitle: L10n.string("Copy Member List"))
+        )
+        .accessibilityValue(LocalizedNumberLabel.decimal(UInt64(memberListCount)))
+    }
+
+    private func showMemberListCopied() {
+        Haptics.selection()
+        memberListCopied = true
+        AccessibilityNotification.Announcement(L10n.string("Copied")).post()
+        memberListCopiedResetTask?.cancel()
+        memberListCopiedResetTask = Task {
+            try? await Task.sleep(for: WNCopyFeedback.resetDelay)
+            guard !Task.isCancelled else { return }
+            memberListCopied = false
+            memberListCopiedResetTask = nil
+        }
+    }
+
+    /// The Members list roster: distinct members in the order Group Details shows them (you, admins, then by
+    /// name), including you. Names resolved here only decide the order; the copied text never uses them.
+    private func memberListRoster() -> [GroupMemberListMember] {
+        let details = conversation.groupMemberDetails
+        let roster: [GroupMemberListMember]
+        if details.isEmpty {
+            roster = conversation.members.compactMap { member in
+                guard let npub = IdentityPresentation.canonicalNpub(accountIdHex: member.memberIdHex) else {
+                    return nil
+                }
+                return GroupMemberListMember(
+                    memberIdHex: member.memberIdHex,
+                    npub: npub,
+                    admin: conversation.isAdmin(member)
+                )
+            }
+        } else {
+            let projection = GroupMemberListProjectionCache().projection(
+                members: details,
+                profileGeneration: appState.profileRefreshGeneration,
+                resolveName: { member in
+                    GroupMemberDetailsPresentation.displayName(for: member, appState: appState)
+                }
+            )
+            roster = projection.orderedMembers.map { member in
+                GroupMemberListMember(memberIdHex: member.memberIdHex, npub: member.npub, admin: member.isAdmin)
+            }
+        }
+        return roster
+    }
+
+    private var memberListCount: Int {
+        let details = conversation.groupMemberDetails
+        if details.isEmpty { return Set(conversation.members.map { $0.memberIdHex.lowercased() }).count }
+        return Set(details.map { $0.memberIdHex.lowercased() }).count
     }
 
     @ViewBuilder

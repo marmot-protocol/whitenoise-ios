@@ -33,6 +33,7 @@ final class GroupDetailsViewModel {
     var transcriptExportURL: URL?
     var showTranscriptShareSheet = false
     var transcriptExportError: String?
+    var isCopyingMemberList = false
     private var sharedMediaVersion: AttachmentHistoryVersion?
     var sharedMediaItems: [GroupSharedMediaItem] = []
     var isLoadingSharedMedia = false
@@ -962,6 +963,33 @@ final class GroupDetailsViewModel {
         } catch {
             transcriptExportError = UserFacingError.message(for: error)
         }
+    }
+
+    /// Copies the member list CSV to the clipboard. Names come from the stored kind 0 profiles (never private
+    /// nicknames) and the text is built off the main actor. A tap during a running copy is ignored, and the
+    /// clipboard is left alone when the screen's task was cancelled or the account or runtime changed meanwhile.
+    /// Returns whether the clipboard was written.
+    func copyMemberList(_ roster: [GroupMemberListMember], using appState: AppState) async -> Bool {
+        guard !isCopyingMemberList, !localResetCompleted,
+              let accountRef = appState.activeAccountRef,
+              let client = try? appState.currentMarmotClient()
+        else { return false }
+
+        isCopyingMemberList = true
+        defer { isCopyingMemberList = false }
+
+        let csv = await GroupMemberListCSV.csv(
+            members: roster,
+            loadProfile: { accountIdHex in
+                try? await client.userProfileForEditing(accountIdHex: accountIdHex)
+            }
+        )
+        guard !Task.isCancelled, !localResetCompleted,
+              appState.activeAccountRef == accountRef, appState.client === client
+        else { return false }
+
+        UIPasteboard.general.string = csv
+        return true
     }
 
     func cleanupTranscriptExportFile() {
