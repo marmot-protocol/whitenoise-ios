@@ -753,7 +753,7 @@ private struct ConversationComposerInputView: View {
     let onShareContact: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
-    let onPasteFiles: ([ComposerPastedFileItem]) -> Void
+    let onPasteFiles: (ComposerPastedFileBatch) -> Void
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelVoiceRecording: () -> Void
@@ -4254,7 +4254,8 @@ struct ConversationView: View {
         )
     }
 
-    private func pasteFiles(_ items: [ComposerPastedFileItem]) {
+    private func pasteFiles(_ batch: ComposerPastedFileBatch) {
+        let items = batch.files
         guard !items.isEmpty, composer.editSession == nil else { return }
         guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return }
         guard let viewModel, viewModel.canAddMediaAttachments else {
@@ -4331,6 +4332,25 @@ struct ConversationView: View {
                     )
                     appState.present(.error(presentation.title, message: presentation.message))
                     lastErrorAnnouncement = presentation.message
+                }
+            }
+
+            if !addedAudio, !batch.captions.isEmpty {
+                var captionParts: [String] = []
+                for captionItem in batch.captions {
+                    guard !Task.isCancelled, isPasteSessionValid(captured) else { return }
+                    if let text = try? await ComposerPasteFileImporter.loadCaption(captionItem),
+                       !text.isEmpty
+                    {
+                        captionParts.append(text)
+                    }
+                }
+                guard !Task.isCancelled, isPasteSessionValid(captured) else { return }
+                let joinedCaption = captionParts.joined(separator: "\n")
+                if !joinedCaption.isEmpty {
+                    composer.draft = composer.draft.isEmpty
+                        ? joinedCaption
+                        : "\(composer.draft)\n\(joinedCaption)"
                 }
             }
 

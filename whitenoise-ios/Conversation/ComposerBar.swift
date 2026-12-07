@@ -318,7 +318,7 @@ struct ComposerBar: View {
     let onShareContact: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
-    var onPasteFiles: ([ComposerPastedFileItem]) -> Void = { _ in }
+    var onPasteFiles: (ComposerPastedFileBatch) -> Void = { _ in }
     let onRemoveAudioDraft: (MediaDraftAttachment.ID) -> Void
     let onRemovePreparedAttachment: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void

@@ -89,7 +89,7 @@ struct ComposerTextInput: UIViewRepresentable {
     let fontSize: CGFloat
     let focusRequest: Int
     let onPasteImage: (UIImage) -> Void
-    var onPasteFiles: ([ComposerPastedFileItem]) -> Void = { _ in }
+    var onPasteFiles: (ComposerPastedFileBatch) -> Void = { _ in }
     var onBeginEditing: () -> Void = {}
     var dictation: ComposerDictationGesture?
     /// Dictation owns the field; a tap must not raise the keyboard under it.
@@ -349,7 +349,7 @@ struct ComposerTextInput: UIViewRepresentable {
 
 final class ImagePasteTextView: UITextView {
     var onPasteImage: ((UIImage) -> Void)?
-    var onPasteFiles: (([ComposerPastedFileItem]) -> Void)?
+    var onPasteFiles: ((ComposerPastedFileBatch) -> Void)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
 
@@ -411,22 +411,28 @@ final class ImagePasteTextView: UITextView {
         if let onPasteFiles {
             let providers = pasteboard.itemProviders
             let descriptors = providers.map(ComposerPasteItemDescriptor.init)
-            if case .fileAttachments(let indices, let accompanyingText) = ComposerPasteFilePolicy.route(
-                descriptors: descriptors,
-                pasteboardString: pasteboard.string,
-                pasteboardURL: pasteboard.url
+            if case .fileAttachments(let fileIndices, let captionIndices) = ComposerPasteFilePolicy.route(
+                descriptors: descriptors
             ) {
-                let items = indices.map { index in
+                let files = fileIndices.map { index in
                     ComposerPastedFileItem(
                         provider: providers[index],
                         classification: ComposerPasteFilePolicy.classify(descriptors[index]),
                         suggestedName: descriptors[index].suggestedName
                     )
                 }
-                onPasteFiles(items)
-                if let accompanyingText {
-                    insertText(accompanyingText)
+                let captions: [ComposerPastedCaptionItem] = captionIndices.compactMap { index in
+                    guard let typeIdentifier = ComposerPasteFilePolicy.preferredCaptionTypeIdentifier(
+                        in: descriptors[index].registeredTypeIdentifiers
+                    ) else {
+                        return nil
+                    }
+                    return ComposerPastedCaptionItem(
+                        provider: providers[index],
+                        typeIdentifier: typeIdentifier
+                    )
                 }
+                onPasteFiles(ComposerPastedFileBatch(files: files, captions: captions))
                 return
             }
         }
