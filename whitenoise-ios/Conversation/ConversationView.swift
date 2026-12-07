@@ -1062,6 +1062,7 @@ struct ConversationView: View {
     let onDraftChanged: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.chatDetailClose) private var chatDetailClose
     @State private var viewModel: ConversationViewModel?
     @State private var isConversationOnScreen = false
     @State private var composer = ConversationComposerState()
@@ -1351,6 +1352,12 @@ struct ConversationView: View {
                 let searching = viewModel?.search.isActive == true
                 let sendEnabled = viewModel?.canSendMessages == true
                 composerArea
+                    .frame(maxWidth: ChatSplitSelection.readableContentWidth)
+                    .frame(maxWidth: .infinity)
+                    // Dropped files take the same path as the file importer.
+                    .dropDestination(for: URL.self) { urls, _ in
+                        receiveDroppedFiles(urls)
+                    }
                     .onGeometryChange(for: Bool?.self) { geometry in
                         ConversationOpenPerformance.composerOutcome(
                             epoch: windowEpoch,
@@ -1386,6 +1393,12 @@ struct ConversationView: View {
                     onBegin: beginPopTransition,
                     onFinish: finishPopTransition
                 )
+                    .accessibilityHidden(true)
+                // Command-W closes the chat through the same path as the back control.
+                Button("Close Chat") { navigateBack() }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
                     .accessibilityHidden(true)
             }
             .compatibleTopSafeAreaBar {
@@ -4171,6 +4184,13 @@ struct ConversationView: View {
         composer.showPhotoLibraryPicker = true
     }
 
+    private func receiveDroppedFiles(_ urls: [URL]) -> Bool {
+        let fileURLs = ChatSplitSelection.droppedFileURLs(urls)
+        guard !fileURLs.isEmpty, composer.editSession == nil, canBeginMediaSelection() else { return false }
+        addFileAttachments(fileURLs)
+        return true
+    }
+
     private func openFileImporter() {
         guard composer.editSession == nil else { return }
         guard canBeginMediaSelection() else { return }
@@ -4706,7 +4726,11 @@ struct ConversationView: View {
         if let epoch = beginPopTransition() {
             finishPopTransition(epoch: epoch, isCancelled: false)
         }
-        dismiss()
+        if let chatDetailClose {
+            chatDetailClose()
+        } else {
+            dismiss()
+        }
     }
 
     /// A pop that has begun or completed owns the screen, so a queued focus
