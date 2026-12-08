@@ -57,6 +57,7 @@ struct ChatsListView: View {
     @SceneStorage("chats.selectedGroupIdHex") private var storedSelectedGroupIdHex: String?
     @SceneStorage("chats.selectedAccountRef") private var storedSelectedAccountRef: String?
     @State private var selectionRestored = false
+    @State private var storedSelectionLoadingGroupIdHex: String?
     /// The reader's place in the open chat. Held here, outside the layout that a width change replaces.
     @State private var readerPlace: ReaderPlace?
     @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
@@ -133,6 +134,8 @@ struct ChatsListView: View {
     }
 
     struct ReaderPlace: Equatable {
+        /// The selected navigation the place was read under; a fresh open has a new one.
+        let navigationId: UUID
         let groupIdHex: String
         /// Nil at the live tail.
         let messageIdHex: String?
@@ -140,6 +143,8 @@ struct ChatsListView: View {
     }
 
     struct ChatNavigationTarget: Hashable {
+        /// Identifies one selected navigation, so a fresh open never inherits a reader place.
+        let navigationId = UUID()
         let groupIdHex: String
         let messageIdHex: String?
         let unreadMessageIdHex: String?
@@ -562,6 +567,10 @@ struct ChatsListView: View {
             .onChange(of: path) { _, newPath in
                 storedSelectedGroupIdHex = newPath.last?.groupIdHex
                 storedSelectedAccountRef = newPath.isEmpty ? nil : appState.activeAccountRef
+                // A layout change keeps the same path entry, so only a closed or replaced navigation clears it.
+                if newPath.last?.navigationId != readerPlace?.navigationId {
+                    readerPlace = nil
+                }
             }
             .onDisappear {
                 // Sign-out clears the active account before this list is removed, so
@@ -1314,7 +1323,12 @@ struct ChatsListView: View {
                     path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
                 },
                 onReaderPlaceChanged: { messageIdHex in
-                    readerPlace = ReaderPlace(groupIdHex: target.groupIdHex, messageIdHex: messageIdHex, layout: layout)
+                    readerPlace = ReaderPlace(
+                        navigationId: target.navigationId,
+                        groupIdHex: target.groupIdHex,
+                        messageIdHex: messageIdHex,
+                        layout: layout
+                    )
                 }
             )
         }
@@ -1322,13 +1336,14 @@ struct ChatsListView: View {
 
     /// The open chat is rebuilt when the width crosses the breakpoint. Reopen it at the
     /// reader's place recorded in the other layout, so the switch keeps their position.
+    /// Only the same selected navigation qualifies; a fresh open keeps its explicit target.
     private func readerRestoredTarget(for target: ChatNavigationTarget, layout: ChatSplitLayout) -> ChatNavigationTarget {
-        guard target.messageIdHex == nil, let readerPlace,
+        guard let readerPlace, readerPlace.navigationId == target.navigationId,
               readerPlace.groupIdHex == target.groupIdHex, readerPlace.layout != layout,
-              let messageIdHex = readerPlace.messageIdHex else { return target }
+              readerPlace.messageIdHex != target.messageIdHex else { return target }
         return ChatNavigationTarget(
             groupIdHex: target.groupIdHex,
-            messageIdHex: messageIdHex,
+            messageIdHex: readerPlace.messageIdHex,
             unreadMessageIdHex: target.unreadMessageIdHex,
             performance: target.performance
         )
@@ -1397,14 +1412,27 @@ struct ChatsListView: View {
     /// for the account it was stored under, and only when its row still exists.
     /// The one-shot flag is set only after a restore happens, so a later attempt
     /// (row arrives, or the width becomes regular) can still succeed.
-    private func restoreSelectionIfNeeded() {
+    /// A stored chat outside the loaded window is read on its own first, so the
+    /// restore doesn't wait for a window change that may never come.
+    private func restoreSelectionIfNeeded(allowLoad: Bool = true) {
         guard !selectionRestored, ChatSplitSelection.layout(for: sizeClass) == .split, path.isEmpty,
               let groupIdHex = ChatSplitSelection.restoredGroupId(
                   stored: storedSelectedGroupIdHex,
                   storedAccount: storedSelectedAccountRef,
                   activeAccount: appState.activeAccountRef
               ),
-              viewModel?.item(groupIdHex: groupIdHex) != nil else { return }
+              let viewModel else { return }
+        guard viewModel.item(groupIdHex: groupIdHex) != nil else {
+            if allowLoad, !viewModel.isLoading, storedSelectionLoadingGroupIdHex != groupIdHex {
+                storedSelectionLoadingGroupIdHex = groupIdHex
+                Task {
+                    await viewModel.refreshRow(groupIdHex: groupIdHex)
+                    storedSelectionLoadingGroupIdHex = nil
+                    restoreSelectionIfNeeded(allowLoad: false)
+                }
+            }
+            return
+        }
         selectionRestored = true
         path = [ChatNavigationTarget(groupIdHex: groupIdHex)]
     }

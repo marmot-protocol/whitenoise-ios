@@ -793,7 +793,8 @@ private struct ConversationComposerInputView: View {
                 onInputFocusChange: { composer.isInputFocused = $0 },
                 mentionCandidates: mentionCandidates,
                 submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
-                attachmentsPreparing: composer.preparingAttachmentCount > 0,
+                // An edit saves without the preparing attachments, so it isn't held back by them.
+                attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
                 submissionAccessibilityLabel: composer.editSession == nil
                     ? L10n.string("Send")
                     : L10n.string("Save edit"),
@@ -4560,6 +4561,14 @@ struct ConversationView: View {
             composerAtHoldStart: composer.dictationBaseline,
             composerNow: composerNow
         ) else { return }
+        // The text stays in the composer; say why it wasn't sent.
+        if composer.editSession == nil, composer.preparingAttachmentCount > 0 {
+            appState.present(.warning(
+                L10n.string("Message not sent yet"),
+                message: L10n.string("Send it once the attachments finish preparing.")
+            ))
+            return
+        }
         send()
     }
 
