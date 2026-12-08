@@ -57,6 +57,8 @@ struct ChatsListView: View {
     @SceneStorage("chats.selectedGroupIdHex") private var storedSelectedGroupIdHex: String?
     @SceneStorage("chats.selectedAccountRef") private var storedSelectedAccountRef: String?
     @State private var selectionRestored = false
+    /// The reader's place in the open chat. Held here, outside the layout that a width change replaces.
+    @State private var readerPlace: ReaderPlace?
     @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
     /// The selection is the navigation path: the detail column (regular width) or the pushed chat (compact).
     @State private var path: [ChatNavigationTarget] = []
@@ -130,6 +132,13 @@ struct ChatsListView: View {
         }
     }
 
+    struct ReaderPlace: Equatable {
+        let groupIdHex: String
+        /// Nil at the live tail.
+        let messageIdHex: String?
+        let layout: ChatSplitLayout
+    }
+
     struct ChatNavigationTarget: Hashable {
         let groupIdHex: String
         let messageIdHex: String?
@@ -201,9 +210,14 @@ struct ChatsListView: View {
             endSelectionMode()
             // A conversation from the previous account must not stay in the detail column.
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
+            readerPlace = nil
         }
         .onChange(of: sizeClass) { _, _ in
             // Width changes can make the stored chat restorable (e.g. after a compact start).
+            restoreSelectionIfNeeded()
+        }
+        // The stored chat's row may arrive after the first bind; retry as rows change.
+        .onChange(of: viewModel?.visibleRowsRevision) { _, _ in
             restoreSelectionIfNeeded()
         }
         .sheet(isPresented: $showAddProfile, onDismiss: {
@@ -225,6 +239,34 @@ struct ChatsListView: View {
         }
         // Cold path: a deep link that set pendingChatId before this appeared.
         .task { consumePendingChat() }
+        // Account-keyed bindings live here, not in the sidebar column, so they
+        // follow the active account while Settings replaces the list at regular width.
+        .task(id: subscriptionScope) {
+            // The inbox needs the block list so a direct chat with a
+            // blocked peer can say so instead of previewing their message.
+            await blockedUsers.run(using: appState, target: nil)
+        }
+        .task(id: BlockedAuthorsToken(
+            accountIdHexes: blockedUsers.blockedAccountIds,
+            isViewModelReady: viewModel != nil
+        )) {
+            viewModel?.applyBlockedAccounts(blockedUsers.blockedAccountIds)
+        }
+        .task(id: subscriptionScope) {
+            // Own both creation and binding here so bind() can't be skipped
+            // by a nil viewModel: the lazy-creation task could fire after
+            // this one, leaving the list permanently empty and unbound.
+            let vm = viewModel ?? ChatsListViewModel(appState: appState)
+            if viewModel == nil { viewModel = vm }
+            vm.refreshExpiredPreviews()
+            if subscriptionScope.isRuntimeAvailable {
+                listViewport.reset()
+            }
+            let viewport = listViewport
+            vm.windowWillChange = { [weak viewport] snapshot in viewport?.prepare(for: snapshot) }
+            await vm.bind(accountRef: appState.activeAccountRef, force: true, mode: listMode)
+            restoreSelectionIfNeeded()
+        }
     }
 
     /// Regular width: the sidebar is the chat list, or Settings while it is open.
@@ -457,27 +499,6 @@ struct ChatsListView: View {
             } message: {
                 Text(LinkThisDeviceCopy.offer)
             }
-            // A request for another signed-in profile: comparing needs that profile active.
-            .alert(
-                "Link a New Device?",
-                isPresented: Binding(
-                    get: { otherProfileRequestPresented },
-                    // Each button puts away its own request; deriving one here
-                    // could put away the next request instead.
-                    set: { _ in }
-                ),
-                presenting: appState.deviceLinks.otherProfileRequest(using: appState)
-            ) { request in
-                Button("Not Now", role: .cancel) { appState.deviceLinks.dismissOtherProfileRequest(request) }
-                Button("Review") {
-                    appState.deviceLinks.dismissOtherProfileRequest(request)
-                    Task { await appState.deviceLinks.reviewOtherProfileRequest(request, using: appState) }
-                }
-            } message: { request in
-                Text(L10n.formatted(
-                    "A device wants to link %@.", appState.displayName(forAccountIdHex: request.accountIdHex)
-                ))
-            }
         let presentedColumn = observedColumn
             .sheet(isPresented: $showDiagnosticsPrompt) {
                 DiagnosticsConsentSheet()
@@ -508,32 +529,6 @@ struct ChatsListView: View {
                 .appAppearance()
             }
         presentedColumn
-            .task(id: subscriptionScope) {
-                // The inbox needs the block list so a direct chat with a
-                // blocked peer can say so instead of previewing their message.
-                await blockedUsers.run(using: appState, target: nil)
-            }
-            .task(id: BlockedAuthorsToken(
-                accountIdHexes: blockedUsers.blockedAccountIds,
-                isViewModelReady: viewModel != nil
-            )) {
-                viewModel?.applyBlockedAccounts(blockedUsers.blockedAccountIds)
-            }
-            .task(id: subscriptionScope) {
-                // Own both creation and binding here so bind() can't be skipped
-                // by a nil viewModel: the lazy-creation task could fire after
-                // this one, leaving the list permanently empty and unbound.
-                let vm = viewModel ?? ChatsListViewModel(appState: appState)
-                if viewModel == nil { viewModel = vm }
-                vm.refreshExpiredPreviews()
-                if subscriptionScope.isRuntimeAvailable {
-                    listViewport.reset()
-                }
-                let viewport = listViewport
-                vm.windowWillChange = { [weak viewport] snapshot in viewport?.prepare(for: snapshot) }
-                await vm.bind(accountRef: appState.activeAccountRef, force: true, mode: listMode)
-                restoreSelectionIfNeeded()
-            }
             .onAppear {
                 // Reflect messages we sent from a conversation (which emit no
                 // event) when returning to the list.
@@ -899,8 +894,9 @@ struct ChatsListView: View {
         })
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        // In selection mode the trait is the bulk selection; the open chat is only indicated outside it.
         .accessibilityAddTraits(
-            (selectionMode && selectedChatIds.contains(item.id)) || isOpenInSplit ? .isSelected : []
+            (selectionMode ? selectedChatIds.contains(item.id) : isOpenInSplit) ? .isSelected : []
         )
         .accessibilityActions {
             if !selectionMode, !rowActionInProgress {
@@ -1304,8 +1300,9 @@ struct ChatsListView: View {
     @ViewBuilder
     private func chatDestination(for target: ChatNavigationTarget) -> some View {
         if let viewModel {
+            let layout = ChatSplitSelection.layout(for: sizeClass)
             ChatDestination(
-                target: target,
+                target: readerRestoredTarget(for: target, layout: layout),
                 viewModel: viewModel,
                 appState: appState,
                 onGroupLeft: { groupIdHex in
@@ -1315,9 +1312,26 @@ struct ChatsListView: View {
                 onGroupDeleted: { groupIdHex in
                     viewModel.removeChatListRow(groupIdHex: groupIdHex)
                     path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
+                },
+                onReaderPlaceChanged: { messageIdHex in
+                    readerPlace = ReaderPlace(groupIdHex: target.groupIdHex, messageIdHex: messageIdHex, layout: layout)
                 }
             )
         }
+    }
+
+    /// The open chat is rebuilt when the width crosses the breakpoint. Reopen it at the
+    /// reader's place recorded in the other layout, so the switch keeps their position.
+    private func readerRestoredTarget(for target: ChatNavigationTarget, layout: ChatSplitLayout) -> ChatNavigationTarget {
+        guard target.messageIdHex == nil, let readerPlace,
+              readerPlace.groupIdHex == target.groupIdHex, readerPlace.layout != layout,
+              let messageIdHex = readerPlace.messageIdHex else { return target }
+        return ChatNavigationTarget(
+            groupIdHex: target.groupIdHex,
+            messageIdHex: messageIdHex,
+            unreadMessageIdHex: target.unreadMessageIdHex,
+            performance: target.performance
+        )
     }
 
     @ViewBuilder private var settingsScreen: some View {
@@ -2016,6 +2030,7 @@ struct ChatDestination: View {
     let appState: AppState
     let onGroupLeft: (String) -> Void
     let onGroupDeleted: (String) -> Void
+    var onReaderPlaceChanged: ((String?) -> Void)? = nil
     @State private var timedOut = false
     @State private var retryPerformance: ConversationOpenPerformance?
 
@@ -2049,7 +2064,8 @@ struct ChatDestination: View {
                 viewModel: viewModel,
                 appState: appState,
                 onGroupLeft: onGroupLeft,
-                onGroupDeleted: onGroupDeleted
+                onGroupDeleted: onGroupDeleted,
+                onReaderPlaceChanged: onReaderPlaceChanged
             )
             .equatable()
         } else if timedOut {
@@ -2100,6 +2116,7 @@ private struct ChatDestinationConversation: View, Equatable {
     let appState: AppState
     let onGroupLeft: (String) -> Void
     let onGroupDeleted: (String) -> Void
+    let onReaderPlaceChanged: ((String?) -> Void)?
 
     static func == (lhs: ChatDestinationConversation, rhs: ChatDestinationConversation) -> Bool {
         ChatDestinationConversationInputs(lhs) == ChatDestinationConversationInputs(rhs)
@@ -2129,7 +2146,8 @@ private struct ChatDestinationConversation: View, Equatable {
             onGroupChanged: { viewModel.applyLocalGroupChange($0) },
             onGroupLeft: onGroupLeft,
             onGroupDeleted: onGroupDeleted,
-            onDraftChanged: { viewModel.refreshDisplayProjections() }
+            onDraftChanged: { viewModel.refreshDisplayProjections() },
+            onReaderPlaceChanged: onReaderPlaceChanged
         )
         .id(target.groupIdHex)
         .onAppear {

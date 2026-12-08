@@ -298,6 +298,8 @@ struct ComposerBar: View {
     var onInputFocusChange: (Bool) -> Void = { _ in }
     let mentionCandidates: [ComposerMentionCandidate]
     var submissionEnabled = true
+    /// Accepted attachments are still preparing; Send waits without the sending state.
+    var attachmentsPreparing = false
     var submissionAccessibilityLabel = L10n.string("Send")
     var voiceMessagesEnabled = true
     /// Hold-to-dictate; nil where the feature is off or unsupported.
@@ -823,6 +825,7 @@ struct ComposerBar: View {
 
     private var canSend: Bool {
         inputEnabled && sendBlockedMessage == nil && !isSending && hasSendableContent && submissionEnabled
+            && !attachmentsPreparing
     }
 
     private var showsSend: Bool {
