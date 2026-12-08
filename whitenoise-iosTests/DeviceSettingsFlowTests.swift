@@ -6,6 +6,22 @@ import Testing
 
 @MainActor
 struct DeviceSettingsFlowTests {
+    @Test(arguments: [0, 1, 2, 10])
+    func addProfileIsOfferedOnceHoweverManyProfilesThereAre(otherProfileCount: Int) {
+        let rows = SettingsProfileRows.rows(otherProfileCount: otherProfileCount)
+        #expect(rows.filter { $0 == .addProfile }.count == 1)
+    }
+
+    @Test func switchingIsNotOfferedWithoutAnotherProfile() {
+        #expect(!SettingsProfileRows.rows(otherProfileCount: 0).contains(.switchProfile))
+    }
+
+    @Test(arguments: [1, 2, 10])
+    func switchingComesBeforeAddProfileWhenThereAreOtherProfiles(otherProfileCount: Int) {
+        let rows = SettingsProfileRows.rows(otherProfileCount: otherProfileCount)
+        #expect(rows == [.switchProfile, .addProfile])
+    }
+
     @Test func profileChooserSurvivesLaunchUntilAProfileIsSelected() throws {
         let name = "ProfileChooserTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
