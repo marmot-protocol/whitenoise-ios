@@ -95,6 +95,12 @@ nonisolated enum MessageActionsReconnect {
     static func offersBlock(canMutate: Bool, isLoaded: Bool, hasPendingChange: Bool) -> Bool {
         canMutate || (!isLoaded && !hasPendingChange)
     }
+
+    /// Whether a queued reaction may run now. A queued removal can open the
+    /// reaction details, and the next queued action must not replace that view.
+    static func canRunQueuedReaction(canSendMessages: Bool, isReactionDetailsOpen: Bool) -> Bool {
+        canSendMessages && !isReactionDetailsOpen
+    }
 }
 
 nonisolated struct MessageActionsOverlayLayout: Equatable {

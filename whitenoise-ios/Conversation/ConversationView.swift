@@ -3704,7 +3704,12 @@ struct ConversationView: View {
     private func pendingActionsEnvironment(viewModel: ConversationViewModel) -> PendingMessageActionsModel<ActionsTarget>.Environment {
         PendingMessageActionsModel<ActionsTarget>.Environment(
             activeAccountRef: { appState.activeAccountRef },
-            canSend: { viewModel.canSendMessages },
+            canSend: {
+                MessageActionsReconnect.canRunQueuedReaction(
+                    canSendMessages: viewModel.canSendMessages,
+                    isReactionDetailsOpen: reactionDetailsTarget != nil
+                )
+            },
             // Never present the block confirmation on top of another menu or sheet.
             canPresentBlock: {
                 blockedUsers.canMutate && actionsTarget == nil && emojiPickerTarget == nil

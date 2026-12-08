@@ -429,6 +429,21 @@ struct ChatSurfacePresentationTests {
         #expect(!offers(canMutate: false, isLoaded: true, hasPendingChange: true))
     }
 
+    @Test func queuedReactionRunsOnlyWhenSendingIsPossibleAndReactionDetailsAreClosed() {
+        func canRun(canSendMessages: Bool, isReactionDetailsOpen: Bool) -> Bool {
+            MessageActionsReconnect.canRunQueuedReaction(
+                canSendMessages: canSendMessages,
+                isReactionDetailsOpen: isReactionDetailsOpen
+            )
+        }
+
+        #expect(canRun(canSendMessages: true, isReactionDetailsOpen: false))
+        // Running now could replace the sheet the user still has to answer.
+        #expect(!canRun(canSendMessages: true, isReactionDetailsOpen: true))
+        #expect(!canRun(canSendMessages: false, isReactionDetailsOpen: false))
+        #expect(!canRun(canSendMessages: false, isReactionDetailsOpen: true))
+    }
+
     @Test func conversationDateHeadersCategorizeTodayYesterdayAndOlderDates() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
