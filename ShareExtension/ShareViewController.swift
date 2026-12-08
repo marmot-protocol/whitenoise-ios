@@ -35,8 +35,7 @@ final class ShareViewController: UIViewController {
             guard !providers.isEmpty else { throw CocoaError(.fileReadUnknown) }
             for (index, provider) in providers.enumerated() {
                 guard let type = Self.sharedType(of: provider) else { throw CocoaError(.fileReadUnsupportedScheme) }
-                let destination = try batch.fileURL(index: index, name: Self.fileName(for: provider, type: type))
-                try await Self.copy(provider, type: type, to: destination)
+                try await Self.copy(provider, type: type, into: batch, index: index)
             }
             try batch.commit()
         } catch {
@@ -83,12 +82,18 @@ final class ShareViewController: UIViewController {
         return name + "." + ext
     }
 
-    private static func copy(_ provider: NSItemProvider, type: UTType, to destination: URL) async throws {
+    private static func copy(
+        _ provider: NSItemProvider,
+        type: UTType,
+        into batch: IncomingShareHandoff.Batch,
+        index: Int
+    ) async throws {
+        let name = fileName(for: provider, type: type)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             _ = provider.loadFileRepresentation(for: type, openInPlace: false) { url, _, error in
                 do {
                     guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
-                    try FileManager.default.copyItem(at: url, to: destination)
+                    try batch.add(copyOf: url, index: index, name: name)
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)

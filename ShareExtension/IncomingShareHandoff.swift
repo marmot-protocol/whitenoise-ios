@@ -6,6 +6,7 @@ nonisolated enum IncomingShareHandoff {
 
     private static let claimedSuffix = ".claimed"
     private static let maxFileNameLength = 120
+    private static let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
 
     static func directory(inContainer container: URL) -> URL {
         container
@@ -30,8 +31,18 @@ nonisolated enum IncomingShareHandoff {
 
         func fileURL(index: Int, name: String) throws -> URL {
             let slot = staging.appendingPathComponent(String(index), isDirectory: true)
-            try FileManager.default.createDirectory(at: slot, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: slot,
+                withIntermediateDirectories: true,
+                attributes: IncomingShareHandoff.protection
+            )
             return slot.appendingPathComponent(IncomingShareHandoff.fileName(name), isDirectory: false)
+        }
+
+        func add(copyOf source: URL, index: Int, name: String) throws {
+            let destination = try fileURL(index: index, name: name)
+            try FileManager.default.copyItem(at: source, to: destination)
+            try FileManager.default.setAttributes(IncomingShareHandoff.protection, ofItemAtPath: destination.path)
         }
 
         func commit() throws {
@@ -45,7 +56,8 @@ nonisolated enum IncomingShareHandoff {
 
     static func beginBatch(in directory: URL, id: UUID = UUID()) throws -> Batch {
         let staging = directory.appendingPathComponent("." + id.uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: protection)
         return Batch(staging: staging, destination: directory.appendingPathComponent(id.uuidString, isDirectory: true))
     }
 

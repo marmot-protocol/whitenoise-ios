@@ -38,6 +38,38 @@ final class IncomingShareHandoffTests {
         #expect(try claimed.map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) } == names)
     }
 
+    @Test func aSharedCopyIsClaimedWithItsContents() throws {
+        let source = directory.appendingPathComponent("source.jpg")
+        try Data("photo".utf8).write(to: source)
+        let batch = try IncomingShareHandoff.beginBatch(in: directory)
+
+        try batch.add(copyOf: source, index: 0, name: "IMG_1.JPG")
+        try batch.commit()
+
+        let claimed = IncomingShareHandoff.claim(in: directory)
+        #expect(claimed.map(\.lastPathComponent) == ["IMG_1.JPG"])
+        #expect(try claimed.map { try Data(contentsOf: $0) } == [Data("photo".utf8)])
+    }
+
+    #if targetEnvironment(simulator)
+    @Test(.disabled("Data Protection attributes require a physical iOS device."))
+    #else
+    @Test
+    #endif
+    func aSharedCopyAndItsBatchUseCompleteFileProtection() throws {
+        let source = directory.appendingPathComponent("source.jpg")
+        try Data("photo".utf8).write(to: source)
+        let batch = try IncomingShareHandoff.beginBatch(in: directory)
+
+        try batch.add(copyOf: source, index: 0, name: "IMG_1.JPG")
+
+        let file = try batch.fileURL(index: 0, name: "IMG_1.JPG")
+        for url in [batch.staging, file.deletingLastPathComponent(), file] {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            #expect(attributes[.protectionKey] as? FileProtectionType == .complete)
+        }
+    }
+
     @Test func aShareIsClaimedOnlyOnce() throws {
         try stage(["a.jpg"]).commit()
 
