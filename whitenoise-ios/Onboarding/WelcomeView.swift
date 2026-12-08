@@ -41,21 +41,15 @@ struct WelcomeView: View {
     nonisolated static let hasAcceptedTermsStorageKey = "welcome.hasAcceptedTerms"
 
     let isAddingProfile: Bool
-    let onSheetContentChange: (OnboardingSheetContent) -> Void
-    let onSignInExpansionChange: (Bool) -> Void
     let onPresentSignIn: (() -> Void)?
     let onChatsOpened: () -> Void
 
     init(
         isAddingProfile: Bool = false,
-        onSheetContentChange: @escaping (OnboardingSheetContent) -> Void = { _ in },
-        onSignInExpansionChange: @escaping (Bool) -> Void = { _ in },
         onPresentSignIn: (() -> Void)? = nil,
         onChatsOpened: @escaping () -> Void = {}
     ) {
         self.isAddingProfile = isAddingProfile
-        self.onSheetContentChange = onSheetContentChange
-        self.onSignInExpansionChange = onSignInExpansionChange
         self.onPresentSignIn = onPresentSignIn
         self.onChatsOpened = onChatsOpened
     }
@@ -161,8 +155,6 @@ struct WelcomeView: View {
         .onChange(of: showSignIn) {
             if !showSignIn {
                 appState.cancelProductOnboardingIfAbandoned()
-                onSheetContentChange(.welcome)
-                onSignInExpansionChange(false)
             }
         }
         .onChange(of: sheetRoute) { previous, current in
@@ -174,7 +166,6 @@ struct WelcomeView: View {
             if !showSignUp {
                 appState.closeSignUpDraft()
                 appState.cancelProductOnboardingIfAbandoned()
-                onSheetContentChange(.welcome)
             }
         }
     }
@@ -216,11 +207,8 @@ struct WelcomeView: View {
         } else {
             switch route {
             case .signIn:
-                onSheetContentChange(.signIn)
-                onSignInExpansionChange(false)
                 showSignIn = true
             case .signUp:
-                onSheetContentChange(.signUp)
                 showSignUp = true
             }
         }
@@ -228,7 +216,6 @@ struct WelcomeView: View {
 
     private func updateSignInExpansion(_ isExpanded: Bool) {
         selectedSheetDetent = isExpanded ? .large : .medium
-        onSignInExpansionChange(isExpanded)
     }
 }
 

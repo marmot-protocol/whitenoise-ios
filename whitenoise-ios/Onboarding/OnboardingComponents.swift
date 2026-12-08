@@ -1,16 +1,6 @@
 import SwiftUI
 import UIKit
 
-enum OnboardingSheetContent: Equatable {
-    case welcome
-    case signIn
-    case signUp
-
-    var prefersCompactHeight: Bool {
-        self == .signIn
-    }
-}
-
 /// Keep the label outside the glass material so disabled content is not dimmed twice.
 struct WNOnboardingButton: View {
     @Environment(\.colorScheme) private var colorScheme
