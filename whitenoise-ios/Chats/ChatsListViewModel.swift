@@ -746,7 +746,7 @@ final class ChatsListViewModel {
             ), !Task.isCancelled, currentAccount == accountRef,
                appState.runtimeGeneration == generation,
                // A newer row from the subscription wins; it carries the change too.
-               item(groupIdHex: groupIdHex) == previousItem
+               item(groupIdHex: groupIdHex)?.row == previousItem.row
             else { return }
             applyChatListRow(row)
             // Keep the retained destination copy current: the window may drop this chat, and a stale copy
