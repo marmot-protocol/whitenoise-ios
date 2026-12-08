@@ -110,7 +110,7 @@ extension AppState {
 
     @MainActor
     func receiveSharedItems(from directory: URL? = IncomingFileInbox.sharedItemsDirectory) {
-        guard let directory else { return }
+        guard let directory, !isErasingAppData else { return }
         let recovering = recoversSharedItemClaims
         recoversSharedItemClaims = false
         let previous = sharedItemsClaim

@@ -55,7 +55,11 @@ nonisolated enum AppDataErasure {
                 continue
             }
             for child in children {
-                try fileManager.removeItem(at: child)
+                do {
+                    try fileManager.removeItem(at: child)
+                } catch let error as NSError where isNotFoundError(error) {
+                    continue
+                }
             }
         }
     }

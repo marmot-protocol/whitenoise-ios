@@ -1474,6 +1474,7 @@ final class AppState {
             await RemoteAvatarImageLoader.clearCachesAndDrain()
             await GroupAvatarImageLoader.clearCachesAndDrain()
             let root = URL(fileURLWithPath: erasingClient.rootPath, isDirectory: true)
+            await sharedItemsClaim?.value
             try await Task.detached(priority: .userInitiated) {
                 try AppDataErasure.eraseClosedRuntime(at: root)
                 try AppDataErasure.clearContainerFiles()
