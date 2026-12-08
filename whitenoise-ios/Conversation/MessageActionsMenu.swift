@@ -97,64 +97,6 @@ nonisolated enum MessageActionsReconnect {
     }
 }
 
-/// Message actions tapped before the app was ready, each run once it is and
-/// dropped on an account switch or when its own deadline passes.
-nonisolated struct PendingMessageActionQueue<Payload> {
-    enum Kind: Equatable {
-        /// `adds` is what the tap meant, so a change from elsewhere cannot flip it.
-        case react(emoji: String, adds: Bool)
-        case block
-    }
-
-    struct Entry {
-        let kind: Kind
-        let messageIdHex: String
-        let accountRef: String?
-        let deadline: Date
-        let payload: Payload
-    }
-
-    static var timeout: TimeInterval { 10 }
-
-    private(set) var entries: [Entry] = []
-
-    var nextDeadline: Date? { entries.map(\.deadline).min() }
-
-    /// The latest tap wins: it replaces a queued reaction with the same emoji on the
-    /// same message, and any queued block.
-    mutating func enqueue(_ entry: Entry) {
-        entries.removeAll { existing in
-            switch (existing.kind, entry.kind) {
-            case let (.react(old, _), .react(new, _)): existing.messageIdHex == entry.messageIdHex && old == new
-            case (.block, .block): true
-            default: false
-            }
-        }
-        entries.append(entry)
-    }
-
-    /// Removes and returns the entries that can run now, in tap order, and
-    /// silently drops entries made by another account.
-    mutating func takeReady(activeAccountRef: String?, isReady: (Kind) -> Bool) -> [Entry] {
-        entries.removeAll { $0.accountRef == nil || $0.accountRef != activeAccountRef }
-        let ready = entries.filter { isReady($0.kind) }
-        entries.removeAll { isReady($0.kind) }
-        return ready
-    }
-
-    /// Removes and returns the entries whose deadline has passed.
-    mutating func expire(now: Date) -> [Entry] {
-        let expired = entries.filter { $0.deadline <= now }
-        entries.removeAll { $0.deadline <= now }
-        return expired
-    }
-}
-
-nonisolated enum PendingReactionIntent {
-    /// False when the reaction already is the way the tap wanted it.
-    static func isStillNeeded(adds: Bool, currentlyMine: Bool) -> Bool { adds != currentlyMine }
-}
-
 nonisolated struct MessageActionsOverlayLayout: Equatable {
     let groupTop: CGFloat
     let previewHeight: CGFloat

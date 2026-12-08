@@ -1115,7 +1115,7 @@ struct ConversationView: View {
     @State private var editHistoryTarget: ActionsTarget?
     @State private var reportTarget: ActionsTarget?
     @State private var blockTarget: ActionsTarget?
-    @State private var pendingMessageActions = PendingMessageActionQueue<ActionsTarget>()
+    @State private var pendingMessageActions = PendingMessageActionsModel<ActionsTarget>()
     @State private var deleteTarget: ActionsTarget?
     @State private var failedSendTarget: FailedSendTarget?
     @State private var senderProfileTarget: SenderProfileTarget?
@@ -1527,6 +1527,7 @@ struct ConversationView: View {
                         viewModel: viewModel,
                         initialEmoji: target.initialEmoji,
                         onRemoveOwnReactions: {
+                            pendingMessageActions.supersedeReactions(messageIdHex: target.messageIdHex)
                             Task {
                                 await viewModel.removeOwnReactions(from: target.record)
                                 if reactionDetailsTarget?.id == target.id, viewModel.reactions(for: target.messageIdHex).isEmpty {
@@ -1864,7 +1865,8 @@ struct ConversationView: View {
                 canSend: viewModel?.canSendMessages,
                 canMutate: blockedUsers.canMutate,
                 accountRef: appState.activeAccountRef,
-                overlayOpen: actionsTarget != nil || emojiPickerTarget != nil || reactionDetailsTarget != nil,
+                overlayOpen: actionsTarget != nil || emojiPickerTarget != nil || reactionDetailsTarget != nil
+                    || blockTarget != nil,
                 nextDeadline: pendingMessageActions.nextDeadline,
                 onChange: resumePendingMessageActions,
                 onDeadline: {
@@ -1872,14 +1874,6 @@ struct ConversationView: View {
                     try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
                     guard !Task.isCancelled else { return }
                     resumePendingMessageActions()
-                    for entry in pendingMessageActions.expire(now: Date()) {
-                        let title: String
-                        switch entry.kind {
-                        case .react: title = L10n.string("Reaction failed")
-                        case .block: title = L10n.string("Couldn't block user")
-                        }
-                        appState.present(.error(title, message: L10n.string("Please try again.")))
-                    }
                 }
             ))
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
@@ -3032,6 +3026,7 @@ struct ConversationView: View {
             return
         }
         if !tapped.mine && CustomEmojiShortcode(reactionContent: emoji) == nil { appState.addRecentReaction(emoji) }
+        pendingMessageActions.supersedeReaction(emoji, messageIdHex: id)
         await viewModel.toggleReaction(emoji, on: record)
     }
 
@@ -3688,53 +3683,54 @@ struct ConversationView: View {
 
     /// Queues a reaction tapped while the app is still reconnecting. Returns false when it can be sent now.
     private func queueReactionIfNotReady(_ emoji: String, on record: AppMessageRecordFfi, status: MessageStatus, viewModel: ConversationViewModel) -> Bool {
-        guard !viewModel.canSendMessages else { return false }
+        guard !viewModel.canSendMessages else {
+            // The latest tap wins over a reaction still waiting for readiness.
+            pendingMessageActions.supersedeReaction(emoji, messageIdHex: record.messageIdHex)
+            return false
+        }
         let mine = viewModel.reactions(for: record.messageIdHex).contains { $0.emoji == emoji && $0.mine }
-        pendingMessageActions.enqueue(.init(
-            kind: .react(emoji: emoji, adds: !mine), messageIdHex: record.messageIdHex,
-            accountRef: appState.activeAccountRef,
-            deadline: Date().addingTimeInterval(PendingMessageActionQueue<ActionsTarget>.timeout),
-            payload: ActionsTarget(record: record, status: status)
-        ))
+        pendingMessageActions.enqueue(
+            .react(emoji: emoji, adds: !mine), messageIdHex: record.messageIdHex,
+            accountRef: appState.activeAccountRef, payload: ActionsTarget(record: record, status: status)
+        )
         return true
     }
 
     private func resumePendingMessageActions() {
         guard let viewModel else { return }
-        let overlayOpen = actionsTarget != nil || emojiPickerTarget != nil || reactionDetailsTarget != nil
-        let ready = pendingMessageActions.takeReady(activeAccountRef: appState.activeAccountRef) { kind in
-            switch kind {
-            case .react: viewModel.canSendMessages
+        pendingMessageActions.resume(pendingActionsEnvironment(viewModel: viewModel))
+    }
+
+    private func pendingActionsEnvironment(viewModel: ConversationViewModel) -> PendingMessageActionsModel<ActionsTarget>.Environment {
+        PendingMessageActionsModel<ActionsTarget>.Environment(
+            activeAccountRef: { appState.activeAccountRef },
+            canSend: { viewModel.canSendMessages },
             // Never present the block confirmation on top of another menu or sheet.
-            case .block: blockedUsers.canMutate && !overlayOpen
-            }
-        }
-        var reactionEntries: [(emoji: String, adds: Bool, target: ActionsTarget)] = []
-        for entry in ready {
-            let record = entry.payload.record
-            guard !viewModel.isDeleted(record.messageIdHex) else { continue }
-            switch entry.kind {
-            case .react(let emoji, let adds):
-                reactionEntries.append((emoji, adds, entry.payload))
-            case .block:
-                guard canBlockAuthor(of: record, viewModel: viewModel) else { continue }
-                blockTarget = entry.payload
-            }
-        }
-        guard !reactionEntries.isEmpty else { return }
-        // One task, in tap order: the view model refuses an overlapping change on the same message.
-        let accountRef = appState.activeAccountRef
-        Task { @MainActor in
-            for reaction in reactionEntries {
-                guard appState.activeAccountRef == accountRef else { return }
-                let record = reaction.target.record
-                let mine = viewModel.reactions(for: record.messageIdHex).contains { $0.emoji == reaction.emoji && $0.mine }
-                guard PendingReactionIntent.isStillNeeded(adds: reaction.adds, currentlyMine: mine) else { continue }
-                await handlePickedReaction(reaction.emoji, on: record, viewModel: viewModel) { details in
+            canPresentBlock: {
+                blockedUsers.canMutate && actionsTarget == nil && emojiPickerTarget == nil
+                    && reactionDetailsTarget == nil && blockTarget == nil
+            },
+            isStillValid: { !viewModel.isDeleted($0.payload.record.messageIdHex) },
+            isReactionMine: { target, emoji in
+                viewModel.reactions(for: target.record.messageIdHex).contains { $0.emoji == emoji && $0.mine }
+            },
+            sendReaction: { target, emoji in
+                await handlePickedReaction(emoji, on: target.record, viewModel: viewModel) { details in
                     if let details { reactionDetailsTarget = details }
                 }
+            },
+            presentBlock: { target in
+                if canBlockAuthor(of: target.record, viewModel: viewModel) { blockTarget = target }
+            },
+            reportTimeout: { kind in
+                let title: String
+                switch kind {
+                case .react: title = L10n.string("Reaction failed")
+                case .block: title = L10n.string("Couldn't block user")
+                }
+                appState.present(.error(title, message: L10n.string("Please try again.")))
             }
-        }
+        )
     }
 
     private func canReply(to record: AppMessageRecordFfi, viewModel: ConversationViewModel) -> Bool {
@@ -5753,14 +5749,14 @@ struct ConversationView: View {
             onBlock: {
                 dismissActions()
                 if blockedUsers.canMutate {
+                    pendingMessageActions.supersedeBlock()
                     blockTarget = ActionsTarget(record: record, status: status)
                 } else {
-                    pendingMessageActions.enqueue(.init(
-                        kind: .block, messageIdHex: record.messageIdHex,
+                    pendingMessageActions.enqueue(
+                        .block, messageIdHex: record.messageIdHex,
                         accountRef: appState.activeAccountRef,
-                        deadline: Date().addingTimeInterval(PendingMessageActionQueue<ActionsTarget>.timeout),
                         payload: ActionsTarget(record: record, status: status)
-                    ))
+                    )
                 }
             },
             onViewVotes: {
