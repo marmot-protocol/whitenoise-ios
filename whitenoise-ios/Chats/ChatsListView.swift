@@ -1959,11 +1959,26 @@ private struct ChatDestinationConversation: View, Equatable {
         .onAppear {
             HostActionPerformance.conversationBecameVisible(groupIdHex: target.groupIdHex)
         }
+        .background {
+            ManualUnreadClearOnOpen(groupIdHex: target.groupIdHex, viewModel: viewModel, appState: appState)
+        }
+    }
+}
+
+/// Reads runtime lifecycle state in its own body so a suspend/resume does not
+/// invalidate `ChatDestinationConversation` and rebuild the conversation.
+private struct ManualUnreadClearOnOpen: View {
+    let groupIdHex: String
+    let viewModel: ChatsListViewModel
+    let appState: AppState
+
+    var body: some View {
         // Keyed on runtime readiness so a chat opened during foreground resume
         // still clears its reminder once the runtime is back.
-        .task(id: "\(target.groupIdHex)/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)") {
-            await viewModel.clearManualUnreadReminderOnOpen(groupIdHex: target.groupIdHex)
-        }
+        Color.clear
+            .task(id: "\(groupIdHex)/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)") {
+                await viewModel.clearManualUnreadReminderOnOpen(groupIdHex: groupIdHex)
+            }
     }
 }
 
