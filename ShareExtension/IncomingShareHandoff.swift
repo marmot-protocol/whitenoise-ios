@@ -57,6 +57,7 @@ nonisolated enum IncomingShareHandoff {
     static func beginBatch(in directory: URL, id: UUID = UUID()) throws -> Batch {
         let staging = directory.appendingPathComponent("." + id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes(protection, ofItemAtPath: directory.path)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: protection)
         return Batch(staging: staging, destination: directory.appendingPathComponent(id.uuidString, isDirectory: true))
     }

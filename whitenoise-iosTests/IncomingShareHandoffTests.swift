@@ -59,15 +59,21 @@ final class IncomingShareHandoffTests {
     func aSharedCopyAndItsBatchUseCompleteFileProtection() throws {
         let source = directory.appendingPathComponent("source.jpg")
         try Data("photo".utf8).write(to: source)
+        let parent = directory.deletingLastPathComponent()
+        let parentProtection = try FileManager.default.attributesOfItem(atPath: parent.path)[.protectionKey]
+            as? FileProtectionType
         let batch = try IncomingShareHandoff.beginBatch(in: directory)
 
         try batch.add(copyOf: source, index: 0, name: "IMG_1.JPG")
 
         let file = try batch.fileURL(index: 0, name: "IMG_1.JPG")
-        for url in [batch.staging, file.deletingLastPathComponent(), file] {
+        for url in [directory, batch.staging, file.deletingLastPathComponent(), file] {
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             #expect(attributes[.protectionKey] as? FileProtectionType == .complete)
         }
+        let parentProtectionAfter = try FileManager.default.attributesOfItem(atPath: parent.path)[.protectionKey]
+            as? FileProtectionType
+        #expect(parentProtectionAfter == parentProtection)
     }
 
     @Test func aShareIsClaimedOnlyOnce() throws {
