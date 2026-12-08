@@ -976,8 +976,11 @@ Developer Tools setting.
       another device?"; Link This iPhone starts the link. A never asks this.
       Fallbacks: Devices → Link to Another Device on B; Add a New Device, or
       tapping B's sign-in, on A shows the steps and waits.
-- [ ] B: Start Linking shows Waiting for Your Other Device. A presents Link New
-      Device over whatever screen is open, then the same seven emoji as B.
+- [ ] B: Start Linking shows Waiting for Your Other Device. A does **not**
+      auto-present Link New Device over the current screen; instead, A surfaces
+      the request in the Chats banner and Devices → Link Requests. Tapping the
+      request opens Link New Device showing the same seven emoji as B, and the
+      Link button stays disabled for about 1 second after the emoji appear.
 - [ ] Name the device on A, keep both toggles on, tap They Match — Link Device;
       tap They Match on B. B goes through Confirm on Your Other Device and
       Linking… to Device Linked; A shows Device Linked.
@@ -988,9 +991,13 @@ Developer Tools setting.
       Remove from This Device deletes B's copy. Signing in on B again offers
       Remove Unlinked Profile?, then sets up afresh and can link again.
 - [ ] Another profile: with a second profile active on A, start a link for the
-      first profile from B. A shows "Link a New Device?" naming the profile and
-      a Chats banner; Not Now keeps it under Devices → Other Profiles; Review
-      switches profiles and shows the emoji.
+      first profile from B. A does **not** auto-present a modal alert; A shows a
+      Chats banner naming the profile and lists the request under Devices →
+      Other Profiles. Tapping Review switches profiles and shows the emoji.
+- [ ] Repeated link requests: trigger two distinct link requests for the same
+      profile within an hour without approving the first. While a request is
+      still waiting, the Chats banner escalates to the repeated-request warning;
+      once no waiting request remains, the banner clears.
 - [ ] Names: approving a first link asks for this device's name too; afterwards
       no device reads "Unnamed device" on either side. Device Linked on the new
       device offers Name This iPhone; Save renames it on every device.
