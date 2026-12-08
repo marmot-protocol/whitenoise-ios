@@ -594,6 +594,26 @@ simulator, find that folder with
 - [ ] Force-quit with a share sheet open, relaunch and open the account. The
       leftover copy under `handoff/` is removed.
 
+### Sharing photos and videos into White Noise
+
+The Share Extension copies shared items under the App Group's
+`White Noise/Incoming Shares/` folder and opens the app, which offers the same
+chat picker as a file shared from Files.
+
+- [ ] In Photos, select one photo and tap Share. White Noise (WN Staging on
+      staging) appears in the app row. Choosing it opens White Noise and shows
+      the chat picker; picking a chat attaches the photo to the composer.
+- [ ] Share 3 photos and a video at once. All four arrive in the composer in
+      the order they were selected.
+- [ ] Share a Live Photo, a screenshot, and an HEIC photo. Each attaches as a
+      still image.
+- [ ] More than 10 selected items: White Noise is not offered.
+- [ ] Cancel the chat picker, and separately send a shared photo. Each time the
+      copied file is deleted, and its empty folder under `Incoming Shares/` is
+      gone after the next share or launch.
+- [ ] Share while White Noise is not running, and while it is locked by App
+      Lock. The picker appears once the app is open and unlocked.
+
 ## MarmotKit 0.19.0 upgrade
 
 - [ ] Run [In-place MarmotKit upgrade](#in-place-marmotkit-upgrade) from the

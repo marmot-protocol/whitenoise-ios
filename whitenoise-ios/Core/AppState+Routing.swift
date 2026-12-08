@@ -86,6 +86,10 @@ extension AppState {
             receiveIncomingFile(url)
             return
         }
+        if DeepLink.isCurrentAppScheme(url.scheme), IncomingShareHandoff.isHandoff(url) {
+            receiveSharedItems()
+            return
+        }
         productActivation(.foregroundDeepLink)
         switch DeepLink.parse(url) {
         case .profile(let npub):
@@ -101,7 +105,22 @@ extension AppState {
     private func receiveIncomingFile(_ url: URL) {
         navigation.receiveIncomingFile(url)
         let pending = navigation.pendingIncomingFiles
-        Task.detached(priority: .utility) { IncomingFileInbox.removeStale(keeping: pending) }
+        Task.detached(priority: .utility) { IncomingFileInbox.removeAllStale(keeping: pending) }
+    }
+
+    @MainActor
+    func receiveSharedItems(from directory: URL? = IncomingFileInbox.sharedItemsDirectory) {
+        guard let directory else { return }
+        let recovering = recoversSharedItemClaims
+        recoversSharedItemClaims = false
+        let previous = sharedItemsClaim
+        sharedItemsClaim = Task { [weak self] in
+            await previous?.value
+            let urls = await Task.detached(priority: .userInitiated) {
+                IncomingShareHandoff.claim(in: directory, recovering: recovering)
+            }.value
+            for url in urls { self?.receiveIncomingFile(url) }
+        }
     }
 
     @MainActor

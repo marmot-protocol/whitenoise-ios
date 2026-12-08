@@ -10,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("privacy_config", ROOT / "scripts/check-privacy-release-config.py")
 CHECK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECK)
+EXTENSIONS = ("NotificationServiceExtension.appex", "ShareExtension.appex")
 
 
 class PrivacyReleaseConfigTests(unittest.TestCase):
@@ -23,9 +24,10 @@ class PrivacyReleaseConfigTests(unittest.TestCase):
             "CFBundleShortVersionString": "2026.9.9", "CFBundleVersion": "33",
             "WhiteNoiseAuditLogBearerToken": "fixture-secret",
         })
-        self.write("PlugIns/NotificationServiceExtension.appex/Info.plist", {
-            "CFBundleShortVersionString": "2026.9.9", "CFBundleVersion": "33",
-        })
+        for extension in EXTENSIONS:
+            self.write(f"PlugIns/{extension}/Info.plist", {
+                "CFBundleShortVersionString": "2026.9.9", "CFBundleVersion": "33",
+            })
         for locale in CHECK.LOCALES:
             self.write(f"{locale}.lproj/InfoPlist.strings", {
                 key: catalog[key]["localizations"][locale]["stringUnit"]["value"] for key in CHECK.PERMISSIONS
@@ -35,7 +37,8 @@ class PrivacyReleaseConfigTests(unittest.TestCase):
             for key, reasons in CHECK.REASONS.items()
         ]}
         self.write("PrivacyInfo.xcprivacy", manifest)
-        self.write("PlugIns/NotificationServiceExtension.appex/PrivacyInfo.xcprivacy", manifest)
+        for extension in EXTENSIONS:
+            self.write(f"PlugIns/{extension}/PrivacyInfo.xcprivacy", manifest)
 
     def write(self, relative, value):
         path = self.app / relative
@@ -69,17 +72,24 @@ class PrivacyReleaseConfigTests(unittest.TestCase):
             CHECK.verify(self.app, ROOT)
 
     def test_missing_extension_manifest_fails(self):
-        (self.app / "PlugIns/NotificationServiceExtension.appex/PrivacyInfo.xcprivacy").unlink()
-        with self.assertRaises(FileNotFoundError):
-            CHECK.verify(self.app, ROOT)
+        for extension in EXTENSIONS:
+            with self.subTest(extension):
+                path = self.app / f"PlugIns/{extension}/PrivacyInfo.xcprivacy"
+                saved = path.read_bytes()
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    CHECK.verify(self.app, ROOT)
+                path.write_bytes(saved)
 
     def test_mismatched_extension_version_fails(self):
-        path = "PlugIns/NotificationServiceExtension.appex/Info.plist"
-        info = CHECK.read_plist(self.app / path)
-        info["CFBundleVersion"] = "32"
-        self.write(path, info)
-        with self.assertRaisesRegex(ValueError, "mismatched app/extension version"):
-            CHECK.verify(self.app, ROOT)
+        for extension in EXTENSIONS:
+            with self.subTest(extension):
+                path = f"PlugIns/{extension}/Info.plist"
+                info = CHECK.read_plist(self.app / path)
+                self.write(path, {**info, "CFBundleVersion": "32"})
+                with self.assertRaisesRegex(ValueError, "mismatched app/extension version"):
+                    CHECK.verify(self.app, ROOT)
+                self.write(path, info)
 
     def test_report_excludes_credentials_and_flags_missing_sdk_manifest(self):
         sdk = self.app.parent / "MarmotKit.xcframework"

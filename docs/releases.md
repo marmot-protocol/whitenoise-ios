@@ -17,7 +17,7 @@ promoted without rebuilding when the annotated `v*` tag is pushed. See
    If the release advances the account storage schema (see the release's MDK integration guide),
    run "In-place MarmotKit upgrade" in `docs/manual-tests.md` on a device before shipping.
 3. Bump `MARKETING_VERSION` (CalVer `YYYY.MM.DD`) and increment `CURRENT_PROJECT_VERSION`
-   consistently across both `whitenoise-ios` and `NotificationServiceExtension` (`Release-Production`
+   consistently across `whitenoise-ios`, `NotificationServiceExtension` and `ShareExtension` (`Release-Production`
    and `Release-Staging`). Unit-test target versions are independent.
    Verify agreement with:
    ```sh
