@@ -644,6 +644,31 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
+    /// Removes delivered local notifications for waiting agent items (approvals/questions)
+    /// that transitioned out of `waiting`, keyed by each item's first-event `messageIdHex`.
+    func removeDeliveredNotificationsForSettledAgentItems(
+        accountRef: String,
+        groupIdHex: String,
+        settledItemMessageIdHexes: Set<String>
+    ) async {
+        guard !settledItemMessageIdHexes.isEmpty else { return }
+        let pending = foregroundBatches.cancel(
+            account: accountRef,
+            group: groupIdHex,
+            readMessages: settledItemMessageIdHexes
+        )
+        removePendingNotificationRequests(withIdentifiers: pending)
+        let descriptors = await deliveredNotificationDescriptors()
+        let identifiers = DeliveredNotificationReadCleanupPolicy.identifiersToRemove(
+            from: descriptors,
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            readMessageIdHexes: settledItemMessageIdHexes,
+            removeEntireConversation: false
+        )
+        removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
     private func deliveredNotificationDescriptors() async -> [DeliveredNotificationDescriptor] {
         if let deliveredNotificationDescriptorsProvider {
             return await deliveredNotificationDescriptorsProvider()

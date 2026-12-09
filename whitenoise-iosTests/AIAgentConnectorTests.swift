@@ -3,23 +3,22 @@ import Testing
 @testable import whitenoise_ios
 
 struct AIAgentConnectorTests {
-    @Test func listsAllSixConnectorsInOrder() {
-        #expect(AIAgentConnector.allCases == [.hermes, .openclaw, .opencode, .codex, .claude, .pi])
+    @Test func listsSupportedConnectorsInOrder() {
+        #expect(AIAgentConnector.allCases == [.codex, .claude, .opencode, .cursor, .goose, .pi, .hermes, .openclaw])
     }
 
-    @Test(arguments: [
-        (AIAgentConnector.codex, "codex", "wn-codex"),
-        (AIAgentConnector.claude, "claude", "wn-claude"),
-        (AIAgentConnector.pi, "pi", "wn-pi")
-    ])
-    func harnessPromptsPointAtTheirOwnGuideInstallerAndBinary(connector: AIAgentConnector, harness: String, binary: String) {
+    @Test func unifiedSetupPromptFollowsD191AndD194Rules() {
         let npub = "npub1testconnector"
-        let prompt = connector.prompt(npub: npub)
+        let prompt = AIAgentConnector.setupPrompt(npub: npub)
         #expect(prompt.contains(npub))
-        #expect(prompt.contains("integrations/\(harness)/marmot/README.md"))
-        #expect(prompt.contains("install-\(harness)-marmot.sh"))
-        #expect(prompt.contains("\(binary) --version"))
-        #expect(!connector.name.isEmpty)
-        #expect(!connector.subtitle.isEmpty)
+        #expect(prompt.contains("https://raw.githubusercontent.com/marmot-protocol/marmot-agents/canary/INSTALL.md"))
+        #expect(prompt.contains("change nothing on this computer until I approve your plan"))
+        #expect(prompt.contains("never show or share a secret key, API key or sign-in token"))
+        #expect(AIAgentConnector.documentationURL.absoluteString.contains("marmot-protocol/marmot-agents"))
+        for connector in AIAgentConnector.allCases {
+            #expect(connector.prompt(npub: npub) == prompt)
+            #expect(!connector.name.isEmpty)
+            #expect(!connector.subtitle.isEmpty)
+        }
     }
 }

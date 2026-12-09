@@ -1,125 +1,417 @@
 import SwiftUI
 import MarmotKit
 
-/// Easy-to-reach Stop bar and waiting-subagent jump bar displayed right above
-/// the composer while agent turns are running or a subagent needs attention.
-struct AgentRunningControlBar: View {
-    let runningTurns: [AgentItemProjection]
-    let waitingSubagents: [(task: AgentItemProjection, waiting: AgentItemProjection)]
-    let showsAgentName: Bool
-    let agentDisplayName: (String) -> String
-    let isStopPending: (AgentItemProjection) -> Bool
-    let onStop: (AgentItemProjection) -> Void
-    let onOpenSubagentThread: (AgentItemProjection) -> Void
+/// Compact visible-track context fill bar (D-198) used in both the bottom
+/// activity bar and the session controls sheet.
+struct AgentContextMeterView: View {
+    let context: AgentItemBody.SessionContext
+    var compact: Bool = true
+
+    private var fillTint: Color {
+        if context.percentage >= 95 { return .red }
+        if context.percentage >= 85 { return .orange }
+        return .primary.opacity(0.65)
+    }
+
+    private var tokenBreakdown: String {
+        let used = AgentItemFormatting.tokenCountString(context.used)
+        let size = AgentItemFormatting.tokenCountString(context.size)
+        return L10n.formatted("%@ / %@ tokens", used, size)
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
-            ForEach(waitingSubagents, id: \.task.messageIdHex) { entry in
-                waitingSubagentRow(task: entry.task, waiting: entry.waiting)
-            }
-            ForEach(runningTurns, id: \.messageIdHex) { turn in
-                runningTurnRow(turn)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
-    }
-
-    private func waitingSubagentRow(task: AgentItemProjection, waiting: AgentItemProjection) -> some View {
-        let subtitle: String? = {
-            if case .task(let body) = task.body, let desc = body.description, !desc.isEmpty {
-                return desc
-            }
-            return ContentSanitizer.compactSingleLine(task.plaintext, maxLength: 120) ?? task.sanitizedTitle
-        }()
-        return Button {
-            onOpenSubagentThread(task)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(waiting.sanitizedTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+        if compact {
+            HStack(spacing: 5) {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.16))
+                        Capsule()
+                            .fill(fillTint)
+                            .frame(width: max(2, proxy.size.width * context.fraction))
                     }
                 }
-                Spacer(minLength: 8)
-                Text(L10n.string("Review"))
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 32)
-                    .background(Color.orange, in: Capsule())
-                    .foregroundStyle(.white)
+                .frame(width: 28, height: 4)
+                Text("\(context.percentage)%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(context.percentage >= 85 ? fillTint : .secondary)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func runningTurnRow(_ turn: AgentItemProjection) -> some View {
-        let pending = isStopPending(turn)
-        return HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-            VStack(alignment: .leading, spacing: 1) {
-                if showsAgentName {
-                    Text(agentDisplayName(turn.sender))
-                        .font(.caption2.weight(.semibold))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.formatted("Context: %lld%%", Int64(context.percentage)))
+            .accessibilityValue(tokenBreakdown)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(L10n.formatted("Context: %lld%%", Int64(context.percentage)))
+                        .font(.subheadline)
+                    Spacer()
+                    Text(tokenBreakdown)
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Text(turn.sanitizedTitle)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Button {
-                onStop(turn)
-            } label: {
-                HStack(spacing: 5) {
-                    if pending {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "stop.fill")
-                            .font(.caption.weight(.bold))
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.16))
+                        Capsule()
+                            .fill(fillTint)
+                            .frame(width: max(4, proxy.size.width * context.fraction))
                     }
-                    Text(pending ? L10n.string("Stopping…") : L10n.string("Stop"))
-                        .font(.subheadline.weight(.semibold))
                 }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 36)
-                .background(Color.red, in: Capsule())
-                .foregroundStyle(.white)
+                .frame(height: 6)
             }
-            .buttonStyle(.plain)
-            .disabled(pending)
-            .accessibilityLabel(L10n.string("Stop"))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.regularMaterial, in: .rect(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
         }
     }
 }
 
-/// Sheet presenting an agent's latest `session` item: New Session, Settings,
-/// Harness Actions, and Slash Commands.
+/// Pure formatting helpers for liveness status labels & mid-turn inline hints.
+nonisolated enum AgentActivityBarPresentation {
+    static func livenessLabel(_ state: AgentItemBody.AgentLivenessState) -> String {
+        switch state {
+        case .running: L10n.string("Online")
+        case .stopped: L10n.string("Offline")
+        case .stale: L10n.string("Not responding")
+        }
+    }
+
+    static func midTurnInlineHint(_ behavior: AgentItemBody.MidTurnBehavior?) -> String? {
+        guard let behavior else { return nil }
+        switch behavior {
+        case .restart:
+            return L10n.string("Sending a message restarts this turn")
+        case .queue:
+            return L10n.string("Messages wait until this turn finishes")
+        case .fold:
+            return L10n.string("Messages fold into this turn")
+        case .unknown:
+            return nil
+        }
+    }
+
+    static func attachmentWarning(
+        filesIn: AgentItemBody.FilesInCapability?,
+        hasAnyAttachment: Bool,
+        hasNonImageAttachment: Bool
+    ) -> String? {
+        guard hasAnyAttachment, let filesIn else { return nil }
+        switch filesIn {
+        case .none:
+            return L10n.string("This agent doesn't read file attachments.")
+        case .images where hasNonImageAttachment:
+            return L10n.string("This agent reads image attachments only.")
+        default:
+            return nil
+        }
+    }
+}
+
+/// Single-line persistent bottom activity bar sitting directly above the composer
+/// whenever the conversation has an agent participant.
+struct AgentBottomActivityBar: View {
+    let participant: AgentChatParticipant
+    let allParticipants: [AgentChatParticipant]
+    let activeSubagents: [AgentActiveSubagent]
+    let waitingInteractions: [AgentWaitingInteraction]
+    let canSendMessages: Bool
+    let showsAgentName: Bool
+    let agentDisplayName: (String) -> String
+    let onStopRunningTurn: (AgentItemProjection) -> Void
+    let onTapWaiting: (AgentWaitingInteraction) -> Void
+    let onOpenSubagentThread: (AgentItemProjection) -> Void
+    let onOpenSessionControls: (String) -> Void
+
+    @State private var showActiveSubagentsSheet = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = UInt64(max(0, context.date.timeIntervalSince1970))
+            HStack(spacing: 8) {
+                leadingStatusCluster(nowUnixSeconds: now)
+
+                Spacer(minLength: 4)
+
+                if !waitingInteractions.isEmpty, let firstWaiting = waitingInteractions.first {
+                    Button {
+                        Haptics.tap()
+                        onTapWaiting(firstWaiting)
+                    } label: {
+                        Text(L10n.formatted("Waiting for you: %lld", Int64(waitingInteractions.count)))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
+                }
+
+                if !activeSubagents.isEmpty {
+                    Button {
+                        Haptics.tap()
+                        if activeSubagents.count == 1, let only = activeSubagents.first {
+                            onOpenSubagentThread(only.task)
+                        } else {
+                            showActiveSubagentsSheet = true
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Image(systemName: "person.2.wave.2")
+                                .font(.caption2)
+                            Text("\(activeSubagents.count)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
+                    .accessibilityLabel(L10n.plural("%lld subagents running", Int64(activeSubagents.count)))
+                }
+
+                if let sessionContext = participant.context {
+                    AgentContextMeterView(context: sessionContext, compact: true)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+
+                sessionPillButton
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
+            }
+            .padding(.horizontal, ComposerInputChrome.horizontalInset)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+        }
+        .sheet(isPresented: $showActiveSubagentsSheet) {
+            AgentActiveSubagentsSheet(
+                subagents: activeSubagents,
+                showsAgentName: showsAgentName,
+                agentDisplayName: agentDisplayName,
+                onSelect: { task in
+                    showActiveSubagentsSheet = false
+                    onOpenSubagentThread(task)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .appAppearance()
+        }
+    }
+
+    @ViewBuilder
+    private func leadingStatusCluster(nowUnixSeconds: UInt64) -> some View {
+        if let runningTurn = participant.runningTurn {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .fixedSize()
+
+                Text(runningTurn.sanitizedTitle)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+
+                if canSendMessages, participant.canInterrupt {
+                    let pending = participant.isStopPending
+                    Button {
+                        Haptics.tap()
+                        onStopRunningTurn(runningTurn)
+                    } label: {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(pending ? Color.secondary : Color.red)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(pending)
+                    .fixedSize()
+                    .layoutPriority(3)
+                    .accessibilityLabel(L10n.string("Stop"))
+                }
+
+                if let inlineHint = AgentActivityBarPresentation.midTurnInlineHint(participant.midTurnBehavior) {
+                    Text(inlineHint)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(-1)
+                }
+            }
+            .frame(minWidth: 0, alignment: .leading)
+        } else if let liveness = participant.livenessNotice?.livenessBody {
+            let state = liveness.evaluatedState(nowUnixSeconds: nowUnixSeconds)
+            let updatedDate = Date(timeIntervalSince1970: TimeInterval(state.updatedAt))
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(livenessDotColor(state))
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(AgentActivityBarPresentation.livenessLabel(state))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(state == .stale(updatedAt: state.updatedAt) ? Color.orange : Color.secondary)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(RelativeTime.chatList(updatedDate))
+        } else if let title = participant.sessionTitle {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        } else if let harness = participant.session?.item.harness, !harness.isEmpty {
+            Text(harness)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    private var sessionPillButton: some View {
+        Button {
+            Haptics.tap()
+            onOpenSessionControls(participant.agentAccountIdHex)
+        } label: {
+            HStack(spacing: 5) {
+                if participant.hasPendingSessionControl {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.caption2.weight(.semibold))
+                }
+                Text(participant.modelName ?? L10n.string("Agent Session"))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(participant.modelName ?? L10n.string("Agent Session"))
+        .accessibilityValue(participant.modelParametersSubtitle ?? "")
+    }
+
+    private func livenessDotColor(_ state: AgentItemBody.AgentLivenessState) -> Color {
+        switch state {
+        case .running: .green
+        case .stale: .orange
+        case .stopped: .secondary
+        }
+    }
+}
+
+/// Subtle warning shown only when attachments conflict with `session.capabilities.files_in`.
+struct AgentAttachmentWarningBanner: View {
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption2)
+                .foregroundStyle(.orange)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, ComposerInputChrome.horizontalInset)
+        .padding(.bottom, 2)
+    }
+}
+
+/// Sheet listing currently open subagents with live elapsed time, row count,
+/// waiting count, and tap-to-open thread.
+struct AgentActiveSubagentsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let subagents: [AgentActiveSubagent]
+    let showsAgentName: Bool
+    let agentDisplayName: (String) -> String
+    let onSelect: (AgentItemProjection) -> Void
+
+    var body: some View {
+        NavigationStack {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let now = Int(context.date.timeIntervalSince1970)
+                List(subagents) { entry in
+                    Button {
+                        onSelect(entry.task)
+                    } label: {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            VStack(alignment: .leading, spacing: 3) {
+                                if showsAgentName {
+                                    Text(agentDisplayName(entry.task.sender))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(entry.pathLabels.joined(separator: " › "))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                HStack(spacing: 8) {
+                                    if entry.startedAt > 0 {
+                                        let elapsed = max(0, now - Int(entry.startedAt))
+                                        Text(L10n.formatted("Running for %@", AgentItemFormatting.elapsedString(seconds: elapsed)))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if entry.entryCount > 0 {
+                                        Text(L10n.plural("%lld items", Int64(entry.entryCount)))
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 6)
+                            if !entry.waitingInteractions.isEmpty {
+                                Text(L10n.formatted("Waiting: %lld", Int64(entry.waitingInteractions.count)))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .navigationTitle(L10n.string("Active Subagents"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.string("Done")) { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+/// Sheet presenting an agent's latest `session` item: Multi-agent picker, Liveness,
+/// Context meter, Pending controls, Settings, Permissions (D-200), Harness Actions,
+/// New Session, Capabilities, and collapsible Slash Commands.
 struct AgentSessionControlsSheet: View {
     @Environment(\.dismiss) private var dismiss
     let viewModel: ConversationViewModel
@@ -129,6 +421,7 @@ struct AgentSessionControlsSheet: View {
     @State private var selectedAgentPubkeyHex: String?
     @State private var editingSetting: (agent: String, setting: AgentItemBody.SessionSetting)?
     @State private var customSettingValue = ""
+    @State private var slashCommandsExpanded = false
 
     private var sessions: [AgentItemProjection] {
         viewModel.latestAgentSessions
@@ -140,6 +433,12 @@ struct AgentSessionControlsSheet: View {
             selectedAgentPubkeyHex: selectedAgentPubkeyHex,
             initialAgentPubkeyHex: initialAgentPubkeyHex
         )
+    }
+
+    private func participant(for agentPubkeyHex: String) -> AgentChatParticipant? {
+        viewModel.agentChatParticipants.first {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        }
     }
 
     var body: some View {
@@ -158,7 +457,7 @@ struct AgentSessionControlsSheet: View {
                     noActiveSessionView
                 }
             }
-            .navigationTitle(L10n.string("Agent Controls"))
+            .navigationTitle(L10n.string("Agent Session"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -240,9 +539,16 @@ struct AgentSessionControlsSheet: View {
 
     private func sessionForm(projection: AgentItemProjection, session: AgentItemBody.Session) -> some View {
         let agent = projection.sender
+        let currentParticipant = participant(for: agent)
+        let pendingSessionRequests = currentParticipant?.sessionRequests ?? []
         let newSessionPending = viewModel.agentInteractions.isControlDisabled(
             key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)
         )
+        let isViewerOwner = AgentRightsPresentation.isViewerOwner(
+            ownerHex: session.owner,
+            myAccountId: viewModel.myAccountId
+        )
+
         return Form {
             if sessions.count > 1 {
                 Section(L10n.string("Agent")) {
@@ -261,16 +567,84 @@ struct AgentSessionControlsSheet: View {
             }
 
             Section {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
                         Text(viewModel.windowDisplayName(for: agent))
                             .font(.headline)
-                        Text([projection.item.harness, session.harnessVersion].filter { !$0.isEmpty }.joined(separator: " "))
+                        if let label = session.label.flatMap({ ContentSanitizer.compactSingleLine($0, maxLength: 40) }),
+                           !label.isEmpty {
+                            Text(label)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    let harnessLine = [projection.item.harness, session.harnessVersion]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")
+                    if !harnessLine.isEmpty {
+                        Text(harnessLine)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    AgentItemStateBadge(state: projection.item.state)
+                    if let title = session.title.flatMap({ ContentSanitizer.compactSingleLine($0, maxLength: 120) }),
+                       !title.isEmpty {
+                        Text(title)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                    }
+                    if let model = session.modelSummary {
+                        HStack(spacing: 6) {
+                            Text(model)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if let params = session.modelParametersSubtitle {
+                                Text(params)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+
+                if let liveness = viewModel.latestAgentLiveness(forAgent: agent)?.livenessBody {
+                    livenessRow(liveness)
+                }
+
+                if let context = session.context {
+                    AgentContextMeterView(context: context, compact: false)
+                }
+
+                if let owner = session.owner, !owner.isEmpty {
+                    LabeledContent(L10n.string("Owner")) {
+                        Text(ownerDisplayName(owner))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !pendingSessionRequests.isEmpty {
+                    ForEach(pendingSessionRequests, id: \.clientToken) { pending in
+                        HStack(spacing: 8) {
+                            if !pending.statusUnknown {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(L10n.formatted("You sent \"%@\". Waiting for the agent…", pending.summary))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if pending.statusUnknown, viewModel.canSendMessages {
+                                Spacer(minLength: 4)
+                                Button(L10n.string("Retry")) {
+                                    Task { await viewModel.recheckAgentRequestStatus(forKey: pending.key) }
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                        }
+                    }
                 }
 
                 Button {
@@ -287,44 +661,10 @@ struct AgentSessionControlsSheet: View {
                 .disabled(newSessionPending || !viewModel.canSendMessages)
             }
 
-            if !session.settings.isEmpty {
+            if !session.harnessSettings.isEmpty {
                 Section(L10n.string("Settings")) {
-                    ForEach(session.settings) { setting in
-                        let pending = viewModel.agentInteractions.isControlDisabled(
-                            key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: setting.id)
-                        )
-                        if let options = setting.options, !options.isEmpty {
-                            Menu {
-                                ForEach(options, id: \.self) { option in
-                                    Button {
-                                        Task {
-                                            await viewModel.sendAgentSetSetting(
-                                                agentPubkeyHex: agent,
-                                                setting: setting,
-                                                value: option
-                                            )
-                                        }
-                                    } label: {
-                                        if option == setting.value {
-                                            Label(option, systemImage: "checkmark")
-                                        } else {
-                                            Text(option)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                settingRowLabel(setting: setting, pending: pending)
-                            }
-                            .disabled(pending || !viewModel.canSendMessages)
-                        } else {
-                            Button {
-                                customSettingValue = setting.value ?? ""
-                                editingSetting = (agent, setting)
-                            } label: {
-                                settingRowLabel(setting: setting, pending: pending)
-                            }
-                            .disabled(pending || !viewModel.canSendMessages)
-                        }
+                    ForEach(session.harnessSettings) { setting in
+                        settingControlRow(agent: agent, setting: setting, isPermissionSetting: false)
                     }
                 }
             }
@@ -359,31 +699,89 @@ struct AgentSessionControlsSheet: View {
                 }
             }
 
+            if !session.permissionSettings.isEmpty || session.rights != nil {
+                Section {
+                    ForEach(session.permissionSettings) { setting in
+                        settingControlRow(agent: agent, setting: setting, isPermissionSetting: true)
+                    }
+                    if let rights = session.rights {
+                        if let promptHolders = rights.prompt {
+                            LabeledContent(L10n.string("Can prompt")) {
+                                Text(holdersLabel(promptHolders))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let approveHolders = rights.approve {
+                            LabeledContent(L10n.string("Can approve")) {
+                                Text(holdersLabel(approveHolders))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text(L10n.string("Permissions"))
+                } footer: {
+                    if !session.permissionSettings.isEmpty, isViewerOwner != true {
+                        Text(L10n.string("Only the owner can change chat permissions."))
+                    }
+                }
+            }
+
+            if let capabilities = session.capabilities, hasCapabilitiesDetail(capabilities) {
+                Section(L10n.string("Capabilities")) {
+                    if let midTurn = capabilities.midTurn, midTurn != .unknown {
+                        LabeledContent(L10n.string("Mid-turn")) {
+                            Text(midTurnSummaryLabel(midTurn))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let filesIn = capabilities.filesIn, filesIn != .unknown {
+                        LabeledContent(L10n.string("Attachments")) {
+                            Text(filesInSummaryLabel(filesIn))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
             if !session.commands.isEmpty {
-                Section(L10n.string("Slash Commands")) {
-                    ForEach(session.commands) { command in
-                        Button {
-                            let insertion = command.hint.isEmpty ? "/\(command.name)" : "/\(command.name) "
-                            onInsertSlashCommand(insertion)
-                            dismiss()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 4) {
-                                    Text("/\(command.name)")
-                                        .font(.subheadline.monospaced().weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    if !command.hint.isEmpty {
-                                        Text(command.hint)
-                                            .font(.caption.monospaced())
+                Section {
+                    DisclosureGroup(isExpanded: $slashCommandsExpanded) {
+                        ForEach(session.commands) { command in
+                            Button {
+                                onInsertSlashCommand("/\(command.name) ")
+                                dismiss()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Text("/\(command.name)")
+                                            .font(.subheadline.monospaced().weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        if !command.hint.isEmpty {
+                                            Text(command.hint)
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    if let desc = command.description, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
                                 }
-                                if let desc = command.description, !desc.isEmpty {
-                                    Text(desc)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(.rect)
                             }
+                            .buttonStyle(.plain)
+                        }
+                    } label: {
+                        HStack {
+                            Text(L10n.string("Slash Commands"))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(session.commands.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -391,11 +789,195 @@ struct AgentSessionControlsSheet: View {
         }
     }
 
-    private func settingRowLabel(setting: AgentItemBody.SessionSetting, pending: Bool) -> some View {
-        HStack {
+    @ViewBuilder
+    private func settingControlRow(
+        agent: String,
+        setting: AgentItemBody.SessionSetting,
+        isPermissionSetting: Bool
+    ) -> some View {
+        let pending = viewModel.agentInteractions.isControlDisabled(
+            key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: setting.id)
+        )
+        if let options = setting.options, !options.isEmpty {
+            if !isPermissionSetting, setting.prefersDetailedOptionPicker {
+                NavigationLink {
+                    AgentSettingOptionPickerView(
+                        setting: setting,
+                        options: options,
+                        selectedRawValue: setting.value,
+                        onSelect: { rawOption in
+                            Task {
+                                await viewModel.sendAgentSetSetting(
+                                    agentPubkeyHex: agent,
+                                    setting: setting,
+                                    value: rawOption
+                                )
+                            }
+                        }
+                    )
+                } label: {
+                    settingRowLabel(
+                        setting: setting,
+                        pending: pending,
+                        isPermissionSetting: false,
+                        showsMenuChevron: false
+                    )
+                }
+                .disabled(pending || !viewModel.canSendMessages)
+            } else {
+                Menu {
+                    ForEach(options, id: \.self) { option in
+                        Button {
+                            Task {
+                                await viewModel.sendAgentSetSetting(
+                                    agentPubkeyHex: agent,
+                                    setting: setting,
+                                    value: option
+                                )
+                            }
+                        } label: {
+                            let label = isPermissionSetting
+                                ? permissionOptionLabel(option)
+                                : setting.displayLabel(for: option)
+                            if option == setting.value {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
+                        }
+                    }
+                } label: {
+                    settingRowLabel(
+                        setting: setting,
+                        pending: pending,
+                        isPermissionSetting: isPermissionSetting,
+                        showsMenuChevron: true
+                    )
+                }
+                .disabled(pending || !viewModel.canSendMessages)
+            }
+        } else {
+            Button {
+                customSettingValue = setting.value ?? ""
+                editingSetting = (agent, setting)
+            } label: {
+                settingRowLabel(
+                    setting: setting,
+                    pending: pending,
+                    isPermissionSetting: isPermissionSetting
+                )
+            }
+            .disabled(pending || !viewModel.canSendMessages)
+        }
+    }
+
+    private func livenessRow(_ liveness: AgentItemBody.NoticeLiveness) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = UInt64(max(0, context.date.timeIntervalSince1970))
+            let state = liveness.evaluatedState(nowUnixSeconds: now)
+            let updatedDate = Date(timeIntervalSince1970: TimeInterval(state.updatedAt))
+            let timeText = RelativeTime.chatList(updatedDate)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(livenessDotColor(state))
+                    .frame(width: 8, height: 8)
+                Text(AgentActivityBarPresentation.livenessLabel(state))
+                    .font(.subheadline)
+                Spacer(minLength: 8)
+                Text(timeText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func hasCapabilitiesDetail(_ capabilities: AgentItemBody.SessionCapabilities) -> Bool {
+        let hasMidTurn = capabilities.midTurn != nil && capabilities.midTurn != .unknown
+        let hasFilesIn = capabilities.filesIn != nil && capabilities.filesIn != .unknown
+        return hasMidTurn || hasFilesIn
+    }
+
+    private func midTurnSummaryLabel(_ midTurn: AgentItemBody.MidTurnBehavior) -> String {
+        switch midTurn {
+        case .fold: L10n.string("Folds into turn")
+        case .restart: L10n.string("Restarts turn")
+        case .queue: L10n.string("Waits until done")
+        case .unknown: ""
+        }
+    }
+
+    private func filesInSummaryLabel(_ filesIn: AgentItemBody.FilesInCapability) -> String {
+        switch filesIn {
+        case .none: L10n.string("None")
+        case .images: L10n.string("Images only")
+        case .any: L10n.string("Any file")
+        case .unknown: ""
+        }
+    }
+
+    private func livenessDotColor(_ state: AgentItemBody.AgentLivenessState) -> Color {
+        switch state {
+        case .running: .green
+        case .stale: .orange
+        case .stopped: .secondary
+        }
+    }
+
+    private func ownerDisplayName(_ ownerHex: String) -> String {
+        if let me = viewModel.myAccountId, ownerHex.caseInsensitiveCompare(me) == .orderedSame {
+            return L10n.string("You")
+        }
+        return viewModel.windowDisplayName(for: ownerHex)
+    }
+
+    private func holdersLabel(_ holders: AgentItemBody.SessionRightHolders) -> String {
+        switch holders {
+        case .everyone:
+            return L10n.string("Everyone")
+        case .members(let keys):
+            if keys.isEmpty {
+                return L10n.string("None")
+            }
+            if keys.count == 1, let only = keys.first {
+                return ownerDisplayName(only)
+            }
+            return L10n.plural("%lld members", Int64(keys.count))
+        case .unknown:
+            return L10n.string("Custom")
+        }
+    }
+
+    private func permissionSettingLabel(_ setting: AgentItemBody.SessionSetting) -> String {
+        switch setting.id {
+        case "prompt": L10n.string("Who may prompt")
+        case "approve": L10n.string("Who may approve")
+        default: setting.label
+        }
+    }
+
+    private func permissionOptionLabel(_ value: String) -> String {
+        switch value {
+        case "default": L10n.string("Default")
+        case "owner": L10n.string("Owner")
+        case "everyone": L10n.string("Everyone")
+        default: value
+        }
+    }
+
+    private func settingRowLabel(
+        setting: AgentItemBody.SessionSetting,
+        pending: Bool,
+        isPermissionSetting: Bool = false,
+        showsMenuChevron: Bool = true
+    ) -> some View {
+        let activePresentation: AgentItemBody.SessionSetting.OptionPresentation? = {
+            guard !isPermissionSetting, let raw = setting.value, !raw.isEmpty else { return nil }
+            return setting.optionPresentation(for: raw)
+        }()
+        return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(setting.label)
+                    Text(isPermissionSetting ? permissionSettingLabel(setting) : setting.label)
                         .foregroundStyle(.primary)
                     if setting.approve {
                         Image(systemName: "shield.lefthalf.filled")
@@ -404,24 +986,106 @@ struct AgentSessionControlsSheet: View {
                             .accessibilityLabel(L10n.string("Requires approval right"))
                     }
                 }
+                if let params = activePresentation?.parametersSubtitle {
+                    Text(params)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
             Spacer(minLength: 8)
             if pending {
                 ProgressView().controlSize(.small)
             } else {
-                Text(setting.value?.isEmpty == false ? setting.value! : L10n.string("Default"))
+                let displayValue: String = {
+                    if isPermissionSetting {
+                        let rawValue = setting.value?.isEmpty == false ? setting.value! : "default"
+                        return permissionOptionLabel(rawValue)
+                    }
+                    return activePresentation?.primaryLabel ?? L10n.string("Default")
+                }()
+                Text(displayValue)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                if showsMenuChevron {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
     }
 }
 
-/// Thread sheet for a Codex subagent (`task` item of kind `subagent`), showing
-/// its kind-1201 items, kind-1111 words, nested subagents, and a thread-scoped Stop.
+/// Detailed option picker for session settings with many choices or Cursor-style
+/// bracketed parameter suffixes (`name[k=v,k2=v2]`), showing `option_labels`
+/// as the primary title and formatted parameters as a clean secondary subtitle
+/// while always sending the exact raw wire value on selection (D-201).
+private struct AgentSettingOptionPickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let setting: AgentItemBody.SessionSetting
+    let options: [String]
+    let selectedRawValue: String?
+    let onSelect: (String) -> Void
+
+    @State private var searchText = ""
+
+    private var filteredOptions: [AgentItemBody.SessionSetting.OptionPresentation] {
+        let presented = options.map { setting.optionPresentation(for: $0) }
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return presented }
+        return presented.filter { item in
+            item.primaryLabel.lowercased().contains(needle)
+                || (item.parametersSubtitle?.lowercased().contains(needle) ?? false)
+                || item.rawValue.lowercased().contains(needle)
+        }
+    }
+
+    var body: some View {
+        let list = List(filteredOptions, id: \.rawValue) { option in
+            Button {
+                Haptics.tap()
+                onSelect(option.rawValue)
+                dismiss()
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(option.primaryLabel)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        if let subtitle = option.parametersSubtitle {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    if option.rawValue == selectedRawValue {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+        .navigationTitle(setting.label)
+        .navigationBarTitleDisplayMode(.inline)
+
+        if options.count > 8 {
+            list.searchable(text: $searchText)
+        } else {
+            list
+        }
+    }
+}
+
+/// Thread sheet for a NIP-22 subagent (`task` item of kind `subagent`), showing
+/// its kind-1201 items, kind-1111 words, nested subagents, a thread-scoped Stop,
+/// and a bottom bar clarifying messages go to the main chat with "Back to Main Chat".
 struct AgentSubagentThreadView: View {
     @Environment(\.dismiss) private var dismiss
     let viewModel: ConversationViewModel
@@ -435,7 +1099,8 @@ struct AgentSubagentThreadView: View {
                 viewModel: viewModel,
                 taskMessageIdHex: rootTaskMessageIdHex,
                 onOpenSessionControls: onOpenSessionControls,
-                onInsertDraftText: onInsertDraftText
+                onInsertDraftText: onInsertDraftText,
+                onBackToMainChat: { dismiss() }
             )
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -451,6 +1116,7 @@ private struct AgentSubagentThreadContent: View {
     let taskMessageIdHex: String
     let onOpenSessionControls: (AgentItemProjection) -> Void
     let onInsertDraftText: (String) -> Void
+    let onBackToMainChat: () -> Void
 
     @State private var nestedTaskId: String?
 
@@ -488,14 +1154,27 @@ private struct AgentSubagentThreadContent: View {
             }
 
             Divider()
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Image(systemName: "info.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(L10n.string("Subagents don't take direct messages. Write in the main chat."))
+                Text(L10n.string("Messages sent go to the main chat."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button {
+                    Haptics.tap()
+                    onBackToMainChat()
+                } label: {
+                    Text(L10n.string("Back to Main Chat"))
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -508,7 +1187,8 @@ private struct AgentSubagentThreadContent: View {
                 viewModel: viewModel,
                 taskMessageIdHex: childId,
                 onOpenSessionControls: onOpenSessionControls,
-                onInsertDraftText: onInsertDraftText
+                onInsertDraftText: onInsertDraftText,
+                onBackToMainChat: onBackToMainChat
             )
         }
     }
@@ -528,7 +1208,7 @@ private struct AgentSubagentThreadContent: View {
             }
             Spacer(minLength: 8)
             AgentItemStateBadge(state: task.item.state)
-            if task.item.state == .running, viewModel.canSendMessages {
+            if task.item.state == .running, viewModel.canSendMessages, viewModel.canInterruptAgent(task.sender) {
                 Button {
                     Task {
                         await viewModel.sendAgentInterrupt(
@@ -541,15 +1221,15 @@ private struct AgentSubagentThreadContent: View {
                         if stopPending {
                             ProgressView().controlSize(.mini)
                         } else {
-                            Image(systemName: "stop.fill").font(.caption2)
+                            Image(systemName: "stop.circle.fill").font(.caption)
                         }
                         Text(stopPending ? L10n.string("Stopping…") : L10n.string("Stop"))
                             .font(.caption.weight(.semibold))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Color.red, in: Capsule())
-                    .foregroundStyle(.white)
+                    .background(Color.red.opacity(0.14), in: Capsule())
+                    .foregroundStyle(.red)
                 }
                 .buttonStyle(.plain)
                 .disabled(stopPending)
@@ -566,6 +1246,7 @@ private struct AgentSubagentThreadContent: View {
             if let projection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
                 AgentItemRow(
                     projection: projection,
+                    timestamp: item.timestamp,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: false,
                     isTwoPersonChat: viewModel.isTwoPersonChat,
@@ -612,7 +1293,18 @@ private struct AgentSubagentThreadContent: View {
                     onInsertDraftText: onInsertDraftText,
                     onRecheckPendingStatus: { key in
                         Task { await viewModel.recheckAgentRequestStatus(forKey: key) }
-                    }
+                    },
+                    canInterrupt: viewModel.canInterruptAgent(projection.sender),
+                    waitingForText: {
+                        switch projection.body {
+                        case .approval:
+                            return viewModel.waitingForText(for: projection, isApproval: true)
+                        case .question:
+                            return viewModel.waitingForText(for: projection, isApproval: false)
+                        default:
+                            return nil
+                        }
+                    }()
                 )
             } else {
                 // Subagent words (kind 1111 comment) or human reply in thread.
@@ -647,7 +1339,7 @@ private struct AgentSubagentThreadContent: View {
                     Color(.secondarySystemBackground).opacity(display.isCommentary ? 0.65 : 1),
                     in: .rect(cornerRadius: 14, style: .continuous)
                 )
-                .padding(.horizontal, 12)
+                .padding(.horizontal, ChatBubbleMetrics.timelineMargin)
             }
         }
     }

@@ -237,8 +237,23 @@ final class TimelineStore {
     @ObservationIgnored private var threadRefByMessageId: [String: TimelineThreadRefFfi] = [:]
     /// Subagent thread partition rebuilt alongside the timeline.
     @ObservationIgnored private(set) var subagentThreadIndex: AgentSubagentThreadIndex = .empty
-    /// All event IDs named in `settles` across loaded agent items and agent messages.
-    @ObservationIgnored private(set) var settledAgentEventIds: Set<String> = []
+    /// Main-transcript suppression of sessions, non-failed turns, and liveness
+    /// heartbeats plus turn grouping metadata.
+    @ObservationIgnored private(set) var agentTranscriptFilter: AgentTranscriptFilter = .empty
+    /// All sender-scoped `(agentPubkeyHex, requestEventIdHex)` settlements observed
+    /// across loaded agent items and agent messages.
+    @ObservationIgnored private(set) var settledAgentEvents: Set<AgentSettledEventKey> = []
+    /// Latest off-window `session` and liveness `status` projections hydrated from
+    /// durable MDK storage so pagination never drops header/sheet session state.
+    @ObservationIgnored private var offWindowAgentState: AgentOffWindowStateFolder.Snapshot = .empty
+    /// Last-updated Unix timestamp (seconds) observed for each agent item row
+    /// (from `edit?.editedAt ?? timelineAt`), used for quiet subagent indicators.
+    @ObservationIgnored private var agentItemLastUpdatedAtByMessageId: [String: UInt64] = [:]
+    /// Previously waiting approval/question message IDs that transitioned out of `waiting`,
+    /// drained by `ConversationViewModel` to dismiss stale delivered notifications.
+    @ObservationIgnored private var pendingSettledWaitingNotificationIds: Set<String> = []
+    /// Waiting approval/question message IDs observed so far in this session.
+    @ObservationIgnored private var observedWaitingAgentItemIds: Set<String> = []
     /// MDK's validated tally for kind-1068 rows; absent means not a valid poll.
     @ObservationIgnored private var pollByMessageId: [String: PollProjectionFfi] = [:]
     /// Last applied kind-1068 record and a counter bumped whenever MDK
@@ -929,17 +944,96 @@ final class TimelineStore {
         }
     }
 
-    /// Durable subagent-thread records withheld from the main `timeline`,
-    /// excluding blocked authors and locally hidden messages, so reading to
-    /// the tail of the main chat can still advance the read watermark past them.
+    /// Durable subagent-thread and suppressed agent records (sessions, non-failed
+    /// turns, liveness heartbeats) withheld from the main `timeline`, excluding
+    /// blocked authors and locally hidden messages, so reading to the tail of the
+    /// main chat can still advance the read watermark.
     func hiddenSubagentWatermarkCandidates() -> [AppMessageRecordFfi] {
-        subagentThreadIndex.hiddenFromMainTimeline.compactMap { messageId in
+        let hiddenIds = subagentThreadIndex.hiddenFromMainTimeline
+            .union(agentTranscriptFilter.hiddenFromMainTimeline)
+        return hiddenIds.compactMap { messageId in
             guard let record = messageById[messageId],
                   !isBlockedAuthor(record.sender),
                   !isHidden(record.messageIdHex)
             else { return nil }
             return record
         }
+    }
+
+    var offWindowAgentAccountIds: Set<String> {
+        var ids = Set(offWindowAgentState.latestSessionsByAgent.keys.map { $0.lowercased() })
+        ids.formUnion(offWindowAgentState.latestLivenessByAgent.keys.map { $0.lowercased() })
+        return ids
+    }
+
+    func agentChatParticipants(
+        pendingRequests: [AgentInteractionStore.PendingRequest],
+        isTwoPersonChat: Bool
+    ) -> [AgentChatParticipant] {
+        _ = timelineProjectionGeneration
+        return AgentChatStateProjection.build(
+            orderedMessageIds: canonicalMessageOrder(),
+            agentItemsByMessageId: agentItemProjectionByMessageId,
+            messageById: messageById,
+            lastUpdatedAtByMessageId: agentItemLastUpdatedAtByMessageId,
+            subagentThreadIndex: subagentThreadIndex,
+            offWindowState: offWindowAgentState,
+            pendingRequests: pendingRequests,
+            isTwoPersonChat: isTwoPersonChat,
+            deletedMessageIds: deletedProjections.deletedMessageIds,
+            blockedSenders: blockedAuthorIds
+        )
+    }
+
+    func applyOffWindowAgentState(_ snapshot: AgentOffWindowStateFolder.Snapshot) {
+        guard snapshot != offWindowAgentState else { return }
+        offWindowAgentState = snapshot
+        noteProjectionChanged()
+    }
+
+    func consumeSettledWaitingNotificationIds() -> Set<String> {
+        let ids = pendingSettledWaitingNotificationIds
+        pendingSettledWaitingNotificationIds.removeAll()
+        return ids
+    }
+
+    func agentItemLastUpdatedAt(forMessageId messageIdHex: String) -> UInt64? {
+        _ = timelineProjectionGeneration
+        return agentItemLastUpdatedAtByMessageId[messageIdHex]
+    }
+
+    /// All currently `running` subagent `task` items at any nesting depth, in
+    /// canonical timeline order.
+    func activeRunningSubagents() -> [AgentActiveSubagent] {
+        _ = timelineProjectionGeneration
+        let order = canonicalMessageOrder()
+        var results: [AgentActiveSubagent] = []
+        for id in order {
+            guard !deletedProjections.contains(id),
+                  let task = agentItemProjectionByMessageId[id],
+                  task.isSubagentTask,
+                  task.item.state == .running,
+                  !isBlockedAuthor(task.sender)
+            else { continue }
+            let path = subagentThreadIndex.pathLabels(
+                forTaskMessageId: id,
+                projectionsByMessageId: agentItemProjectionByMessageId
+            )
+            let summary = subagentThreadIndex.summariesByTaskMessageId[id]
+            let waiting = (summary?.waitingInteractions ?? [])
+                .filter { !isBlockedAuthor($0.sender) }
+            let startedAt = messageById[id].map(TimelineItem.sortTimestamp(for:)) ?? 0
+            let updatedAt = agentItemLastUpdatedAtByMessageId[id] ?? startedAt
+            results.append(AgentActiveSubagent(
+                task: task,
+                pathLabels: path.isEmpty ? [task.subagentTaskLabel] : path,
+                startedAt: startedAt,
+                lastUpdatedAt: updatedAt,
+                entryCount: summary?.totalEntryCount ?? 0,
+                waitingInteractions: waiting
+            ))
+        }
+        return results
     }
 
     private func canonicalMessageOrder() -> [String] {
@@ -996,6 +1090,8 @@ final class TimelineStore {
     }
 
     /// Latest `session` item per agent in this chat, newest last.
+    /// Merges in-window projections with off-window hydrated sessions so header
+    /// and controls stay available even when the first session event scrolls off-page.
     func latestAgentSessions() -> [AgentItemProjection] {
         _ = timelineProjectionGeneration
         let order = canonicalMessageOrder()
@@ -1008,9 +1104,58 @@ final class TimelineStore {
             else { continue }
             latestByAgent[projection.sender] = (index, projection)
         }
+        // Merge off-window hydrated sessions for agents whose session scrolled above the window,
+        // or where the hydrated edit has a higher version for the same first event.
+        var fallbackOrder = -offWindowAgentState.latestSessionsByAgent.count
+        for (agent, offWindow) in offWindowAgentState.latestSessionsByAgent
+            .sorted(by: { $0.key < $1.key }) {
+            guard !isBlockedAuthor(agent),
+                  !deletedProjections.contains(offWindow.messageIdHex)
+            else { continue }
+            if let existing = latestByAgent[agent] {
+                if existing.projection.messageIdHex == offWindow.messageIdHex,
+                   offWindow.item.version > existing.projection.item.version {
+                    latestByAgent[agent] = (existing.index, offWindow)
+                }
+            } else {
+                latestByAgent[agent] = (fallbackOrder, offWindow)
+                fallbackOrder += 1
+            }
+        }
         return latestByAgent.values
             .sorted { $0.index < $1.index }
             .map(\.projection)
+    }
+
+    /// Latest liveness `notice(kind: "status")` item per agent (D-199), combining
+    /// in-window and off-window hydrated records. Callers only display liveness
+    /// in the owner's two-person chat with the agent.
+    func latestAgentLivenessByAgent() -> [String: AgentItemProjection] {
+        _ = timelineProjectionGeneration
+        let order = canonicalMessageOrder()
+        var latestByAgent: [String: AgentItemProjection] = [:]
+        for id in order {
+            guard !deletedProjections.contains(id),
+                  let projection = agentItemProjectionByMessageId[id],
+                  projection.isLivenessStatusNotice,
+                  !isBlockedAuthor(projection.sender)
+            else { continue }
+            latestByAgent[projection.sender] = projection
+        }
+        for (agent, offWindow) in offWindowAgentState.latestLivenessByAgent {
+            guard !isBlockedAuthor(agent),
+                  !deletedProjections.contains(offWindow.messageIdHex)
+            else { continue }
+            if let existing = latestByAgent[agent] {
+                if existing.messageIdHex == offWindow.messageIdHex,
+                   offWindow.item.version > existing.item.version {
+                    latestByAgent[agent] = offWindow
+                }
+            } else {
+                latestByAgent[agent] = offWindow
+            }
+        }
+        return latestByAgent
     }
 
     // MARK: - Page application (driven by the view model's IO)
@@ -1258,7 +1403,8 @@ final class TimelineStore {
         groupSystemByMessageId[appRecord.messageIdHex] = record.groupSystem
         threadRefByMessageId[appRecord.messageIdHex] = record.thread
         if let agentItem = record.agentItem {
-            agentItemProjectionByMessageId[appRecord.messageIdHex] = AgentItemProjection.parse(
+            let previous = agentItemProjectionByMessageId[appRecord.messageIdHex]
+            let parsed = AgentItemProjection.parse(
                 messageIdHex: appRecord.messageIdHex,
                 sender: appRecord.sender,
                 item: agentItem,
@@ -1267,8 +1413,17 @@ final class TimelineStore {
                 plaintext: record.plaintext,
                 tags: record.tags
             )
+            agentItemProjectionByMessageId[appRecord.messageIdHex] = parsed
+            agentItemLastUpdatedAtByMessageId[appRecord.messageIdHex] = record.edit?.editedAt ?? record.timelineAt
+            if parsed.isWaitingInteraction {
+                observedWaitingAgentItemIds.insert(appRecord.messageIdHex)
+            } else if previous?.isWaitingInteraction == true || observedWaitingAgentItemIds.contains(appRecord.messageIdHex) {
+                observedWaitingAgentItemIds.remove(appRecord.messageIdHex)
+                pendingSettledWaitingNotificationIds.insert(appRecord.messageIdHex)
+            }
         } else {
             agentItemProjectionByMessageId[appRecord.messageIdHex] = nil
+            agentItemLastUpdatedAtByMessageId[appRecord.messageIdHex] = nil
         }
         pollByMessageId[appRecord.messageIdHex] = record.poll
         if record.kind == MessageSemantics.kindPoll {
@@ -1383,6 +1538,7 @@ final class TimelineStore {
         groupSystemDisplayCache[messageIdHex] = nil
         groupSystemByMessageId[messageIdHex] = nil
         agentItemProjectionByMessageId[messageIdHex] = nil
+        agentItemLastUpdatedAtByMessageId[messageIdHex] = nil
         threadRefByMessageId[messageIdHex] = nil
         notePollRowReprojection(nil, messageIdHex: messageIdHex, live: true)
         mediaProjections.removeReferences(forMessageId: messageIdHex)
@@ -1431,8 +1587,10 @@ final class TimelineStore {
     @discardableResult
     private func rebuildAgentProjections() -> Bool {
         let nextIndex: AgentSubagentThreadIndex
+        let nextFilter: AgentTranscriptFilter
         if agentItemProjectionByMessageId.isEmpty {
             nextIndex = .empty
+            nextFilter = .empty
         } else {
             let orderedIds = canonicalMessageOrder()
             let senderById = messageById.mapValues(\.sender)
@@ -1444,22 +1602,40 @@ final class TimelineStore {
                 blockedSenders: blockedAuthorIds,
                 deletedMessageIds: deletedProjections.deletedMessageIds
             )
+            nextFilter = AgentTranscriptFilter.build(
+                orderedMessageIds: orderedIds,
+                agentItemsByMessageId: agentItemProjectionByMessageId,
+                messageById: messageById,
+                hiddenBySubagentThreads: nextIndex.hiddenFromMainTimeline,
+                deletedMessageIds: deletedProjections.deletedMessageIds,
+                blockedSenders: blockedAuthorIds
+            )
         }
-        var nextSettled: Set<String> = []
+        var nextSettled: Set<AgentSettledEventKey> = []
         for projection in agentItemProjectionByMessageId.values {
-            nextSettled.formUnion(projection.item.settles)
+            for eventId in projection.item.settles {
+                nextSettled.insert(AgentSettledEventKey(
+                    agentPubkeyHex: projection.sender,
+                    requestEventIdHex: eventId
+                ))
+            }
         }
         for record in messageById.values where record.kind == MessageSemantics.kindChat || record.kind == MessageSemantics.kindComment {
             let settles = MessageSemantics.agentSettlesEventIds(in: record.tags)
-            if !settles.isEmpty {
-                nextSettled.formUnion(settles)
+            for eventId in settles {
+                nextSettled.insert(AgentSettledEventKey(
+                    agentPubkeyHex: record.sender,
+                    requestEventIdHex: eventId
+                ))
             }
         }
         let indexChanged = nextIndex != subagentThreadIndex
-        let settledChanged = nextSettled != settledAgentEventIds
+        let filterChanged = nextFilter != agentTranscriptFilter
+        let settledChanged = nextSettled != settledAgentEvents
         subagentThreadIndex = nextIndex
-        settledAgentEventIds = nextSettled
-        return indexChanged || settledChanged
+        agentTranscriptFilter = nextFilter
+        settledAgentEvents = nextSettled
+        return indexChanged || filterChanged || settledChanged
     }
 
     @discardableResult
@@ -1555,6 +1731,10 @@ final class TimelineStore {
             return nil
         }
         if subagentThreadIndex.hiddenFromMainTimeline.contains(record.messageIdHex) {
+            return nil
+        }
+        if !streamingDebugEnabled,
+           agentTranscriptFilter.hiddenFromMainTimeline.contains(record.messageIdHex) {
             return nil
         }
         switch MessageSemantics.classify(record) {

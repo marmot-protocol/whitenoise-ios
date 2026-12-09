@@ -83,6 +83,15 @@ final class ComposerRestingSurface: UIControl {
     }
 }
 
+/// Hardware keyboard keys intercepted only while an autocomplete popup is active.
+enum ComposerHardwareKey: Equatable {
+    case upArrow
+    case downArrow
+    case tab
+    case enter
+    case escape
+}
+
 struct ComposerTextInput: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
@@ -90,6 +99,9 @@ struct ComposerTextInput: UIViewRepresentable {
     let focusRequest: Int
     let onPasteImage: (UIImage) -> Void
     var onBeginEditing: () -> Void = {}
+    var onSelectionChange: (NSRange) -> Void = { _ in }
+    var selectionOverride: (id: Int, location: Int)? = nil
+    var onHardwareKey: ((ComposerHardwareKey) -> Bool)? = nil
     var dictation: ComposerDictationGesture?
     /// Dictation owns the field; a tap must not raise the keyboard under it.
     var blocksEditing = false
@@ -107,6 +119,7 @@ struct ComposerTextInput: UIViewRepresentable {
         textView.maximumComposerHeight = maximumHeight
         textView.delegate = context.coordinator
         textView.onPasteImage = onPasteImage
+        textView.onHardwareKey = onHardwareKey
         textView.backgroundColor = .clear
         textView.font = .systemFont(ofSize: fontSize)
         textView.textColor = .label
@@ -133,6 +146,7 @@ struct ComposerTextInput: UIViewRepresentable {
         let uiView = container.textView
         context.coordinator.parent = self
         uiView.onPasteImage = onPasteImage
+        uiView.onHardwareKey = onHardwareKey
         context.coordinator.updateDictationAvailability()
         if uiView.text != text {
             uiView.text = text
@@ -142,6 +156,15 @@ struct ComposerTextInput: UIViewRepresentable {
                 fittingWidth: uiView.bounds.width,
                 revealSelection: uiView.isFirstResponder
             )
+        }
+        if let override = selectionOverride,
+           override.id != context.coordinator.lastSelectionOverrideId {
+            context.coordinator.lastSelectionOverrideId = override.id
+            let clamped = min(max(0, override.location), (uiView.text as NSString).length)
+            let range = NSRange(location: clamped, length: 0)
+            if uiView.selectedRange != range {
+                uiView.selectedRange = range
+            }
         }
 
         let receivedFocusRequest = focusRequest > context.coordinator.lastFocusRequest
@@ -183,6 +206,7 @@ struct ComposerTextInput: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: ComposerTextInput
         var lastFocusRequest: Int
+        var lastSelectionOverrideId: Int = 0
         private weak var container: ComposerTextInputContainer?
         private weak var dictationPress: UILongPressGestureRecognizer?
         private var pendingFocusTask: Task<Void, Never>?
@@ -316,6 +340,7 @@ struct ComposerTextInput: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             rememberKeyboardLanguage(of: textView)
             parent.text = textView.text
+            parent.onSelectionChange(textView.selectedRange)
             textView.invalidateIntrinsicContentSize()
             guard let textView = textView as? ImagePasteTextView else { return }
             textView.updateScrollability(
@@ -326,6 +351,7 @@ struct ComposerTextInput: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            parent.onSelectionChange(textView.selectedRange)
             (textView as? ImagePasteTextView)?.revealSelectionAfterLayout()
         }
 
@@ -346,8 +372,31 @@ struct ComposerTextInput: UIViewRepresentable {
 
 final class ImagePasteTextView: UITextView {
     var onPasteImage: ((UIImage) -> Void)?
+    var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let onHardwareKey {
+            for press in presses {
+                guard let key = press.key else { continue }
+                let mapped: ComposerHardwareKey?
+                switch key.keyCode {
+                case .keyboardUpArrow: mapped = .upArrow
+                case .keyboardDownArrow: mapped = .downArrow
+                case .keyboardTab: mapped = .tab
+                case .keyboardReturnOrEnter:
+                    mapped = key.modifierFlags.isEmpty ? .enter : nil
+                case .keyboardEscape: mapped = .escape
+                default: mapped = nil
+                }
+                if let mapped, onHardwareKey(mapped) {
+                    return
+                }
+            }
+        }
+        super.pressesBegan(presses, with: event)
+    }
 
     func naturalContentHeight(fittingWidth: CGFloat) -> CGFloat {
         guard fittingWidth.isFinite, fittingWidth > 0 else { return contentSize.height }
