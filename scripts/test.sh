@@ -150,7 +150,7 @@ fi
 
 extra_test_args=("$@")
 has_only_testing=false
-for arg in "${extra_test_args[@]}"; do
+for arg in "$@"; do
   if [[ "$arg" == -only-testing:* ]]; then
     has_only_testing=true
     break
