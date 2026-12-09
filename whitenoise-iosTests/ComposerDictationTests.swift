@@ -4,6 +4,20 @@ import Testing
 import UIKit
 @testable import whitenoise_ios
 
+struct VoiceNoteDraftTextTests {
+    @Test func unchangedHoldStartTextIsClearedWithTheVoiceNote() {
+        #expect(VoiceNoteDraftText.draftAfterAttaching(current: "Hi", atHoldStart: "Hi").isEmpty)
+    }
+
+    @Test func textDictatedWhilePreparingSurvivesTheVoiceNote() {
+        #expect(VoiceNoteDraftText.draftAfterAttaching(current: "hello", atHoldStart: "") == "hello")
+    }
+
+    @Test func textChangedSinceHoldStartSurvivesTheVoiceNote() {
+        #expect(VoiceNoteDraftText.draftAfterAttaching(current: "Hi there", atHoldStart: "Hi") == "Hi there")
+    }
+}
+
 struct DictationTextMergeTests {
     @Test func dictationIntoAnEmptyDraftIsTheTrimmedTranscript() {
         #expect(DictationTextMerge.merged(draft: "", transcript: "  Hello there. ") == "Hello there.")

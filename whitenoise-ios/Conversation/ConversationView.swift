@@ -4653,7 +4653,7 @@ struct ConversationView: View {
                     composerAtHoldStart: baseline,
                     composerNow: composerHoldSnapshot
                 )
-                let appended = try appendMediaDraft(attachment)
+                let appended = try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "")
                 if sends, appended {
                     send()
                 }
@@ -4695,7 +4695,10 @@ struct ConversationView: View {
     }
 
     @discardableResult
-    private func appendMediaDraft(_ attachment: MediaDraftAttachment) throws -> Bool {
+    private func appendMediaDraft(
+        _ attachment: MediaDraftAttachment,
+        draftAtHoldStart: String = ""
+    ) throws -> Bool {
         // A file that finished preparing during an edit is refused with a notice:
         // an audio draft clears the composer text, which during an edit is the message being edited.
         guard composer.editSession == nil else {
@@ -4714,7 +4717,10 @@ struct ConversationView: View {
         }
         composer.mediaDrafts = kept + [attachment]
         if attachment.kind == .audio {
-            composer.draft = ""
+            composer.draft = VoiceNoteDraftText.draftAfterAttaching(
+                current: composer.draft,
+                atHoldStart: draftAtHoldStart
+            )
             dismissKeyboard()
             return true
         }
