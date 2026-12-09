@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import whitenoise_ios
@@ -1572,180 +1573,159 @@ struct AgentItemSupportTests {
         #expect(MessageSemantics.agentSubagentTaskId(in: repeated) == nil)
     }
 
-    @Test func offWindowStateFolderFoldsHighestVersionAndRejectsCrossAuthorEdits() throws {
+    @Test func offWindowHydrationResolvesLongLivedSessionsPastHistoryCutoffAndSkipsDeleted() async throws {
         let agent = hex("aa")
-        let intruder = hex("ee")
         let groupId = hex("bb")
-        let sessionEventId = hex("10")
+        let oldSessionId = hex("10")
+        let deletedNewerSessionId = hex("11")
         let livenessEventId = hex("20")
-        let orphanSessionTarget = hex("30")
 
-        let sessionV1 = appRecord(
-            messageIdHex: sessionEventId,
+        // Simulate a busy chat where the surviving session & liveness first events sit
+        // well behind 2,500 intervening tool/turn first events (beyond any 2,000-row cap).
+        var firstEvents: [AppMessageRecordFfi] = [
+            appRecord(
+                messageIdHex: oldSessionId,
+                groupIdHex: groupId,
+                sender: agent,
+                plaintext: "Session started",
+                kind: MessageSemantics.kindAgentActivity,
+                tags: [
+                    MessageTagFfi(values: ["seq", "1"]),
+                    MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0"}}"#]),
+                ],
+                recordedAt: 100,
+                receivedAt: 100
+            ),
+            appRecord(
+                messageIdHex: livenessEventId,
+                groupIdHex: groupId,
+                sender: agent,
+                plaintext: "Running",
+                kind: MessageSemantics.kindAgentActivity,
+                tags: [
+                    MessageTagFfi(values: ["seq", "2"]),
+                    MessageTagFfi(values: ["fields", #"{"type":"notice","body":{"kind":"status"}}"#]),
+                ],
+                recordedAt: 105,
+                receivedAt: 105
+            ),
+        ]
+        for index in 0..<2_500 {
+            let suffix = String(format: "%04x", index + 1)
+            let id = String(repeating: "0", count: 60) + suffix
+            firstEvents.append(appRecord(
+                messageIdHex: id,
+                groupIdHex: groupId,
+                sender: agent,
+                plaintext: "tool \(index)",
+                kind: MessageSemantics.kindAgentActivity,
+                tags: [
+                    MessageTagFfi(values: ["seq", "1"]),
+                    MessageTagFfi(values: ["fields", #"{"type":"tool","body":{"kind":"command"}}"#]),
+                ],
+                recordedAt: UInt64(200 + index),
+                receivedAt: UInt64(200 + index)
+            ))
+        }
+        // A newer session first event exists, but MDK has marked it deleted.
+        firstEvents.append(appRecord(
+            messageIdHex: deletedNewerSessionId,
             groupIdHex: groupId,
             sender: agent,
-            plaintext: "Session started",
+            plaintext: "Deleted session",
             kind: MessageSemantics.kindAgentActivity,
             tags: [
-                MessageTagFfi(values: ["v", "1"]),
-                MessageTagFfi(values: ["state", "running"]),
-                MessageTagFfi(values: ["title", "Session"]),
-                MessageTagFfi(values: ["harness", "codex"]),
-                MessageTagFfi(values: ["item_id", "sess-1"]),
                 MessageTagFfi(values: ["seq", "1"]),
-                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"old"}]}}"#]),
+                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0"}}"#]),
             ],
-            recordedAt: 100,
-            receivedAt: 100
-        )
-        let sessionV2 = appRecord(
-            messageIdHex: hex("11"),
+            recordedAt: 5_000,
+            receivedAt: 5_000
+        ))
+
+        let foldedOldSession = timelineRecord(
+            messageIdHex: oldSessionId,
             groupIdHex: groupId,
             sender: agent,
             plaintext: "Session updated",
-            kind: MessageSemantics.kindEdit,
-            tags: [
-                MessageTagFfi(values: ["e", sessionEventId]),
-                MessageTagFfi(values: ["v", "2"]),
-                MessageTagFfi(values: ["state", "running"]),
-                MessageTagFfi(values: ["title", "Session"]),
-                MessageTagFfi(values: ["harness", "codex"]),
-                MessageTagFfi(values: ["item_id", "sess-1"]),
-                MessageTagFfi(values: ["seq", "2"]),
-                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0","context":{"used":12000,"size":100000},"settings":[{"id":"model","label":"Model","value":"new"}]}}"#]),
-            ],
-            recordedAt: 110,
-            receivedAt: 110
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 42,
+                itemId: "sess-1",
+                itemType: "session",
+                state: .running,
+                title: "Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","context":{"used":12000,"size":100000},"settings":[{"id":"model","label":"Model","value":"new"}]}}"#
+            )
         )
-        // Cross-author edit with higher `v` MUST be ignored.
-        let forgedV99 = appRecord(
-            messageIdHex: hex("12"),
+        let sameSecondDecoy = timelineRecord(
+            messageIdHex: hex("19"),
             groupIdHex: groupId,
-            sender: intruder,
-            plaintext: "Forged",
-            kind: MessageSemantics.kindEdit,
-            tags: [
-                MessageTagFfi(values: ["e", sessionEventId]),
-                MessageTagFfi(values: ["v", "99"]),
-                MessageTagFfi(values: ["state", "running"]),
-                MessageTagFfi(values: ["title", "Forged"]),
-                MessageTagFfi(values: ["harness", "codex"]),
-                MessageTagFfi(values: ["item_id", "sess-1"]),
-                MessageTagFfi(values: ["seq", "99"]),
-                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"evil"}]}}"#]),
-            ],
-            recordedAt: 120,
-            receivedAt: 120
+            sender: agent,
+            plaintext: "other",
+            kind: MessageSemantics.kindChat,
+            timelineAt: 100
         )
-        let livenessV1 = appRecord(
+        var deletedNewerSession = timelineRecord(
+            messageIdHex: deletedNewerSessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 5_000,
+            agentItem: nil
+        )
+        deletedNewerSession.deleted = true
+        let foldedLiveness = timelineRecord(
             messageIdHex: livenessEventId,
             groupIdHex: groupId,
             sender: agent,
             plaintext: "Running",
             kind: MessageSemantics.kindAgentActivity,
-            tags: [
-                MessageTagFfi(values: ["v", "1"]),
-                MessageTagFfi(values: ["state", "done"]),
-                MessageTagFfi(values: ["title", "Agent status"]),
-                MessageTagFfi(values: ["harness", "codex"]),
-                MessageTagFfi(values: ["item_id", "status-1"]),
-                MessageTagFfi(values: ["seq", "1"]),
-                MessageTagFfi(values: ["fields", #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":500,"heartbeat_secs":900}}}"#]),
-            ],
-            recordedAt: 105,
-            receivedAt: 105
-        )
-        // Orphan edit whose first event is absent MUST NOT be reconstructed (prevents spoofing).
-        let agentB = hex("cc")
-        let orphanEdit = appRecord(
-            messageIdHex: hex("31"),
-            groupIdHex: groupId,
-            sender: agentB,
-            plaintext: "Session",
-            kind: MessageSemantics.kindEdit,
-            tags: [
-                MessageTagFfi(values: ["e", orphanSessionTarget]),
-                MessageTagFfi(values: ["v", "4"]),
-                MessageTagFfi(values: ["state", "running"]),
-                MessageTagFfi(values: ["title", "Session B"]),
-                MessageTagFfi(values: ["harness", "claude"]),
-                MessageTagFfi(values: ["item_id", "sess-b"]),
-                MessageTagFfi(values: ["seq", "4"]),
-                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"2.0"}}"#]),
-            ],
-            recordedAt: 130,
-            receivedAt: 130
+            timelineAt: 105,
+            agentItem: makeAgentItem(
+                version: 99,
+                itemId: "status-1",
+                itemType: "notice",
+                state: .done,
+                title: "Agent status",
+                fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":9999,"heartbeat_secs":900}}}"#
+            )
         )
 
-        // Author-deleted first event MUST NOT be reconstructed from its retained kind-1009 edit.
-        let agentC = hex("dd")
-        let deletedSessionId = hex("40")
-        let deletedSessionFirst = appRecord(
-            messageIdHex: deletedSessionId,
+        var seenQueries: [TimelineMessageQueryFfi] = []
+        let hydrated = try await AgentOffWindowHydration.hydrate(
             groupIdHex: groupId,
-            sender: agentC,
-            plaintext: "Session C",
-            kind: MessageSemantics.kindAgentActivity,
-            tags: [
-                MessageTagFfi(values: ["v", "1"]),
-                MessageTagFfi(values: ["state", "running"]),
-                MessageTagFfi(values: ["title", "Session C"]),
-                MessageTagFfi(values: ["harness", "codex"]),
-                MessageTagFfi(values: ["item_id", "sess-c"]),
-                MessageTagFfi(values: ["seq", "1"]),
-                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0"}}"#]),
-            ],
-            recordedAt: 140,
-            receivedAt: 140
-        )
-        let deletedSessionEdit = appRecord(
-            messageIdHex: hex("41"),
-            groupIdHex: groupId,
-            sender: agentC,
-            plaintext: "Session C v2",
-            kind: MessageSemantics.kindEdit,
-            tags: [
-                MessageTagFfi(values: ["e", deletedSessionId]),
-                MessageTagFfi(values: ["v", "2"]),
-                MessageTagFfi(values: ["state", "running"]),
-                MessageTagFfi(values: ["title", "Session C"]),
-                MessageTagFfi(values: ["harness", "codex"]),
-                MessageTagFfi(values: ["item_id", "sess-c"]),
-                MessageTagFfi(values: ["seq", "2"]),
-                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0"}}"#]),
-            ],
-            recordedAt: 145,
-            receivedAt: 145
-        )
-        let deletedSessionTombstone = appRecord(
-            messageIdHex: hex("42"),
-            groupIdHex: groupId,
-            sender: agentC,
-            plaintext: "",
-            kind: MessageSemantics.kindDelete,
-            tags: [MessageTagFfi(values: ["e", deletedSessionId])],
-            recordedAt: 150,
-            receivedAt: 150
+            fetchFirstEvents: { firstEvents },
+            fetchTimelinePage: { query in
+                seenQueries.append(query)
+                if query.since == 5_000 {
+                    return TimelinePageFfi(messages: [deletedNewerSession], hasMoreBefore: false, hasMoreAfter: false)
+                }
+                if query.since == 100 {
+                    // Exercise same-second pagination: first page returns a decoy with `hasMoreBefore: true`.
+                    if query.beforeMessageId == nil {
+                        return TimelinePageFfi(messages: [sameSecondDecoy], hasMoreBefore: true, hasMoreAfter: false)
+                    }
+                    return TimelinePageFfi(messages: [foldedOldSession], hasMoreBefore: false, hasMoreAfter: false)
+                }
+                if query.since == 105 {
+                    return TimelinePageFfi(messages: [foldedLiveness], hasMoreBefore: false, hasMoreAfter: false)
+                }
+                return TimelinePageFfi(messages: [], hasMoreBefore: false, hasMoreAfter: false)
+            }
         )
 
-        let folded = AgentOffWindowStateFolder.fold(records: [
-            sessionV2, forgedV99, sessionV1, livenessV1, orphanEdit,
-            deletedSessionFirst, deletedSessionEdit, deletedSessionTombstone,
-        ])
-        let resolvedSession = try #require(folded.latestSessionsByAgent[agent])
-        #expect(resolvedSession.messageIdHex == sessionEventId)
-        #expect(resolvedSession.firstTimelineAt == 100)
-        #expect(resolvedSession.projection.item.version == 2)
-        #expect(resolvedSession.projection.sessionBody?.modelSummary == "new")
-        #expect(resolvedSession.projection.sessionBody?.context?.used == 12_000)
-        #expect(!resolvedSession.projection.firstEventMissing)
-
-        let resolvedLiveness = try #require(folded.latestLivenessByAgent[agent])
-        #expect(resolvedLiveness.projection.livenessBody?.status == .running)
-        #expect(resolvedLiveness.projection.livenessBody?.updatedAt == 500)
-
-        #expect(folded.latestSessionsByAgent[agentB] == nil)
-        #expect(folded.latestSessionsByAgent[agentC] == nil)
+        // All point-range queries use exclusive `until = since + 1` matching MDK's SQL contract.
+        #expect(seenQueries.allSatisfy { query in
+            guard let since = query.since, let until = query.until else { return false }
+            return until == since + 1 && query.sender == agent
+        })
+        let hydratedSession = try #require(hydrated.first(where: { $0.messageIdHex == oldSessionId }))
+        #expect(hydratedSession.agentItem?.version == 42)
+        let hydratedLiveness = try #require(hydrated.first(where: { $0.messageIdHex == livenessEventId }))
+        #expect(hydratedLiveness.agentItem?.version == 99)
+        #expect(hydrated.contains(where: { $0.messageIdHex == deletedNewerSessionId }) == false)
     }
 
     @MainActor
@@ -2735,50 +2715,37 @@ struct AgentItemSupportTests {
         let currentLivenessId = hex("21")
 
         let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent", id: groupId))
-        viewModel.timelineStore.applyOffWindowAgentState(AgentOffWindowStateFolder.Snapshot(
-            latestSessionsByAgent: [
-                agent: AgentTrackedItem(
-                    projection: AgentItemProjection.parse(
-                        messageIdHex: currentSessionId,
-                        sender: agent,
-                        item: makeAgentItem(
-                            itemId: "sess-current",
-                            itemType: "session",
-                            state: .running,
-                            title: "Current",
-                            fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"gpt-5.4"}]}}"#
-                        ),
-                        firstEventMissing: false,
-                        thread: nil,
-                        plaintext: "",
-                        tags: []
-                    ),
-                    firstTimelineAt: 200,
-                    firstSeq: 1
-                ),
-            ],
-            latestLivenessByAgent: [
-                agent: AgentTrackedItem(
-                    projection: AgentItemProjection.parse(
-                        messageIdHex: currentLivenessId,
-                        sender: agent,
-                        item: makeAgentItem(
-                            itemId: "status-current",
-                            itemType: "notice",
-                            state: .done,
-                            title: "Status",
-                            fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":250,"heartbeat_secs":900}}}"#
-                        ),
-                        firstEventMissing: false,
-                        thread: nil,
-                        plaintext: "",
-                        tags: []
-                    ),
-                    firstTimelineAt: 200,
-                    firstSeq: 1
-                ),
-            ]
-        ))
+        let hydratedCurrentSession = timelineRecord(
+            messageIdHex: currentSessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 200,
+            agentItem: makeAgentItem(
+                itemId: "sess-current",
+                itemType: "session",
+                state: .running,
+                title: "Current",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"gpt-5.4"}]}}"#
+            )
+        )
+        let hydratedCurrentLiveness = timelineRecord(
+            messageIdHex: currentLivenessId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 200,
+            agentItem: makeAgentItem(
+                itemId: "status-current",
+                itemType: "notice",
+                state: .done,
+                title: "Status",
+                fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":250,"heartbeat_secs":900}}}"#
+            )
+        )
+        #expect(viewModel.timelineStore.applyHydratedAgentRecords([hydratedCurrentSession, hydratedCurrentLiveness]))
 
         // Navigate back to a historical window containing an older session & older liveness notice.
         let historicalSession = timelineRecord(
@@ -2823,7 +2790,8 @@ struct AgentItemSupportTests {
     }
 
     @MainActor
-    @Test func liveSessionUpdateSurvivesWindowEvictionAndOffWindowProjectionUpdatesRefreshState() async throws {
+    @Test func liveSessionUpdateSurvivesWindowEvictionAndBurstProjectionSubjectDeliversAllUpdates() async throws {
+        let accountId = hex("11")
         let groupId = hex("bb")
         let agent = hex("aa")
         let sessionId = hex("30")
@@ -2831,7 +2799,10 @@ struct AgentItemSupportTests {
         let otherMessageId = hex("32")
         let reqEventId = hex("99")
 
-        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent", id: groupId))
+        let appState = AppState.test()
+        let viewModel = ConversationViewModel(appState: appState, group: group(name: "Agent", id: groupId))
+        viewModel.startOffWindowAgentProjectionObservation(accountRef: accountId)
+
         let sessionV1 = timelineRecord(
             messageIdHex: sessionId,
             groupIdHex: groupId,
@@ -2887,19 +2858,19 @@ struct AgentItemSupportTests {
         // Even after `sessionId` leaves the window, retained state keeps `model-v2`.
         #expect(viewModel.primaryAgentParticipant?.modelName == "model-v2")
 
-        // 2. Submit a pending control targeting the now off-window session, then receive an
-        //    off-window MDK projection update with `v=3`, `model-v3`, `settles: [reqEventId]`,
-        //    and an updated liveness heartbeat.
+        // 2. Submit a pending control targeting the now off-window session, then send a synchronous
+        //    burst of 3 consecutive updates through `appState.attachmentProjectionUpdates` without
+        //    yielding in between: v3 (intermediate), v4 (with `settles`), and a liveness heartbeat.
         let payload = AgentRequestBuilder.setSetting(
             agentPubkeyHex: agent,
             settingId: "model",
-            value: "model-v3",
+            value: "model-v4",
             targetEventIdHex: sessionId
         )
         _ = try await viewModel.agentInteractions.submit(
             key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: "model"),
-            summary: "Model: model-v3",
-            senderAccountIdHex: hex("11"),
+            summary: "Model: model-v4",
+            senderAccountIdHex: accountId,
             payload: payload
         ) { _, token in
             LocalSendAcceptanceFfi(clientToken: token, messageIdHex: reqEventId)
@@ -2919,7 +2890,23 @@ struct AgentItemSupportTests {
                 itemType: "session",
                 state: .running,
                 title: "Live Session",
-                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"model-v3"}]}}"#,
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"model-v3"}]}}"#
+            )
+        )
+        let sessionV4OffWindow = timelineRecord(
+            messageIdHex: sessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 4,
+                itemId: "sess-live",
+                itemType: "session",
+                state: .running,
+                title: "Live Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"model-v4"}]}}"#,
                 settles: [reqEventId]
             )
         )
@@ -2939,34 +2926,60 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":500,"heartbeat_secs":900}}}"#
             )
         )
-        let offWindowUpdate = TimelineProjectionUpdateFfi(
-            groupIdHex: groupId,
-            messages: [],
-            changes: [
-                .upsert(trigger: .messageEditedOrReprojected, message: sessionV3OffWindow),
-                .upsert(trigger: .messageEditedOrReprojected, message: heartbeatOffWindow),
-            ],
-            chatListRow: nil,
-            chatListTrigger: .lastMessageContentChanged
-        )
-        #expect(viewModel.timelineStore.observeOffWindowAgentProjectionUpdate(offWindowUpdate))
-        viewModel.reconcileAgentInteractions()
 
-        #expect(viewModel.primaryAgentParticipant?.modelName == "model-v3")
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageEditedOrReprojected, message: sessionV3OffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageContentChanged
+            )
+        ))
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageEditedOrReprojected, message: sessionV4OffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageContentChanged
+            )
+        ))
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageEditedOrReprojected, message: heartbeatOffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageContentChanged
+            )
+        ))
+
+        // Every update in the synchronous burst must be received without dropping.
+        #expect(viewModel.primaryAgentParticipant?.modelName == "model-v4")
         #expect(viewModel.primaryAgentParticipant?.hasPendingSessionControl == false)
         #expect(viewModel.timelineStore.latestAgentLivenessByAgent()[agent]?.livenessBody?.updatedAt == 500)
 
-        // 3. Author deletion of the off-window session evicts it from retained state.
-        var deletedSessionOffWindow = sessionV3OffWindow
+        // 3. Author deletion of the off-window session through the live subject evicts it.
+        var deletedSessionOffWindow = sessionV4OffWindow
         deletedSessionOffWindow.deleted = true
-        let deleteUpdate = TimelineProjectionUpdateFfi(
-            groupIdHex: groupId,
-            messages: [],
-            changes: [.upsert(trigger: .messageDeleted, message: deletedSessionOffWindow)],
-            chatListRow: nil,
-            chatListTrigger: .lastMessageDeleted
-        )
-        #expect(viewModel.timelineStore.observeOffWindowAgentProjectionUpdate(deleteUpdate))
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageDeleted, message: deletedSessionOffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageDeleted
+            )
+        ))
         #expect(viewModel.latestAgentSessions.isEmpty)
     }
 

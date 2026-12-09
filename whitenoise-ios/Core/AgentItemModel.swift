@@ -1914,7 +1914,8 @@ nonisolated enum AgentChatStateProjection {
 
             let key = ensureAgent(projection.sender)
             let isInSubagentThread = subagentThreadIndex.hiddenFromMainTimeline.contains(messageId)
-            let rowTimestamp = messageById[messageId].map(TimelineItem.sortTimestamp(for:)) ?? 0
+            // Authenticated inner timestamp (`record.timelineAt` mirrored into `recordedAt`).
+            let rowTimestamp = messageById[messageId]?.recordedAt ?? 0
 
             switch projection.body {
             case .session:
@@ -2438,248 +2439,178 @@ nonisolated enum AgentSlashCommandQuery {
     }
 }
 
-// MARK: - Off-Window Session & Liveness State Folding
+// MARK: - Off-Window Session & Liveness Hydration
 
-/// Folds raw durable kind-1201, kind-1009, and kind-5 records from MDK storage
-/// to recover each agent's latest `session` item and liveness `status` notice
-/// even when their first events have scrolled above the active timeline window.
+/// Hydrates MDK's already-folded `TimelineMessageRecordFfi` for each agent's
+/// latest surviving `session` item and liveness `notice(kind: "status")` item
+/// when their first events sit outside the active conversation window.
 ///
-/// Follows `features/agents-in-chats.md`:
-/// - Items are identified strictly by their first-event `messageIdHex` (never merged by `item_id`).
-/// - Only same-author kind-1009 edits with a valid readable item shape and higher `v` apply
-///   (tie-breaking equal `v` by `timelineAt`, then `messageIdHex`).
-/// - Author-deleted first events and author-deleted versions are rejected; edits targeting
-///   an author-deleted or absent first event are never reconstructed, preventing spoofing
-///   or resurrection of deleted sessions.
-nonisolated enum AgentOffWindowStateFolder {
-    struct Snapshot: Equatable, Sendable {
-        let latestSessionsByAgent: [String: AgentTrackedItem]
-        let latestLivenessByAgent: [String: AgentTrackedItem]
-
-        static let empty = Snapshot(latestSessionsByAgent: [:], latestLivenessByAgent: [:])
+/// Design:
+/// - Queries all `kind 1201` first events for the group with no history cap so
+///   busy chats with thousands of `kind 1009` edits/heartbeats never truncate
+///   long-lived session or liveness first events.
+/// - Delegates all edit-version folding, author authentication, and deletion
+///   resolution to MDK by fetching each candidate's materialized
+///   `TimelineMessageRecordFfi` via a point-range `timelineMessages` query.
+nonisolated enum AgentOffWindowHydration {
+    enum Slot: Hashable, Sendable {
+        case session
+        case liveness
     }
 
-    private struct ParsedVersion {
-        let eventId: String
+    struct Candidate: Equatable, Sendable {
+        let slot: Slot
+        let messageIdHex: String
         let sender: String
-        let timelineAt: UInt64
-        let item: AgentItemFfi
-        let plaintext: String
-        let tags: [MessageTagFfi]
+        let recordedAt: UInt64
+        let seq: UInt64
+
+        var senderKey: String { sender.lowercased() }
     }
 
-    static func fold(
-        records: [AppMessageRecordFfi],
-        blockedSenders: Set<String> = []
-    ) -> Snapshot {
-        func isBlocked(_ sender: String) -> Bool {
-            !blockedSenders.isEmpty && blockedSenders.contains(sender.lowercased())
+    private struct FieldsHeader: Decodable {
+        struct NoticeBodyKind: Decodable {
+            let kind: String?
         }
 
-        // 1. Collect author-issued kind-5 deletions: (sender.lowercased, targetEventId.lowercased).
-        var deletedTargets: Set<String> = []
-        for record in records where record.kind == MessageSemantics.kindDelete {
-            for target in MessageSemantics.allValues(of: MessageSemantics.eventRefTag, in: record.tags)
-            where !target.isEmpty {
-                deletedTargets.insert("\(record.sender.lowercased())|\(target.lowercased())")
-            }
-        }
-        func isDeletedByAuthor(_ record: AppMessageRecordFfi) -> Bool {
-            deletedTargets.contains("\(record.sender.lowercased())|\(record.messageIdHex.lowercased())")
+        let type: String
+        let body: NoticeBodyKind?
+    }
+
+    /// Extracts candidate `session` and liveness `notice(kind: "status")`
+    /// first events from raw `kind 1201` records, grouped by `(senderKey, slot)`
+    /// and sorted newest-first so hydration resolves the latest surviving item
+    /// per agent with minimal MDK timeline lookups.
+    static func candidateGroups(from firstEvents: [AppMessageRecordFfi]) -> [[Candidate]] {
+        struct GroupKey: Hashable {
+            let senderKey: String
+            let slot: Slot
         }
 
-        // 2. Index first events (kind 1201) and candidate versions (kind 1009).
-        //    Track author-deleted first events explicitly so edits can never resurrect them.
-        var firstEventsById: [String: AppMessageRecordFfi] = [:]
-        var deletedFirstEventIds: Set<String> = []
-        var readableFirstById: [String: ParsedVersion] = [:]
-        var editsByTargetId: [String: [ParsedVersion]] = [:]
+        var grouped: [GroupKey: [Candidate]] = [:]
+        var seenIds: Set<String> = []
 
-        for record in records {
-            guard !record.messageIdHex.isEmpty,
+        for record in firstEvents {
+            guard record.kind == MessageSemantics.kindAgentActivity,
+                  !record.messageIdHex.isEmpty,
                   !record.invalidated,
-                  !isBlocked(record.sender)
+                  seenIds.insert(record.messageIdHex).inserted,
+                  let slot = candidateSlot(in: record.tags)
             else { continue }
 
-            if isDeletedByAuthor(record) {
-                if record.kind == MessageSemantics.kindAgentActivity {
-                    deletedFirstEventIds.insert(record.messageIdHex.lowercased())
-                }
-                continue
-            }
-
-            if record.kind == MessageSemantics.kindAgentActivity {
-                firstEventsById[record.messageIdHex] = record
-                if let parsed = parseReadableItem(from: record, strippingEditTarget: false) {
-                    readableFirstById[record.messageIdHex] = parsed
-                }
-            } else if record.kind == MessageSemantics.kindEdit {
-                guard let targetId = singleEditTargetId(in: record.tags),
-                      let parsed = parseReadableItem(from: record, strippingEditTarget: true)
-                else { continue }
-                editsByTargetId[targetId, default: []].append(parsed)
-            }
-        }
-
-        // 3. Reconstruct the current version of each surviving first event.
-        var latestSession: [String: AgentTrackedItem] = [:]
-        var latestLiveness: [String: AgentTrackedItem] = [:]
-
-        for (targetId, firstRecord) in firstEventsById {
-            guard !deletedFirstEventIds.contains(targetId.lowercased()) else { continue }
-            let firstVersion = readableFirstById[targetId]
-            let firstVersionNumber: UInt64 = firstVersion?.item.version ?? 0
-            let sameAuthorEdits = (editsByTargetId[targetId] ?? []).filter { edit in
-                edit.sender.caseInsensitiveCompare(firstRecord.sender) == .orderedSame
-                    && edit.item.version > firstVersionNumber
-            }
-            var best = firstVersion
-            for candidate in sameAuthorEdits {
-                if let current = best {
-                    if versionIsNewer(candidate, than: current) {
-                        best = candidate
-                    }
-                } else {
-                    best = candidate
-                }
-            }
-            guard let winner = best else { continue }
-            let projection = AgentItemProjection.parse(
-                messageIdHex: targetId,
-                sender: firstRecord.sender,
-                item: winner.item,
-                firstEventMissing: false,
-                thread: nil,
-                plaintext: winner.plaintext,
-                tags: winner.tags
+            let seq = MessageSemantics.singleValue(of: "seq", in: record.tags).flatMap(UInt64.init) ?? 0
+            let candidate = Candidate(
+                slot: slot,
+                messageIdHex: record.messageIdHex,
+                sender: record.sender,
+                recordedAt: record.recordedAt,
+                seq: seq
             )
-            let tracked = AgentTrackedItem(
-                projection: projection,
-                firstTimelineAt: firstRecord.recordedAt,
-                firstSeq: firstVersion?.item.seq ?? winner.item.seq
-            )
-            let senderKey = projection.sender.lowercased()
-            if case .session = projection.body {
-                if let existing = latestSession[senderKey] {
-                    latestSession[senderKey] = AgentTrackedItem.pickNewer(existing, tracked)
-                } else {
-                    latestSession[senderKey] = tracked
+            grouped[GroupKey(senderKey: candidate.senderKey, slot: slot), default: []].append(candidate)
+        }
+
+        return grouped
+            .sorted { lhs, rhs in
+                if lhs.key.senderKey != rhs.key.senderKey { return lhs.key.senderKey < rhs.key.senderKey }
+                return lhs.key.slot == .session && rhs.key.slot == .liveness
+            }
+            .map { _, items in
+                items.sorted { lhs, rhs in
+                    if lhs.recordedAt != rhs.recordedAt { return lhs.recordedAt > rhs.recordedAt }
+                    if lhs.seq != rhs.seq { return lhs.seq > rhs.seq }
+                    return lhs.messageIdHex > rhs.messageIdHex
                 }
-            } else if projection.isLivenessStatusNotice {
-                if let existing = latestLiveness[senderKey] {
-                    latestLiveness[senderKey] = AgentTrackedItem.pickNewer(existing, tracked)
-                } else {
-                    latestLiveness[senderKey] = tracked
+            }
+    }
+
+    /// Resolves MDK's materialized `TimelineMessageRecordFfi` for each agent's
+    /// latest surviving `session` and liveness `notice(kind: "status")`.
+    static func hydrate(
+        groupIdHex: String,
+        fetchFirstEvents: () async throws -> [AppMessageRecordFfi],
+        fetchTimelinePage: (TimelineMessageQueryFfi) async throws -> TimelinePageFfi
+    ) async throws -> [TimelineMessageRecordFfi] {
+        let firstEvents = try await fetchFirstEvents()
+        let groups = candidateGroups(from: firstEvents)
+        guard !groups.isEmpty else { return [] }
+
+        var hydrated: [TimelineMessageRecordFfi] = []
+        for candidates in groups {
+            for candidate in candidates {
+                try Task.checkCancellation()
+                if let record = try await fetchFoldedRecord(
+                    for: candidate,
+                    groupIdHex: groupIdHex,
+                    fetchTimelinePage: fetchTimelinePage
+                ) {
+                    hydrated.append(record)
+                    break
                 }
             }
         }
-
-        return Snapshot(
-            latestSessionsByAgent: latestSession,
-            latestLivenessByAgent: latestLiveness
-        )
+        return hydrated
     }
 
-    private static func versionIsNewer(_ lhs: ParsedVersion, than rhs: ParsedVersion) -> Bool {
-        if lhs.item.version != rhs.item.version { return lhs.item.version > rhs.item.version }
-        if lhs.timelineAt != rhs.timelineAt { return lhs.timelineAt > rhs.timelineAt }
-        return lhs.eventId > rhs.eventId
-    }
+    private static func fetchFoldedRecord(
+        for candidate: Candidate,
+        groupIdHex: String,
+        fetchTimelinePage: (TimelineMessageQueryFfi) async throws -> TimelinePageFfi
+    ) async throws -> TimelineMessageRecordFfi? {
+        let until: UInt64? = candidate.recordedAt < UInt64.max ? candidate.recordedAt + 1 : nil
+        var before: UInt64?
+        var beforeMessageId: String?
 
-    private static func singleEditTargetId(in tags: [MessageTagFfi]) -> String? {
-        guard let target = MessageSemantics.singleValue(of: MessageSemantics.eventRefTag, in: tags),
-              Hex.isLowercase32Bytes(target)
-        else { return nil }
-        return target
-    }
-
-    private static func parsePositiveCounter(_ raw: String?) -> UInt64? {
-        guard let raw, !raw.isEmpty, raw.first != "0",
-              raw.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
-              let value = UInt64(raw), value >= 1, value <= UInt64(Int64.max)
-        else { return nil }
-        return value
-    }
-
-    private static func parseState(_ raw: String?) -> AgentItemStateFfi? {
-        switch raw {
-        case "running": .running
-        case "waiting": .waiting
-        case "done": .done
-        case "failed": .failed
-        case "declined": .declined
-        case "cancelled": .cancelled
-        default: nil
+        while true {
+            try Task.checkCancellation()
+            let query = TimelineMessageQueryFfi(
+                groupIdHex: groupIdHex,
+                search: nil,
+                sender: candidate.sender,
+                since: candidate.recordedAt,
+                until: until,
+                attachmentType: 0,
+                searchWallClock: false,
+                cursorGroupId: nil,
+                before: before,
+                beforeMessageId: beforeMessageId,
+                after: nil,
+                afterMessageId: nil,
+                limit: 200
+            )
+            let page = try await fetchTimelinePage(query)
+            if let match = page.messages.first(where: { $0.messageIdHex == candidate.messageIdHex }) {
+                guard !match.deleted,
+                      match.invalidationStatus == nil,
+                      match.agentItem != nil
+                else { return nil }
+                return match
+            }
+            guard page.hasMoreBefore, let oldest = page.messages.first else {
+                return nil
+            }
+            if before == oldest.timelineAt && beforeMessageId == oldest.messageIdHex {
+                return nil
+            }
+            before = oldest.timelineAt
+            beforeMessageId = oldest.messageIdHex
         }
     }
 
-    private struct FieldsTypeOnly: Decodable {
-        let type: String
-    }
-
-    private static func parseReadableItem(
-        from record: AppMessageRecordFfi,
-        strippingEditTarget: Bool
-    ) -> ParsedVersion? {
-        let itemTags: [MessageTagFfi]
-        if strippingEditTarget {
-            itemTags = record.tags.filter { $0.values.first != MessageSemantics.eventRefTag }
-        } else {
-            itemTags = record.tags
-        }
-        guard let version = parsePositiveCounter(MessageSemantics.singleValue(of: "v", in: itemTags)),
-              let state = parseState(MessageSemantics.singleValue(of: "state", in: itemTags)),
-              let title = MessageSemantics.singleValue(of: "title", in: itemTags),
-              let harness = MessageSemantics.singleValue(of: "harness", in: itemTags), !harness.isEmpty,
-              let itemId = MessageSemantics.singleValue(of: "item_id", in: itemTags), !itemId.isEmpty,
-              let seq = parsePositiveCounter(MessageSemantics.singleValue(of: "seq", in: itemTags)),
-              let fieldsJson = MessageSemantics.singleValue(of: "fields", in: itemTags),
+    private static func candidateSlot(in tags: [MessageTagFfi]) -> Slot? {
+        guard let fieldsJson = MessageSemantics.singleValue(of: "fields", in: tags),
               fieldsJson.utf8.count <= AgentItemBody.maxFieldsJsonBytes,
-              let fieldsData = fieldsJson.data(using: .utf8),
-              let envelope = try? JSONDecoder().decode(FieldsTypeOnly.self, from: fieldsData),
-              !envelope.type.isEmpty
+              fieldsJson.contains("\"session\"") || fieldsJson.contains("\"notice\""),
+              let data = fieldsJson.data(using: .utf8),
+              let header = try? JSONDecoder().decode(FieldsHeader.self, from: data)
         else { return nil }
 
-        // Optional single-cardinality tags must not appear more than once.
-        let sessionCount = itemTags.filter { $0.values.first == "session" }.count
-        let turnCount = itemTags.filter { $0.values.first == "turn" }.count
-        let startedByCount = itemTags.filter { $0.values.first == "started_by" }.count
-        guard sessionCount <= 1, turnCount <= 1, startedByCount <= 1 else { return nil }
-
-        let session = MessageSemantics.singleValue(of: "session", in: itemTags)
-        let turn = MessageSemantics.singleValue(of: "turn", in: itemTags)
-        let startedBy = MessageSemantics.singleValue(of: "started_by", in: itemTags)
-        if let startedBy, !Hex.isLowercase32Bytes(startedBy) { return nil }
-
-        let settles = MessageSemantics.allValues(of: "settles", in: itemTags)
-        guard settles.allSatisfy(Hex.isLowercase32Bytes) else { return nil }
-
-        let alerts = (state == .waiting && (envelope.type == "approval" || envelope.type == "question"))
-            || (state == .failed && envelope.type == "turn")
-
-        let ffi = AgentItemFfi(
-            version: version,
-            state: state,
-            title: title,
-            harness: harness,
-            itemId: itemId,
-            seq: seq,
-            itemType: envelope.type,
-            fieldsJson: fieldsJson,
-            session: session,
-            turn: turn,
-            startedByMessageIdHex: startedBy,
-            settles: settles,
-            alerts: alerts
-        )
-        return ParsedVersion(
-            eventId: record.messageIdHex,
-            sender: record.sender,
-            timelineAt: record.recordedAt,
-            item: ffi,
-            plaintext: record.plaintext,
-            tags: itemTags
-        )
+        if header.type == "session" {
+            return .session
+        }
+        if header.type == "notice", header.body?.kind == "status" {
+            return .liveness
+        }
+        return nil
     }
 }
 

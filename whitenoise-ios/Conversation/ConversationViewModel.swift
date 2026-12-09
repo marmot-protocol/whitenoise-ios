@@ -210,7 +210,7 @@ final class ConversationViewModel {
     let agentInteractions = AgentInteractionStore()
     @ObservationIgnored private var agentRequestSenderLoadTask: Task<Void, Never>?
     @ObservationIgnored private var agentStateHydrationTask: Task<Void, Never>?
-    @ObservationIgnored private var agentProjectionTask: Task<Void, Never>?
+    @ObservationIgnored private var agentProjectionCancellable: AnyCancellable?
     @ObservationIgnored private var agentParticipantsCache: (
         timelineGeneration: Int,
         pendingRevision: Int,
@@ -1267,7 +1267,7 @@ final class ConversationViewModel {
         tailRefreshTask.cancel()
         agentRequestSenderLoadTask?.cancel()
         agentStateHydrationTask?.cancel()
-        agentProjectionTask?.cancel()
+        agentProjectionCancellable?.cancel()
         composer.cancelDraftMediaUploads()
     }
 
@@ -1296,7 +1296,7 @@ final class ConversationViewModel {
         usesConversationWindow = true
         startLiveTimeline(accountRef: accountRef)
         startOffWindowAgentStateHydration(accountRef: accountRef)
-        startOffWindowAgentProjectionObservation()
+        startOffWindowAgentProjectionObservation(accountRef: accountRef)
         guard canStartLiveWork else { return }
         readMarker.flushIfNeeded()
         startLiveGroupState(accountRef: accountRef)
@@ -1801,8 +1801,8 @@ final class ConversationViewModel {
         groupStateTask = nil
         agentStateHydrationTask?.cancel()
         agentStateHydrationTask = nil
-        agentProjectionTask?.cancel()
-        agentProjectionTask = nil
+        agentProjectionCancellable?.cancel()
+        agentProjectionCancellable = nil
         groupDetailsTask?.cancel()
         groupDetailsTask = nil
         if preservePendingReadMarks {
@@ -2725,20 +2725,20 @@ final class ConversationViewModel {
         loadKind1202RequestSenders(for: missing)
     }
 
-    /// Subscribes to MDK's live projection stream for this conversation so edits
-    /// and deletions targeting off-window `session` and liveness `notice(kind: "status")`
-    /// items (heartbeats, model/context updates, settlements) stay current immediately.
-    private func startOffWindowAgentProjectionObservation() {
+    /// Subscribes synchronously with unlimited demand to MDK's live projection
+    /// stream for this conversation so bursts of edits/deletions targeting
+    /// off-window `session` and liveness `notice(kind: "status")` items
+    /// (heartbeats, model/context updates, settlements) are never dropped.
+    func startOffWindowAgentProjectionObservation(accountRef: String) {
         guard let appState else { return }
         let groupIdHex = group.groupIdHex
-        agentProjectionTask?.cancel()
-        agentProjectionTask = Task { @MainActor [weak self, weak appState] in
-            guard let appState else { return }
-            for await event in appState.attachmentProjectionUpdates.values {
-                guard !Task.isCancelled, let self else { return }
-                guard event.update.groupIdHex == groupIdHex,
-                      self.appState?.activeAccount?.accountIdHex == event.accountIdHex
-                else { continue }
+        agentProjectionCancellable?.cancel()
+        agentProjectionCancellable = appState.attachmentProjectionUpdates.sink { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard event.update.groupIdHex.caseInsensitiveCompare(groupIdHex) == .orderedSame,
+                      event.accountIdHex.caseInsensitiveCompare(accountRef) == .orderedSame
+                else { return }
                 if self.timelineStore.observeOffWindowAgentProjectionUpdate(event.update) {
                     self.reconcileAgentInteractions()
                 }
@@ -2746,24 +2746,28 @@ final class ConversationViewModel {
         }
     }
 
-    /// Hydrates off-window `session` items and liveness `status` notices from
-    /// durable MDK history so header/sheet controls remain populated even after
-    /// their first events scroll above the active timeline page.
-    private func startOffWindowAgentStateHydration(accountRef: String) {
+    /// Hydrates MDK's already-folded `session` and liveness `notice(kind: "status")`
+    /// records from durable storage so header/sheet controls remain populated even
+    /// when their first events sit thousands of messages outside the active window.
+    func startOffWindowAgentStateHydration(accountRef: String) {
         guard let appState else { return }
         let groupIdHex = group.groupIdHex
         let calls = agentRequestCalls
         agentStateHydrationTask?.cancel()
         agentStateHydrationTask = Task { @MainActor [weak self] in
-            guard let records = try? await calls.loadAgentStateMessages(
-                appState,
-                accountRef,
-                groupIdHex,
-                2_000
+            guard let records = try? await AgentOffWindowHydration.hydrate(
+                groupIdHex: groupIdHex,
+                fetchFirstEvents: {
+                    try await calls.loadAgentItemFirstEvents(appState, accountRef, groupIdHex)
+                },
+                fetchTimelinePage: { query in
+                    try await calls.loadTimelinePage(appState, accountRef, query)
+                }
             ), !Task.isCancelled else { return }
             guard let self else { return }
-            let snapshot = AgentOffWindowStateFolder.fold(records: records)
-            self.timelineStore.applyOffWindowAgentState(snapshot)
+            if self.timelineStore.applyHydratedAgentRecords(records) {
+                self.reconcileAgentInteractions()
+            }
         }
     }
 

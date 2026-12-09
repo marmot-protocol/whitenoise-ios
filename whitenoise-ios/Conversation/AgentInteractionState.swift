@@ -22,18 +22,22 @@ nonisolated struct AgentRequestCalls: Sendable {
             kinds: [MessageSemantics.kindAgentOperation]
         )
     }
-    var loadAgentStateMessages: @MainActor (
-        AppState, _ accountRef: String, _ groupIdHex: String, _ limit: UInt32?
-    ) async throws -> [AppMessageRecordFfi] = { appState, accountRef, groupIdHex, limit in
+    var loadAgentItemFirstEvents: @MainActor (
+        AppState, _ accountRef: String, _ groupIdHex: String
+    ) async throws -> [AppMessageRecordFfi] = { appState, accountRef, groupIdHex in
         try await appState.currentMarmotClient().groupMessages(
             accountRef: accountRef,
             groupIdHex: groupIdHex,
-            limit: limit,
-            kinds: [
-                MessageSemantics.kindAgentActivity,
-                MessageSemantics.kindEdit,
-                MessageSemantics.kindDelete,
-            ]
+            limit: nil,
+            kinds: [MessageSemantics.kindAgentActivity]
+        )
+    }
+    var loadTimelinePage: @MainActor (
+        AppState, _ accountRef: String, _ query: TimelineMessageQueryFfi
+    ) async throws -> TimelinePageFfi = { appState, accountRef, query in
+        try await appState.currentMarmotClient().timelineMessages(
+            accountRef: accountRef,
+            query: query
         )
     }
 
