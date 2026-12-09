@@ -699,6 +699,15 @@ final class ConversationComposerState {
     var editSaveInFlight = false
     var focusRequest = 0
     var dismissRequest = 0
+    var draftSelectionUTF16: NSRange? = nil
+    var caretOverride: (id: Int, location: Int)? = nil
+    private var nextCaretOverrideId = 0
+
+    func setCaretLocation(_ location: Int) {
+        nextCaretOverrideId &+= 1
+        caretOverride = (id: nextCaretOverrideId, location: location)
+        draftSelectionUTF16 = NSRange(location: location, length: 0)
+    }
 
     // Attachment sheet presentation state — observed only by `ConversationComposerSheetsModifier`.
     var showCameraCapture = false
@@ -753,6 +762,7 @@ private struct ConversationComposerInputView: View {
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
     let onSend: () -> Void
+    var topAccessory: AnyView? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -761,6 +771,17 @@ private struct ConversationComposerInputView: View {
             }
             let inlineAudioDraft = ComposerMediaDraftPresentation.inlineAudioDraft(in: composer.mediaDrafts)
             let mentionCandidates = inlineAudioDraft == nil ? (viewModel?.mentionCandidates(for: composer.draft) ?? []) : []
+            let slashCommandCandidates: [AgentSlashCommandCandidate] = {
+                guard inlineAudioDraft == nil,
+                      composer.editSession == nil,
+                      mentionCandidates.isEmpty,
+                      let viewModel
+                else { return [] }
+                return viewModel.agentSlashCommandCandidates(
+                    for: composer.draft,
+                    selectionUTF16: composer.draftSelectionUTF16
+                )
+            }()
             let stripAttachments = ComposerMediaDraftPresentation.stripAttachments(from: composer.mediaDrafts)
             if composer.editSession == nil, let message = viewModel?.customEmojiSendErrorMessage {
                 CustomEmojiSendNotice(message: message) {
@@ -788,7 +809,29 @@ private struct ConversationComposerInputView: View {
                 focusRequest: composer.focusRequest,
                 dismissRequest: composer.dismissRequest,
                 onInputFocusChange: { composer.isInputFocused = $0 },
+                draftSelectionUTF16: composer.draftSelectionUTF16,
+                onSelectionChange: { range in
+                    if composer.draft.first == "/" {
+                        if composer.draftSelectionUTF16 != range {
+                            composer.draftSelectionUTF16 = range
+                        }
+                    } else if composer.draftSelectionUTF16 != nil {
+                        composer.draftSelectionUTF16 = nil
+                    }
+                },
+                caretOverride: composer.caretOverride,
                 mentionCandidates: mentionCandidates,
+                slashCommandCandidates: slashCommandCandidates,
+                onSlashCommandSelect: { candidate in
+                    if let nextCaret = viewModel?.applyAgentSlashCommand(
+                        candidate,
+                        to: &composer.draft,
+                        selectionUTF16: composer.draftSelectionUTF16
+                    ) {
+                        composer.setCaretLocation(nextCaret)
+                    }
+                },
+                topAccessory: topAccessory,
                 submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
                 submissionAccessibilityLabel: composer.editSession == nil
                     ? L10n.string("Send")
@@ -1978,25 +2021,29 @@ struct ConversationView: View {
                 onUnblock: unblockConversationPeer
             )
         } else {
-            VStack(spacing: 0) {
-                if let viewModel, viewModel.canSendMessages {
-                    let runningTurns = viewModel.activeRunningAgentTurns
-                    let waitingSubagents = viewModel.waitingAgentSubagents
-                    if !runningTurns.isEmpty || !waitingSubagents.isEmpty {
-                        AgentRunningControlBar(
-                            runningTurns: runningTurns,
-                            waitingSubagents: waitingSubagents,
+            let agentAccessory: AnyView? = {
+                guard let viewModel, let participant = viewModel.primaryAgentParticipant else { return nil }
+                let hasNonImageAttachment = composer.mediaDrafts.contains { draft in
+                    !MediaAttachmentPolicy.canonicalMediaType(draft.mediaType).hasPrefix("image/")
+                }
+                let attachmentWarning = AgentActivityBarPresentation.attachmentWarning(
+                    filesIn: participant.filesInCapability,
+                    hasAnyAttachment: !composer.mediaDrafts.isEmpty,
+                    hasNonImageAttachment: hasNonImageAttachment
+                )
+                return AnyView(
+                    VStack(spacing: 0) {
+                        if let attachmentWarning {
+                            AgentAttachmentWarningBanner(message: attachmentWarning)
+                        }
+                        AgentBottomActivityBar(
+                            participant: participant,
+                            activeSubagents: viewModel.activeRunningAgentSubagents,
+                            waitingInteractions: viewModel.allWaitingAgentInteractions,
+                            canSendMessages: viewModel.canSendMessages,
                             showsAgentName: !viewModel.groupDisplay.isDirectMessage,
                             agentDisplayName: { viewModel.windowDisplayName(for: $0) },
-                            isStopPending: { turn in
-                                viewModel.agentInteractions.isControlDisabled(
-                                    key: AgentInteractionStore.stopKey(
-                                        agentPubkeyHex: turn.sender,
-                                        targetEventIdHex: turn.messageIdHex
-                                    )
-                                )
-                            },
-                            onStop: { turn in
+                            onStopRunningTurn: { turn in
                                 Task {
                                     await viewModel.sendAgentInterrupt(
                                         agentPubkeyHex: turn.sender,
@@ -2004,44 +2051,58 @@ struct ConversationView: View {
                                     )
                                 }
                             },
+                            onTapWaiting: { waiting in
+                                if let task = waiting.parentSubagentTask {
+                                    dismissKeyboard()
+                                    agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                                } else {
+                                    navigateToTimelineMessage(waiting.item.messageIdHex, viewModel: viewModel)
+                                }
+                            },
                             onOpenSubagentThread: { task in
+                                dismissKeyboard()
                                 agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                            },
+                            onOpenSessionControls: { agentHex in
+                                dismissKeyboard()
+                                agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: agentHex)
                             }
                         )
                     }
-                }
-                ConversationComposerInputView(
-                    composer: composer,
-                    voiceRecorder: composer.voiceRecorder,
-                    viewModel: viewModel,
-                    replyCloseIconSize: replyCloseIconSize,
-                    replyCloseHitSize: replyCloseHitSize,
-                    makeReplyPreview: composerReplyPreview(viewModel:),
-                    makeDisabledAction: blockedLeaveComposerAction(viewModel:),
-                    makeDictationBinding: { composerDictationBinding },
-                    isEditSubmissionEnabled: { editSubmissionEnabled },
-                    hasSavedDraft: { composerHasSavedDraft },
-                    onCancelEdit: cancelEdit,
-                    onCreatePoll: openPollComposer,
-                    onCustomEmoji: openComposerCustomEmojiPicker,
-                    onStickers: { composer.showStickerPicker = true },
-                    onTakePhoto: takePhoto,
-                    onPhotoLibrary: openPhotoLibrary,
-                    onAttachFile: openFileImporter,
-                    onShareLocation: openLocationPicker,
-                    onShareContact: openContactPicker,
-                    onSearchGIFs: openGiphySearch,
-                    onPasteImage: pasteImage,
-                    onRemoveMediaDraft: removeMediaDraft,
-                    onPreviewPreparedMedia: previewPreparedMedia,
-                    onCancelVoiceRecording: cancelVoiceRecording,
-                    onStopVoiceRecording: stopLockedVoiceRecording,
-                    onVoicePressBegan: beginVoicePress,
-                    onVoiceDragChanged: updateVoiceDrag,
-                    onVoicePressEnded: endVoicePress,
-                    onSend: send
                 )
-            }
+            }()
+            ConversationComposerInputView(
+                composer: composer,
+                voiceRecorder: composer.voiceRecorder,
+                viewModel: viewModel,
+                replyCloseIconSize: replyCloseIconSize,
+                replyCloseHitSize: replyCloseHitSize,
+                makeReplyPreview: composerReplyPreview(viewModel:),
+                makeDisabledAction: blockedLeaveComposerAction(viewModel:),
+                makeDictationBinding: { composerDictationBinding },
+                isEditSubmissionEnabled: { editSubmissionEnabled },
+                hasSavedDraft: { composerHasSavedDraft },
+                onCancelEdit: cancelEdit,
+                onCreatePoll: openPollComposer,
+                onCustomEmoji: openComposerCustomEmojiPicker,
+                onStickers: { composer.showStickerPicker = true },
+                onTakePhoto: takePhoto,
+                onPhotoLibrary: openPhotoLibrary,
+                onAttachFile: openFileImporter,
+                onShareLocation: openLocationPicker,
+                onShareContact: openContactPicker,
+                onSearchGIFs: openGiphySearch,
+                onPasteImage: pasteImage,
+                onRemoveMediaDraft: removeMediaDraft,
+                onPreviewPreparedMedia: previewPreparedMedia,
+                onCancelVoiceRecording: cancelVoiceRecording,
+                onStopVoiceRecording: stopLockedVoiceRecording,
+                onVoicePressBegan: beginVoicePress,
+                onVoiceDragChanged: updateVoiceDrag,
+                onVoicePressEnded: endVoicePress,
+                onSend: send,
+                topAccessory: agentAccessory
+            )
         }
     }
 
@@ -2775,8 +2836,32 @@ struct ConversationView: View {
                     usesSelectionLayout: isSelectingMessages
                 )
             } else if let agentProjection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
+                let jumpToStartedBy: (() -> Void)? = {
+                    guard let targetId = viewModel.replyTargetMessageId(for: record) else { return nil }
+                    return {
+                        let origin = DownArrowStopAnchor(
+                            messageIdHex: record.messageIdHex,
+                            orderKey: viewModel.historyOrderKey(for: record.messageIdHex)
+                        )
+                        replyOrigin = origin
+                        navigateToTimelineMessage(targetId, viewModel: viewModel) {
+                            if replyOrigin == origin { replyOrigin = nil }
+                        }
+                    }
+                }()
+                let waitingText: String? = {
+                    switch agentProjection.body {
+                    case .approval:
+                        return viewModel.waitingForText(for: agentProjection, isApproval: true)
+                    case .question:
+                        return viewModel.waitingForText(for: agentProjection, isApproval: false)
+                    default:
+                        return nil
+                    }
+                }()
                 AgentItemRow(
                     projection: agentProjection,
+                    timestamp: item.timestamp,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: showsSenderIdentity,
                     isTwoPersonChat: viewModel.isTwoPersonChat,
@@ -2830,6 +2915,10 @@ struct ConversationView: View {
                     onRecheckPendingStatus: { key in
                         Task { await viewModel.recheckAgentRequestStatus(forKey: key) }
                     },
+                    replyPreview: viewModel.replyPreview(for: record),
+                    onTapReplyPreview: jumpToStartedBy,
+                    canInterrupt: viewModel.canInterruptAgent(agentProjection.sender),
+                    waitingForText: waitingText,
                     debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
                 )
             } else if let agentDisplay = viewModel.agentEventDisplay(for: item) {
