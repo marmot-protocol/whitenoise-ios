@@ -608,6 +608,10 @@ chat picker as a file shared from Files.
 - [ ] Share a Live Photo, a screenshot, and an HEIC photo. Each attaches as a
       still image.
 - [ ] More than 10 selected items: White Noise is not offered.
+- [ ] With iCloud Photos on and the network off, share two downloaded photos
+      and one that is only in iCloud. An alert says 1 item couldn't be shared;
+      OK opens White Noise with the other two. If none can be copied, the
+      share sheet closes without opening White Noise.
 - [ ] Cancel the chat picker, and separately send a shared photo. Each time the
       copied file is deleted, and its empty folder under `Incoming Shares/` is
       gone after the next share or launch.

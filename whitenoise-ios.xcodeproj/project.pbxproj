@@ -81,6 +81,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+				Localizable.xcstrings,
 				PrivacyInfo.xcprivacy,
 				ShareExtension.entitlements,
 				ShareViewController.swift,

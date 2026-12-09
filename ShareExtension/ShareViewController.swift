@@ -31,30 +31,61 @@ final class ShareViewController: UIViewController {
             return context.cancelRequest(withError: CocoaError(.fileWriteUnknown))
         }
         let providers = (context.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
-        do {
-            guard !providers.isEmpty else { throw CocoaError(.fileReadUnknown) }
-            for (index, provider) in providers.enumerated() {
-                guard let type = Self.sharedType(of: provider) else { throw CocoaError(.fileReadUnsupportedScheme) }
-                try await Self.copy(provider, type: type, into: batch, index: index)
+        var skipped = 0
+        for (index, provider) in providers.enumerated() {
+            guard let type = Self.sharedType(of: provider),
+                  (try? await Self.copy(provider, type: type, into: batch, index: index)) != nil else {
+                skipped += 1
+                continue
             }
+        }
+        do {
             try batch.commit()
         } catch {
             batch.discard()
             return context.cancelRequest(withError: error)
         }
-        openHostApp(appURL)
-        context.completeRequest(returningItems: nil)
+        if skipped > 0 { await tellSkipped(skipped) }
+        if await openHostApp(appURL) {
+            context.completeRequest(returningItems: nil)
+        } else {
+            askToOpenApp { context.completeRequest(returningItems: nil) }
+        }
     }
 
-    private func openHostApp(_ url: URL) {
+    private func openHostApp(_ url: URL) async -> Bool {
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
-                return
+                return await withCheckedContinuation { continuation in
+                    application.open(url, options: [:]) { continuation.resume(returning: $0) }
+                }
             }
             responder = current.next
         }
+        return false
+    }
+
+    private func tellSkipped(_ count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alert = UIAlertController(
+                title: String(localized: "Not Everything Was Shared"),
+                message: String(localized: "\(count) items couldn't be shared. The rest are ready in White Noise."),
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { _ in continuation.resume() })
+            present(alert, animated: true)
+        }
+    }
+
+    private func askToOpenApp(then finish: @escaping () -> Void) {
+        let alert = UIAlertController(
+            title: String(localized: "Open White Noise"),
+            message: String(localized: "Your photos are ready in White Noise. Open White Noise to choose a chat."),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { _ in finish() })
+        present(alert, animated: true)
     }
 
     private static func handoffDirectory() -> URL? {

@@ -76,6 +76,35 @@ final class IncomingShareHandoffTests {
         #expect(parentProtectionAfter == parentProtection)
     }
 
+    @Test func anItemThatFailsToCopyLeavesTheRestOfTheShare() throws {
+        let source = directory.appendingPathComponent("source.jpg")
+        try Data("photo".utf8).write(to: source)
+        let missing = directory.appendingPathComponent("missing.jpg")
+        let batch = try IncomingShareHandoff.beginBatch(in: directory)
+
+        try batch.add(copyOf: source, index: 0, name: "IMG_1.JPG")
+        #expect(throws: (any Error).self) { try batch.add(copyOf: missing, index: 1, name: "IMG_2.JPG") }
+        try batch.add(copyOf: source, index: 2, name: "IMG_3.JPG")
+        try batch.commit()
+
+        let claimed = IncomingShareHandoff.claim(in: directory)
+        #expect(claimed.map(\.lastPathComponent) == ["IMG_1.JPG", "IMG_3.JPG"])
+        let slots = try FileManager.default.contentsOfDirectory(atPath: claimed[0].deletingLastPathComponent()
+            .deletingLastPathComponent().path)
+        #expect(Set(slots) == ["0", "2"])
+    }
+
+    @Test func aShareWithNothingCopiedIsNotCommitted() throws {
+        let batch = try IncomingShareHandoff.beginBatch(in: directory)
+        _ = try batch.fileURL(index: 0, name: "IMG_1.JPG")
+
+        #expect(throws: (any Error).self) { try batch.commit() }
+        batch.discard()
+
+        #expect(IncomingShareHandoff.claim(in: directory).isEmpty)
+        #expect(batchCount == 0)
+    }
+
     @Test func aShareIsClaimedOnlyOnce() throws {
         try stage(["a.jpg"]).commit()
 

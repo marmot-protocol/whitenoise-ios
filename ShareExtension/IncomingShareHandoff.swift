@@ -41,11 +41,17 @@ nonisolated enum IncomingShareHandoff {
 
         func add(copyOf source: URL, index: Int, name: String) throws {
             let destination = try fileURL(index: index, name: name)
-            try FileManager.default.copyItem(at: source, to: destination)
-            try FileManager.default.setAttributes(IncomingShareHandoff.protection, ofItemAtPath: destination.path)
+            do {
+                try FileManager.default.copyItem(at: source, to: destination)
+                try FileManager.default.setAttributes(IncomingShareHandoff.protection, ofItemAtPath: destination.path)
+            } catch {
+                try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
+                throw error
+            }
         }
 
         func commit() throws {
+            guard !IncomingShareHandoff.sharedFiles(in: staging).isEmpty else { throw CocoaError(.fileReadUnknown) }
             try FileManager.default.moveItem(at: staging, to: destination)
         }
 

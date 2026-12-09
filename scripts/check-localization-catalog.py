@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Lint the app's string catalogs (Shared/Localizable.xcstrings, whitenoise-ios/InfoPlist.xcstrings).
+"""Lint the app's string catalogs (Shared/Localizable.xcstrings, ShareExtension/Localizable.xcstrings,
+whitenoise-ios/InfoPlist.xcstrings).
 
 Shared catalog, for every key and every shipped locale:
   * a localization exists and every leaf (string unit, plural form,
@@ -17,6 +18,9 @@ Shared catalog, for every key and every shipped locale:
   * no locale still shows the English copy, meaning any displayed text with
     words that English also shows, except SHARED_SPELLINGS and SHARED_FORMS,
     which must name shipped locales and be pruned once an entry no longer applies.
+ShareExtension catalog: every key is translated in every shipped locale, with
+matching format specifiers.
+
 InfoPlist catalog: INFOPLIST_REQUIRED_KEYS exist; every key except
 CFBundleDisplayName is non-empty in English and every locale; usage
 descriptions are translated; INFOPLIST_PINNED_VALUES match; and
@@ -471,6 +475,19 @@ def check_strings_catalog(catalog, locales=LOCALES):
     return errors
 
 
+def check_extension_catalog(catalog, locales=LOCALES):
+    errors = []
+    for key, entry in sorted(catalog.get("strings", {}).items()):
+        localizations = entry.get("localizations", {})
+        for locale in locales:
+            localization = localizations.get(locale)
+            if localization is None:
+                errors.append(f"{locale}: missing localization for {key!r}")
+            else:
+                errors += localization_errors(locale, key, localization, parse_format(key)[0])
+    return errors
+
+
 def check_infoplist_catalog(catalog, locales=LOCALES):
     errors = []
     strings = catalog.get("strings", {})
@@ -502,9 +519,11 @@ def check_infoplist_catalog(catalog, locales=LOCALES):
 
 def check_repo(root):
     shared = json.loads((root / "Shared/Localizable.xcstrings").read_text(encoding="utf-8"))
+    share = json.loads((root / "ShareExtension/Localizable.xcstrings").read_text(encoding="utf-8"))
     infoplist = json.loads((root / "whitenoise-ios/InfoPlist.xcstrings").read_text(encoding="utf-8"))
     return (
         [f"Localizable: {error}" for error in check_strings_catalog(shared)]
+        + [f"ShareExtension: {error}" for error in check_extension_catalog(share)]
         + [f"InfoPlist: {error}" for error in check_infoplist_catalog(infoplist)]
     )
 
