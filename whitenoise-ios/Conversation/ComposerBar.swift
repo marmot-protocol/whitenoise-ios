@@ -296,7 +296,13 @@ struct ComposerBar: View {
     /// Reports text-input focus upward so the conversation can restore it
     /// after a cancelled interactive pop, and only then.
     var onInputFocusChange: (Bool) -> Void = { _ in }
+    var draftSelectionUTF16: NSRange? = nil
+    var onSelectionChange: (NSRange) -> Void = { _ in }
+    var caretOverride: (id: Int, location: Int)? = nil
     let mentionCandidates: [ComposerMentionCandidate]
+    var slashCommandCandidates: [AgentSlashCommandCandidate] = []
+    var onSlashCommandSelect: (AgentSlashCommandCandidate) -> Void = { _ in }
+    var topAccessory: AnyView? = nil
     var submissionEnabled = true
     /// Accepted attachments are still preparing; Send waits without the sending state.
     var attachmentsPreparing = false
@@ -335,6 +341,8 @@ struct ComposerBar: View {
     @State private var showAttachmentUnavailableTooltip = false
     @State private var showExpandedEditor = false
     @State private var localFocusRequest = 0
+    @State private var selectedSlashCommandIndex = 0
+    @State private var dismissedSlashCommandToken: String? = nil
     /// Where the current hold began (window coordinates) and how far the
     /// finger has moved since; they place the lock hint and the slide prompts.
     @State private var holdAnchor: CGPoint?
@@ -365,11 +373,39 @@ struct ComposerBar: View {
 
     private var inputEnabled: Bool { disabledMessage == nil }
 
+    private var activeSlashCommandToken: String? {
+        AgentSlashCommandQuery.active(in: draft, selectionUTF16: draftSelectionUTF16).map { "/\($0.query)" }
+    }
+
+    private var visibleSlashCommandCandidates: [AgentSlashCommandCandidate] {
+        guard !slashCommandCandidates.isEmpty else { return [] }
+        if let dismissed = dismissedSlashCommandToken, dismissed == activeSlashCommandToken {
+            return []
+        }
+        return slashCommandCandidates
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        let activeSlashCandidates = visibleSlashCommandCandidates
+        let showsSlashPicker = !activeSlashCandidates.isEmpty && mentionCandidates.isEmpty
+        return VStack(spacing: 0) {
+            if !showsSlashPicker, let topAccessory {
+                topAccessory
+            }
+
             VStack(spacing: 6) {
                 if !mentionCandidates.isEmpty {
                     ComposerMentionPicker(candidates: mentionCandidates, onSelect: onMentionSelect)
+                } else if showsSlashPicker {
+                    ComposerSlashCommandPicker(
+                        candidates: activeSlashCandidates,
+                        selectedIndex: min(selectedSlashCommandIndex, max(0, activeSlashCandidates.count - 1)),
+                        onSelect: { candidate in
+                            dismissedSlashCommandToken = nil
+                            selectedSlashCommandIndex = 0
+                            onSlashCommandSelect(candidate)
+                        }
+                    )
                 }
 
                 if let notice = ComposerAvailabilityPresentation.sendBlockedNotice(
@@ -471,6 +507,43 @@ struct ComposerBar: View {
             guard !enabled else { return }
             showAttachmentUnavailableTooltip = false
             isTextInputFocused = false
+        }
+        .onChange(of: slashCommandCandidates) { _, updated in
+            if updated.isEmpty {
+                selectedSlashCommandIndex = 0
+            } else if selectedSlashCommandIndex >= updated.count {
+                selectedSlashCommandIndex = 0
+            }
+        }
+        .onChange(of: activeSlashCommandToken) { _, nextToken in
+            if dismissedSlashCommandToken != nextToken {
+                dismissedSlashCommandToken = nil
+            }
+            selectedSlashCommandIndex = 0
+        }
+    }
+
+    private func handleSlashHardwareKey(_ key: ComposerHardwareKey) -> Bool {
+        let candidates = visibleSlashCommandCandidates
+        guard !candidates.isEmpty, mentionCandidates.isEmpty else { return false }
+        switch key {
+        case .upArrow:
+            selectedSlashCommandIndex = selectedSlashCommandIndex > 0
+                ? selectedSlashCommandIndex - 1
+                : candidates.count - 1
+            return true
+        case .downArrow:
+            selectedSlashCommandIndex = (selectedSlashCommandIndex + 1) % candidates.count
+            return true
+        case .tab, .enter:
+            let idx = min(selectedSlashCommandIndex, candidates.count - 1)
+            dismissedSlashCommandToken = nil
+            selectedSlashCommandIndex = 0
+            onSlashCommandSelect(candidates[idx])
+            return true
+        case .escape:
+            dismissedSlashCommandToken = activeSlashCommandToken
+            return true
         }
     }
 
@@ -625,6 +698,9 @@ struct ComposerBar: View {
                     fontSize: fieldFontSize,
                     focusRequest: focusRequest &* 1_000 &+ localFocusRequest,
                     onPasteImage: onPasteImage,
+                    onSelectionChange: onSelectionChange,
+                    selectionOverride: caretOverride,
+                    onHardwareKey: handleSlashHardwareKey,
                     dictation: dictationGesture,
                     blocksEditing: dictationActive
                 )
@@ -1391,5 +1467,91 @@ private struct ComposerMentionPicker: View {
                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
         }
         .padding(.horizontal, BottomInputChromeLayout.horizontalInset)
+    }
+}
+
+private struct ComposerSlashCommandPicker: View {
+    let candidates: [AgentSlashCommandCandidate]
+    let selectedIndex: Int
+    let onSelect: (AgentSlashCommandCandidate) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
+                        let isHighlighted = index == selectedIndex
+                        Button {
+                            Haptics.tap()
+                            onSelect(candidate)
+                        } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(candidate.displayCommand)
+                                            .font(.subheadline.monospaced().weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if !candidate.hint.isEmpty {
+                                            Text(candidate.hint)
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                        if let agentName = candidate.agentDisplayName, !agentName.isEmpty {
+                                            Text(agentName)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    if let desc = candidate.description, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                isHighlighted ? Color.primary.opacity(0.12) : Color.clear,
+                                in: .rect(cornerRadius: 10, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(candidate.id)
+                    }
+                }
+                .padding(4)
+            }
+            .onChange(of: selectedIndex) { _, nextIndex in
+                guard candidates.indices.contains(nextIndex) else { return }
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    proxy.scrollTo(candidates[nextIndex].id, anchor: .center)
+                }
+            }
+        }
+        .frame(maxHeight: 220)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.regularMaterial)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(.secondarySystemBackground).opacity(0.88))
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        }
     }
 }

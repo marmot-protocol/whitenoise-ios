@@ -25,6 +25,15 @@ nonisolated enum Hex {
         return bytes.count == 64 && bytes.allSatisfy(isHexByte)
     }
 
+    /// True when `value` is exactly 64 lowercase ASCII hex characters (`0-9a-f`),
+    /// as required for Nostr event IDs and pubkeys in `features/agents-in-chats.md`.
+    static func isLowercase32Bytes(_ value: String) -> Bool {
+        let bytes = value.utf8
+        return bytes.count == 64 && bytes.allSatisfy { byte in
+            (0x30...0x39).contains(byte) || (0x61...0x66).contains(byte)
+        }
+    }
+
     /// Trims surrounding whitespace, validates as a 64-character hex string, and
     /// lowercases it. Returns nil when `value` is missing or not a 32-byte hex
     /// identifier.
