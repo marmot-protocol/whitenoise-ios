@@ -4,6 +4,7 @@ import MarmotKit
 
 struct AIAgentsSettingsView: View {
     @Environment(AppState.self) private var appState
+    @State private var showSetupPrompt = false
 
     private var npub: String? {
         guard let account = appState.activeAccount else { return nil }
@@ -20,15 +21,76 @@ struct AIAgentsSettingsView: View {
             }
 
             Section {
-                Text("These are installation prompts. Choose your agent, copy its prompt, and paste it into that agent to connect it to White Noise. The prompt includes your npub (a public key, not a secret) and asks the agent to explain how the connector works before requesting your approval to install it. Only use an agent you run and trust; your private key is never included.")
+                Text("Copy this setup prompt and paste it into your AI agent to connect it to White Noise. The prompt includes your npub (a public key, not a secret) and tells the agent to explain how it works and get your approval before changing anything. Only connect an agent you run and trust; your private key is never included.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
-                ForEach(AIAgentConnector.allCases) { connector in
-                    AIAgentConnectorRow(connector: connector, npub: npub)
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { showSetupPrompt.toggle() }
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(L10n.string("Agent setup prompt"))
+                                    .font(.headline)
+                                Text(L10n.string("Works with Codex, Claude Code, OpenCode, Cursor, Goose, Pi, Hermes, and OpenClaw"))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: showSetupPrompt ? "chevron.up" : "chevron.down")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showSetupPrompt
+                        ? L10n.string("Hide setup prompt")
+                        : L10n.string("Show setup prompt"))
+                    .accessibilityIdentifier("aiAgents.setupPrompt.toggle")
+
+                    WNCopyButton(
+                        value: npub.map { AIAgentConnector.setupPrompt(npub: $0) } ?? "",
+                        accessibilityTitle: L10n.string("Copy setup prompt")
+                    ) { copied in
+                        WNCopyIcon(copied: copied)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.borderless)
+                    .tint(.primary)
+                    .accessibilityIdentifier("aiAgents.setupPrompt.copy")
+                }
+                .disabled(npub == nil)
+                .listRowSeparator(showSetupPrompt && npub != nil ? .hidden : .visible)
+
+                if showSetupPrompt, let npub {
+                    Text(AIAgentConnector.setupPrompt(npub: npub))
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.opacity)
+                        .accessibilityIdentifier("aiAgents.setupPrompt.text")
                 }
             } header: {
-                Text("Connectors")
+                Text("Setup Prompt")
+            }
+
+            Section {
+                ForEach(AIAgentConnector.allCases) { connector in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(connector.name)
+                            .font(.subheadline.weight(.medium))
+                        Text(connector.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("Supported Agents")
             }
 
             Section {
@@ -85,66 +147,5 @@ struct AIAgentsSettingsView: View {
         .localizedNavigationTitle("AI Agents")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("aiAgents.screen")
-    }
-}
-
-private struct AIAgentConnectorRow: View {
-    let connector: AIAgentConnector
-    let npub: String?
-    @State private var isExpanded = false
-
-    var body: some View {
-        // Separate Form rows keep the header stationary as the prompt row animates.
-        Group {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(connector.name)
-                                .font(.headline)
-                            Text(connector.subtitle)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded
-                    ? L10n.formatted("Hide %@ setup prompt", connector.name)
-                    : L10n.formatted("Show %@ setup prompt", connector.name))
-                .accessibilityIdentifier("aiAgents.\(connector.rawValue).toggle")
-
-                WNCopyButton(
-                    value: npub.map { connector.prompt(npub: $0) } ?? "",
-                    accessibilityTitle: L10n.formatted("Copy %@ setup prompt", connector.name)
-                ) { copied in
-                    WNCopyIcon(copied: copied)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.borderless)
-                .tint(.primary)
-                .accessibilityIdentifier("aiAgents.\(connector.rawValue).copy")
-            }
-            .disabled(npub == nil)
-            .listRowSeparator(isExpanded && npub != nil ? .hidden : .visible)
-
-            if isExpanded, let npub {
-                Text(connector.prompt(npub: npub))
-                    .font(.footnote.monospaced())
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .transition(.opacity)
-                    .accessibilityIdentifier("aiAgents.\(connector.rawValue).prompt")
-            }
-        }
     }
 }
