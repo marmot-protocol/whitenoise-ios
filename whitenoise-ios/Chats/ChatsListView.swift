@@ -40,13 +40,6 @@ struct ChatsListView: View {
         return offered && visible
     }
 
-    private var otherProfileRequestPresented: Bool {
-        let hasRequest: Bool = appState.deviceLinks.otherProfileRequest(using: appState) != nil
-        let noSheet: Bool = appState.deviceLinks.sheet == nil
-        let visible: Bool = chatsVisible && !showDiagnosticsPrompt && !secondarySheetVisible
-        return hasRequest && noSheet && visible
-    }
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appDensity) private var density
     @ScaledMetric(relativeTo: .title3) private var selectionIndicatorWidth = 24.0
@@ -374,27 +367,6 @@ struct ChatsListView: View {
                 Button(LinkThisDeviceCopy.action) { appState.deviceLinks.linkFromNewDeviceOffer() }
             } message: {
                 Text(LinkThisDeviceCopy.offer)
-            }
-            // A request for another signed-in profile: comparing needs that profile active.
-            .alert(
-                "Link a New Device?",
-                isPresented: Binding(
-                    get: { otherProfileRequestPresented },
-                    // Each button puts away its own request; deriving one here
-                    // could put away the next request instead.
-                    set: { _ in }
-                ),
-                presenting: appState.deviceLinks.otherProfileRequest(using: appState)
-            ) { request in
-                Button("Not Now", role: .cancel) { appState.deviceLinks.dismissOtherProfileRequest(request) }
-                Button("Review") {
-                    appState.deviceLinks.dismissOtherProfileRequest(request)
-                    Task { await appState.deviceLinks.reviewOtherProfileRequest(request, using: appState) }
-                }
-            } message: { request in
-                Text(L10n.formatted(
-                    "A device wants to link %@.", appState.displayName(forAccountIdHex: request.accountIdHex)
-                ))
             }
             .sheet(isPresented: $showDiagnosticsPrompt) {
                 DiagnosticsConsentSheet()
@@ -1959,6 +1931,26 @@ private struct ChatDestinationConversation: View, Equatable {
         .onAppear {
             HostActionPerformance.conversationBecameVisible(groupIdHex: target.groupIdHex)
         }
+        .background {
+            ManualUnreadClearOnOpen(groupIdHex: target.groupIdHex, viewModel: viewModel, appState: appState)
+        }
+    }
+}
+
+/// Reads runtime lifecycle state in its own body so a suspend/resume does not
+/// invalidate `ChatDestinationConversation` and rebuild the conversation.
+private struct ManualUnreadClearOnOpen: View {
+    let groupIdHex: String
+    let viewModel: ChatsListViewModel
+    let appState: AppState
+
+    var body: some View {
+        // Keyed on runtime readiness so a chat opened during foreground resume
+        // still clears its reminder once the runtime is back.
+        Color.clear
+            .task(id: "\(groupIdHex)/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)") {
+                await viewModel.clearManualUnreadReminderOnOpen(groupIdHex: groupIdHex)
+            }
     }
 }
 

@@ -110,8 +110,11 @@ nonisolated enum GroupSystemEventPresentation {
         )
     }
 
-    static func retentionSettingLabel(seconds: UInt64) -> String {
-        seconds == 0 ? L10n.string("Off") : retentionDurationText(seconds: seconds)
+    static func retentionSettingLabel(
+        seconds: UInt64,
+        locale: Locale = AppLanguage.currentLocale
+    ) -> String {
+        seconds == 0 ? L10n.string("Off") : retentionDurationText(seconds: seconds, locale: locale)
     }
 
     static func retentionDurationText(
@@ -252,37 +255,35 @@ nonisolated enum GroupSystemEventPresentation {
             if let systemType = trimmed(systemType) {
                 switch systemType {
                 case "member_added":
-                    if let text = memberAddedText(actor: resolvedActor, subject: resolvedSubject) {
-                        return text
-                    }
+                    return memberAddedText(actor: resolvedActor, subject: resolvedSubject)
+                        ?? L10n.string("Member added")
                 case "member_removed":
-                    if let text = memberRemovedText(actor: resolvedActor, subject: resolvedSubject) {
-                        return text
-                    }
+                    return memberRemovedText(actor: resolvedActor, subject: resolvedSubject)
+                        ?? L10n.string("Member removed")
                 case "member_left":
-                    if let text = memberLeftText(resolvedActor ?? resolvedSubject) {
-                        return text
-                    }
+                    return memberLeftText(resolvedActor ?? resolvedSubject)
+                        ?? L10n.string("Member left")
                 case "admin_added":
-                    if let text = adminAddedText(actor: resolvedActor, subject: resolvedSubject) {
-                        return text
-                    }
+                    return adminAddedText(actor: resolvedActor, subject: resolvedSubject)
+                        ?? L10n.string("Admin added")
                 case "admin_removed":
-                    if let text = adminRemovedText(actor: resolvedActor, subject: resolvedSubject) {
-                        return text
-                    }
+                    return adminRemovedText(actor: resolvedActor, subject: resolvedSubject)
+                        ?? L10n.string("Admin removed")
                 case "group_renamed":
                     return groupRenamedText(actor: resolvedActor, groupName: groupName)
                 case "group_avatar_changed":
                     return groupAvatarChangedText(actor: resolvedActor)
                 case "disappearing_timer_changed":
-                    if let newRetentionSeconds {
-                        return disappearingTimerText(
-                            actor: resolvedActor,
-                            oldRetentionSeconds: oldRetentionSeconds,
-                            newRetentionSeconds: newRetentionSeconds
-                        )
+                    guard let newRetentionSeconds else {
+                        return L10n.string("Disappearing messages changed")
                     }
+                    return disappearingTimerText(
+                        actor: resolvedActor,
+                        oldRetentionSeconds: oldRetentionSeconds,
+                        newRetentionSeconds: newRetentionSeconds
+                    )
+                case "group_disbanded":
+                    return groupDisbandedText(actor: resolvedActor)
                 default:
                     break
                 }
@@ -405,6 +406,17 @@ nonisolated enum GroupSystemEventPresentation {
                 L10n.formatted("%@ changed the group photo", actor)
             case nil:
                 L10n.string("Group avatar changed")
+            }
+        }
+
+        private func groupDisbandedText(actor: Participant?) -> String {
+            switch actor {
+            case .current?:
+                L10n.string("You ended the group")
+            case .other(let actor)?:
+                L10n.formatted("%@ ended the group", actor)
+            case nil:
+                L10n.string("Group ended")
             }
         }
 

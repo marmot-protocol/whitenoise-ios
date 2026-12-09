@@ -53,24 +53,15 @@ struct DeviceLinkPresentationTests {
 
     // MARK: Requests on a device already signed in
 
-    @Test func theNewestRequestNeedingAttentionPresentsItself() {
+    @Test func pendingRequestsIncludeBlockedStatesNewestFirst() {
         let prompts = [
             linkPrompt("limited", .rateLimited(retryAt: 1)),
             linkPrompt("old", .comparing(code: linkCode())),
             linkPrompt("new", .preparing),
             linkPrompt("done", .ended(reason: .cancelled)),
         ]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: nil, dismissedIDs: []) == "new")
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new"]
-        ) == "old")
-        // One MDK can't link yet still presents itself, to say why.
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new", "old"]
-        ) == "limited")
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new", "old", "limited"]
-        ) == nil)
+        // Waiting requests remain discoverable through pending() for the banner and Devices screen.
+        #expect(DeviceLinkPromptPolicy.pending(prompts).map(\.promptId) == ["new", "old", "limited"])
     }
 
     @Test func aRequestThatCantBeLinkedYetOffersOnlyNotNow() {
@@ -87,13 +78,67 @@ struct DeviceLinkPresentationTests {
         }
     }
 
-    @Test func aRequestOnScreenStaysThroughItsOutcome() {
-        let prompts = [linkPrompt("a", .linked), linkPrompt("b", .preparing)]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: "a", dismissedIDs: []) == "a")
-        // Once MDK stops listing it, the sheet moves on.
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: [linkPrompt("b", .preparing)], presentedID: "a", dismissedIDs: []
-        ) == "b")
+    @Test func repeatedLinkRequestsEscalateToWarningBannerOnlyWhileARequestWaits() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        var tracker = DeviceLinkRepeatedRequestTracker()
+
+        tracker.record(promptIDs: ["req-1"], at: base)
+        #expect(!tracker.hasRepeatedRequests(at: base))
+
+        // Re-observing the same prompt does not trigger the repeated warning.
+        tracker.record(promptIDs: ["req-1"], at: base.addingTimeInterval(60))
+        #expect(!tracker.hasRepeatedRequests(at: base.addingTimeInterval(60)))
+
+        // A second distinct request within one hour triggers the repeated warning banner.
+        tracker.record(promptIDs: ["req-2"], at: base.addingTimeInterval(120))
+        #expect(tracker.hasRepeatedRequests(at: base.addingTimeInterval(120)))
+
+        let waitingBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: ["req-2"],
+            presentedPromptID: nil,
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(waitingBanner == .repeatedLinkRequests)
+
+        // When no actionable unpresented request remains, the escalated banner does not persist.
+        let clearedBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: [],
+            presentedPromptID: nil,
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(clearedBanner == nil)
+
+        let presentedBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: ["req-2"],
+            presentedPromptID: "req-2",
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(presentedBanner == nil)
+
+        // After the one-hour window passes, old entries age out and re-observing
+        // a >1h-old prompt does not re-count it as a new request.
+        let afterWindow = base.addingTimeInterval(3_721)
+        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
+        tracker.record(promptIDs: ["req-1", "req-3"], at: afterWindow)
+        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
+
+        // Approving a request removes it and ignores stale re-observations of that prompt ID.
+        var approved = DeviceLinkRepeatedRequestTracker()
+        approved.record(promptIDs: ["req-a", "req-b"], at: base)
+        #expect(approved.hasRepeatedRequests(at: base))
+        approved.recordApproved(promptID: "req-a")
+        #expect(!approved.hasRepeatedRequests(at: base))
+        approved.record(promptIDs: ["req-a", "req-b"], at: base.addingTimeInterval(30))
+        #expect(!approved.hasRepeatedRequests(at: base.addingTimeInterval(30)))
     }
 
     @Test func pendingRequestsListNewestFirstAndSkipFinishedOnes() {

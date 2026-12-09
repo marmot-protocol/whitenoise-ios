@@ -49298,6 +49298,12 @@ public enum AppGroupHydrationQuarantineReasonFfi {
      * state.
      */
     case rewindRestoreFailed
+    /**
+     * Stored group uses an MLS ciphersuite not enabled in this runtime's
+     * supported ciphersuites; reopening with that suite configured and
+     * re-hydrating recovers the group.
+     */
+    case unsupportedCiphersuite
 }
 
 
@@ -49326,6 +49332,8 @@ public struct FfiConverterTypeAppGroupHydrationQuarantineReasonFfi: FfiConverter
         case 5: return .pendingCommitRecoveryFailed
 
         case 6: return .rewindRestoreFailed
+
+        case 7: return .unsupportedCiphersuite
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -49357,6 +49365,10 @@ public struct FfiConverterTypeAppGroupHydrationQuarantineReasonFfi: FfiConverter
 
         case .rewindRestoreFailed:
             writeInt(&buf, Int32(6))
+
+
+        case .unsupportedCiphersuite:
+            writeInt(&buf, Int32(7))
 
         }
     }

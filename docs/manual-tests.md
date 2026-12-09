@@ -976,8 +976,11 @@ Developer Tools setting.
       another device?"; Link This iPhone starts the link. A never asks this.
       Fallbacks: Devices → Link to Another Device on B; Add a New Device, or
       tapping B's sign-in, on A shows the steps and waits.
-- [ ] B: Start Linking shows Waiting for Your Other Device. A presents Link New
-      Device over whatever screen is open, then the same seven emoji as B.
+- [ ] B: Start Linking shows Waiting for Your Other Device. A does **not**
+      auto-present Link New Device over the current screen; instead, A surfaces
+      the request in the Chats banner and Devices → Link Requests. Tapping the
+      request opens Link New Device showing the same seven emoji as B, and the
+      Link button stays disabled for about 1 second after the emoji appear.
 - [ ] Name the device on A, keep both toggles on, tap They Match — Link Device;
       tap They Match on B. B goes through Confirm on Your Other Device and
       Linking… to Device Linked; A shows Device Linked.
@@ -988,9 +991,13 @@ Developer Tools setting.
       Remove from This Device deletes B's copy. Signing in on B again offers
       Remove Unlinked Profile?, then sets up afresh and can link again.
 - [ ] Another profile: with a second profile active on A, start a link for the
-      first profile from B. A shows "Link a New Device?" naming the profile and
-      a Chats banner; Not Now keeps it under Devices → Other Profiles; Review
-      switches profiles and shows the emoji.
+      first profile from B. A does **not** auto-present a modal alert; A shows a
+      Chats banner naming the profile and lists the request under Devices →
+      Other Profiles. Tapping Review switches profiles and shows the emoji.
+- [ ] Repeated link requests: trigger two distinct link requests for the same
+      profile within an hour without approving the first. While a request is
+      still waiting, the Chats banner escalates to the repeated-request warning;
+      once no waiting request remains, the banner clears.
 - [ ] Names: approving a first link asks for this device's name too; afterwards
       no device reads "Unnamed device" on either side. Device Linked on the new
       device offers Name This iPhone; Save renames it on every device.
@@ -1465,6 +1472,23 @@ iOS 26 and UIKit takes over the navigation bar when a native field activates.
       links, promote a member, remove admin status, and remove a member.
 - [ ] Group Details: a non-admin sees the member list but no add/manage
       controls.
+- [ ] Non-admin disappearing-message controls: in a 3+ member group with a
+      non-admin account, open Group Info (both with disappearing messages Off
+      and with an active timer such as 1 day). Verify the header Disappearing
+      item is visually read-only without relying only on opacity or color
+      (dashed ring + lock badge + compact current duration), never opens the
+      editor or triggers haptics/loading on tap, and the Settings row shows the
+      current duration with "Only admins can change this." and no chevron.
+      Verify live promotion to admin enables both controls without reopening
+      Group Info, and live demotion while the retention editor sheet is open
+      dismisses the sheet and reverts both controls to read-only. Confirm an
+      ended/disbanded group shows read-only status without the admin-only
+      explanation, and a 2-member direct message still allows editing
+      disappearing messages. Check Light/Dark mode, Increased Contrast,
+      Differentiate Without Color, Bold Text, accessibility Dynamic Type (AX3),
+      compact iPhone, iPad, RTL, a verbose localization (such as German),
+      VoiceOver (announced as static text with duration and admin-only reason,
+      no Button trait), and Voice Control (not numbered as a tappable button).
 - [ ] Group Details: an admin who isn't the last admin leaves directly (MDK
       steps them down); the last admin cannot leave or step down until another
       admin exists.
@@ -1960,14 +1984,16 @@ Marmot root. Automated simulator checks do not replace these device checks.
       deleted or hidden message shows “No reactions”; a failed read shows Retry.
       Switching profiles or backgrounding/resuming never shows another profile's list.
 - [ ] Developer Key Packages shows current and superseded relay events.
-- [ ] Without saved acceptance, first-account Welcome shows the policy links and **Agree &
-      Continue** before Sign In/Sign Up. Opening either policy does not accept it.
-      Agree & Continue reveals both account actions without starting either flow.
-      Cancelling account setup, relaunching, and removing all accounts keep saved
-      acceptance; Erase App Data restores the agreement. Add Profile goes directly
-      to Sign In/Sign Up, including on older installations without saved acceptance.
-      Opening Add Profile does not save acceptance on the user's behalf.
-      The Terms of Service link opens
+- [ ] Without saved acceptance, first-account Welcome shows the agreement notice
+      with both policy links alongside **Sign In** and **Sign Up** immediately.
+      Opening either policy or dismissing/leaving Welcome without choosing Sign In
+      or Sign Up does not accept it. Tapping **Sign In** or **Sign Up** saves
+      acceptance and opens that flow directly. Cancelling account setup,
+      relaunching, and removing all accounts keep saved acceptance (returning
+      Welcome shows no notice); Erase App Data restores the notice. Add Profile
+      shows Sign In and Sign Up with no notice, including on older installations
+      without saved acceptance, and opening Add Profile does not save acceptance
+      on the user's behalf. The Terms of Service link opens
       https://whitenoise.chat/terms and Acceptable Use Policy opens #section-7.
 
 - [ ] In a blocked direct chat, the composer explains “You blocked this user” and

@@ -1,7 +1,8 @@
+import MarmotKit
 import SwiftUI
 
 /// On a device that already has the chats: what to do on the new device. The
-/// new device asks to link; its request replaces this sheet when it arrives.
+/// new device asks to link; once a request arrives, the user taps to open it.
 struct AddDeviceView: View {
     @Environment(AppState.self) private var appState
 
@@ -29,12 +30,19 @@ struct AddDeviceView: View {
                         Label("Show This Profile’s Keys", systemImage: "key")
                     }
 
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Waiting for a request…")
-                            .foregroundStyle(.secondary)
+                    if let pending = store.pendingPrompts.first {
+                        WNButton(title: "Review", size: .standard) {
+                            store.present(.approve(promptID: pending.promptId))
+                        }
+                        .padding(.top, 8)
+                    } else {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Waiting for a request…")
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 8)
                     }
-                    .padding(.top, 8)
 
                     Text("Both devices need an up-to-date version of White Noise.")
                         .font(.footnote)

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import whitenoise_ios
@@ -297,13 +298,19 @@ struct AgentItemSupportTests {
             LocalSendAcceptanceFfi(clientToken: token, messageIdHex: requestId)
         }
 
-        // Still pending before any item settles it.
+        // Still pending before any item from the targeted agent settles it.
         #expect(store.isPending(key: key))
-        store.reconcile(settledEventIds: [hex("88")])
+        store.reconcile(settledEvents: [
+            AgentSettledEventKey(agentPubkeyHex: agent, requestEventIdHex: hex("88")),
+            // Another member/agent naming `requestId` in `settles` MUST NOT clear pending state.
+            AgentSettledEventKey(agentPubkeyHex: hex("bb"), requestEventIdHex: requestId),
+        ])
         #expect(store.isPending(key: key))
 
-        // Clears once the item lists `requestId` in `settles`.
-        store.reconcile(settledEventIds: [requestId])
+        // Clears once the targeted agent lists `requestId` in `settles`.
+        store.reconcile(settledEvents: [
+            AgentSettledEventKey(agentPubkeyHex: agent, requestEventIdHex: requestId)
+        ])
         #expect(!store.isPending(key: key))
 
         // Sender is known for the settled item.
@@ -501,12 +508,13 @@ struct AgentItemSupportTests {
             placement: .window
         )
 
-        // Main timeline shows only the turn and the subagent task row — child items live in the thread.
+        // Main timeline hides the running turn (surfaced in the bottom activity bar)
+        // and keeps only the subagent task row — child items live in the thread.
         let mainIds = viewModel.timeline.compactMap { item -> String? in
             if case .message(let r, _) = item.kind { return r.messageIdHex }
             return nil
         }
-        #expect(mainIds == [turnId, taskId])
+        #expect(mainIds == [taskId])
 
         // Running turn is surfaced for the easy-to-reach Stop bar.
         #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
@@ -517,8 +525,8 @@ struct AgentItemSupportTests {
         #expect(summary.directChildMessageIds == [childToolId, childApprovalId, childWordsId])
         #expect(summary.waitingInteractions.map(\.messageIdHex) == [childApprovalId])
         #expect(viewModel.subagentThreadItems(forTaskMessageId: taskId).count == 3)
-        #expect(viewModel.waitingAgentSubagents.map(\.task.messageIdHex) == [taskId])
-        #expect(viewModel.waitingAgentSubagents.map(\.waiting.messageIdHex) == [childApprovalId])
+        #expect(viewModel.allWaitingAgentInteractions.compactMap(\.parentSubagentTask?.messageIdHex) == [taskId])
+        #expect(viewModel.allWaitingAgentInteractions.map(\.item.messageIdHex) == [childApprovalId])
     }
 
     // MARK: - CodeRabbit regressions: secret questions, draft insertion, session target, ambiguous sends
@@ -675,7 +683,9 @@ struct AgentItemSupportTests {
         #expect(recoveredCompleted?.messageIdHex == completedId)
         #expect(store.pendingRequest(forKey: completedKey)?.requestEventIdHex == completedId)
         #expect(store.isControlDisabled(key: completedKey))
-        store.reconcile(settledEventIds: [completedId])
+        store.reconcile(settledEvents: [
+            AgentSettledEventKey(agentPubkeyHex: agent, requestEventIdHex: completedId)
+        ])
         #expect(!store.isPending(key: completedKey))
 
         let queuedId = hex("c2")
@@ -915,20 +925,20 @@ struct AgentItemSupportTests {
         #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) != nil)
         #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
         #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [sessionId])
-        #expect(viewModel.waitingAgentSubagents.map(\.waiting.messageIdHex) == [childApprovalId])
+        #expect(viewModel.allWaitingAgentInteractions.compactMap { $0.parentSubagentTask != nil ? $0.item.messageIdHex : nil } == [childApprovalId])
 
         // Optimistic delete immediately masks the structured card and removes it from waiting summaries.
         viewModel.timelineStore.applyOptimisticDelete(childApprovalId)
         #expect(viewModel.isDeleted(childApprovalId))
         #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) == nil)
-        #expect(viewModel.waitingAgentSubagents.isEmpty)
+        #expect(viewModel.allWaitingAgentInteractions.filter { $0.parentSubagentTask != nil }.isEmpty)
         #expect(viewModel.subagentThreadSummary(forTaskMessageId: taskId)?.waitingInteractions.isEmpty == true)
 
         // Rolling back optimistic delete restores projection and waiting summary.
         viewModel.timelineStore.rollbackOptimisticDelete(childApprovalId)
         #expect(!viewModel.isDeleted(childApprovalId))
         #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) != nil)
-        #expect(viewModel.waitingAgentSubagents.map(\.waiting.messageIdHex) == [childApprovalId])
+        #expect(viewModel.allWaitingAgentInteractions.compactMap { $0.parentSubagentTask != nil ? $0.item.messageIdHex : nil } == [childApprovalId])
 
         // Projected deletion masks main-chat and subagent structured items and drops them from summaries.
         var deletedSession = sessionRecord
@@ -957,7 +967,7 @@ struct AgentItemSupportTests {
         #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) == nil)
         #expect(viewModel.activeRunningAgentTurns.isEmpty)
         #expect(viewModel.latestAgentSessions.isEmpty)
-        #expect(viewModel.waitingAgentSubagents.isEmpty)
+        #expect(viewModel.allWaitingAgentInteractions.isEmpty)
 
         // Inside the subagent thread, the deleted structured item falls through to deletion presentation.
         let childItem = try #require(viewModel.subagentThreadItems(forTaskMessageId: taskId).first)
@@ -1418,12 +1428,12 @@ struct AgentItemSupportTests {
         )
         #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
         #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [sessionId])
-        #expect(viewModel.waitingAgentSubagents.map(\.task.messageIdHex) == [taskId])
+        #expect(viewModel.allWaitingAgentInteractions.compactMap(\.parentSubagentTask?.messageIdHex) == [taskId])
 
         viewModel.applyBlockedAuthors([agent])
         #expect(viewModel.activeRunningAgentTurns.isEmpty)
         #expect(viewModel.latestAgentSessions.isEmpty)
-        #expect(viewModel.waitingAgentSubagents.isEmpty)
+        #expect(viewModel.allWaitingAgentInteractions.isEmpty)
     }
 
     @MainActor
@@ -1465,7 +1475,1544 @@ struct AgentItemSupportTests {
         #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [hex("52"), hex("53")])
     }
 
+    // MARK: - v0.1.0-rc.1 Schema, Off-Window Hydration, Turn Grouping & Settled Notification Cleanup
+
+    @Test func parsesV010Rc1SessionAndLivenessNoticeFields() throws {
+        let owner = hex("11")
+        let sessionJson = """
+        {
+          "type": "session",
+          "body": {
+            "harness_version": "0.171.0",
+            "title": "Refactor parser",
+            "label": "mac-studio",
+            "owner": "\(owner)",
+            "rights": {
+              "prompt": "everyone",
+              "approve": ["\(owner)"]
+            },
+            "capabilities": {
+              "interrupt": false,
+              "mid_turn": "fold",
+              "files_in": "images"
+            },
+            "context": {
+              "used": 45000,
+              "size": 200000
+            },
+            "settings": [
+              {"id": "model", "label": "Model", "value": "gpt-5", "options": ["gpt-5"]},
+              {"id": "prompt", "label": "Who may prompt", "value": "everyone", "options": ["default", "owner", "everyone"], "approve": true},
+              {"id": "approve", "label": "Who may approve", "value": "owner", "options": ["default", "owner", "everyone"], "approve": true}
+            ]
+          }
+        }
+        """
+        guard case .session(let session) = AgentItemBody.parse(fieldsJson: sessionJson, expectedType: "session") else {
+            Issue.record("Expected session body")
+            return
+        }
+        #expect(session.title == "Refactor parser")
+        #expect(session.label == "mac-studio")
+        #expect(session.owner == owner)
+        #expect(session.rights?.prompt == .everyone)
+        #expect(session.rights?.approve == .members([owner]))
+        #expect(session.rights?.prompt?.includes(accountIdHex: hex("99")) == true)
+        #expect(session.rights?.approve?.includes(accountIdHex: owner) == true)
+        #expect(session.rights?.approve?.includes(accountIdHex: hex("99")) == false)
+        #expect(session.capabilities?.interrupt == false)
+        #expect(session.capabilities?.midTurn == .fold)
+        #expect(session.capabilities?.filesIn == .images)
+        #expect(!session.canInterrupt)
+        #expect(session.context?.used == 45_000)
+        #expect(session.context?.size == 200_000)
+        #expect(session.context?.percentage == 23)
+        #expect(session.modelSummary == "gpt-5")
+        #expect(session.permissionSettings.map(\.id) == ["prompt", "approve"])
+        #expect(session.harnessSettings.map(\.id) == ["model"])
+
+        // Zero-sized context must decode as absent (D-198 requires strictly positive size).
+        let zeroContextJson = #"{"type":"session","body":{"harness_version":"1","context":{"used":0,"size":0}}}"#
+        if case .session(let zeroSession) = AgentItemBody.parse(fieldsJson: zeroContextJson, expectedType: "session") {
+            #expect(zeroSession.context == nil)
+            #expect(zeroSession.canInterrupt)
+        } else {
+            Issue.record("Expected session with zero context")
+        }
+
+        // Liveness notice (D-199).
+        let livenessJson = #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":1000,"heartbeat_secs":900}}}"#
+        guard case .notice(let notice) = AgentItemBody.parse(fieldsJson: livenessJson, expectedType: "notice"),
+              let liveness = notice.liveness else {
+            Issue.record("Expected notice with liveness")
+            return
+        }
+        #expect(notice.kind == "status")
+        #expect(liveness.evaluatedState(nowUnixSeconds: 1_500) == .running(updatedAt: 1_000))
+        #expect(liveness.evaluatedState(nowUnixSeconds: 2_020) == .running(updatedAt: 1_000))
+        #expect(liveness.evaluatedState(nowUnixSeconds: 2_021) == .stale(updatedAt: 1_000))
+        let stopped = AgentItemBody.NoticeLiveness(status: .stopped, updatedAt: 1_000, heartbeatSecs: 900)
+        #expect(stopped.evaluatedState(nowUnixSeconds: 1_001) == .stopped(updatedAt: 1_000))
+    }
+
+    @Test func repeatedSingleCardinalityTagsAreIgnoredOnKind9() {
+        let singleCommentary = [MessageTagFfi(values: ["phase", "commentary"]), MessageTagFfi(values: ["turn", "t1"])]
+        #expect(MessageSemantics.isAgentCommentary(tags: singleCommentary))
+        #expect(MessageSemantics.agentTurnId(in: singleCommentary) == "t1")
+
+        let repeated = [
+            MessageTagFfi(values: ["phase", "commentary"]),
+            MessageTagFfi(values: ["phase", "commentary"]),
+            MessageTagFfi(values: ["turn", "t1"]),
+            MessageTagFfi(values: ["turn", "t2"]),
+            MessageTagFfi(values: ["subagent", "sub1"]),
+            MessageTagFfi(values: ["subagent", "sub2"]),
+        ]
+        #expect(!MessageSemantics.isAgentCommentary(tags: repeated))
+        #expect(MessageSemantics.agentTurnId(in: repeated) == nil)
+        #expect(MessageSemantics.agentSubagentTaskId(in: repeated) == nil)
+    }
+
+    @Test func offWindowHydrationResolvesLongLivedSessionsPastHistoryCutoffAndSkipsDeleted() async throws {
+        let agent = hex("aa")
+        let groupId = hex("bb")
+        let oldSessionId = hex("10")
+        let deletedNewerSessionId = hex("11")
+        let livenessEventId = hex("20")
+
+        // Simulate a busy chat where the surviving session & liveness first events sit
+        // well behind 2,500 intervening tool/turn first events (beyond any 2,000-row cap).
+        var firstEvents: [AppMessageRecordFfi] = [
+            appRecord(
+                messageIdHex: oldSessionId,
+                groupIdHex: groupId,
+                sender: agent,
+                plaintext: "Session started",
+                kind: MessageSemantics.kindAgentActivity,
+                tags: [
+                    MessageTagFfi(values: ["seq", "1"]),
+                    MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0"}}"#]),
+                ],
+                recordedAt: 100,
+                receivedAt: 100
+            ),
+            appRecord(
+                messageIdHex: livenessEventId,
+                groupIdHex: groupId,
+                sender: agent,
+                plaintext: "Running",
+                kind: MessageSemantics.kindAgentActivity,
+                tags: [
+                    MessageTagFfi(values: ["seq", "2"]),
+                    MessageTagFfi(values: ["fields", #"{"type":"notice","body":{"kind":"status"}}"#]),
+                ],
+                recordedAt: 105,
+                receivedAt: 105
+            ),
+        ]
+        for index in 0..<2_500 {
+            let suffix = String(format: "%04x", index + 1)
+            let id = String(repeating: "0", count: 60) + suffix
+            firstEvents.append(appRecord(
+                messageIdHex: id,
+                groupIdHex: groupId,
+                sender: agent,
+                plaintext: "tool \(index)",
+                kind: MessageSemantics.kindAgentActivity,
+                tags: [
+                    MessageTagFfi(values: ["seq", "1"]),
+                    MessageTagFfi(values: ["fields", #"{"type":"tool","body":{"kind":"command"}}"#]),
+                ],
+                recordedAt: UInt64(200 + index),
+                receivedAt: UInt64(200 + index)
+            ))
+        }
+        // A newer session first event exists, but MDK has marked it deleted.
+        firstEvents.append(appRecord(
+            messageIdHex: deletedNewerSessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "Deleted session",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [
+                MessageTagFfi(values: ["seq", "1"]),
+                MessageTagFfi(values: ["fields", #"{"type":"session","body":{"harness_version":"1.0"}}"#]),
+            ],
+            recordedAt: 5_000,
+            receivedAt: 5_000
+        ))
+
+        let foldedOldSession = timelineRecord(
+            messageIdHex: oldSessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "Session updated",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 42,
+                itemId: "sess-1",
+                itemType: "session",
+                state: .running,
+                title: "Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","context":{"used":12000,"size":100000},"settings":[{"id":"model","label":"Model","value":"new"}]}}"#
+            )
+        )
+        let sameSecondDecoy = timelineRecord(
+            messageIdHex: hex("19"),
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "other",
+            kind: MessageSemantics.kindChat,
+            timelineAt: 100
+        )
+        var deletedNewerSession = timelineRecord(
+            messageIdHex: deletedNewerSessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 5_000,
+            agentItem: nil
+        )
+        deletedNewerSession.deleted = true
+        let foldedLiveness = timelineRecord(
+            messageIdHex: livenessEventId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "Running",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 105,
+            agentItem: makeAgentItem(
+                version: 99,
+                itemId: "status-1",
+                itemType: "notice",
+                state: .done,
+                title: "Agent status",
+                fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":9999,"heartbeat_secs":900}}}"#
+            )
+        )
+
+        var seenQueries: [TimelineMessageQueryFfi] = []
+        let hydrated = try await AgentOffWindowHydration.hydrate(
+            groupIdHex: groupId,
+            fetchFirstEvents: { firstEvents },
+            fetchTimelinePage: { query in
+                seenQueries.append(query)
+                if query.since == 5_000 {
+                    return TimelinePageFfi(messages: [deletedNewerSession], hasMoreBefore: false, hasMoreAfter: false)
+                }
+                if query.since == 100 {
+                    // Exercise same-second pagination: first page returns a decoy with `hasMoreBefore: true`.
+                    if query.beforeMessageId == nil {
+                        return TimelinePageFfi(messages: [sameSecondDecoy], hasMoreBefore: true, hasMoreAfter: false)
+                    }
+                    return TimelinePageFfi(messages: [foldedOldSession], hasMoreBefore: false, hasMoreAfter: false)
+                }
+                if query.since == 105 {
+                    return TimelinePageFfi(messages: [foldedLiveness], hasMoreBefore: false, hasMoreAfter: false)
+                }
+                return TimelinePageFfi(messages: [], hasMoreBefore: false, hasMoreAfter: false)
+            }
+        )
+
+        // All point-range queries use exclusive `until = since + 1` matching MDK's SQL contract.
+        #expect(seenQueries.allSatisfy { query in
+            guard let since = query.since, let until = query.until else { return false }
+            return until == since + 1 && query.sender == agent
+        })
+        let hydratedSession = try #require(hydrated.first(where: { $0.messageIdHex == oldSessionId }))
+        #expect(hydratedSession.agentItem?.version == 42)
+        let hydratedLiveness = try #require(hydrated.first(where: { $0.messageIdHex == livenessEventId }))
+        #expect(hydratedLiveness.agentItem?.version == 99)
+        #expect(hydrated.contains(where: { $0.messageIdHex == deletedNewerSessionId }) == false)
+    }
+
+    @MainActor
+    @Test func transcriptFilterHidesSessionsNonFailedTurnsAndLivenessWhileCarryingDayDividersForward() throws {
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Codex", id: hex("bb")))
+        let agent = hex("aa")
+        let joinSessionId = hex("09")
+        let activeSessionId = hex("0a")
+        let runningTurnId = hex("10")
+        let doneTurnId = hex("11")
+        let failedTurnId = hex("12")
+        let reasoningId = hex("13")
+        let toolId = hex("14")
+        let commentaryId = hex("15")
+        let approvalId = hex("16")
+        let replyId = hex("17")
+        let statusNoticeId = hex("18")
+
+        // Day 1: hidden join session + active session + liveness notice + done turn; visible reasoning + tool + reply
+        // Day 2: hidden running turn starts the new day, followed by visible approval + failed turn -> day 2 divider must carry forward to approval!
+        let day1: UInt64 = 1_700_000_000
+        let day2: UInt64 = day1 + 86_400
+
+        let records: [TimelineMessageRecordFfi] = [
+            timelineRecord(
+                messageIdHex: joinSessionId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "Joined",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day1,
+                agentItem: makeAgentItem(
+                    itemId: "sess-join",
+                    itemType: "session",
+                    state: .done,
+                    title: "Session",
+                    fieldsJson: #"{"type":"session","body":{"harness_version":"1.0"}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: activeSessionId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "Running",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day1 + 1,
+                agentItem: makeAgentItem(
+                    itemId: "sess-active",
+                    itemType: "session",
+                    state: .running,
+                    title: "Session",
+                    fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"claude-sonnet-5-5"}]}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: statusNoticeId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "Running",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day1 + 2,
+                agentItem: makeAgentItem(
+                    itemId: "status",
+                    itemType: "notice",
+                    state: .done,
+                    title: "Agent status",
+                    fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":1,"heartbeat_secs":900}}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: doneTurnId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day1 + 3,
+                agentItem: makeAgentItem(
+                    itemId: "turn-1",
+                    itemType: "turn",
+                    state: .done,
+                    title: "Finished",
+                    fieldsJson: #"{"type":"turn","body":{"started_by":"user","duration_ms":4200}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: reasoningId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "Let me inspect the parser...",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day1 + 4,
+                agentItem: makeAgentItem(
+                    itemId: "reason-1",
+                    itemType: "reasoning",
+                    state: .done,
+                    title: "Thinking",
+                    fieldsJson: #"{"type":"reasoning","body":{}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: toolId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "swift test",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day1 + 5,
+                agentItem: makeAgentItem(
+                    itemId: "tool-1",
+                    itemType: "tool",
+                    state: .done,
+                    title: "Ran a command",
+                    fieldsJson: #"{"type":"tool","body":{"kind":"command","name":"shell","command":"swift test","exit_code":0}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: commentaryId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "Checking test results...",
+                kind: MessageSemantics.kindChat,
+                tags: [MessageTagFfi(values: ["turn", "t1"]), MessageTagFfi(values: ["phase", "commentary"])],
+                timelineAt: day1 + 6
+            ),
+            timelineRecord(
+                messageIdHex: replyId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "All tests pass.",
+                kind: MessageSemantics.kindChat,
+                tags: [MessageTagFfi(values: ["turn", "t1"])],
+                timelineAt: day1 + 7
+            ),
+            // Day 2 starts with a hidden running turn, followed by a visible approval and a visible failed turn.
+            timelineRecord(
+                messageIdHex: runningTurnId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day2,
+                agentItem: makeAgentItem(
+                    itemId: "turn-2",
+                    itemType: "turn",
+                    state: .running,
+                    title: "Working",
+                    fieldsJson: #"{"type":"turn","body":{"started_by":"user"}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: approvalId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "git push",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day2 + 1,
+                agentItem: makeAgentItem(
+                    itemId: "appr-1",
+                    itemType: "approval",
+                    state: .waiting,
+                    title: "Allow this command?",
+                    fieldsJson: #"{"type":"approval","body":{"choices":[{"id":"allow","label":"Allow","effect":"allow"}]}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: failedTurnId,
+                groupIdHex: hex("bb"),
+                sender: agent,
+                plaintext: "Provider rate limited",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: day2 + 2,
+                agentItem: makeAgentItem(
+                    itemId: "turn-3",
+                    itemType: "turn",
+                    state: .failed,
+                    title: "Turn failed",
+                    fieldsJson: #"{"type":"turn","body":{"started_by":"user"}}"#
+                )
+            ),
+        ]
+
+        viewModel.applyTimelinePage(
+            TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+
+        // Sessions (both done + running), liveness status, and non-failed turns are hidden;
+        // reasoning, tool, commentary, reply, approval, and FAILED turn remain visible!
+        let visibleMessageIds = viewModel.timeline.compactMap { item -> String? in
+            if case .message(let record, _) = item.kind { return record.messageIdHex }
+            return nil
+        }
+        #expect(visibleMessageIds == [reasoningId, toolId, commentaryId, replyId, approvalId, failedTurnId])
+
+        // Day dividers must carry forward cleanly to the first visible item on Day 1 (reasoningId)
+        // and the first visible item on Day 2 (approvalId) even though Day 1 and Day 2 both began
+        // with hidden rows!
+        let calendar = Calendar(identifier: .gregorian)
+        let headings = viewModel.timelineDayHeadings(calendar: calendar)
+        #expect(headings.orderedHeaderIDs == ["msg:\(reasoningId)", "msg:\(approvalId)"])
+    }
+
+    @MainActor
+    @Test func settledWaitingAgentItemEmitsNotificationCleanupId() {
+        let store = TimelineStore(appState: AppState.test(), groupIdHex: hex("bb"))
+        let agent = hex("aa")
+        let approvalId = hex("61")
+
+        let waiting = timelineRecord(
+            messageIdHex: approvalId,
+            groupIdHex: hex("bb"),
+            sender: agent,
+            plaintext: "rm -rf /tmp/test",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 10,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemId: "a1",
+                itemType: "approval",
+                state: .waiting,
+                title: "Allow?",
+                fieldsJson: #"{"type":"approval","body":{"choices":[{"id":"allow","label":"Allow","effect":"allow"}]}}"#,
+                alerts: true
+            )
+        )
+        store.applyTimelinePage(TimelinePageFfi(messages: [waiting], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        #expect(store.consumeSettledWaitingNotificationIds().isEmpty)
+
+        let done = timelineRecord(
+            messageIdHex: approvalId,
+            groupIdHex: hex("bb"),
+            sender: agent,
+            plaintext: "Answered: Allow",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 10,
+            agentItem: makeAgentItem(
+                version: 2,
+                itemId: "a1",
+                itemType: "approval",
+                state: .done,
+                title: "Allow?",
+                fieldsJson: #"{"type":"approval","body":{"choices":[{"id":"allow","label":"Allow","effect":"allow"}],"answer":{"choice":"allow"}}}"#
+            )
+        )
+        store.applyTimelinePage(TimelinePageFfi(messages: [done], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        #expect(store.consumeSettledWaitingNotificationIds() == [approvalId])
+        #expect(store.consumeSettledWaitingNotificationIds().isEmpty)
+    }
+
+    @Test func sessionTargetedControlsCarrySessionEventIdTag() {
+        let agent = hex("aa")
+        let sessionEventId = hex("42")
+        let newSession = AgentRequestBuilder.newSession(agentPubkeyHex: agent, targetEventIdHex: sessionEventId)
+        #expect(newSession.tags.contains(["e", sessionEventId]))
+        #expect(newSession.targetAgentPubkeyHex == agent)
+
+        let setPerm = AgentRequestBuilder.setSetting(
+            agentPubkeyHex: agent,
+            settingId: "prompt",
+            value: "everyone",
+            label: "Who may prompt",
+            targetEventIdHex: sessionEventId
+        )
+        #expect(setPerm.tags.contains(["e", sessionEventId]))
+
+        let own = AgentRequestBuilder.ownAction(
+            agentPubkeyHex: agent,
+            actionId: "compact",
+            label: "Compact",
+            targetEventIdHex: sessionEventId
+        )
+        #expect(own.tags.contains(["e", sessionEventId]))
+    }
+
+    @MainActor
+    @Test func capabilitiesGateInterruptAndComposerHints() {
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent", id: hex("bb")))
+        let agent = hex("aa")
+        let sessionRecord = timelineRecord(
+            messageIdHex: hex("71"),
+            groupIdHex: hex("bb"),
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 10,
+            agentItem: makeAgentItem(
+                itemId: "sess-cap",
+                itemType: "session",
+                state: .running,
+                title: "Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","capabilities":{"interrupt":false,"mid_turn":"restart","files_in":"images"}}}"#
+            )
+        )
+        viewModel.applyTimelinePage(
+            TimelinePageFfi(messages: [sessionRecord], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+        #expect(!viewModel.canInterruptAgent(agent))
+        #expect(viewModel.canInterruptAgent(hex("dd"))) // unknown agent defaults true
+
+        let caps = viewModel.primaryAgentParticipant?.session?.sessionBody?.capabilities
+        #expect(AgentActivityBarPresentation.midTurnInlineHint(caps?.midTurn) == L10n.string("Sending a message restarts this turn"))
+        #expect(AgentActivityBarPresentation.midTurnInlineHint(.queue) == L10n.string("Messages wait until this turn finishes"))
+        #expect(AgentActivityBarPresentation.midTurnInlineHint(.fold) == L10n.string("Messages fold into this turn"))
+        #expect(AgentActivityBarPresentation.midTurnInlineHint(.unknown) == nil)
+
+        // Non-image attachment warning triggers when files_in == "images".
+        let fileWarning = AgentActivityBarPresentation.attachmentWarning(
+            filesIn: caps?.filesIn,
+            hasAnyAttachment: true,
+            hasNonImageAttachment: true
+        )
+        #expect(fileWarning != nil)
+
+        // Image attachment is accepted when files_in == "images".
+        let imageAllowed = AgentActivityBarPresentation.attachmentWarning(
+            filesIn: caps?.filesIn,
+            hasAnyAttachment: true,
+            hasNonImageAttachment: false
+        )
+        #expect(imageAllowed == nil)
+    }
+
+    @Test func resilientRC1DecodingSurvivesUnknownAndMalformedSubfields() throws {
+        // Unknown rights shape, malformed setting/command element, unknown mid_turn/files_in,
+        // and unknown future keys must never degrade the entire session body to `.unknown`.
+        let sessionJson = """
+        {
+          "type": "session",
+          "body": {
+            "harness_version": "0.1.0-rc.1",
+            "title": "Workspace",
+            "rights": {
+              "prompt": {"future_rule": true},
+              "approve": "everyone"
+            },
+            "capabilities": {
+              "interrupt": true,
+              "mid_turn": "teleport",
+              "files_in": "holograms"
+            },
+            "settings": [
+              {"id": "model", "label": "Model", "value": "gpt-5.4"},
+              {"broken": 123}
+            ],
+            "commands": [
+              {"name": "compact", "hint": "", "description": "Compact context"},
+              42
+            ]
+          }
+        }
+        """
+        guard case .session(let session) = AgentItemBody.parse(fieldsJson: sessionJson, expectedType: "session") else {
+            Issue.record("Expected resilient session decode")
+            return
+        }
+        #expect(session.title == "Workspace")
+        #expect(session.rights?.prompt == .unknown)
+        #expect(session.rights?.prompt?.includes(accountIdHex: hex("11")) == nil)
+        #expect(session.rights?.approve == .everyone)
+        #expect(session.capabilities?.midTurn == .unknown)
+        #expect(session.capabilities?.filesIn == .unknown)
+        #expect(session.settings.map(\.id) == ["model"])
+        #expect(session.commands.map(\.name) == ["compact"])
+
+        // Message body optional `parent`.
+        let messageJson = #"{"type":"message","body":{"phase":"commentary","parent":"abc123"}}"#
+        guard case .message(let msg) = AgentItemBody.parse(fieldsJson: messageJson, expectedType: "message") else {
+            Issue.record("Expected message body")
+            return
+        }
+        #expect(msg.phase == "commentary")
+        #expect(msg.parent == "abc123")
+
+        // Task body with optional duration & usage.
+        let taskJson = #"{"type":"task","body":{"kind":"subagent","description":"Audit","duration_ms":3200,"usage":{"input_tokens":1200,"output_tokens":400}}}"#
+        guard case .task(let task) = AgentItemBody.parse(fieldsJson: taskJson, expectedType: "task") else {
+            Issue.record("Expected task body")
+            return
+        }
+        #expect(task.durationMs == 3_200)
+        #expect(task.usage?.inputTokens == 1_200)
+        #expect(task.usage?.outputTokens == 400)
+    }
+
+    @MainActor
+    @Test func settlesIsSenderScopedAndSupportsKind9WordsSettles() async throws {
+        let store = AgentInteractionStore()
+        let agent = hex("aa")
+        let imposter = hex("ee")
+        let me = hex("11")
+        let reqEventId = hex("99")
+
+        let payload = AgentRequestBuilder.newSession(agentPubkeyHex: agent, targetEventIdHex: hex("50"))
+        _ = try await store.submit(
+            key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent),
+            summary: "New session",
+            senderAccountIdHex: me,
+            payload: payload
+        ) { _, token in
+            LocalSendAcceptanceFfi(clientToken: token, messageIdHex: reqEventId)
+        }
+        #expect(store.isPending(key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)))
+
+        // Forged settles from another member MUST NOT clear the pending request.
+        store.reconcile(settledEvents: [
+            AgentSettledEventKey(agentPubkeyHex: imposter, requestEventIdHex: reqEventId)
+        ])
+        #expect(store.isPending(key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)))
+
+        // Kind-9 word carrying a valid `settles` tag from the target agent settles it.
+        let timelineStore = TimelineStore(appState: AppState.test(), groupIdHex: hex("bb"))
+        let wordsRecord = timelineRecord(
+            messageIdHex: hex("9a"),
+            groupIdHex: hex("bb"),
+            sender: agent,
+            plaintext: "Started a new session.",
+            kind: MessageSemantics.kindChat,
+            tags: [MessageTagFfi(values: ["settles", reqEventId])],
+            timelineAt: 50
+        )
+        timelineStore.applyTimelinePage(
+            TimelinePageFfi(messages: [wordsRecord], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+        store.reconcile(settledEvents: timelineStore.settledAgentEvents)
+        #expect(!store.isPending(key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)))
+    }
+
+    @MainActor
+    @Test func multiAgentParticipantProjectionClearsStaleRunningTurnAndRetainsEarlierSessionControls() throws {
+        let agentA = hex("aa")
+        let agentB = hex("bb")
+        let groupId = hex("cc")
+        let oldSessionA = hex("01")
+        let newSessionA = hex("02")
+        let unclosedTurnA = hex("03")
+        let finishedTurnA = hex("04")
+        let runningTurnB = hex("05")
+
+        let records: [TimelineMessageRecordFfi] = [
+            timelineRecord(
+                messageIdHex: oldSessionA,
+                groupIdHex: groupId,
+                sender: agentA,
+                plaintext: "",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: 10,
+                agentItem: makeAgentItem(
+                    itemId: "sess-a1",
+                    itemType: "session",
+                    state: .done,
+                    title: "Old Session A",
+                    fieldsJson: #"{"type":"session","body":{"harness_version":"1.0"}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: newSessionA,
+                groupIdHex: groupId,
+                sender: agentA,
+                plaintext: "",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: 20,
+                agentItem: makeAgentItem(
+                    itemId: "sess-a2",
+                    itemType: "session",
+                    state: .running,
+                    title: "Session A",
+                    fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"codex-5"}]}}"#
+                )
+            ),
+            // Earlier running turn never got a `.done` edit, then a newer finished turn arrived.
+            timelineRecord(
+                messageIdHex: unclosedTurnA,
+                groupIdHex: groupId,
+                sender: agentA,
+                plaintext: "",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: 30,
+                agentItem: makeAgentItem(
+                    itemId: "turn-a1",
+                    itemType: "turn",
+                    state: .running,
+                    title: "Old Turn",
+                    fieldsJson: #"{"type":"turn","body":{"started_by":"user"}}"#
+                )
+            ),
+            timelineRecord(
+                messageIdHex: finishedTurnA,
+                groupIdHex: groupId,
+                sender: agentA,
+                plaintext: "",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: 40,
+                agentItem: makeAgentItem(
+                    itemId: "turn-a2",
+                    itemType: "turn",
+                    state: .done,
+                    title: "Newer Turn",
+                    fieldsJson: #"{"type":"turn","body":{"started_by":"user"}}"#
+                )
+            ),
+            // Agent B has no session capabilities yet (`canInterrupt` must default true) and an active running turn.
+            timelineRecord(
+                messageIdHex: runningTurnB,
+                groupIdHex: groupId,
+                sender: agentB,
+                plaintext: "",
+                kind: MessageSemantics.kindAgentActivity,
+                timelineAt: 50,
+                agentItem: makeAgentItem(
+                    itemId: "turn-b1",
+                    itemType: "turn",
+                    state: .running,
+                    title: "Thinking",
+                    fieldsJson: #"{"type":"turn","body":{"started_by":"user"}}"#
+                )
+            ),
+        ]
+
+        let store = TimelineStore(appState: AppState.test(), groupIdHex: groupId)
+        store.applyTimelinePage(
+            TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+
+        let pendingEarlierSessionControl = AgentInteractionStore.PendingRequest(
+            key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agentA, settingId: "model"),
+            clientToken: "tok-1",
+            payload: AgentRequestBuilder.setSetting(
+                agentPubkeyHex: agentA,
+                settingId: "model",
+                value: "gpt-5.4",
+                targetEventIdHex: oldSessionA
+            ),
+            summary: "Model: gpt-5.4",
+            senderAccountIdHex: hex("11"),
+            requestEventIdHex: hex("f1")
+        )
+        let pendingUntargetedControl = AgentInteractionStore.PendingRequest(
+            key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agentA),
+            clientToken: "tok-2",
+            payload: AgentRequestBuilder.newSession(agentPubkeyHex: agentA, targetEventIdHex: nil),
+            summary: "New session",
+            senderAccountIdHex: hex("11"),
+            requestEventIdHex: hex("f2")
+        )
+        let pendingInterruptB = AgentInteractionStore.PendingRequest(
+            key: AgentInteractionStore.stopKey(agentPubkeyHex: agentB, targetEventIdHex: runningTurnB),
+            clientToken: "tok-3",
+            payload: AgentRequestBuilder.interrupt(agentPubkeyHex: agentB, targetEventIdHex: runningTurnB),
+            summary: "Stop",
+            senderAccountIdHex: hex("11"),
+            requestEventIdHex: hex("f3")
+        )
+
+        let participants = store.agentChatParticipants(
+            pendingRequests: [pendingEarlierSessionControl, pendingUntargetedControl, pendingInterruptB],
+            isTwoPersonChat: false
+        )
+        #expect(participants.count == 2)
+
+        let partA = try #require(participants.first(where: { $0.agentAccountIdHex == agentA }))
+        #expect(partA.session?.messageIdHex == newSessionA)
+        #expect(partA.runningTurn == nil) // cleared by newer finished turn!
+        #expect(partA.sessionRequests.count == 2) // earlier-session + untargeted both preserved
+        #expect(partA.canInterrupt)
+
+        let partB = try #require(participants.first(where: { $0.agentAccountIdHex == agentB }))
+        #expect(partB.runningTurn?.messageIdHex == runningTurnB)
+        #expect(partB.canInterrupt) // defaults true when capabilities absent
+        #expect(partB.isStopPending)
+    }
+
+    @Test func autoExpandTrackerHandlesUnreadLiveTiesClockSkewPendingPromptsAndRevisitFolding() {
+        let me = hex("11")
+        let agent = hex("aa")
+        let human = hex("22")
+
+        func row(
+            _ id: String,
+            sender: String,
+            direction: String = "received",
+            kind: UInt64 = MessageSemantics.kindChat,
+            at: UInt64,
+            hasAgentItem: Bool = false,
+            tags: [MessageTagFfi] = []
+        ) -> AgentAutoExpandTracker.WindowRow {
+            AgentAutoExpandTracker.WindowRow(
+                messageIdHex: id,
+                sender: sender,
+                direction: direction,
+                kind: kind,
+                timelineAt: at,
+                hasAgentItem: hasAgentItem,
+                tags: tags
+            )
+        }
+
+        // 1. Opening a chat with unread messages auto-expands unread agent responses only
+        //    (not older viewed agent responses, not non-agent human messages).
+        var tracker = AgentAutoExpandTracker()
+        let oldAgentMsg = hex("01")
+        let humanUnreadMsg = hex("02")
+        let agentTurn = hex("03")
+        let agentUnreadMsg = hex("04")
+        let initialRows = [
+            row(oldAgentMsg, sender: agent, at: 100, tags: [MessageTagFfi(values: ["turn", "t0"])]),
+            row(humanUnreadMsg, sender: human, at: 110),
+            row(agentTurn, sender: agent, kind: MessageSemantics.kindAgentActivity, at: 111, hasAgentItem: true),
+            row(agentUnreadMsg, sender: agent, at: 112),
+        ]
+        let initialExpanded = tracker.observe(
+            rows: initialRows,
+            readState: .init(
+                initialized: true,
+                manuallyMarkedUnread: false,
+                unreadCount: 2,
+                firstUnreadMessageIdHex: humanUnreadMsg,
+                lastReadMessageIdHex: oldAgentMsg,
+                lastReadTimelineAt: 100
+            ),
+            origin: .liveOrNewer,
+            myAccountId: me
+        )
+        #expect(initialExpanded == [agentUnreadMsg])
+
+        // 2. Live arrival with same-second `timelineAt` tie and clock skew BEFORE reasoning/turn,
+        //    plus local pending prompt replaced by durable prompt ID -> still auto-expands!
+        let myDurablePrompt = hex("05")
+        let liveReplySkewed = hex("06")
+        let liveReasoningSameSec = hex("07")
+        let liveRows = initialRows + [
+            row(myDurablePrompt, sender: me, direction: "sent", at: 120),
+            row(liveReplySkewed, sender: agent, at: 119), // clock skew earlier than prompt/reasoning!
+            row(liveReasoningSameSec, sender: agent, kind: MessageSemantics.kindAgentActivity, at: 119, hasAgentItem: true),
+        ]
+        let liveExpanded = tracker.observe(
+            rows: liveRows,
+            readState: .init(
+                initialized: true,
+                manuallyMarkedUnread: false,
+                unreadCount: 0,
+                firstUnreadMessageIdHex: nil,
+                lastReadMessageIdHex: agentUnreadMsg,
+                lastReadTimelineAt: 112
+            ),
+            origin: .liveOrNewer,
+            myAccountId: me
+        )
+        #expect(liveExpanded == [liveReplySkewed])
+
+        // 3. `page(.older)` prepending older agent responses NEVER auto-expands.
+        let olderAgentMsg = hex("00")
+        let olderRows = [row(olderAgentMsg, sender: agent, at: 50)] + liveRows
+        let olderExpanded = tracker.observe(
+            rows: olderRows,
+            readState: .init(
+                initialized: true,
+                manuallyMarkedUnread: false,
+                unreadCount: 0,
+                firstUnreadMessageIdHex: nil,
+                lastReadMessageIdHex: liveReplySkewed,
+                lastReadTimelineAt: 119
+            ),
+            origin: .olderOrJump,
+            myAccountId: me
+        )
+        #expect(olderExpanded.isEmpty)
+
+        // Even if an older row were prepended in a non-flagged update, `index < firstSeenIndex` blocks it!
+        let olderUnflaggedMsg = hex("0f")
+        let unflaggedPrepended = tracker.observe(
+            rows: [row(olderUnflaggedMsg, sender: agent, at: 40)] + olderRows,
+            readState: .init(
+                initialized: true,
+                manuallyMarkedUnread: false,
+                unreadCount: 0,
+                firstUnreadMessageIdHex: nil,
+                lastReadMessageIdHex: liveReplySkewed,
+                lastReadTimelineAt: 119
+            ),
+            origin: .liveOrNewer,
+            myAccountId: me
+        )
+        #expect(unflaggedPrepended.isEmpty)
+
+        // 4. Reopening the chat after reading (`unreadCount == 0`) starts a fresh tracker
+        //    so previously viewed long agent responses fold behind "Read more" again.
+        var revisitTracker = AgentAutoExpandTracker()
+        let revisitExpanded = revisitTracker.observe(
+            rows: liveRows,
+            readState: .init(
+                initialized: true,
+                manuallyMarkedUnread: false,
+                unreadCount: 0,
+                firstUnreadMessageIdHex: nil,
+                lastReadMessageIdHex: liveReplySkewed,
+                lastReadTimelineAt: 119
+            ),
+            origin: .liveOrNewer,
+            myAccountId: me
+        )
+        #expect(revisitExpanded.isEmpty)
+
+        // 5. Fallback unread resolution via `lastReadTimelineAt` (excluding `lastReadMessageIdHex`)
+        //    and uninitialized non-manual-unread chats.
+        var fallbackTimeTracker = AgentAutoExpandTracker()
+        let fallbackTimeExpanded = fallbackTimeTracker.observe(
+            rows: [
+                row(oldAgentMsg, sender: agent, at: 100, tags: [MessageTagFfi(values: ["turn", "t0"])]),
+                row(agentUnreadMsg, sender: agent, at: 100, tags: [MessageTagFfi(values: ["turn", "t1"])]),
+            ],
+            readState: .init(
+                initialized: true,
+                manuallyMarkedUnread: false,
+                unreadCount: 1,
+                firstUnreadMessageIdHex: nil,
+                lastReadMessageIdHex: oldAgentMsg,
+                lastReadTimelineAt: 100
+            ),
+            origin: .liveOrNewer,
+            myAccountId: me
+        )
+        #expect(fallbackTimeExpanded == [agentUnreadMsg])
+
+        var uninitTracker = AgentAutoExpandTracker()
+        let uninitExpanded = uninitTracker.observe(
+            rows: [row(agentUnreadMsg, sender: agent, at: 100, tags: [MessageTagFfi(values: ["turn", "t1"])])],
+            readState: .init(
+                initialized: false,
+                manuallyMarkedUnread: false,
+                unreadCount: 1,
+                firstUnreadMessageIdHex: nil,
+                lastReadMessageIdHex: nil,
+                lastReadTimelineAt: nil
+            ),
+            origin: .liveOrNewer,
+            myAccountId: me
+        )
+        #expect(uninitExpanded == [agentUnreadMsg])
+    }
+
+    @Test func slashCommandQueryActivationDeduplicationRankingAndReplacement() throws {
+        // Activation rules: starts with `/`, caret inside leading token, closes once space typed.
+        #expect(AgentSlashCommandQuery.active(in: "hello") == nil)
+        #expect(AgentSlashCommandQuery.active(in: " /review") == nil)
+        #expect(AgentSlashCommandQuery.active(in: "/review ", selectionUTF16: NSRange(location: 8, length: 0)) == nil)
+        #expect(AgentSlashCommandQuery.active(in: "/review fix bug", selectionUTF16: NSRange(location: 15, length: 0)) == nil)
+
+        let emptySession = try #require(AgentSlashCommandQuery.active(in: "/", selectionUTF16: NSRange(location: 1, length: 0)))
+        #expect(emptySession.query == "")
+        #expect(emptySession.tokenUTF16Length == 1)
+
+        let editingLeadingToken = try #require(
+            AgentSlashCommandQuery.active(in: "/rev fix bug", selectionUTF16: NSRange(location: 3, length: 0))
+        )
+        #expect(editingLeadingToken.query == "rev")
+        #expect(editingLeadingToken.tokenUTF16Length == 4)
+
+        // Single-agent: hides agent display name.
+        let singleSource = [
+            AgentSlashCommandQuery.SourceSession(
+                agentAccountIdHex: hex("aa"),
+                agentDisplayName: "Claude",
+                commands: [
+                    .init(name: "clear", description: "Reset conversation", hint: ""),
+                    .init(name: "compact", description: "Compact context window", hint: "[focus]"),
+                    .init(name: "review", description: "Review diff", hint: ""),
+                    .init(name: "code-review", description: "Deep code review", hint: ""),
+                    .init(name: "audit", description: "Runs a full review pass", hint: ""),
+                ]
+            )
+        ]
+        let ranked = AgentSlashCommandQuery.candidates(from: singleSource, matching: "review")
+        // Ranking: exact ("review") -> substring ("code-review") -> description ("audit")
+        #expect(ranked.map(\.name) == ["review", "code-review", "audit"])
+        #expect(ranked.allSatisfy { $0.agentDisplayName == nil })
+
+        let prefixRanked = AgentSlashCommandQuery.candidates(from: singleSource, matching: "co")
+        // "compact" (prefix) & "code-review" (prefix) before "clear" (description contains "conversation")
+        #expect(prefixRanked.map(\.name) == ["code-review", "compact", "clear"])
+
+        // Multi-agent: shows agent name when 2+ agents advertise commands, deduplicates same name.
+        let multiSource = singleSource + [
+            AgentSlashCommandQuery.SourceSession(
+                agentAccountIdHex: hex("bb"),
+                agentDisplayName: "Codex",
+                commands: [
+                    .init(name: "compact", description: "Duplicate compact", hint: ""),
+                    .init(name: "status", description: "Show status", hint: ""),
+                ]
+            )
+        ]
+        let multiAll = AgentSlashCommandQuery.candidates(from: multiSource, matching: "")
+        #expect(multiAll.filter { $0.name == "compact" }.count == 1)
+        #expect(multiAll.first(where: { $0.name == "status" })?.agentDisplayName == "Codex")
+        #expect(multiAll.first(where: { $0.name == "review" })?.agentDisplayName == "Claude")
+
+        // Replacement inserts `/<name> ` and avoids double spaces when trailing args exist.
+        let replacedEmpty = AgentSlashCommandQuery.replacing(session: emptySession, in: "/", with: "compact")
+        #expect(replacedEmpty.text == "/compact ")
+        #expect(replacedEmpty.caretUTF16Location == 9)
+
+        let replacedWithArgs = AgentSlashCommandQuery.replacing(session: editingLeadingToken, in: "/rev fix bug", with: "review")
+        #expect(replacedWithArgs.text == "/review fix bug")
+        #expect(replacedWithArgs.caretUTF16Location == 8)
+    }
+
+    @MainActor
+    @Test func activeRunningSubagentsReportsNestedPathAfterParentTurnEnds() {
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Codex", id: hex("bb")))
+        let agent = hex("aa")
+        let parentTaskId = hex("81")
+        let childTaskId = hex("82")
+
+        let parentTask = timelineRecord(
+            messageIdHex: parentTaskId,
+            groupIdHex: hex("bb"),
+            sender: agent,
+            plaintext: "Update tests",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                itemId: "task-parent",
+                itemType: "task",
+                state: .running,
+                title: "Subagent",
+                fieldsJson: #"{"type":"task","body":{"kind":"subagent","description":"Update tests"}}"#
+            )
+        )
+        let childTask = timelineRecord(
+            messageIdHex: childTaskId,
+            groupIdHex: hex("bb"),
+            sender: agent,
+            plaintext: "Find fixtures",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [MessageTagFfi(values: ["subagent", "task-parent"])],
+            timelineAt: 105,
+            thread: TimelineThreadRefFfi(rootMessageIdHex: parentTaskId, parentMessageIdHex: parentTaskId),
+            agentItem: makeAgentItem(
+                itemId: "task-child",
+                itemType: "task",
+                state: .running,
+                title: "Subagent",
+                fieldsJson: #"{"type":"task","body":{"kind":"subagent","description":"Find fixtures"}}"#
+            )
+        )
+        viewModel.applyTimelinePage(
+            TimelinePageFfi(messages: [parentTask, childTask], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+
+        let running = viewModel.activeRunningAgentSubagents
+        #expect(running.count == 2)
+        #expect(running[0].pathLabels == ["Update tests"])
+        #expect(running[1].pathLabels == ["Update tests", "Find fixtures"])
+    }
+
+    @Test func settingOptionLabelsDecodePresentAbsentAndMalformedAndFormatCursorParameters() throws {
+        let rawAuto = "default[]"
+        let rawGrokHigh = "grok-4.7[context=256k,reasoning_effort=high,fast=true]"
+        let rawGrokLow = "grok-4.7[context=256k,reasoning_effort=low,fast=false]"
+        let rawUnlabeled = "claude-sonnet-5-5"
+
+        let json = """
+        {
+          "type": "session",
+          "body": {
+            "harness_version": "0.1.0-rc.2",
+            "settings": [
+              {
+                "id": "model",
+                "label": "Model",
+                "value": "\(rawGrokHigh)",
+                "options": ["\(rawAuto)", "\(rawGrokHigh)", "\(rawGrokLow)", "\(rawUnlabeled)"],
+                "option_labels": {
+                  "\(rawAuto)": "Auto",
+                  "\(rawGrokHigh)": "grok-4.7",
+                  "\(rawGrokLow)": "grok-4.7",
+                  "ignored_non_string": 123
+                },
+                "approve": false
+              },
+              {
+                "id": "mode",
+                "label": "Mode",
+                "value": "plan",
+                "options": ["plan", "build"]
+              }
+            ]
+          }
+        }
+        """
+
+        guard case .session(let session) = AgentItemBody.parse(fieldsJson: json, expectedType: "session") else {
+            Issue.record("Expected session with option_labels")
+            return
+        }
+
+        // Session header summary uses primary display label, with Cursor params separated cleanly.
+        #expect(session.modelSummary == "grok-4.7")
+        #expect(session.modelParametersSubtitle == "context: 256k · reasoning effort: high · fast")
+
+        let modelSetting = try #require(session.settings.first(where: { $0.id == "model" }))
+        #expect(modelSetting.optionLabels.count == 3) // non-string entry dropped resiliently
+        #expect(modelSetting.displayLabel(for: rawAuto) == "Auto")
+        #expect(modelSetting.displayLabel(for: rawGrokHigh) == "grok-4.7")
+        #expect(modelSetting.displayLabel(for: rawUnlabeled) == rawUnlabeled)
+        #expect(modelSetting.prefersDetailedOptionPicker)
+
+        let autoPres = modelSetting.optionPresentation(for: rawAuto)
+        #expect(autoPres.rawValue == rawAuto)
+        #expect(autoPres.primaryLabel == "Auto")
+        #expect(autoPres.parametersSubtitle == nil)
+
+        let highPres = modelSetting.optionPresentation(for: rawGrokHigh)
+        #expect(highPres.rawValue == rawGrokHigh)
+        #expect(highPres.primaryLabel == "grok-4.7")
+        #expect(highPres.parametersSubtitle == "context: 256k · reasoning effort: high · fast")
+
+        let lowPres = modelSetting.optionPresentation(for: rawGrokLow)
+        #expect(lowPres.rawValue == rawGrokLow)
+        #expect(lowPres.primaryLabel == "grok-4.7")
+        #expect(lowPres.parametersSubtitle == "context: 256k · reasoning effort: low · fast: false")
+        #expect(highPres.parametersSubtitle != lowPres.parametersSubtitle)
+
+        // Setting without `option_labels` defaults to `[:]` and still splits bracketed suffixes if trimmed.
+        let modeSetting = try #require(session.settings.first(where: { $0.id == "mode" }))
+        #expect(modeSetting.optionLabels.isEmpty)
+        #expect(modeSetting.displayLabel(for: "plan") == "plan")
+        #expect(!modeSetting.prefersDetailedOptionPicker)
+        let trimmedFallback = modeSetting.optionPresentation(for: rawGrokHigh)
+        #expect(trimmedFallback.primaryLabel == "grok-4.7")
+        #expect(trimmedFallback.parametersSubtitle == "context: 256k · reasoning effort: high · fast")
+
+        // When active model is `default[]`, session header displays "Auto" with no bracketed subtitle.
+        let autoSession = AgentItemBody.Session(
+            harnessVersion: "0.1.0-rc.2",
+            settings: [
+                AgentItemBody.SessionSetting(
+                    id: "model",
+                    label: "Model",
+                    value: rawAuto,
+                    options: [rawAuto, rawGrokHigh],
+                    optionLabels: [rawAuto: "Auto", rawGrokHigh: "grok-4.7"]
+                ),
+            ]
+        )
+        #expect(autoSession.modelSummary == "Auto")
+        #expect(autoSession.modelParametersSubtitle == nil)
+    }
+
+    @Test func setSettingAlwaysSendsRawWireValueNeverDisplayLabel() throws {
+        let agent = hex("aa")
+        let sessionEventId = hex("42")
+        let rawOption = "grok-4.7[context=256k,reasoning_effort=high,fast=true]"
+        let payload = AgentRequestBuilder.setSetting(
+            agentPubkeyHex: agent,
+            settingId: "model",
+            value: rawOption,
+            label: "Model",
+            valueDisplayLabel: "grok-4.7",
+            targetEventIdHex: sessionEventId
+        )
+
+        #expect(payload.content == "Model: grok-4.7")
+        let detailsTag = try #require(payload.tags.first(where: { $0.first == "details" }))
+        let detailsJson = try #require(detailsTag.dropFirst().first)
+        struct Details: Decodable {
+            let action: String
+            let setting: String
+            let value: String
+        }
+        let decoded = try JSONDecoder().decode(Details.self, from: Data(detailsJson.utf8))
+        #expect(decoded.action == "set")
+        #expect(decoded.setting == "model")
+        #expect(decoded.value == rawOption)
+    }
+
+    @MainActor
+    @Test func historicalSessionAndLivenessNeverOverrideCurrentRetainedState() throws {
+        let groupId = hex("bb")
+        let agent = hex("aa")
+        let oldSessionId = hex("10")
+        let currentSessionId = hex("20")
+        let oldLivenessId = hex("11")
+        let currentLivenessId = hex("21")
+
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent", id: groupId))
+        let hydratedCurrentSession = timelineRecord(
+            messageIdHex: currentSessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 200,
+            agentItem: makeAgentItem(
+                itemId: "sess-current",
+                itemType: "session",
+                state: .running,
+                title: "Current",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"gpt-5.4"}]}}"#
+            )
+        )
+        let hydratedCurrentLiveness = timelineRecord(
+            messageIdHex: currentLivenessId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 200,
+            agentItem: makeAgentItem(
+                itemId: "status-current",
+                itemType: "notice",
+                state: .done,
+                title: "Status",
+                fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":250,"heartbeat_secs":900}}}"#
+            )
+        )
+        #expect(viewModel.timelineStore.applyHydratedAgentRecords([hydratedCurrentSession, hydratedCurrentLiveness]))
+
+        // Navigate back to a historical window containing an older session & older liveness notice.
+        let historicalSession = timelineRecord(
+            messageIdHex: oldSessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                itemId: "sess-old",
+                itemType: "session",
+                state: .done,
+                title: "Old",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"old-model"}]}}"#
+            )
+        )
+        let historicalLiveness = timelineRecord(
+            messageIdHex: oldLivenessId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                itemId: "status-old",
+                itemType: "notice",
+                state: .done,
+                title: "Status",
+                fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"stopped","updated_at":100,"heartbeat_secs":900}}}"#
+            )
+        )
+        viewModel.applyTimelinePage(
+            TimelinePageFfi(messages: [historicalSession, historicalLiveness], hasMoreBefore: false, hasMoreAfter: true),
+            placement: .window
+        )
+
+        #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [currentSessionId])
+        #expect(viewModel.primaryAgentParticipant?.session?.messageIdHex == currentSessionId)
+        #expect(viewModel.primaryAgentParticipant?.modelName == "gpt-5.4")
+        #expect(viewModel.timelineStore.latestAgentLivenessByAgent()[agent]?.messageIdHex == currentLivenessId)
+    }
+
+    @MainActor
+    @Test func liveSessionUpdateSurvivesWindowEvictionAndBurstProjectionSubjectDeliversAllUpdates() async throws {
+        let accountId = hex("11")
+        let groupId = hex("bb")
+        let agent = hex("aa")
+        let sessionId = hex("30")
+        let livenessId = hex("31")
+        let otherMessageId = hex("32")
+        let reqEventId = hex("99")
+
+        let appState = AppState.test()
+        let viewModel = ConversationViewModel(appState: appState, group: group(name: "Agent", id: groupId))
+        viewModel.startOffWindowAgentProjectionObservation(accountRef: accountId)
+
+        let sessionV1 = timelineRecord(
+            messageIdHex: sessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemId: "sess-live",
+                itemType: "session",
+                state: .running,
+                title: "Live Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"model-v1"}]}}"#
+            )
+        )
+        let sessionV2 = timelineRecord(
+            messageIdHex: sessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 2,
+                itemId: "sess-live",
+                itemType: "session",
+                state: .running,
+                title: "Live Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"model-v2"}]}}"#
+            )
+        )
+
+        // 1. Live session appears and updates in-window, then gets evicted from the bounded window.
+        viewModel.timelineStore.applyConversationWindowPage(
+            TimelinePageFfi(messages: [sessionV1], hasMoreBefore: false, hasMoreAfter: false)
+        )
+        viewModel.timelineStore.applyConversationWindowPage(
+            TimelinePageFfi(messages: [sessionV2], hasMoreBefore: false, hasMoreAfter: false)
+        )
+        let newerChatRow = timelineRecord(
+            messageIdHex: otherMessageId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "Hello!",
+            kind: MessageSemantics.kindChat,
+            timelineAt: 200
+        )
+        viewModel.timelineStore.applyConversationWindowPage(
+            TimelinePageFfi(messages: [newerChatRow], hasMoreBefore: true, hasMoreAfter: false)
+        )
+
+        // Even after `sessionId` leaves the window, retained state keeps `model-v2`.
+        #expect(viewModel.primaryAgentParticipant?.modelName == "model-v2")
+
+        // 2. Submit a pending control targeting the now off-window session, then send a synchronous
+        //    burst of 3 consecutive updates through `appState.attachmentProjectionUpdates` without
+        //    yielding in between: v3 (intermediate), v4 (with `settles`), and a liveness heartbeat.
+        let payload = AgentRequestBuilder.setSetting(
+            agentPubkeyHex: agent,
+            settingId: "model",
+            value: "model-v4",
+            targetEventIdHex: sessionId
+        )
+        _ = try await viewModel.agentInteractions.submit(
+            key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: "model"),
+            summary: "Model: model-v4",
+            senderAccountIdHex: accountId,
+            payload: payload
+        ) { _, token in
+            LocalSendAcceptanceFfi(clientToken: token, messageIdHex: reqEventId)
+        }
+        #expect(viewModel.primaryAgentParticipant?.hasPendingSessionControl == true)
+
+        let sessionV3OffWindow = timelineRecord(
+            messageIdHex: sessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 3,
+                itemId: "sess-live",
+                itemType: "session",
+                state: .running,
+                title: "Live Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"model-v3"}]}}"#
+            )
+        )
+        let sessionV4OffWindow = timelineRecord(
+            messageIdHex: sessionId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 4,
+                itemId: "sess-live",
+                itemType: "session",
+                state: .running,
+                title: "Live Session",
+                fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","settings":[{"id":"model","label":"Model","value":"model-v4"}]}}"#,
+                settles: [reqEventId]
+            )
+        )
+        let heartbeatOffWindow = timelineRecord(
+            messageIdHex: livenessId,
+            groupIdHex: groupId,
+            sender: agent,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            timelineAt: 90,
+            agentItem: makeAgentItem(
+                version: 5,
+                itemId: "status-live",
+                itemType: "notice",
+                state: .done,
+                title: "Status",
+                fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":500,"heartbeat_secs":900}}}"#
+            )
+        )
+
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageEditedOrReprojected, message: sessionV3OffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageContentChanged
+            )
+        ))
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageEditedOrReprojected, message: sessionV4OffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageContentChanged
+            )
+        ))
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageEditedOrReprojected, message: heartbeatOffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageContentChanged
+            )
+        ))
+
+        // Every update in the synchronous burst must be received without dropping.
+        #expect(viewModel.primaryAgentParticipant?.modelName == "model-v4")
+        #expect(viewModel.primaryAgentParticipant?.hasPendingSessionControl == false)
+        #expect(viewModel.timelineStore.latestAgentLivenessByAgent()[agent]?.livenessBody?.updatedAt == 500)
+
+        // 3. Author deletion of the off-window session through the live subject evicts it.
+        var deletedSessionOffWindow = sessionV4OffWindow
+        deletedSessionOffWindow.deleted = true
+        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+            accountIdHex: accountId,
+            accountLabel: "Test",
+            update: TimelineProjectionUpdateFfi(
+                groupIdHex: groupId,
+                messages: [],
+                changes: [.upsert(trigger: .messageDeleted, message: deletedSessionOffWindow)],
+                chatListRow: nil,
+                chatListTrigger: .lastMessageDeleted
+            )
+        ))
+        #expect(viewModel.latestAgentSessions.isEmpty)
+    }
+
     // MARK: - Helpers
+
+    private func appRecord(
+        messageIdHex: String,
+        groupIdHex: String,
+        sender: String,
+        plaintext: String,
+        kind: UInt64,
+        tags: [MessageTagFfi],
+        recordedAt: UInt64,
+        receivedAt: UInt64
+    ) -> AppMessageRecordFfi {
+        AppMessageRecordFfi(
+            messageIdHex: messageIdHex,
+            direction: "received",
+            groupIdHex: groupIdHex,
+            sender: sender,
+            plaintext: plaintext,
+            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
+            kind: kind,
+            tags: tags,
+            sticker: nil,
+            sourceEpoch: nil,
+            retentionSeconds: nil,
+            retentionExpiresAt: nil,
+            recordedAt: recordedAt,
+            receivedAt: receivedAt,
+            invalidated: false
+        )
+    }
 
     private func makeAgentItem(
         version: UInt64 = 1,
