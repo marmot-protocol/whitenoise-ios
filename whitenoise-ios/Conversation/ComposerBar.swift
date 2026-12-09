@@ -304,6 +304,8 @@ struct ComposerBar: View {
     var onSlashCommandSelect: (AgentSlashCommandCandidate) -> Void = { _ in }
     var topAccessory: AnyView? = nil
     var submissionEnabled = true
+    /// Accepted attachments are still preparing; Send waits without the sending state.
+    var attachmentsPreparing = false
     var submissionAccessibilityLabel = L10n.string("Send")
     var voiceMessagesEnabled = true
     /// Hold-to-dictate; nil where the feature is off or unsupported.
@@ -629,10 +631,17 @@ struct ComposerBar: View {
     private var inputCapsule: some View {
         HStack(alignment: audioDraft == nil ? .bottom : .center, spacing: 0) {
             if let audioDraft, !voiceRecordingActive {
-                ComposerAudioDraftInput(
-                    attachment: audioDraft,
-                    onRemove: { onRemoveAudioDraft(audioDraft.id) }
-                )
+                VStack(spacing: 0) {
+                    // Text kept while the note prepared is sent as its caption,
+                    // so it stays visible and editable beside the audio.
+                    if !draft.isEmpty {
+                        composerTextEntry
+                    }
+                    ComposerAudioDraftInput(
+                        attachment: audioDraft,
+                        onRemove: { onRemoveAudioDraft(audioDraft.id) }
+                    )
+                }
                 .transition(.opacity)
             } else {
                 ZStack {
@@ -899,6 +908,7 @@ struct ComposerBar: View {
 
     private var canSend: Bool {
         inputEnabled && sendBlockedMessage == nil && !isSending && hasSendableContent && submissionEnabled
+            && !attachmentsPreparing
     }
 
     private var showsSend: Bool {

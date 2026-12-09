@@ -2232,3 +2232,37 @@ Marmot root. Automated simulator checks do not replace these device checks.
       Share exports the same text. Turning capture off clears it.
 - [ ] Leave or get removed from a group on this device while its conversation
       is open: the composer and recovery banner update without reopening it.
+
+## iPad layout, keyboard and pointer
+
+Run on an iPad (13-inch) and on a 1/2 Split View width. Each step is one check.
+
+- [ ] Full-screen landscape: the chat list is the sidebar and the selected
+      conversation fills the detail column. Tapping another chat updates the
+      detail column without a back step.
+- [ ] Rotate to portrait and back: the selected chat, its scroll position and its
+      draft stay in place.
+- [ ] Stage Manager: resize the window narrower until it is compact width. The app
+      shows the single stack, with the open chat pushed. Widen it again: the chat
+      is back in the detail column with no duplicate.
+- [ ] Split View at 1/2 and 1/3: at a compact width the stack layout appears; the
+      iPhone swipe-back still returns to the list.
+- [ ] Slide Over: the app is compact and behaves as it does on iPhone.
+- [ ] Settings (top-left avatar) at regular width replaces the chat list in the
+      sidebar and shows a Chats back button. Back returns to the same chat.
+      Devices shows in the detail column.
+- [ ] Composer and Settings stay at a readable width (no edge-to-edge text) on a
+      full-width 13-inch iPad.
+- [ ] Hardware keyboard: Command-N opens New Message; Command-F opens chat search;
+      Option-Down and Option-Up move to the next and previous chat; Command-W
+      closes the chat. Holding Command shows these in the shortcut overlay.
+- [ ] Trackpad: hovering a chat row highlights it; toolbar buttons show a pointer
+      effect.
+- [ ] Drag an image and a file from Files into the composer: each is attached
+      as if picked from the file importer.
+- [ ] Relaunch with a chat open at regular width: the same chat is restored. Switch
+      accounts before relaunching: no conversation from the old account is restored.
+- [ ] Sign out, wipe, switch account and app lock while a chat is open at regular
+      width: no conversation content is visible in any column.
+- [ ] Every confirmation dialog (delete chat, leave, mute, block) shows as a
+      popover anchored to its control, not at an arbitrary point on iPad.

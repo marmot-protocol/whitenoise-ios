@@ -116,6 +116,33 @@ content cards, and media thumbnails retain their own presentation.
   interfere with scrolling. Custom UIKit inputs must report end-editing back
   to their SwiftUI focus binding; dismissing the keyboard alone is insufficient.
 
+## iPad and regular width
+
+- At regular width the chat list is the sidebar of a `NavigationSplitView` and the
+  selected conversation fills the detail column. At compact width (iPhone, narrow
+  Split View, Slide Over) the list stays a single `NavigationStack`, as on iPhone.
+- The selection is the chat list's navigation path. Both layouts read it, so a
+  width change keeps the open conversation. An account switch clears it, and a
+  left or deleted chat removes it.
+- At regular width Settings replaces the chat list in the sidebar, with a "Chats"
+  back button. Devices and the active profile's Share and Connect show in the detail
+  column, and opening Settings shows Share and Connect there. Other Settings pages
+  push within the sidebar. Closing Settings returns the selected chat to the detail column.
+- The composer and Settings detail are capped at a readable width (680 pt). The
+  message bubble cap is separate and unchanged.
+- The selected chat is restored per scene with `SceneStorage` (group and account
+  identifiers only, no message content), at regular width and only for the account
+  it was stored under.
+- Hardware keyboard: Command-N new message, Command-F search chats, Option-Up/Down
+  previous/next chat, Command-W close chat. Shortcuts are attached to hidden buttons
+  so they appear in the Command-key overlay.
+- Pointer: chat rows use a highlight hover effect. Files can be dropped on the
+  composer; they go through the same path as the file importer.
+- Single window: the app does not opt in to multiple windows. It declares no
+  `UIApplicationSupportsMultipleScenes`, so iPad shows one window. Account switch,
+  app lock and sign-out therefore only need to clear one selection. Enabling
+  multiple windows would require each scene to handle those three events itself.
+
 ## Write for the person using the app
 
 Keep copy calm, direct, and useful, following Apple's

@@ -291,7 +291,17 @@ final class ConversationViewModel {
     @ObservationIgnored private var windowLifetime = UUID()
     private var startRequest = UUID()
     @ObservationIgnored private var windowCommandTask: Task<Void, Never>?
-    private(set) var viewportIntent: ConversationViewportIntent = .followingLatest
+    private(set) var viewportIntent: ConversationViewportIntent = .followingLatest {
+        didSet {
+            guard viewportIntent != oldValue, let onReaderPlaceChanged else { return }
+            switch viewportIntent {
+            case .followingLatest: onReaderPlaceChanged(nil)
+            case .history(let messageId): onReaderPlaceChanged(messageId)
+            }
+        }
+    }
+    /// Reports the reader's place (nil at the live tail) to the view that owns this model.
+    @ObservationIgnored var onReaderPlaceChanged: ((String?) -> Void)?
     private(set) var expandedBodies = ExpandedMessageBodies()
     @ObservationIgnored private var agentAutoExpandTracker = AgentAutoExpandTracker()
     private(set) var paginationRetryToken = 0
