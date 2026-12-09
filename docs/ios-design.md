@@ -125,9 +125,9 @@ content cards, and media thumbnails retain their own presentation.
   width change keeps the open conversation. An account switch clears it, and a
   left or deleted chat removes it.
 - At regular width Settings replaces the chat list in the sidebar, with a "Chats"
-  back button. Devices shows in the detail column. Neither is pushed, and the
-  selected chat returns when they close. Opening Settings at regular width shows
-  the active profile's Share and Connect in the detail column.
+  back button. Devices and the active profile's Share and Connect show in the detail
+  column, and opening Settings shows Share and Connect there. Other Settings pages
+  push within the sidebar. Closing Settings returns the selected chat to the detail column.
 - The composer and Settings detail are capped at a readable width (680 pt). The
   message bubble cap is separate and unchanged.
 - The selected chat is restored per scene with `SceneStorage` (group and account

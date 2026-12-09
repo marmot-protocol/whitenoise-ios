@@ -1791,6 +1791,7 @@ struct ConversationView: View {
                         leaveRequestPending: initialLeaveRequestPending,
                         onChatListRowUpdated: onChatListRowUpdated
                     )
+                    viewModel?.onReaderPlaceChanged = onReaderPlaceChanged
                 }
                 viewModel?.openingMessageId = initialTargetMessageIdHex == initialUnreadMessageIdHex ? nil : initialTargetMessageIdHex
                 let viewport = conversationViewport

@@ -53,6 +53,12 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
     }
 }
 
+/// Settings pages that regular width shows in the chat split's detail column.
+enum SettingsDetailDestination: Equatable {
+    case shareAndConnect
+    case devices
+}
+
 /// Every sidebar row, so the one last opened or tapped keeps the selection grey.
 private enum SettingsRow: Hashable {
     case activeProfile
@@ -79,8 +85,9 @@ struct SettingsView: View {
     @State private var supportRequestID: UUID?
     @State private var selectedRow: SettingsRow?
     @State private var showActiveProfile = false
-    /// Regular width: the detail column opens on the active profile's Share and Connect.
-    var opensActiveProfileOnAppear = false
+    /// Regular width: Devices and Share and Connect open in the detail column
+    /// instead of pushing within the sidebar. Nil where the list is a phone stack.
+    var onShowInDetail: ((SettingsDetailDestination) -> Void)? = nil
 
     var body: some View {
         List(selection: $selectedRow) {
@@ -142,9 +149,9 @@ struct SettingsView: View {
             }
         }
         .task {
-            guard opensActiveProfileOnAppear, selectedRow == nil, appState.activeAccount != nil else { return }
+            guard let onShowInDetail, selectedRow == nil, appState.activeAccount != nil else { return }
             selectedRow = .activeProfile
-            showActiveProfile = true
+            onShowInDetail(.shareAndConnect)
         }
         .navigationDestination(isPresented: $showDeleteProfile) {
             SignOutView(intent: .deleteProfile) {
@@ -211,7 +218,11 @@ struct SettingsView: View {
         if let active = appState.activeAccount {
             Button {
                 selectedRow = .activeProfile
-                showActiveProfile = true
+                if let onShowInDetail {
+                    onShowInDetail(.shareAndConnect)
+                } else {
+                    showActiveProfile = true
+                }
             } label: {
                 HStack {
                     AccountIdentitySummary(account: active, avatarSize: 56, spacing: nil)
@@ -301,6 +312,18 @@ struct SettingsView: View {
                 Group {
                     if destination == .support {
                         supportRow
+                    } else if destination == .devices, let onShowInDetail {
+                        Button {
+                            selectedRow = .destination(.devices)
+                            onShowInDetail(.devices)
+                        } label: {
+                            Label(destination.title, systemImage: destination.symbol)
+                                .foregroundStyle(SidebarPalette.label)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(.rect)
+                        }
+                        .tag(SettingsRow.destination(destination))
+                        .listRowBackground(destinationRowBackground(destination))
                     } else {
                         NavigationLink {
                             destinationView(destination)
@@ -309,12 +332,7 @@ struct SettingsView: View {
                                 .foregroundStyle(SidebarPalette.label)
                         }
                         .tag(SettingsRow.destination(destination))
-                        // Selected navigation rows keep the system highlight alone, without our fill's outline.
-                        .listRowBackground(
-                            selectedRow == .destination(destination)
-                                ? nil
-                                : rowBackground(.destination(destination))
-                        )
+                        .listRowBackground(destinationRowBackground(destination))
                     }
                 }
                 .accessibilityIdentifier("settings.\(destination.rawValue)")
@@ -363,6 +381,11 @@ struct SettingsView: View {
             DonateView()
         case .developerTools: DeveloperToolsSettingsView()
         }
+    }
+
+    /// Selected navigation rows keep the system highlight alone, without our fill's outline.
+    private func destinationRowBackground(_ destination: SettingsDestination) -> Color? {
+        selectedRow == .destination(destination) ? nil : rowBackground(.destination(destination))
     }
 
     /// Light mode paints every row white; the selected row keeps the grey indicator.

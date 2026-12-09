@@ -558,10 +558,17 @@ struct ComposerBar: View {
     private var inputCapsule: some View {
         HStack(alignment: audioDraft == nil ? .bottom : .center, spacing: 0) {
             if let audioDraft, !voiceRecordingActive {
-                ComposerAudioDraftInput(
-                    attachment: audioDraft,
-                    onRemove: { onRemoveAudioDraft(audioDraft.id) }
-                )
+                VStack(spacing: 0) {
+                    // Text kept while the note prepared is sent as its caption,
+                    // so it stays visible and editable beside the audio.
+                    if !draft.isEmpty {
+                        composerTextEntry
+                    }
+                    ComposerAudioDraftInput(
+                        attachment: audioDraft,
+                        onRemove: { onRemoveAudioDraft(audioDraft.id) }
+                    )
+                }
                 .transition(.opacity)
             } else {
                 ZStack {

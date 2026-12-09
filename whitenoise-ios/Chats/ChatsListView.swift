@@ -49,6 +49,8 @@ struct ChatsListView: View {
     @State private var showNewChat = false
     @State private var showSettings = false
     @State private var showDevices = false
+    /// Regular width: Settings' Share and Connect, shown in the detail column.
+    @State private var showShareInDetail = false
     @State private var showChatSyncInfo = false
     @State private var showAddProfile = false
     @State private var dismissAddProfileAfterSettingsRemoval = false
@@ -189,7 +191,7 @@ struct ChatsListView: View {
                 }
                 // The column keeps its own pushed pages (e.g. Settings sub-pages), which
                 // an identity on its content does not clear. Rebuilding the split on a
-                // mode change discards them when Settings or Devices closes.
+                // mode change discards them when Settings opens or closes.
                 .id(splitMode)
             } else {
                 NavigationStack(path: $path) {
@@ -220,6 +222,13 @@ struct ChatsListView: View {
         .onChange(of: sizeClass) { _, _ in
             // Width changes can make the stored chat restorable (e.g. after a compact start).
             restoreSelectionIfNeeded()
+        }
+        .onChange(of: showSettings) { _, isOpen in
+            // Closing Settings returns the selected chat to the detail column.
+            if !isOpen {
+                showDevices = false
+                showShareInDetail = false
+            }
         }
         // The stored chat's row may arrive after the first bind; retry as rows change.
         .onChange(of: viewModel?.visibleRowsRevision) { _, _ in
@@ -1296,6 +1305,7 @@ struct ChatsListView: View {
         exitSearch()
         // Replace rather than append: one selected chat, and the split detail shows it.
         showDevices = false
+        showShareInDetail = false
         path = [
             ChatNavigationTarget(
                 groupIdHex: item.id,
@@ -1351,25 +1361,45 @@ struct ChatsListView: View {
 
     @ViewBuilder private var settingsScreen: some View {
         if let viewModel {
-            SettingsView(chatsViewModel: viewModel, onAddProfile: {
-                secondarySheetVisible = true
-                showAddProfile = true
-            }, opensActiveProfileOnAppear: ChatSplitSelection.layout(for: sizeClass) == .split)
+            SettingsView(
+                chatsViewModel: viewModel,
+                onAddProfile: {
+                    secondarySheetVisible = true
+                    showAddProfile = true
+                },
+                onShowInDetail: ChatSplitSelection.layout(for: sizeClass) == .split
+                    ? { showSettingsInDetail($0) }
+                    : nil
+            )
         }
     }
 
-    private var splitMode: String {
-        if showSettings { return "settings" }
-        if showDevices { return "devices" }
-        return "chats"
+    /// Regular width: Settings' Devices and Share and Connect open in the detail column.
+    private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
+        switch destination {
+        case .shareAndConnect:
+            showDevices = false
+            showShareInDetail = true
+        case .devices:
+            showShareInDetail = false
+            showDevices = true
+        }
     }
 
-    /// Regular width: the detail shows the selected chat, or Devices. Settings
-    /// pages pushed from the sidebar appear here too. Back clears the chat and
-    /// reveals the sidebar, so a hidden sidebar is never left without a way back.
+    /// Only Settings and the chat list swap the split sidebar. Opening Devices or
+    /// Share and Connect must not rebuild it, which would reset the sidebar's state.
+    private var splitMode: String {
+        showSettings ? "settings" : "chats"
+    }
+
+    /// Regular width: the detail shows Devices, Share and Connect from Settings,
+    /// or the selected chat. Other Settings pages push within the sidebar. Back
+    /// clears the chat and reveals the sidebar, so a hidden sidebar is never left without a way back.
     @ViewBuilder private var splitDetail: some View {
         if showDevices {
             LinkedDevicesView()
+        } else if showSettings, showShareInDetail, let active = appState.activeAccount {
+            ShareAndConnectView(accountIdHex: active.accountIdHex)
         } else if !showSettings, let target = path.last {
             chatDestination(for: target)
                 .id(target)
@@ -1440,6 +1470,7 @@ struct ChatsListView: View {
     /// Clears the selected chat and reveals the sidebar; used by the detail column's back control.
     private func closeSelectedChat() {
         path = []
+        showShareInDetail = false
         splitVisibility = .all
     }
 
