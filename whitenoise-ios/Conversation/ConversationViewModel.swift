@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Observation
 import MarmotKit
@@ -209,6 +210,13 @@ final class ConversationViewModel {
     let agentInteractions = AgentInteractionStore()
     @ObservationIgnored private var agentRequestSenderLoadTask: Task<Void, Never>?
     @ObservationIgnored private var agentStateHydrationTask: Task<Void, Never>?
+    @ObservationIgnored private var agentProjectionTask: Task<Void, Never>?
+    @ObservationIgnored private var agentParticipantsCache: (
+        timelineGeneration: Int,
+        pendingRevision: Int,
+        isTwoPersonChat: Bool,
+        participants: [AgentChatParticipant]
+    )?
 
     // Timeline surface forwarded from `timelineStore` (observation propagates
     // through these computed reads because `timelineStore` is `@Observable`).
@@ -1259,6 +1267,7 @@ final class ConversationViewModel {
         tailRefreshTask.cancel()
         agentRequestSenderLoadTask?.cancel()
         agentStateHydrationTask?.cancel()
+        agentProjectionTask?.cancel()
         composer.cancelDraftMediaUploads()
     }
 
@@ -1287,6 +1296,7 @@ final class ConversationViewModel {
         usesConversationWindow = true
         startLiveTimeline(accountRef: accountRef)
         startOffWindowAgentStateHydration(accountRef: accountRef)
+        startOffWindowAgentProjectionObservation()
         guard canStartLiveWork else { return }
         readMarker.flushIfNeeded()
         startLiveGroupState(accountRef: accountRef)
@@ -1791,6 +1801,8 @@ final class ConversationViewModel {
         groupStateTask = nil
         agentStateHydrationTask?.cancel()
         agentStateHydrationTask = nil
+        agentProjectionTask?.cancel()
+        agentProjectionTask = nil
         groupDetailsTask?.cancel()
         groupDetailsTask = nil
         if preservePendingReadMarks {
@@ -2552,10 +2564,21 @@ final class ConversationViewModel {
     }
 
     var agentChatParticipants: [AgentChatParticipant] {
-        timelineStore.agentChatParticipants(
+        let generation = timelineProjectionGeneration
+        let pendingRevision = agentInteractions.pendingRevision
+        let twoPerson = isTwoPersonChat
+        if let cached = agentParticipantsCache,
+           cached.timelineGeneration == generation,
+           cached.pendingRevision == pendingRevision,
+           cached.isTwoPersonChat == twoPerson {
+            return cached.participants
+        }
+        let built = timelineStore.agentChatParticipants(
             pendingRequests: Array(agentInteractions.pendingByKey.values),
-            isTwoPersonChat: isTwoPersonChat
+            isTwoPersonChat: twoPerson
         )
+        agentParticipantsCache = (generation, pendingRevision, twoPerson, built)
+        return built
     }
 
     /// Primary participant driving the bottom activity bar (prefers one with a
@@ -2583,11 +2606,7 @@ final class ConversationViewModel {
     }
 
     var activeRunningAgentSubagents: [AgentActiveSubagent] {
-        timelineStore.activeRunningSubagents()
-    }
-
-    var waitingAgentSubagents: [(task: AgentItemProjection, waiting: AgentItemProjection)] {
-        timelineStore.waitingSubagentTasks()
+        agentChatParticipants.flatMap(\.activeSubagents)
     }
 
     func waitingForText(for projection: AgentItemProjection, isApproval: Bool) -> String? {
@@ -2641,45 +2660,35 @@ final class ConversationViewModel {
         timelineStore.latestAgentSessions()
     }
 
-    /// Primary agent session for compact header/composer hints (latest active session).
-    var primaryAgentSession: AgentItemProjection? {
-        latestAgentSessions.last
-    }
-
     /// Liveness status notice for `agentPubkeyHex` (D-199). Only shown in the
     /// owner's two-person chat with the agent.
     func latestAgentLiveness(forAgent agentPubkeyHex: String) -> AgentItemProjection? {
         guard isTwoPersonChat else { return nil }
-        return timelineStore.latestAgentLivenessByAgent()[agentPubkeyHex]
-    }
-
-    var primaryAgentLiveness: AgentItemProjection? {
-        guard isTwoPersonChat, let agent = primaryAgentSession?.sender else { return nil }
-        return timelineStore.latestAgentLivenessByAgent()[agent]
+        return agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.livenessNotice
     }
 
     /// Whether Stop should be offered for `agentPubkeyHex` based on `session.capabilities.interrupt` (D-196).
     func canInterruptAgent(_ agentPubkeyHex: String) -> Bool {
-        guard let session = latestAgentSessions.first(where: { $0.sender == agentPubkeyHex })?.sessionBody else {
-            return true
-        }
-        return session.canInterrupt
+        agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.canInterrupt ?? true
     }
 
     /// Current session item's first-event `messageIdHex` for `agentPubkeyHex`,
     /// used as the optional `e` tag on `set`/`own`/`new_session` requests.
     func sessionMessageId(forAgent agentPubkeyHex: String) -> String? {
-        latestAgentSessions.first(where: { $0.sender == agentPubkeyHex })?.messageIdHex
+        agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.session?.messageIdHex
     }
 
     /// Current session's `rights` for `agentPubkeyHex` (informational only, D-176/D-182).
     func sessionRights(forAgent agentPubkeyHex: String) -> AgentItemBody.SessionRights? {
-        latestAgentSessions.first(where: { $0.sender == agentPubkeyHex })?.sessionBody?.rights
-    }
-
-    /// Current session's `owner` pubkey for `agentPubkeyHex` (when disclosed, D-179).
-    func sessionOwner(forAgent agentPubkeyHex: String) -> String? {
-        latestAgentSessions.first(where: { $0.sender == agentPubkeyHex })?.sessionBody?.owner
+        agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.session?.sessionBody?.rights
     }
 
     /// D-041: a secret question may only be answered from the chat when there are
@@ -2714,6 +2723,27 @@ final class ConversationViewModel {
         let missing = agentInteractions.unknownSettledEventIds(in: timelineStore.allAgentItemProjections())
         guard !missing.isEmpty else { return }
         loadKind1202RequestSenders(for: missing)
+    }
+
+    /// Subscribes to MDK's live projection stream for this conversation so edits
+    /// and deletions targeting off-window `session` and liveness `notice(kind: "status")`
+    /// items (heartbeats, model/context updates, settlements) stay current immediately.
+    private func startOffWindowAgentProjectionObservation() {
+        guard let appState else { return }
+        let groupIdHex = group.groupIdHex
+        agentProjectionTask?.cancel()
+        agentProjectionTask = Task { @MainActor [weak self, weak appState] in
+            guard let appState else { return }
+            for await event in appState.attachmentProjectionUpdates.values {
+                guard !Task.isCancelled, let self else { return }
+                guard event.update.groupIdHex == groupIdHex,
+                      self.appState?.activeAccount?.accountIdHex == event.accountIdHex
+                else { continue }
+                if self.timelineStore.observeOffWindowAgentProjectionUpdate(event.update) {
+                    self.reconcileAgentInteractions()
+                }
+            }
+        }
     }
 
     /// Hydrates off-window `session` items and liveness `status` notices from

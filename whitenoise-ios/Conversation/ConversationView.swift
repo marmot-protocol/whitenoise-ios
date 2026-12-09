@@ -809,7 +809,16 @@ private struct ConversationComposerInputView: View {
                 focusRequest: composer.focusRequest,
                 dismissRequest: composer.dismissRequest,
                 onInputFocusChange: { composer.isInputFocused = $0 },
-                onSelectionChange: { composer.draftSelectionUTF16 = $0 },
+                draftSelectionUTF16: composer.draftSelectionUTF16,
+                onSelectionChange: { range in
+                    if composer.draft.first == "/" {
+                        if composer.draftSelectionUTF16 != range {
+                            composer.draftSelectionUTF16 = range
+                        }
+                    } else if composer.draftSelectionUTF16 != nil {
+                        composer.draftSelectionUTF16 = nil
+                    }
+                },
                 caretOverride: composer.caretOverride,
                 mentionCandidates: mentionCandidates,
                 slashCommandCandidates: slashCommandCandidates,
@@ -2029,7 +2038,6 @@ struct ConversationView: View {
                         }
                         AgentBottomActivityBar(
                             participant: participant,
-                            allParticipants: viewModel.agentChatParticipants,
                             activeSubagents: viewModel.activeRunningAgentSubagents,
                             waitingInteractions: viewModel.allWaitingAgentInteractions,
                             canSendMessages: viewModel.canSendMessages,

@@ -110,7 +110,6 @@ nonisolated enum AgentActivityBarPresentation {
 /// whenever the conversation has an agent participant.
 struct AgentBottomActivityBar: View {
     let participant: AgentChatParticipant
-    let allParticipants: [AgentChatParticipant]
     let activeSubagents: [AgentActiveSubagent]
     let waitingInteractions: [AgentWaitingInteraction]
     let canSendMessages: Bool

@@ -375,9 +375,11 @@ final class ImagePasteTextView: UITextView {
     var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
+    private var interceptedHardwareKeyCodes: Set<UIKeyboardHIDUsage> = []
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if let onHardwareKey {
+            var remaining = presses
             for press in presses {
                 guard let key = press.key else { continue }
                 let mapped: ComposerHardwareKey?
@@ -391,11 +393,38 @@ final class ImagePasteTextView: UITextView {
                 default: mapped = nil
                 }
                 if let mapped, onHardwareKey(mapped) {
-                    return
+                    interceptedHardwareKeyCodes.insert(key.keyCode)
+                    remaining.remove(press)
                 }
             }
+            if remaining.isEmpty { return }
+            super.pressesBegan(remaining, with: event)
+            return
         }
         super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = filterInterceptedPresses(presses)
+        guard !remaining.isEmpty else { return }
+        super.pressesEnded(remaining, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = filterInterceptedPresses(presses)
+        guard !remaining.isEmpty else { return }
+        super.pressesCancelled(remaining, with: event)
+    }
+
+    private func filterInterceptedPresses(_ presses: Set<UIPress>) -> Set<UIPress> {
+        guard !interceptedHardwareKeyCodes.isEmpty else { return presses }
+        var remaining = presses
+        for press in presses {
+            if let keyCode = press.key?.keyCode, interceptedHardwareKeyCodes.remove(keyCode) != nil {
+                remaining.remove(press)
+            }
+        }
+        return remaining
     }
 
     func naturalContentHeight(fittingWidth: CGFloat) -> CGFloat {

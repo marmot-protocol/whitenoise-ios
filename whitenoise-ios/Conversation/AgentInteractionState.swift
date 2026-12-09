@@ -89,7 +89,16 @@ final class AgentInteractionStore {
     ) async throws -> LocalSendStatusFfi?
 
     /// Active pending requests keyed by target/control key.
-    private(set) var pendingByKey: [String: PendingRequest] = [:]
+    private(set) var pendingByKey: [String: PendingRequest] = [:] {
+        didSet {
+            if pendingByKey != oldValue {
+                pendingRevision &+= 1
+            }
+        }
+    }
+    /// Monotonic counter bumped whenever `pendingByKey` changes, for caching
+    /// per-agent participant projections.
+    private(set) var pendingRevision: Int = 0
     /// Known senders (accountIdHex) of kind-1202 request events, keyed by event id.
     private(set) var requestSenderByEventId: [String: String] = [:]
     /// All sender-scoped `(agentPubkeyHex, requestEventIdHex)` settlements observed

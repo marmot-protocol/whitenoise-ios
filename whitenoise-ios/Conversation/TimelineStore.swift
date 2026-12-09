@@ -243,12 +243,16 @@ final class TimelineStore {
     /// All sender-scoped `(agentPubkeyHex, requestEventIdHex)` settlements observed
     /// across loaded agent items and agent messages.
     @ObservationIgnored private(set) var settledAgentEvents: Set<AgentSettledEventKey> = []
-    /// Latest off-window `session` and liveness `status` projections hydrated from
-    /// durable MDK storage so pagination never drops header/sheet session state.
-    @ObservationIgnored private var offWindowAgentState: AgentOffWindowStateFolder.Snapshot = .empty
-    /// Last-updated Unix timestamp (seconds) observed for each agent item row
-    /// (from `edit?.editedAt ?? timelineAt`), used for quiet subagent indicators.
-    @ObservationIgnored private var agentItemLastUpdatedAtByMessageId: [String: UInt64] = [:]
+    /// Latest `session` and liveness `notice(kind: "status")` items retained per
+    /// lowercased agent pubkey across off-window hydration, live window updates,
+    /// and live MDK off-window projection updates.
+    @ObservationIgnored private var retainedAgentSessionsByAgent: [String: AgentTrackedItem] = [:]
+    @ObservationIgnored private var retainedAgentLivenessByAgent: [String: AgentTrackedItem] = [:]
+    /// Message IDs of deleted/invalidated agent items evicted from retained state.
+    @ObservationIgnored private var deletedRetainedAgentItemIds: Set<String> = []
+    /// Settlements observed on off-window MDK projection updates (so pending controls
+    /// targeting off-window sessions clear immediately on settlement).
+    @ObservationIgnored private var retainedSettledAgentEvents: Set<AgentSettledEventKey> = []
     /// Previously waiting approval/question message IDs that transitioned out of `waiting`,
     /// drained by `ConversationViewModel` to dismiss stale delivered notifications.
     @ObservationIgnored private var pendingSettledWaitingNotificationIds: Set<String> = []
@@ -961,8 +965,8 @@ final class TimelineStore {
     }
 
     var offWindowAgentAccountIds: Set<String> {
-        var ids = Set(offWindowAgentState.latestSessionsByAgent.keys.map { $0.lowercased() })
-        ids.formUnion(offWindowAgentState.latestLivenessByAgent.keys.map { $0.lowercased() })
+        var ids = Set(retainedAgentSessionsByAgent.keys)
+        ids.formUnion(retainedAgentLivenessByAgent.keys)
         return ids
     }
 
@@ -975,65 +979,162 @@ final class TimelineStore {
             orderedMessageIds: canonicalMessageOrder(),
             agentItemsByMessageId: agentItemProjectionByMessageId,
             messageById: messageById,
-            lastUpdatedAtByMessageId: agentItemLastUpdatedAtByMessageId,
             subagentThreadIndex: subagentThreadIndex,
-            offWindowState: offWindowAgentState,
+            retainedSessionsByAgent: retainedAgentSessionsByAgent,
+            retainedLivenessByAgent: retainedAgentLivenessByAgent,
             pendingRequests: pendingRequests,
             isTwoPersonChat: isTwoPersonChat,
-            deletedMessageIds: deletedProjections.deletedMessageIds,
+            deletedMessageIds: deletedProjections.deletedMessageIds.union(deletedRetainedAgentItemIds),
             blockedSenders: blockedAuthorIds
         )
     }
 
     func applyOffWindowAgentState(_ snapshot: AgentOffWindowStateFolder.Snapshot) {
-        guard snapshot != offWindowAgentState else { return }
-        offWindowAgentState = snapshot
-        noteProjectionChanged()
+        var changed = false
+        for (agentKey, tracked) in snapshot.latestSessionsByAgent {
+            guard !deletedRetainedAgentItemIds.contains(tracked.messageIdHex),
+                  !deletedProjections.contains(tracked.messageIdHex)
+            else { continue }
+            let merged = retainedAgentSessionsByAgent[agentKey].map { AgentTrackedItem.pickNewer($0, tracked) } ?? tracked
+            if retainedAgentSessionsByAgent[agentKey] != merged {
+                retainedAgentSessionsByAgent[agentKey] = merged
+                changed = true
+            }
+        }
+        for (agentKey, tracked) in snapshot.latestLivenessByAgent {
+            guard !deletedRetainedAgentItemIds.contains(tracked.messageIdHex),
+                  !deletedProjections.contains(tracked.messageIdHex)
+            else { continue }
+            let merged = retainedAgentLivenessByAgent[agentKey].map { AgentTrackedItem.pickNewer($0, tracked) } ?? tracked
+            if retainedAgentLivenessByAgent[agentKey] != merged {
+                retainedAgentLivenessByAgent[agentKey] = merged
+                changed = true
+            }
+        }
+        if changed {
+            noteProjectionChanged()
+        }
+    }
+
+    /// Incorporates live MDK-folded projection updates (including edits/deletions for
+    /// long-lived `session` and liveness `notice(kind: "status")` items whose first
+    /// event has scrolled outside the active conversation window).
+    @discardableResult
+    func observeOffWindowAgentProjectionUpdate(_ update: TimelineProjectionUpdateFfi) -> Bool {
+        var changed = false
+        var settledChanged = false
+        if !update.changes.isEmpty {
+            for change in update.changes {
+                switch change {
+                case .upsert(_, let record):
+                    let result = retainAgentState(from: record, parsedProjection: nil)
+                    changed = result.stateChanged || changed
+                    settledChanged = result.settledChanged || settledChanged
+                case .remove(let messageIdHex, let reason):
+                    if reason != .noLongerMatchesQuery {
+                        changed = evictRetainedAgentItem(messageIdHex: messageIdHex) || changed
+                    }
+                }
+            }
+        } else {
+            for record in update.messages {
+                let result = retainAgentState(from: record, parsedProjection: nil)
+                changed = result.stateChanged || changed
+                settledChanged = result.settledChanged || settledChanged
+            }
+        }
+        if settledChanged {
+            settledAgentEvents.formUnion(retainedSettledAgentEvents)
+        }
+        if changed || settledChanged {
+            noteProjectionChanged()
+        }
+        return changed || settledChanged
+    }
+
+    @discardableResult
+    private func retainAgentState(
+        from record: TimelineMessageRecordFfi,
+        parsedProjection: AgentItemProjection?
+    ) -> (stateChanged: Bool, settledChanged: Bool) {
+        if record.deleted || record.invalidationStatus != nil {
+            let evicted = evictRetainedAgentItem(messageIdHex: record.messageIdHex)
+            return (evicted, false)
+        }
+        var settledChanged = false
+        if record.kind == MessageSemantics.kindChat || record.kind == MessageSemantics.kindComment {
+            for eventId in MessageSemantics.agentSettlesEventIds(in: record.tags) {
+                if retainedSettledAgentEvents.insert(AgentSettledEventKey(
+                    agentPubkeyHex: record.sender,
+                    requestEventIdHex: eventId
+                )).inserted {
+                    settledChanged = true
+                }
+            }
+        }
+        guard let agentItem = record.agentItem else {
+            return (false, settledChanged)
+        }
+        for eventId in agentItem.settles {
+            if retainedSettledAgentEvents.insert(AgentSettledEventKey(
+                agentPubkeyHex: record.sender,
+                requestEventIdHex: eventId
+            )).inserted {
+                settledChanged = true
+            }
+        }
+        let parsed = parsedProjection ?? AgentItemProjection.parse(
+            messageIdHex: record.messageIdHex,
+            sender: record.sender,
+            item: agentItem,
+            firstEventMissing: record.agentItemFirstEventMissing,
+            thread: record.thread,
+            plaintext: record.plaintext,
+            tags: record.tags
+        )
+        let senderKey = parsed.sender.lowercased()
+        let tracked = AgentTrackedItem(
+            projection: parsed,
+            firstTimelineAt: record.timelineAt,
+            firstSeq: parsed.item.seq
+        )
+        var stateChanged = false
+        if case .session = parsed.body {
+            let merged = retainedAgentSessionsByAgent[senderKey].map { AgentTrackedItem.pickNewer($0, tracked) } ?? tracked
+            if retainedAgentSessionsByAgent[senderKey] != merged {
+                retainedAgentSessionsByAgent[senderKey] = merged
+                stateChanged = true
+            }
+        } else if parsed.isLivenessStatusNotice {
+            let merged = retainedAgentLivenessByAgent[senderKey].map { AgentTrackedItem.pickNewer($0, tracked) } ?? tracked
+            if retainedAgentLivenessByAgent[senderKey] != merged {
+                retainedAgentLivenessByAgent[senderKey] = merged
+                stateChanged = true
+            }
+        }
+        return (stateChanged, settledChanged)
+    }
+
+    @discardableResult
+    private func evictRetainedAgentItem(messageIdHex: String) -> Bool {
+        guard !messageIdHex.isEmpty else { return false }
+        deletedRetainedAgentItemIds.insert(messageIdHex)
+        var removed = false
+        for (agentKey, tracked) in retainedAgentSessionsByAgent where tracked.messageIdHex == messageIdHex {
+            retainedAgentSessionsByAgent.removeValue(forKey: agentKey)
+            removed = true
+        }
+        for (agentKey, tracked) in retainedAgentLivenessByAgent where tracked.messageIdHex == messageIdHex {
+            retainedAgentLivenessByAgent.removeValue(forKey: agentKey)
+            removed = true
+        }
+        return removed
     }
 
     func consumeSettledWaitingNotificationIds() -> Set<String> {
         let ids = pendingSettledWaitingNotificationIds
         pendingSettledWaitingNotificationIds.removeAll()
         return ids
-    }
-
-    func agentItemLastUpdatedAt(forMessageId messageIdHex: String) -> UInt64? {
-        _ = timelineProjectionGeneration
-        return agentItemLastUpdatedAtByMessageId[messageIdHex]
-    }
-
-    /// All currently `running` subagent `task` items at any nesting depth, in
-    /// canonical timeline order.
-    func activeRunningSubagents() -> [AgentActiveSubagent] {
-        _ = timelineProjectionGeneration
-        let order = canonicalMessageOrder()
-        var results: [AgentActiveSubagent] = []
-        for id in order {
-            guard !deletedProjections.contains(id),
-                  let task = agentItemProjectionByMessageId[id],
-                  task.isSubagentTask,
-                  task.item.state == .running,
-                  !isBlockedAuthor(task.sender)
-            else { continue }
-            let path = subagentThreadIndex.pathLabels(
-                forTaskMessageId: id,
-                projectionsByMessageId: agentItemProjectionByMessageId
-            )
-            let summary = subagentThreadIndex.summariesByTaskMessageId[id]
-            let waiting = (summary?.waitingInteractions ?? [])
-                .filter { !isBlockedAuthor($0.sender) }
-            let startedAt = messageById[id].map(TimelineItem.sortTimestamp(for:)) ?? 0
-            let updatedAt = agentItemLastUpdatedAtByMessageId[id] ?? startedAt
-            results.append(AgentActiveSubagent(
-                task: task,
-                pathLabels: path.isEmpty ? [task.subagentTaskLabel] : path,
-                startedAt: startedAt,
-                lastUpdatedAt: updatedAt,
-                entryCount: summary?.totalEntryCount ?? 0,
-                waitingInteractions: waiting
-            ))
-        }
-        return results
     }
 
     private func canonicalMessageOrder() -> [String] {
@@ -1049,113 +1150,69 @@ final class TimelineStore {
             .map(\.messageIdHex)
     }
 
-    /// Active running main-chat turns, newest last (one per agent pubkey when running).
-    func activeRunningTurns() -> [AgentItemProjection] {
-        _ = timelineProjectionGeneration
-        let order = canonicalMessageOrder()
-        var latestByAgent: [String: (index: Int, projection: AgentItemProjection)] = [:]
-        for (index, id) in order.enumerated() {
-            guard !deletedProjections.contains(id),
-                  let projection = agentItemProjectionByMessageId[id],
-                  case .turn = projection.body,
-                  !isBlockedAuthor(projection.sender),
-                  !subagentThreadIndex.hiddenFromMainTimeline.contains(id)
-            else { continue }
-            latestByAgent[projection.sender] = (index, projection)
-        }
-        return latestByAgent.values
-            .sorted { $0.index < $1.index }
-            .compactMap { $0.projection.item.state == .running ? $0.projection : nil }
-    }
-
-    /// Main-chat subagent task rows whose thread currently holds a waiting
-    /// approval or question, so the running bar can keep them one tap away even
-    /// while the parent agent posts more rows below.
-    func waitingSubagentTasks() -> [(task: AgentItemProjection, waiting: AgentItemProjection)] {
-        _ = timelineProjectionGeneration
-        let order = canonicalMessageOrder()
-        var results: [(task: AgentItemProjection, waiting: AgentItemProjection)] = []
-        for id in order {
-            guard !deletedProjections.contains(id),
-                  let task = agentItemProjectionByMessageId[id],
-                  task.isSubagentTask,
-                  !isBlockedAuthor(task.sender),
-                  !subagentThreadIndex.hiddenFromMainTimeline.contains(id),
-                  let summary = subagentThreadIndex.summariesByTaskMessageId[id],
-                  let waiting = summary.waitingInteractions.last(where: { !isBlockedAuthor($0.sender) })
-            else { continue }
-            results.append((task: task, waiting: waiting))
-        }
-        return results
-    }
-
     /// Latest `session` item per agent in this chat, newest last.
-    /// Merges in-window projections with off-window hydrated sessions so header
-    /// and controls stay available even when the first session event scrolls off-page.
+    /// Compares ordering metadata across in-window and retained/off-window sessions
+    /// so scrolling into history never lets an older session override the current one.
     func latestAgentSessions() -> [AgentItemProjection] {
         _ = timelineProjectionGeneration
-        let order = canonicalMessageOrder()
-        var latestByAgent: [String: (index: Int, projection: AgentItemProjection)] = [:]
-        for (index, id) in order.enumerated() {
-            guard !deletedProjections.contains(id),
+        let deleted = deletedProjections.deletedMessageIds.union(deletedRetainedAgentItemIds)
+        var latestByAgent: [String: AgentTrackedItem] = [:]
+        for (agentKey, tracked) in retainedAgentSessionsByAgent {
+            guard !isBlockedAuthor(tracked.sender), !deleted.contains(tracked.messageIdHex) else { continue }
+            latestByAgent[agentKey] = tracked
+        }
+        for id in canonicalMessageOrder() {
+            guard !deleted.contains(id),
                   let projection = agentItemProjectionByMessageId[id],
                   case .session = projection.body,
                   !isBlockedAuthor(projection.sender)
             else { continue }
-            latestByAgent[projection.sender] = (index, projection)
-        }
-        // Merge off-window hydrated sessions for agents whose session scrolled above the window,
-        // or where the hydrated edit has a higher version for the same first event.
-        var fallbackOrder = -offWindowAgentState.latestSessionsByAgent.count
-        for (agent, offWindow) in offWindowAgentState.latestSessionsByAgent
-            .sorted(by: { $0.key < $1.key }) {
-            guard !isBlockedAuthor(agent),
-                  !deletedProjections.contains(offWindow.messageIdHex)
-            else { continue }
-            if let existing = latestByAgent[agent] {
-                if existing.projection.messageIdHex == offWindow.messageIdHex,
-                   offWindow.item.version > existing.projection.item.version {
-                    latestByAgent[agent] = (existing.index, offWindow)
-                }
-            } else {
-                latestByAgent[agent] = (fallbackOrder, offWindow)
-                fallbackOrder += 1
-            }
+            let candidate = AgentTrackedItem(
+                projection: projection,
+                firstTimelineAt: messageById[id].map(TimelineItem.sortTimestamp(for:)) ?? 0,
+                firstSeq: projection.item.seq
+            )
+            let key = projection.sender.lowercased()
+            latestByAgent[key] = latestByAgent[key].map { AgentTrackedItem.pickNewer($0, candidate) } ?? candidate
         }
         return latestByAgent.values
-            .sorted { $0.index < $1.index }
+            .sorted { lhs, rhs in
+                if lhs.firstTimelineAt != rhs.firstTimelineAt { return lhs.firstTimelineAt < rhs.firstTimelineAt }
+                if lhs.firstSeq != rhs.firstSeq { return lhs.firstSeq < rhs.firstSeq }
+                return lhs.messageIdHex < rhs.messageIdHex
+            }
             .map(\.projection)
     }
 
     /// Latest liveness `notice(kind: "status")` item per agent (D-199), combining
-    /// in-window and off-window hydrated records. Callers only display liveness
-    /// in the owner's two-person chat with the agent.
+    /// in-window and retained/off-window records with ordering preserved.
     func latestAgentLivenessByAgent() -> [String: AgentItemProjection] {
         _ = timelineProjectionGeneration
-        let order = canonicalMessageOrder()
-        var latestByAgent: [String: AgentItemProjection] = [:]
-        for id in order {
-            guard !deletedProjections.contains(id),
+        let deleted = deletedProjections.deletedMessageIds.union(deletedRetainedAgentItemIds)
+        var latestByAgent: [String: AgentTrackedItem] = [:]
+        for (agentKey, tracked) in retainedAgentLivenessByAgent {
+            guard !isBlockedAuthor(tracked.sender), !deleted.contains(tracked.messageIdHex) else { continue }
+            latestByAgent[agentKey] = tracked
+        }
+        for id in canonicalMessageOrder() {
+            guard !deleted.contains(id),
                   let projection = agentItemProjectionByMessageId[id],
                   projection.isLivenessStatusNotice,
                   !isBlockedAuthor(projection.sender)
             else { continue }
-            latestByAgent[projection.sender] = projection
+            let candidate = AgentTrackedItem(
+                projection: projection,
+                firstTimelineAt: messageById[id].map(TimelineItem.sortTimestamp(for:)) ?? 0,
+                firstSeq: projection.item.seq
+            )
+            let key = projection.sender.lowercased()
+            latestByAgent[key] = latestByAgent[key].map { AgentTrackedItem.pickNewer($0, candidate) } ?? candidate
         }
-        for (agent, offWindow) in offWindowAgentState.latestLivenessByAgent {
-            guard !isBlockedAuthor(agent),
-                  !deletedProjections.contains(offWindow.messageIdHex)
-            else { continue }
-            if let existing = latestByAgent[agent] {
-                if existing.messageIdHex == offWindow.messageIdHex,
-                   offWindow.item.version > existing.item.version {
-                    latestByAgent[agent] = offWindow
-                }
-            } else {
-                latestByAgent[agent] = offWindow
-            }
+        var result: [String: AgentItemProjection] = [:]
+        for tracked in latestByAgent.values {
+            result[tracked.sender] = tracked.projection
         }
-        return latestByAgent
+        return result
     }
 
     // MARK: - Page application (driven by the view model's IO)
@@ -1414,7 +1471,7 @@ final class TimelineStore {
                 tags: record.tags
             )
             agentItemProjectionByMessageId[appRecord.messageIdHex] = parsed
-            agentItemLastUpdatedAtByMessageId[appRecord.messageIdHex] = record.edit?.editedAt ?? record.timelineAt
+            _ = retainAgentState(from: record, parsedProjection: parsed)
             if parsed.isWaitingInteraction {
                 observedWaitingAgentItemIds.insert(appRecord.messageIdHex)
             } else if previous?.isWaitingInteraction == true || observedWaitingAgentItemIds.contains(appRecord.messageIdHex) {
@@ -1423,7 +1480,9 @@ final class TimelineStore {
             }
         } else {
             agentItemProjectionByMessageId[appRecord.messageIdHex] = nil
-            agentItemLastUpdatedAtByMessageId[appRecord.messageIdHex] = nil
+            if record.deleted || record.invalidationStatus != nil {
+                _ = evictRetainedAgentItem(messageIdHex: appRecord.messageIdHex)
+            }
         }
         pollByMessageId[appRecord.messageIdHex] = record.poll
         if record.kind == MessageSemantics.kindPoll {
@@ -1538,7 +1597,6 @@ final class TimelineStore {
         groupSystemDisplayCache[messageIdHex] = nil
         groupSystemByMessageId[messageIdHex] = nil
         agentItemProjectionByMessageId[messageIdHex] = nil
-        agentItemLastUpdatedAtByMessageId[messageIdHex] = nil
         threadRefByMessageId[messageIdHex] = nil
         notePollRowReprojection(nil, messageIdHex: messageIdHex, live: true)
         mediaProjections.removeReferences(forMessageId: messageIdHex)
@@ -1605,13 +1663,12 @@ final class TimelineStore {
             nextFilter = AgentTranscriptFilter.build(
                 orderedMessageIds: orderedIds,
                 agentItemsByMessageId: agentItemProjectionByMessageId,
-                messageById: messageById,
                 hiddenBySubagentThreads: nextIndex.hiddenFromMainTimeline,
                 deletedMessageIds: deletedProjections.deletedMessageIds,
                 blockedSenders: blockedAuthorIds
             )
         }
-        var nextSettled: Set<AgentSettledEventKey> = []
+        var nextSettled = retainedSettledAgentEvents
         for projection in agentItemProjectionByMessageId.values {
             for eventId in projection.item.settles {
                 nextSettled.insert(AgentSettledEventKey(

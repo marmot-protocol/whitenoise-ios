@@ -1682,57 +1682,24 @@ nonisolated struct AgentSubagentThreadIndex: Equatable, Sendable {
     }
 }
 
-// MARK: - Main Transcript Filtering & Turn Grouping
+// MARK: - Main Transcript Filtering
 
-/// Identifies a turn scoped to one agent sender.
-nonisolated struct AgentTurnKey: Hashable, Sendable {
-    let sender: String
-    let turnId: String
-
-    init(sender: String, turnId: String) {
-        self.sender = sender.lowercased()
-        self.turnId = turnId
-    }
-}
-
-/// Pure main-transcript filter & turn-grouping index matching Mac parity:
+/// Pure main-transcript filter matching Mac parity:
 /// - Hides `notice(kind: "status")` liveness heartbeats (surfaced in bottom activity bar).
 /// - Hides top-level non-failed `turn` items (`running`/`done`/`cancelled`/`declined`),
 ///   keeping `failed` turns visible because they need attention.
 /// - Hides all top-level `session` items (both join-time `done` and active `running`),
 ///   since session controls live in the bottom activity bar's session sheet.
-/// - Groups kind-9 agent words and kind-1201 items by their single-valued `turn` tag.
 nonisolated struct AgentTranscriptFilter: Equatable, Sendable {
     /// Message IDs suppressed from the main chat timeline (not including subagent
     /// thread children, which live in `AgentSubagentThreadIndex.hiddenFromMainTimeline`).
     let hiddenFromMainTimeline: Set<String>
-    /// Liveness `notice(kind: "status")` message IDs.
-    let livenessStatusMessageIds: Set<String>
-    /// Non-failed top-level `turn` message IDs.
-    let hiddenTurnMessageIds: Set<String>
-    /// Top-level `session` message IDs.
-    let hiddenSessionMessageIds: Set<String>
-    /// All observed `session` first-event IDs grouped by lowercased agent pubkey.
-    let sessionMessageIdsByAgent: [String: Set<String>]
-    /// Maps any kind-1201 item or kind-9 word to its validated single `turn` tag.
-    let turnIdByMessageId: [String: String]
-    /// Ordered message IDs belonging to each `(sender, turnId)`.
-    let messageIdsByTurnKey: [AgentTurnKey: [String]]
 
-    static let empty = AgentTranscriptFilter(
-        hiddenFromMainTimeline: [],
-        livenessStatusMessageIds: [],
-        hiddenTurnMessageIds: [],
-        hiddenSessionMessageIds: [],
-        sessionMessageIdsByAgent: [:],
-        turnIdByMessageId: [:],
-        messageIdsByTurnKey: [:]
-    )
+    static let empty = AgentTranscriptFilter(hiddenFromMainTimeline: [])
 
     static func build(
         orderedMessageIds: [String],
         agentItemsByMessageId: [String: AgentItemProjection],
-        messageById: [String: AppMessageRecordFfi],
         hiddenBySubagentThreads: Set<String>,
         deletedMessageIds: Set<String> = [],
         blockedSenders: Set<String> = []
@@ -1741,55 +1708,50 @@ nonisolated struct AgentTranscriptFilter: Equatable, Sendable {
             !blockedSenders.isEmpty && blockedSenders.contains(sender.lowercased())
         }
 
-        var livenessIds: Set<String> = []
-        var hiddenTurns: Set<String> = []
-        var hiddenSessions: Set<String> = []
-        var sessionsByAgent: [String: Set<String>] = [:]
-        var turnIdByMessage: [String: String] = [:]
-        var messageIdsByTurn: [AgentTurnKey: [String]] = [:]
-
+        var hidden: Set<String> = []
         for messageId in orderedMessageIds {
             guard !hiddenBySubagentThreads.contains(messageId),
-                  !deletedMessageIds.contains(messageId)
+                  !deletedMessageIds.contains(messageId),
+                  let projection = agentItemsByMessageId[messageId],
+                  !isBlocked(projection.sender)
             else { continue }
 
-            if let projection = agentItemsByMessageId[messageId] {
-                guard !isBlocked(projection.sender) else { continue }
-
-                if let turnId = projection.item.turn, !turnId.isEmpty {
-                    turnIdByMessage[messageId] = turnId
-                    let key = AgentTurnKey(sender: projection.sender, turnId: turnId)
-                    messageIdsByTurn[key, default: []].append(messageId)
-                }
-
-                if projection.isLivenessStatusNotice {
-                    livenessIds.insert(messageId)
-                } else if case .session = projection.body {
-                    hiddenSessions.insert(messageId)
-                    sessionsByAgent[projection.sender.lowercased(), default: []].insert(messageId.lowercased())
-                } else if case .turn = projection.body, projection.item.state != .failed {
-                    hiddenTurns.insert(messageId)
-                }
-            } else if let record = messageById[messageId],
-                      record.kind == MessageSemantics.kindChat,
-                      !isBlocked(record.sender),
-                      let turnId = MessageSemantics.agentTurnId(in: record.tags) {
-                turnIdByMessage[messageId] = turnId
-                let key = AgentTurnKey(sender: record.sender, turnId: turnId)
-                messageIdsByTurn[key, default: []].append(messageId)
+            if projection.isLivenessStatusNotice {
+                hidden.insert(messageId)
+            } else if case .session = projection.body {
+                hidden.insert(messageId)
+            } else if case .turn = projection.body, projection.item.state != .failed {
+                hidden.insert(messageId)
             }
         }
+        return AgentTranscriptFilter(hiddenFromMainTimeline: hidden)
+    }
+}
 
-        let hidden = livenessIds.union(hiddenTurns).union(hiddenSessions)
-        return AgentTranscriptFilter(
-            hiddenFromMainTimeline: hidden,
-            livenessStatusMessageIds: livenessIds,
-            hiddenTurnMessageIds: hiddenTurns,
-            hiddenSessionMessageIds: hiddenSessions,
-            sessionMessageIdsByAgent: sessionsByAgent,
-            turnIdByMessageId: turnIdByMessage,
-            messageIdsByTurnKey: messageIdsByTurn
-        )
+// MARK: - Tracked Off-Window & Retained Agent State
+
+/// Ordering-preserving wrapper for a session or liveness `notice(kind: "status")`
+/// item so historical rows scrolled into view never override a newer retained or
+/// off-window item, while same-ID edits compare strictly by `v`.
+nonisolated struct AgentTrackedItem: Equatable, Sendable {
+    let projection: AgentItemProjection
+    let firstTimelineAt: UInt64
+    let firstSeq: UInt64
+
+    var messageIdHex: String { projection.messageIdHex }
+    var sender: String { projection.sender }
+
+    static func pickNewer(_ existing: AgentTrackedItem, _ candidate: AgentTrackedItem) -> AgentTrackedItem {
+        if existing.messageIdHex == candidate.messageIdHex {
+            return candidate.projection.item.version > existing.projection.item.version ? candidate : existing
+        }
+        if candidate.firstTimelineAt != existing.firstTimelineAt {
+            return candidate.firstTimelineAt > existing.firstTimelineAt ? candidate : existing
+        }
+        if candidate.firstSeq != existing.firstSeq {
+            return candidate.firstSeq > existing.firstSeq ? candidate : existing
+        }
+        return candidate.messageIdHex > existing.messageIdHex ? candidate : existing
     }
 }
 
@@ -1800,7 +1762,6 @@ nonisolated struct AgentActiveSubagent: Equatable, Sendable, Identifiable {
     let task: AgentItemProjection
     let pathLabels: [String]
     let startedAt: UInt64
-    let lastUpdatedAt: UInt64
     let entryCount: Int
     let waitingInteractions: [AgentItemProjection]
 
@@ -1873,15 +1834,15 @@ nonisolated struct AgentChatParticipant: Equatable, Sendable, Identifiable {
 }
 
 /// Builds per-agent `AgentChatParticipant` state from the loaded timeline,
-/// off-window hydrated sessions/liveness, subagent index, and pending kind-1202 requests.
+/// retained/off-window sessions & liveness, subagent index, and pending kind-1202 requests.
 nonisolated enum AgentChatStateProjection {
     static func build(
         orderedMessageIds: [String],
         agentItemsByMessageId: [String: AgentItemProjection],
         messageById: [String: AppMessageRecordFfi],
-        lastUpdatedAtByMessageId: [String: UInt64],
         subagentThreadIndex: AgentSubagentThreadIndex,
-        offWindowState: AgentOffWindowStateFolder.Snapshot,
+        retainedSessionsByAgent: [String: AgentTrackedItem],
+        retainedLivenessByAgent: [String: AgentTrackedItem],
         pendingRequests: [AgentInteractionStore.PendingRequest],
         isTwoPersonChat: Bool,
         deletedMessageIds: Set<String> = [],
@@ -1893,10 +1854,9 @@ nonisolated enum AgentChatStateProjection {
 
         struct MutableParticipant {
             var canonicalAccountId: String
-            var latestSession: AgentItemProjection?
-            var knownSessionIds: Set<String> = []
+            var latestSession: AgentTrackedItem?
             var latestTurn: AgentItemProjection?
-            var latestLiveness: AgentItemProjection?
+            var latestLiveness: AgentTrackedItem?
             var activeSubagents: [AgentActiveSubagent] = []
             var waitingInteractions: [AgentWaitingInteraction] = []
         }
@@ -1913,18 +1873,33 @@ nonisolated enum AgentChatStateProjection {
             return key
         }
 
-        // 1. Seed off-window hydrated sessions & liveness first (sorted deterministically).
-        for (agent, offSession) in offWindowState.latestSessionsByAgent.sorted(by: { $0.key < $1.key }) {
-            guard !isBlocked(agent), !deletedMessageIds.contains(offSession.messageIdHex) else { continue }
-            let key = ensureAgent(offSession.sender)
-            byAgentKey[key]?.latestSession = offSession
-            byAgentKey[key]?.knownSessionIds.insert(offSession.messageIdHex.lowercased())
+        func mergeSession(_ candidate: AgentTrackedItem) {
+            let key = ensureAgent(candidate.sender)
+            if let existing = byAgentKey[key]?.latestSession {
+                byAgentKey[key]?.latestSession = AgentTrackedItem.pickNewer(existing, candidate)
+            } else {
+                byAgentKey[key]?.latestSession = candidate
+            }
+        }
+
+        func mergeLiveness(_ candidate: AgentTrackedItem) {
+            let key = ensureAgent(candidate.sender)
+            if let existing = byAgentKey[key]?.latestLiveness {
+                byAgentKey[key]?.latestLiveness = AgentTrackedItem.pickNewer(existing, candidate)
+            } else {
+                byAgentKey[key]?.latestLiveness = candidate
+            }
+        }
+
+        // 1. Seed retained / off-window hydrated sessions & liveness (sorted deterministically).
+        for (_, tracked) in retainedSessionsByAgent.sorted(by: { $0.key < $1.key }) {
+            guard !isBlocked(tracked.sender), !deletedMessageIds.contains(tracked.messageIdHex) else { continue }
+            mergeSession(tracked)
         }
         if isTwoPersonChat {
-            for (agent, offLiveness) in offWindowState.latestLivenessByAgent.sorted(by: { $0.key < $1.key }) {
-                guard !isBlocked(agent), !deletedMessageIds.contains(offLiveness.messageIdHex) else { continue }
-                let key = ensureAgent(offLiveness.sender)
-                byAgentKey[key]?.latestLiveness = offLiveness
+            for (_, tracked) in retainedLivenessByAgent.sorted(by: { $0.key < $1.key }) {
+                guard !isBlocked(tracked.sender), !deletedMessageIds.contains(tracked.messageIdHex) else { continue }
+                mergeLiveness(tracked)
             }
         }
 
@@ -1939,17 +1914,15 @@ nonisolated enum AgentChatStateProjection {
 
             let key = ensureAgent(projection.sender)
             let isInSubagentThread = subagentThreadIndex.hiddenFromMainTimeline.contains(messageId)
+            let rowTimestamp = messageById[messageId].map(TimelineItem.sortTimestamp(for:)) ?? 0
 
             switch projection.body {
             case .session:
-                byAgentKey[key]?.knownSessionIds.insert(messageId.lowercased())
-                if let existing = byAgentKey[key]?.latestSession,
-                   existing.messageIdHex == projection.messageIdHex,
-                   existing.item.version > projection.item.version {
-                    // Keep higher-version off-window folded edit of the same session item.
-                } else {
-                    byAgentKey[key]?.latestSession = projection
-                }
+                mergeSession(AgentTrackedItem(
+                    projection: projection,
+                    firstTimelineAt: rowTimestamp,
+                    firstSeq: projection.item.seq
+                ))
 
             case .turn:
                 if !isInSubagentThread {
@@ -1959,13 +1932,11 @@ nonisolated enum AgentChatStateProjection {
 
             case .notice where projection.isLivenessStatusNotice:
                 if isTwoPersonChat {
-                    if let existing = byAgentKey[key]?.latestLiveness,
-                       existing.messageIdHex == projection.messageIdHex,
-                       existing.item.version > projection.item.version {
-                        // Keep higher-version off-window edit.
-                    } else {
-                        byAgentKey[key]?.latestLiveness = projection
-                    }
+                    mergeLiveness(AgentTrackedItem(
+                        projection: projection,
+                        firstTimelineAt: rowTimestamp,
+                        firstSeq: projection.item.seq
+                    ))
                 }
 
             case .task where projection.isSubagentTask:
@@ -1976,13 +1947,10 @@ nonisolated enum AgentChatStateProjection {
                         forTaskMessageId: messageId,
                         projectionsByMessageId: agentItemsByMessageId
                     )
-                    let startedAt = messageById[messageId].map(TimelineItem.sortTimestamp(for:)) ?? 0
-                    let updatedAt = lastUpdatedAtByMessageId[messageId] ?? startedAt
                     byAgentKey[key]?.activeSubagents.append(AgentActiveSubagent(
                         task: projection,
                         pathLabels: path.isEmpty ? [projection.subagentTaskLabel] : path,
-                        startedAt: startedAt,
-                        lastUpdatedAt: updatedAt,
+                        startedAt: rowTimestamp,
                         entryCount: summary?.totalEntryCount ?? 0,
                         waitingInteractions: waiting
                     ))
@@ -2032,34 +2000,18 @@ nonisolated enum AgentChatStateProjection {
                     continue
                 }
 
-                if action == "new_session" || action == "set" || action == "own" {
-                    // Includes untargeted controls, controls targeting the current session,
-                    // and still-unsettled controls targeting an earlier session of this agent.
-                    if targetId == nil
-                        || targetId == state.latestSession?.messageIdHex.lowercased()
-                        || (targetId.map { state.knownSessionIds.contains($0) } == true) {
-                        sessionReqs.append(request)
-                    } else {
-                        // Even if the older session scrolled completely out of view, a pending
-                        // session control for this agent stays visible until settled.
-                        sessionReqs.append(request)
-                    }
-                    continue
-                }
-
-                // Any other untargeted control for this agent surfaces on its session.
-                if targetId == nil {
+                if action == "new_session" || action == "set" || action == "own" || targetId == nil {
                     sessionReqs.append(request)
                 }
             }
 
             return AgentChatParticipant(
                 agentAccountIdHex: state.canonicalAccountId,
-                session: state.latestSession,
+                session: state.latestSession?.projection,
                 sessionRequests: sessionReqs,
                 runningTurn: runningTurn,
                 runningTurnRequests: turnReqs,
-                livenessNotice: state.latestLiveness,
+                livenessNotice: state.latestLiveness?.projection,
                 activeSubagents: state.activeSubagents,
                 waitingInteractions: state.waitingInteractions
             )
@@ -2496,13 +2448,13 @@ nonisolated enum AgentSlashCommandQuery {
 /// - Items are identified strictly by their first-event `messageIdHex` (never merged by `item_id`).
 /// - Only same-author kind-1009 edits with a valid readable item shape and higher `v` apply
 ///   (tie-breaking equal `v` by `timelineAt`, then `messageIdHex`).
-/// - Late-joiner edits whose first event is absent form a single row from the earliest
-///   observed non-deleted edit's author, with `firstEventMissing = true`.
-/// - Author-deleted first events and author-deleted versions are ignored.
+/// - Author-deleted first events and author-deleted versions are rejected; edits targeting
+///   an author-deleted or absent first event are never reconstructed, preventing spoofing
+///   or resurrection of deleted sessions.
 nonisolated enum AgentOffWindowStateFolder {
     struct Snapshot: Equatable, Sendable {
-        let latestSessionsByAgent: [String: AgentItemProjection]
-        let latestLivenessByAgent: [String: AgentItemProjection]
+        let latestSessionsByAgent: [String: AgentTrackedItem]
+        let latestLivenessByAgent: [String: AgentTrackedItem]
 
         static let empty = Snapshot(latestSessionsByAgent: [:], latestLivenessByAgent: [:])
     }
@@ -2511,7 +2463,6 @@ nonisolated enum AgentOffWindowStateFolder {
         let eventId: String
         let sender: String
         let timelineAt: UInt64
-        let receivedAt: UInt64
         let item: AgentItemFfi
         let plaintext: String
         let tags: [MessageTagFfi]
@@ -2538,16 +2489,24 @@ nonisolated enum AgentOffWindowStateFolder {
         }
 
         // 2. Index first events (kind 1201) and candidate versions (kind 1009).
+        //    Track author-deleted first events explicitly so edits can never resurrect them.
         var firstEventsById: [String: AppMessageRecordFfi] = [:]
+        var deletedFirstEventIds: Set<String> = []
         var readableFirstById: [String: ParsedVersion] = [:]
         var editsByTargetId: [String: [ParsedVersion]] = [:]
 
         for record in records {
             guard !record.messageIdHex.isEmpty,
                   !record.invalidated,
-                  !isBlocked(record.sender),
-                  !isDeletedByAuthor(record)
+                  !isBlocked(record.sender)
             else { continue }
+
+            if isDeletedByAuthor(record) {
+                if record.kind == MessageSemantics.kindAgentActivity {
+                    deletedFirstEventIds.insert(record.messageIdHex.lowercased())
+                }
+                continue
+            }
 
             if record.kind == MessageSemantics.kindAgentActivity {
                 firstEventsById[record.messageIdHex] = record
@@ -2562,114 +2521,62 @@ nonisolated enum AgentOffWindowStateFolder {
             }
         }
 
-        // 3. Reconstruct the current version of each item (keyed by first-event id).
-        struct ReconstructedItem {
-            let firstEventId: String
-            let firstTimelineAt: UInt64
-            let firstSeq: UInt64
-            let projection: AgentItemProjection
-        }
+        // 3. Reconstruct the current version of each surviving first event.
+        var latestSession: [String: AgentTrackedItem] = [:]
+        var latestLiveness: [String: AgentTrackedItem] = [:]
 
-        var allTargetIds = Set(firstEventsById.keys)
-        allTargetIds.formUnion(editsByTargetId.keys)
-
-        var reconstructed: [ReconstructedItem] = []
-
-        for targetId in allTargetIds {
-            if let firstRecord = firstEventsById[targetId] {
-                let firstVersion = readableFirstById[targetId]
-                let firstVersionNumber: UInt64 = firstVersion?.item.version ?? 0
-                let sameAuthorEdits = (editsByTargetId[targetId] ?? []).filter { edit in
-                    edit.sender.caseInsensitiveCompare(firstRecord.sender) == .orderedSame
-                        && edit.item.version > firstVersionNumber
-                }
-                var best = firstVersion
-                for candidate in sameAuthorEdits {
-                    if let current = best {
-                        if versionIsNewer(candidate, than: current) {
-                            best = candidate
-                        }
-                    } else {
+        for (targetId, firstRecord) in firstEventsById {
+            guard !deletedFirstEventIds.contains(targetId.lowercased()) else { continue }
+            let firstVersion = readableFirstById[targetId]
+            let firstVersionNumber: UInt64 = firstVersion?.item.version ?? 0
+            let sameAuthorEdits = (editsByTargetId[targetId] ?? []).filter { edit in
+                edit.sender.caseInsensitiveCompare(firstRecord.sender) == .orderedSame
+                    && edit.item.version > firstVersionNumber
+            }
+            var best = firstVersion
+            for candidate in sameAuthorEdits {
+                if let current = best {
+                    if versionIsNewer(candidate, than: current) {
                         best = candidate
                     }
-                }
-                guard let winner = best else { continue }
-                let projection = AgentItemProjection.parse(
-                    messageIdHex: targetId,
-                    sender: firstRecord.sender,
-                    item: winner.item,
-                    firstEventMissing: false,
-                    thread: nil,
-                    plaintext: winner.plaintext,
-                    tags: winner.tags
-                )
-                reconstructed.append(ReconstructedItem(
-                    firstEventId: targetId,
-                    firstTimelineAt: firstRecord.recordedAt,
-                    firstSeq: firstVersion?.item.seq ?? winner.item.seq,
-                    projection: projection
-                ))
-            } else if let orphanEdits = editsByTargetId[targetId], !orphanEdits.isEmpty {
-                // Late joiner: choose the first received edit's author (tie-break by event id).
-                let anchor = orphanEdits.min { lhs, rhs in
-                    if lhs.receivedAt != rhs.receivedAt { return lhs.receivedAt < rhs.receivedAt }
-                    return lhs.eventId < rhs.eventId
-                }!
-                let authorEdits = orphanEdits.filter {
-                    $0.sender.caseInsensitiveCompare(anchor.sender) == .orderedSame
-                }
-                var best = anchor
-                for candidate in authorEdits where versionIsNewer(candidate, than: best) {
+                } else {
                     best = candidate
                 }
-                let projection = AgentItemProjection.parse(
-                    messageIdHex: targetId,
-                    sender: anchor.sender,
-                    item: best.item,
-                    firstEventMissing: true,
-                    thread: nil,
-                    plaintext: best.plaintext,
-                    tags: best.tags
-                )
-                reconstructed.append(ReconstructedItem(
-                    firstEventId: targetId,
-                    firstTimelineAt: anchor.timelineAt,
-                    firstSeq: anchor.item.seq,
-                    projection: projection
-                ))
             }
-        }
-
-        // 4. Keep only the latest `session` and latest `notice(kind: "status")` per agent.
-        var latestSession: [String: ReconstructedItem] = [:]
-        var latestLiveness: [String: ReconstructedItem] = [:]
-
-        func itemIsLater(_ lhs: ReconstructedItem, than rhs: ReconstructedItem) -> Bool {
-            if lhs.firstTimelineAt != rhs.firstTimelineAt { return lhs.firstTimelineAt > rhs.firstTimelineAt }
-            if lhs.firstSeq != rhs.firstSeq { return lhs.firstSeq > rhs.firstSeq }
-            return lhs.firstEventId > rhs.firstEventId
-        }
-
-        for entry in reconstructed {
-            let sender = entry.projection.sender
-            if case .session = entry.projection.body {
-                if let existing = latestSession[sender] {
-                    if itemIsLater(entry, than: existing) { latestSession[sender] = entry }
+            guard let winner = best else { continue }
+            let projection = AgentItemProjection.parse(
+                messageIdHex: targetId,
+                sender: firstRecord.sender,
+                item: winner.item,
+                firstEventMissing: false,
+                thread: nil,
+                plaintext: winner.plaintext,
+                tags: winner.tags
+            )
+            let tracked = AgentTrackedItem(
+                projection: projection,
+                firstTimelineAt: firstRecord.recordedAt,
+                firstSeq: firstVersion?.item.seq ?? winner.item.seq
+            )
+            let senderKey = projection.sender.lowercased()
+            if case .session = projection.body {
+                if let existing = latestSession[senderKey] {
+                    latestSession[senderKey] = AgentTrackedItem.pickNewer(existing, tracked)
                 } else {
-                    latestSession[sender] = entry
+                    latestSession[senderKey] = tracked
                 }
-            } else if entry.projection.isLivenessStatusNotice {
-                if let existing = latestLiveness[sender] {
-                    if itemIsLater(entry, than: existing) { latestLiveness[sender] = entry }
+            } else if projection.isLivenessStatusNotice {
+                if let existing = latestLiveness[senderKey] {
+                    latestLiveness[senderKey] = AgentTrackedItem.pickNewer(existing, tracked)
                 } else {
-                    latestLiveness[sender] = entry
+                    latestLiveness[senderKey] = tracked
                 }
             }
         }
 
         return Snapshot(
-            latestSessionsByAgent: latestSession.mapValues(\.projection),
-            latestLivenessByAgent: latestLiveness.mapValues(\.projection)
+            latestSessionsByAgent: latestSession,
+            latestLivenessByAgent: latestLiveness
         )
     }
 
@@ -2769,7 +2676,6 @@ nonisolated enum AgentOffWindowStateFolder {
             eventId: record.messageIdHex,
             sender: record.sender,
             timelineAt: record.recordedAt,
-            receivedAt: record.receivedAt,
             item: ffi,
             plaintext: record.plaintext,
             tags: itemTags

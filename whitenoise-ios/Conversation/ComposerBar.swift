@@ -296,6 +296,7 @@ struct ComposerBar: View {
     /// Reports text-input focus upward so the conversation can restore it
     /// after a cancelled interactive pop, and only then.
     var onInputFocusChange: (Bool) -> Void = { _ in }
+    var draftSelectionUTF16: NSRange? = nil
     var onSelectionChange: (NSRange) -> Void = { _ in }
     var caretOverride: (id: Int, location: Int)? = nil
     let mentionCandidates: [ComposerMentionCandidate]
@@ -371,7 +372,7 @@ struct ComposerBar: View {
     private var inputEnabled: Bool { disabledMessage == nil }
 
     private var activeSlashCommandToken: String? {
-        AgentSlashCommandQuery.active(in: draft).map { "/\($0.query)" }
+        AgentSlashCommandQuery.active(in: draft, selectionUTF16: draftSelectionUTF16).map { "/\($0.query)" }
     }
 
     private var visibleSlashCommandCandidates: [AgentSlashCommandCandidate] {

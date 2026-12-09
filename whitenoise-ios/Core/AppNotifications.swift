@@ -651,22 +651,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         groupIdHex: String,
         settledItemMessageIdHexes: Set<String>
     ) async {
-        guard !settledItemMessageIdHexes.isEmpty else { return }
-        let pending = foregroundBatches.cancel(
-            account: accountRef,
-            group: groupIdHex,
-            readMessages: settledItemMessageIdHexes
-        )
-        removePendingNotificationRequests(withIdentifiers: pending)
-        let descriptors = await deliveredNotificationDescriptors()
-        let identifiers = DeliveredNotificationReadCleanupPolicy.identifiersToRemove(
-            from: descriptors,
+        await reconcileDeliveredNotificationsAfterRead(
             accountRef: accountRef,
             groupIdHex: groupIdHex,
             readMessageIdHexes: settledItemMessageIdHexes,
-            removeEntireConversation: false
+            conversationStillHasUnread: true
         )
-        removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
     private func deliveredNotificationDescriptors() async -> [DeliveredNotificationDescriptor] {
