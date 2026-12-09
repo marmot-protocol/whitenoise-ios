@@ -164,6 +164,274 @@ struct PresentedChatListTests {
         await model.bind(accountRef: nil)
     }
 
+    @Test func openingAChatClearsItsManualUnreadReminderOnly() async throws {
+        let appState = AppState.test()
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let read = chatListRow(groupIdHex: "read", title: "Read")
+        let remindedWithUnread = chatListRow(
+            groupIdHex: "unread", title: "Unread", unreadCount: 2, manuallyMarkedUnread: true
+        )
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([reminded, read, remindedWithUnread]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        var cleared: [(accountRef: String, groupIdHex: String, manuallyUnread: Bool)] = []
+        projection.setManuallyUnread = { accountRef, groupIdHex, manuallyUnread in
+            cleared.append((accountRef, groupIdHex, manuallyUnread))
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded")
+        }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+
+        // No call for a chat without a reminder, nor for one whose unread
+        // messages the read marker will mark (which clears the reminder too).
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "read")
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "unread")
+        #expect(cleared.isEmpty)
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+        #expect(cleared.count == 1)
+        #expect(cleared.first?.accountRef == "owner")
+        #expect(cleared.first?.groupIdHex == "reminded")
+        #expect(cleared.first?.manuallyUnread == false)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == false)
+        #expect(model.item(groupIdHex: "reminded")?.hasUnread == false)
+        await model.bind(accountRef: nil)
+    }
+
+    @Test func manualUnreadClearAfterAnAccountSwitchIsNotApplied() async throws {
+        let appState = AppState.test()
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([reminded]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        projection.setManuallyUnread = { _, groupIdHex, _ in
+            await model.bind(accountRef: nil)
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded")
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+
+        #expect(model.item(groupIdHex: "reminded") == nil)
+    }
+
+    @Test func aRetainedChatKeepsItsClearedReminderAfterTheWindowDropsIt() async throws {
+        let appState = AppState.test()
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([reminded]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        var calls: [(accountRef: String, groupIdHex: String, manuallyUnread: Bool)] = []
+        projection.setManuallyUnread = { accountRef, groupIdHex, manuallyUnread in
+            calls.append((accountRef, groupIdHex, manuallyUnread))
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded")
+        }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+        model.retainDestination(groupIdHex: "reminded")
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+        #expect(calls.count == 1)
+
+        // The window drops the chat, as the Unread filter does once it is read.
+        feed.send(ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 1, view: .chats,
+            rows: presentedChatSnapshot([]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        try await eventually { !model.items.contains { $0.id == "reminded" } }
+
+        // A foreground resume runs the open-time clear again.
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+
+        #expect(calls.count == 1)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == false)
+        await model.bind(accountRef: nil)
+    }
+
+    @Test func aSwipedManualUnreadSetAppliesTheReturnedRow() async throws {
+        let (model, projection, appState) = try await boundChatList(rows: [chatListRow(groupIdHex: "read", title: "Read")])
+        var calls: [(accountRef: String, groupIdHex: String, manuallyUnread: Bool)] = []
+        projection.setManuallyUnread = { accountRef, groupIdHex, manuallyUnread in
+            calls.append((accountRef, groupIdHex, manuallyUnread))
+            return chatListRow(groupIdHex: groupIdHex, title: "Read", manuallyMarkedUnread: manuallyUnread)
+        }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "read", manuallyUnread: true)
+
+        #expect(outcome == .applied)
+        #expect(calls.count == 1)
+        #expect(calls.first?.accountRef == "owner")
+        #expect(calls.first?.groupIdHex == "read")
+        #expect(calls.first?.manuallyUnread == true)
+        #expect(model.item(groupIdHex: "read")?.row.manuallyMarkedUnread == true)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aManualUnreadSetThatFailsReportsFailureAndKeepsTheRow() async throws {
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let (model, projection, appState) = try await boundChatList(rows: [reminded])
+        projection.setManuallyUnread = { _, _, _ in throw MarmotKitError.Runtime(details: "offline") }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "reminded", manuallyUnread: false)
+
+        #expect(outcome == .failed)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aSwipedManualUnreadSetAfterAnAccountSwitchIsSuperseded() async throws {
+        let (model, projection, appState) = try await boundChatList(rows: [chatListRow(groupIdHex: "read", title: "Read")])
+        projection.setManuallyUnread = { _, groupIdHex, _ in
+            await model.bind(accountRef: nil)
+            return chatListRow(groupIdHex: groupIdHex, title: "Read", manuallyMarkedUnread: true)
+        }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "read", manuallyUnread: true)
+
+        #expect(outcome == .superseded)
+        // The stale answer's row is not stored after the switch.
+        #expect(model.item(groupIdHex: "read") == nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aManualUnreadSetKeepsANewerRowThatArrivedDuringTheCall() async throws {
+        let appState = AppState.test()
+        let read = chatListRow(groupIdHex: "read", title: "Read")
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([read]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        projection.setManuallyUnread = { _, groupIdHex, manuallyUnread in
+            // The subscription delivers a newer row while the call is in flight.
+            feed.send(ChatListWindowSnapshotFfi(
+                subscriptionGeneration: "window", sequence: 1, view: .chats,
+                rows: presentedChatSnapshot([chatListRow(groupIdHex: "read", title: "Read", unreadCount: 1)]).rows,
+                hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+            ))
+            try await eventually { model.item(groupIdHex: "read")?.row.unreadCount == 1 }
+            return chatListRow(groupIdHex: groupIdHex, title: "Read", manuallyMarkedUnread: manuallyUnread)
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "read") != nil }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "read", manuallyUnread: true)
+
+        #expect(outcome == .superseded)
+        #expect(model.item(groupIdHex: "read")?.row.unreadCount == 1)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aManualUnreadSetStillAppliesWhenOnlyADerivedValueChangedDuringTheCall() async throws {
+        let appState = AppState.test()
+        var preview = chatListPreview(messageIdHex: "expiring", plaintext: "Secret preview")
+        preview.retentionSeconds = 60
+        // Whole-second expiry: round up so the preview is still live when the call starts.
+        preview.retentionExpiresAt = UInt64(Date().timeIntervalSince1970.rounded(.up)) + 2
+        let row = chatListRow(groupIdHex: "expiry", title: "Chat", lastMessage: preview)
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([row]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        projection.setManuallyUnread = { _, _, _ in
+            // The preview expires during the call; the Marmot row itself does not change.
+            try await eventually { model.item(groupIdHex: "expiry")?.previewExpired == true }
+            return row
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "expiry") != nil }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "expiry", manuallyUnread: true)
+
+        #expect(outcome == .applied)
+        #expect(model.item(groupIdHex: "expiry")?.previewExpired == true)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aLocalRebuildDuringTheClearKeepsTheClearedRowForTheRetainedChat() async throws {
+        let appState = AppState.test()
+        let peer = hex("22")
+        let reminded = chatListRow(
+            groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true, conversationKind: .direct
+        )
+        let presented = PresentedChatRowFfi(
+            row: reminded,
+            presentation: ConversationPresentationFfi(
+                title: .literal(text: reminded.title),
+                avatar: .placeholder(stableSeed: reminded.groupIdHex, source: .groupFallback),
+                titleSource: .group, avatarSource: .groupFallback, peerId: peer, resolution: .lastKnown
+            ),
+            avatarAsset: nil
+        )
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats, rows: [presented],
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        var calls = 0
+        projection.setManuallyUnread = { _, groupIdHex, _ in
+            calls += 1
+            model.applyBlockedAccounts([peer])
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded", conversationKind: .direct)
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+        model.retainDestination(groupIdHex: "reminded")
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+        #expect(calls == 1)
+        #expect(model.item(groupIdHex: "reminded")?.previewText == L10n.string("You blocked this user"))
+
+        feed.send(ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 1, view: .chats,
+            rows: presentedChatSnapshot([]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        try await eventually { !model.items.contains { $0.id == "reminded" } }
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+
+        #expect(calls == 1)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == false)
+        await model.bind(accountRef: nil)
+    }
+
     @Test func transientInactivePreservesWindowSnapshotAndLiveSubscription() async throws {
         let appState = AppState.test()
         let account = AccountSummaryFfi(label: "account", accountIdHex: "owner", localSigning: true, signedOut: false, running: true)

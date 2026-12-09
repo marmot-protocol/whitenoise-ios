@@ -29,7 +29,7 @@ struct OnboardingRecoveryProfileSummary: View {
         let profile = appState.cachedProfile(forAccountIdHex: account.accountIdHex)
         let identity = IdentityPresentation.resolve(
             accountIdHex: account.accountIdHex,
-            knownName: AppState.resolvedKnownDisplayName(profile: profile, projectedName: nil, localAccountLabel: nil)
+            knownName: IdentityPresentation.knownName(profile: profile, projectedName: nil, localAccountLabel: nil)
         )
         let hasName = identity.source == .name
         let name = hasName ? identity.text : L10n.string("Unnamed profile")

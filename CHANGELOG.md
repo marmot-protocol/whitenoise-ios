@@ -13,6 +13,30 @@ Format:
 
 ## Unreleased
 
+## 2026.12.09
+
+### Added
+
+- iPad split-view layout for browsing chats alongside open conversations.
+- Full Marmot agents-in-chats protocol parity (`v0.1.0-rc.2`) with interactive agent session controls, prompts, and timeline hydration.
+- Copy group member lists as CSV in Developer Tools.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.23.0` (from `0.22.0`), including fixes for large-group reconnect storms, background convergence CPU spins, transient storage errors during live receive, external ratchet-tree invites, and NIP-13 proof-of-work support on outbound Welcomes.
+- Tapping Sign In or Sign Up on the Welcome screen now accepts terms directly.
+- Improved open-conversation responsiveness by keeping lifecycle reads out of view evaluation.
+
+### Fixed
+
+- Kept message actions available while reconnecting.
+- Stopped auto-presenting incoming device link approval sheets over the current screen.
+- Made disappearing-message controls visibly read-only for non-admins.
+- Made both participants admins when starting a separate direct chat.
+- Showed the latest system message as the chat-list preview and localized group disbanded and other system messages.
+- Cleared manual unread reminders when opening a chat and preserved cleared state across local item rebuilds.
+- Showed member names instead of `npub`s for mentions in notifications.
+
 ## 2026.12.06
 
 ### Added

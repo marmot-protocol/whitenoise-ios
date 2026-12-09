@@ -33,6 +33,13 @@ final class GroupDetailsMarmotDouble {
         return SendSummaryFfi(published: 0, messageIds: [])
     }
 
+    var updateMessageRetention: @MainActor (
+        _ accountRef: String, _ groupIdHex: String, _ disappearingMessageSecs: UInt64
+    ) async throws -> SendSummaryFfi = { _, _, _ in
+        Issue.record("unexpected message retention update")
+        return SendSummaryFfi(published: 0, messageIds: [])
+    }
+
     /// The shared media the read returns.
     var sharedMedia: @MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> [MediaRecordFfi] = { _, _ in
         Issue.record("unexpected shared media read")
@@ -104,6 +111,9 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
         },
         clearGroupImage: { _, accountRef, groupIdHex in
             try await marmot.clearGroupImage(accountRef, groupIdHex)
+        },
+        updateMessageRetention: { _, accountRef, groupIdHex, disappearingMessageSecs in
+            try await marmot.updateMessageRetention(accountRef, groupIdHex, disappearingMessageSecs)
         },
         sharedMedia: { _, accountRef, groupIdHex in
             (GroupSharedMediaPresentation.items(from: try await marmot.sharedMedia(accountRef, groupIdHex)), nil)
