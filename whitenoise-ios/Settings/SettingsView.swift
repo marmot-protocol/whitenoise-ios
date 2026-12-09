@@ -201,57 +201,62 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var profileManagementRow: some View {
-        if inactiveAccounts.isEmpty {
-            Button {
-                onAddProfile()
-            } label: {
-                Label("Add Profile", systemImage: "person.crop.circle.badge.plus")
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
-            }
-        } else if inactiveAccounts.count == 1, let alternate = inactiveAccounts.first {
-            Button {
-                showAccounts = true
-            } label: {
-                HStack {
-                    AvatarBubble(
-                        seed: alternate.accountIdHex,
-                        title: appState.displayName(forAccountIdHex: alternate.accountIdHex),
-                        pictureURL: appState.avatarURL(forAccountIdHex: alternate.accountIdHex)
-                    )
-                    .frame(width: 32, height: 32)
-                    .accessibilityHidden(true)
-                    Text(appState.displayName(forAccountIdHex: alternate.accountIdHex))
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+        ForEach(SettingsProfileRows.rows(otherProfileCount: inactiveAccounts.count), id: \.self) { row in
+            switch row {
+            case .addProfile:
+                Button {
+                    onAddProfile()
+                } label: {
+                    Label("Add Profile", systemImage: "person.crop.circle.badge.plus")
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
                 }
-                .foregroundStyle(.primary)
-                .contentShape(.rect)
-            }
-            .accessibilityValue(appState.shortNpub(forAccountIdHex: alternate.accountIdHex))
-        } else {
-            Button {
-                showAccounts = true
-            } label: {
-                HStack {
-                    AccountAvatarStack(accounts: inactiveAccounts)
-                    Text("Switch Profile")
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+            case .switchProfile:
+                if inactiveAccounts.count == 1, let alternate = inactiveAccounts.first {
+                    Button {
+                        showAccounts = true
+                    } label: {
+                        HStack {
+                            AvatarBubble(
+                                seed: alternate.accountIdHex,
+                                title: appState.displayName(forAccountIdHex: alternate.accountIdHex),
+                                pictureURL: appState.avatarURL(forAccountIdHex: alternate.accountIdHex)
+                            )
+                            .frame(width: 32, height: 32)
+                            .accessibilityHidden(true)
+                            Text(appState.displayName(forAccountIdHex: alternate.accountIdHex))
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(.primary)
+                        .contentShape(.rect)
+                    }
+                    .accessibilityValue(appState.shortNpub(forAccountIdHex: alternate.accountIdHex))
+                } else {
+                    Button {
+                        showAccounts = true
+                    } label: {
+                        HStack {
+                            AccountAvatarStack(accounts: inactiveAccounts)
+                            Text("Switch Profile")
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(.primary)
+                        .contentShape(.rect)
+                    }
                 }
-                .foregroundStyle(.primary)
-                .contentShape(.rect)
             }
         }
     }
@@ -330,6 +335,15 @@ struct SettingsView: View {
         return "\(version) (\(build))"
     }
 
+}
+
+/// The rows under the active profile in Settings.
+nonisolated enum SettingsProfileRows {
+    enum Row: Equatable, Hashable { case switchProfile, addProfile }
+
+    static func rows(otherProfileCount: Int) -> [Row] {
+        otherProfileCount > 0 ? [.switchProfile, .addProfile] : [.addProfile]
+    }
 }
 
 struct AccountIdentitySummary: View {
