@@ -165,6 +165,22 @@ struct ChatsListView: View {
             let unreadMessageId = unreadMessageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.unreadMessageIdHex = unreadMessageId?.isEmpty == false ? unreadMessageId : nil
         }
+
+        // Retries of the same navigation attempt construct a new ChatNavigationTarget with
+        // the same destination and performance token, so `navigationId` stays outside value equality.
+        static func == (lhs: ChatNavigationTarget, rhs: ChatNavigationTarget) -> Bool {
+            lhs.groupIdHex == rhs.groupIdHex
+                && lhs.messageIdHex == rhs.messageIdHex
+                && lhs.unreadMessageIdHex == rhs.unreadMessageIdHex
+                && lhs.performance == rhs.performance
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(groupIdHex)
+            hasher.combine(messageIdHex)
+            hasher.combine(unreadMessageIdHex)
+            hasher.combine(performance)
+        }
     }
 
 
@@ -1404,11 +1420,17 @@ struct ChatsListView: View {
             chatDestination(for: target)
                 .id(target)
                 .environment(\.chatDetailClose, closeSelectedChat)
+        } else if showSettings {
+            ContentUnavailableView(
+                "Choose a Setting",
+                systemImage: "gearshape",
+                description: Text("Pick an option from the sidebar.")
+            )
         } else {
             ContentUnavailableView(
-                showSettings ? "Choose a Setting" : "Select a Chat",
+                "Select a Chat",
                 systemImage: "bubble.left.and.bubble.right",
-                description: Text(showSettings ? "Pick an option from the sidebar." : "Choose a conversation from the list.")
+                description: Text("Choose a conversation from the list.")
             )
         }
     }
