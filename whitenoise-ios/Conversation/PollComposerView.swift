@@ -8,28 +8,24 @@ enum PollActionError: LocalizedError {
     }
 }
 
-/// Identifies a single poll-composer presentation bound to the account and
-/// conversation that opened it so stale completions cannot send elsewhere or
-/// dismiss a newer composer.
+/// Identifies a single poll-composer presentation bound to the account that
+/// opened it so stale completions cannot send under another account or dismiss
+/// a newer composer.
 nonisolated struct PollComposerSession: Identifiable, Equatable, Sendable {
     let id: UUID
     let accountRef: String
-    let groupIdHex: String
 
-    init(id: UUID = UUID(), accountRef: String, groupIdHex: String) {
+    init(id: UUID = UUID(), accountRef: String) {
         self.id = id
         self.accountRef = accountRef
-        self.groupIdHex = groupIdHex
     }
 
     func isCurrent(
         activeAccountRef: String?,
-        groupIdHex: String?,
         activeSessionID: UUID?
     ) -> Bool {
         activeSessionID == id
             && activeAccountRef == accountRef
-            && groupIdHex == self.groupIdHex
     }
 }
 
@@ -43,8 +39,6 @@ final class PollComposerController {
     private(set) var isSending = false
 
     @ObservationIgnored private let now: () -> Date
-    @ObservationIgnored private var sendGeneration = 0
-    @ObservationIgnored private var sendTask: Task<Void, Never>?
 
     init(now: @escaping () -> Date = { .now }) {
         self.now = now
@@ -55,52 +49,28 @@ final class PollComposerController {
         sendError = nil
     }
 
-    @discardableResult
     func submit(
-        using onSend: @escaping @MainActor (PollDraft.Submission) async throws -> Void
-    ) -> Task<Void, Never>? {
-        guard !isSending else { return nil }
+        using onSend: @escaping (PollDraft.Submission) async throws -> Void
+    ) {
+        guard !isSending else { return }
         switch draft.validated(now: now()) {
         case .failure(let failure):
             issue = failure
-            return nil
         case .success(let submission):
-            sendGeneration &+= 1
-            let generation = sendGeneration
             isSending = true
             issue = nil
             sendError = nil
-            let task = Task { @MainActor [weak self] in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
-                defer {
-                    if self.sendGeneration == generation {
-                        self.isSending = false
-                        self.sendTask = nil
-                    }
-                }
+                defer { self.isSending = false }
                 do {
-                    // Prevents a send cancelled before the task body starts from dispatching;
-                    // once MDK accepts a poll, cancellation cannot undo it.
-                    guard !Task.isCancelled, self.sendGeneration == generation else { return }
                     try await onSend(submission)
-                } catch is CancellationError {
-                    return
                 } catch {
-                    guard !Task.isCancelled, self.sendGeneration == generation else { return }
                     Haptics.error()
                     self.sendError = L10n.string("Couldn’t send the poll. Try again.")
                 }
             }
-            sendTask = task
-            return task
         }
-    }
-
-    func cancel() {
-        sendGeneration &+= 1
-        sendTask?.cancel()
-        sendTask = nil
-        isSending = false
     }
 }
 
@@ -182,7 +152,7 @@ struct PollComposerView: View {
                                 .accessibilityLabel(L10n.string("Duration"))
                         }
                         Picker(L10n.string("Unit"), selection: $controller.draft.customDurationUnit) {
-                            ForEach(PollDraft.CustomDurationUnit.allCases) { unit in
+                            ForEach(PollDraft.customDurationUnits) { unit in
                                 Text(unit.label).tag(unit)
                             }
                         }
@@ -200,11 +170,8 @@ struct PollComposerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        controller.cancel()
-                        onCancel()
-                    }
-                    .disabled(controller.isSending)
+                    Button("Cancel", action: onCancel)
+                        .disabled(controller.isSending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if controller.isSending {
@@ -216,7 +183,6 @@ struct PollComposerView: View {
             }
             .onChange(of: controller.draft) { controller.clearFeedback() }
             .onAppear { focusedField = .question }
-            .onDisappear { controller.cancel() }
         }
         .interactiveDismissDisabled(controller.isSending)
     }

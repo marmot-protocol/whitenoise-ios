@@ -274,7 +274,7 @@ struct PollPresentationTests {
         #expect(try draft.validated(now: now).get().endsAt == 5_000 + 12 * 60)
 
         // Blank, zero, negative, fractional, malformed, out-of-range, and overflowing values are rejected without clamping.
-        let invalidInputs: [(String, PollDraft.CustomDurationUnit)] = [
+        let invalidInputs: [(String, GroupRetentionPresentation.CustomUnit)] = [
             ("", .minutes),
             ("   ", .hours),
             ("0", .seconds),
@@ -354,7 +354,7 @@ struct PollPresentationTests {
         #expect(received?.endsAt == 2_090 + 20)
     }
 
-    @MainActor @Test func composerRetainsInputOnFailureIgnoresDuplicateTapsAndHandlesCancellation() async throws {
+    @MainActor @Test func composerRetainsInputOnFailureAndIgnoresDuplicateTapsWhileSending() async throws {
         let controller = PollComposerController(now: { Date(timeIntervalSince1970: 10_000) })
         controller.draft.question = "Retain me?"
         controller.draft.options = ["One", "Two"]
@@ -381,19 +381,14 @@ struct PollPresentationTests {
         #expect(controller.draft.customDurationAmount == "5")
         #expect(controller.draft.customDurationUnit == .hours)
 
-        // Duplicate tap while a send is in flight is ignored; cancelling clears sending without surfacing a send error.
+        // Duplicate tap while a send is in flight is ignored until the in-flight send finishes.
         let started = TestLatch()
-        let cancelled = TestLatch()
+        let release = TestLatch()
         var callCount = 0
         controller.submit { _ in
             callCount += 1
             started.signal()
-            do {
-                try await parkUntilCancelled()
-            } catch is CancellationError {
-                cancelled.signal()
-                throw CancellationError()
-            }
+            try await release.wait()
         }
         try await started.wait()
         #expect(controller.isSending)
@@ -404,73 +399,31 @@ struct PollPresentationTests {
         }
         #expect(callCount == 1)
 
-        controller.cancel()
-        try await cancelled.wait()
-        #expect(!controller.isSending)
+        release.signal()
+        try await eventually { !controller.isSending }
         #expect(controller.sendError == nil)
     }
 
-    @MainActor @Test func cancellingImmediatelyAfterSubmitPreventsSendDispatch() async throws {
-        let controller = PollComposerController(now: { Date(timeIntervalSince1970: 10_000) })
-        controller.draft.question = "Cancel before dispatch?"
-        controller.draft.options = ["Yes", "No"]
-        controller.draft.duration = .custom
-        controller.draft.customDurationAmount = "15"
-        controller.draft.customDurationUnit = .minutes
-
-        var cancelledCallCount = 0
-        let cancelledTask = controller.submit { _ in
-            cancelledCallCount += 1
-        }
-        controller.cancel()
-
-        #expect(cancelledTask != nil)
-        await cancelledTask?.value
-        #expect(cancelledCallCount == 0)
-        #expect(!controller.isSending)
-        #expect(controller.sendError == nil)
-
-        // A subsequent submit on the new generation still dispatches cleanly.
-        let sent = TestLatch()
-        var subsequentSubmission: PollDraft.Submission?
-        controller.submit { submission in
-            subsequentSubmission = submission
-            sent.signal()
-        }
-        try await sent.wait()
-        #expect(subsequentSubmission?.endsAt == 10_000 + 15 * 60)
-    }
-
-    @Test func composerSessionRejectsStaleAccountGroupOrNewerPresentation() {
-        let original = PollComposerSession(accountRef: "account-a", groupIdHex: "group-1")
-        let newer = PollComposerSession(accountRef: "account-a", groupIdHex: "group-1")
+    @Test func composerSessionRejectsStaleAccountOrNewerPresentation() {
+        let original = PollComposerSession(accountRef: "account-a")
+        let newer = PollComposerSession(accountRef: "account-a")
 
         #expect(original.isCurrent(
             activeAccountRef: "account-a",
-            groupIdHex: "group-1",
             activeSessionID: original.id
         ))
         // Different account cannot match.
         #expect(!original.isCurrent(
             activeAccountRef: "account-b",
-            groupIdHex: "group-1",
-            activeSessionID: original.id
-        ))
-        // Different conversation cannot match.
-        #expect(!original.isCurrent(
-            activeAccountRef: "account-a",
-            groupIdHex: "group-2",
             activeSessionID: original.id
         ))
         // A newly opened composer session cannot be dismissed or conflated with an older one.
         #expect(!original.isCurrent(
             activeAccountRef: "account-a",
-            groupIdHex: "group-1",
             activeSessionID: newer.id
         ))
         #expect(!original.isCurrent(
             activeAccountRef: "account-a",
-            groupIdHex: "group-1",
             activeSessionID: nil
         ))
     }

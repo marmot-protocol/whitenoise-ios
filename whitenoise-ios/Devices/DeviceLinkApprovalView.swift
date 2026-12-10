@@ -4,6 +4,9 @@ import SwiftUI
 /// On a device already signed in: a new device asks to be linked. The user
 /// compares the emoji, names the device, and links it or says Not Now.
 struct DeviceLinkApprovalView: View {
+    /// Brief delay after confirmation emoji appear before Link enables, reducing rushed taps.
+    private static let linkEnableDelay: Duration = .seconds(1)
+
     let promptID: String
 
     @Environment(AppState.self) private var appState
@@ -14,6 +17,7 @@ struct DeviceLinkApprovalView: View {
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var showsMismatchAlert = false
+    @State private var linkReadyForCodeKey: String?
 
     private var store: DeviceLinkStore { appState.deviceLinks }
     private var prompt: DeviceLinkPromptFfi? { store.prompt(promptID) }
@@ -113,6 +117,7 @@ struct DeviceLinkApprovalView: View {
             Section {
                 // One row, so the list doesn't butt two inset-free rows together.
                 VStack(spacing: 12) {
+                    let approvalDelayKey = "\(promptID):\(code.map(\.emoji).joined())"
                     WNButton(title: "They Match — Link Device", size: .standard, isLoading: busy) {
                         guard let label = DeviceLabelInput.validated(label) else { return }
                         let thisDeviceLabel = needsOwnName ? DeviceLabelInput.validated(ownLabel) : nil
@@ -125,9 +130,16 @@ struct DeviceLinkApprovalView: View {
                         }
                     }
                     .disabled(
-                        DeviceLabelInput.validated(label) == nil
+                        linkReadyForCodeKey != approvalDelayKey
+                            || DeviceLabelInput.validated(label) == nil
                             || (needsOwnName && DeviceLabelInput.validated(ownLabel) == nil)
                     )
+                    .task(id: approvalDelayKey) {
+                        linkReadyForCodeKey = nil
+                        try? await Task.sleep(for: Self.linkEnableDelay)
+                        guard !Task.isCancelled else { return }
+                        linkReadyForCodeKey = approvalDelayKey
+                    }
                     WNButton(title: "They Don’t Match", emphasis: .secondary, size: .standard) {
                         showsMismatchAlert = true
                     }

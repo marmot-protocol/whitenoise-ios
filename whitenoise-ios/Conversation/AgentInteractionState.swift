@@ -22,6 +22,24 @@ nonisolated struct AgentRequestCalls: Sendable {
             kinds: [MessageSemantics.kindAgentOperation]
         )
     }
+    var loadAgentItemFirstEvents: @MainActor (
+        AppState, _ accountRef: String, _ groupIdHex: String
+    ) async throws -> [AppMessageRecordFfi] = { appState, accountRef, groupIdHex in
+        try await appState.currentMarmotClient().groupMessages(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            limit: nil,
+            kinds: [MessageSemantics.kindAgentActivity]
+        )
+    }
+    var loadTimelinePage: @MainActor (
+        AppState, _ accountRef: String, _ query: TimelineMessageQueryFfi
+    ) async throws -> TimelinePageFfi = { appState, accountRef, query in
+        try await appState.currentMarmotClient().timelineMessages(
+            accountRef: accountRef,
+            query: query
+        )
+    }
 
     static let live = AgentRequestCalls(
         sendCustomEvent: { appState, accountRef, groupIdHex, payload, clientToken in
@@ -54,7 +72,7 @@ nonisolated struct AgentRequestCalls: Sendable {
 @Observable
 @MainActor
 final class AgentInteractionStore {
-    struct PendingRequest: Equatable, Sendable {
+    nonisolated struct PendingRequest: Equatable, Sendable {
         let key: String
         let clientToken: String
         let payload: AgentRequestPayload
@@ -75,11 +93,22 @@ final class AgentInteractionStore {
     ) async throws -> LocalSendStatusFfi?
 
     /// Active pending requests keyed by target/control key.
-    private(set) var pendingByKey: [String: PendingRequest] = [:]
+    private(set) var pendingByKey: [String: PendingRequest] = [:] {
+        didSet {
+            if pendingByKey != oldValue {
+                pendingRevision &+= 1
+            }
+        }
+    }
+    /// Monotonic counter bumped whenever `pendingByKey` changes, for caching
+    /// per-agent participant projections.
+    private(set) var pendingRevision: Int = 0
     /// Known senders (accountIdHex) of kind-1202 request events, keyed by event id.
     private(set) var requestSenderByEventId: [String: String] = [:]
-    /// All event IDs observed in any `settles` tag/field across the conversation.
-    private(set) var settledEventIds: Set<String> = []
+    /// All sender-scoped `(agentPubkeyHex, requestEventIdHex)` settlements observed
+    /// across the conversation. Per `features/agents-in-chats.md`, only an event from
+    /// the targeted agent settles a request.
+    private(set) var settledEvents: Set<AgentSettledEventKey> = []
     /// Event IDs we already asked MDK storage to resolve senders for.
     @ObservationIgnored private var queriedKind1202ForSettledIds: Set<String> = []
 
@@ -161,15 +190,17 @@ final class AgentInteractionStore {
         queriedKind1202ForSettledIds.formUnion(ids)
     }
 
-    /// Reconciles pending requests against the latest set of settled event IDs
+    /// Reconciles pending requests against the latest sender-scoped settlements
     /// observed across all loaded items and agent messages.
-    func reconcile(settledEventIds latestSettled: Set<String>) {
-        if latestSettled != settledEventIds {
-            settledEventIds = latestSettled
+    func reconcile(settledEvents latestSettled: Set<AgentSettledEventKey>) {
+        if latestSettled != settledEvents {
+            settledEvents = latestSettled
         }
         guard !pendingByKey.isEmpty else { return }
         for (key, pending) in pendingByKey {
-            if let eventId = pending.requestEventIdHex, latestSettled.contains(eventId) {
+            if let eventId = pending.requestEventIdHex,
+               let targetAgent = pending.payload.targetAgentPubkeyHex,
+               latestSettled.contains(AgentSettledEventKey(agentPubkeyHex: targetAgent, requestEventIdHex: eventId)) {
                 pendingByKey.removeValue(forKey: key)
             }
         }
@@ -282,8 +313,10 @@ final class AgentInteractionStore {
         if !messageIdHex.isEmpty {
             requestSenderByEventId[messageIdHex] = senderAccountIdHex
         }
-        guard pendingByKey[key]?.clientToken == token else { return }
-        if !messageIdHex.isEmpty && settledEventIds.contains(messageIdHex) {
+        guard let existing = pendingByKey[key], existing.clientToken == token else { return }
+        if !messageIdHex.isEmpty,
+           let targetAgent = existing.payload.targetAgentPubkeyHex,
+           settledEvents.contains(AgentSettledEventKey(agentPubkeyHex: targetAgent, requestEventIdHex: messageIdHex)) {
             pendingByKey.removeValue(forKey: key)
         } else {
             pendingByKey[key]?.requestEventIdHex = messageIdHex.isEmpty ? nil : messageIdHex

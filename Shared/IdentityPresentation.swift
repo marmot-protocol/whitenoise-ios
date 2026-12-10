@@ -1,4 +1,5 @@
 import Foundation
+import MarmotKit
 
 /// The single contract for naming a Nostr account in ordinary user-facing text.
 ///
@@ -59,6 +60,25 @@ nonisolated enum IdentityPresentation {
     static func canonicalNpub(accountIdHex: String?) -> String? {
         guard let normalized = Hex.normalized32Bytes(accountIdHex) else { return nil }
         return NostrProfileReference.npub(fromAccountIdHex: normalized)
+    }
+
+    /// The best known name from its three sources, in priority order: the
+    /// fetched kind:0 profile, the runtime's projected name, then a local
+    /// account's own label.
+    static func knownName(
+        profile: UserProfileMetadataFfi?,
+        projectedName: String?,
+        localAccountLabel: String?
+    ) -> String? {
+        if let profile, let name = ContentSanitizer.displayName(profile.displayName ?? profile.name) {
+            return name
+        }
+        if let name = ContentSanitizer.displayName(projectedName) {
+            return name
+        }
+        // Sanitize the local label too: a whitespace/control-only label would
+        // otherwise render blank and suppress the npub fallback.
+        return ContentSanitizer.displayName(localAccountLabel)
     }
 
     static func resolve(

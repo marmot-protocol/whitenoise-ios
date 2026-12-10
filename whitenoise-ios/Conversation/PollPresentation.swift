@@ -100,6 +100,14 @@ nonisolated struct PollDraft: Equatable {
     static let maximumOptionBytes = 256
     static let minimumCustomDurationSeconds: UInt64 = 1
     static let maximumCustomDurationSeconds: UInt64 = 30 * 24 * 60 * 60
+    static let customDurationRange: ClosedRange<UInt64> =
+        minimumCustomDurationSeconds...maximumCustomDurationSeconds
+    static let customDurationUnits: [GroupRetentionPresentation.CustomUnit] = [
+        .seconds,
+        .minutes,
+        .hours,
+        .days,
+    ]
 
     enum Duration: String, CaseIterable, Identifiable {
         case none, oneHour, oneDay, oneWeek, custom
@@ -112,33 +120,6 @@ nonisolated struct PollDraft: Equatable {
             case .oneHour: 60 * 60
             case .oneDay: 24 * 60 * 60
             case .oneWeek: 7 * 24 * 60 * 60
-            }
-        }
-    }
-
-    enum CustomDurationUnit: String, CaseIterable, Identifiable, Hashable, Sendable {
-        case seconds
-        case minutes
-        case hours
-        case days
-
-        var id: String { rawValue }
-
-        var secondsPerUnit: UInt64 {
-            switch self {
-            case .seconds: 1
-            case .minutes: 60
-            case .hours: 60 * 60
-            case .days: 24 * 60 * 60
-            }
-        }
-
-        var label: String {
-            switch self {
-            case .seconds: L10n.string("Seconds")
-            case .minutes: L10n.string("Minutes")
-            case .hours: L10n.string("Hours")
-            case .days: L10n.string("Days")
             }
         }
     }
@@ -164,7 +145,7 @@ nonisolated struct PollDraft: Equatable {
     var allowsMultipleAnswers = false
     var duration = Duration.none
     var customDurationAmount = ""
-    var customDurationUnit = CustomDurationUnit.minutes
+    var customDurationUnit: GroupRetentionPresentation.CustomUnit = .minutes
 
     var canAddOption: Bool { options.count < Self.maximumOptions }
     var canRemoveOption: Bool { options.count > Self.minimumOptions }
@@ -173,8 +154,11 @@ nonisolated struct PollDraft: Equatable {
     /// parsed as a positive whole number within 1 second…30 days.
     var hasInvalidTypedCustomDuration: Bool {
         duration == .custom
-            && !customDurationAmount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && Self.customDurationSeconds(amount: customDurationAmount, unit: customDurationUnit) == nil
+            && GroupRetentionPresentation.isCustomDraftInvalid(
+                value: customDurationAmount,
+                unit: customDurationUnit,
+                in: Self.customDurationRange
+            )
     }
 
     mutating func addOption() {
@@ -187,40 +171,6 @@ nonisolated struct PollDraft: Equatable {
         options = remaining.count >= Self.minimumOptions
             ? remaining
             : remaining + Array(repeating: "", count: Self.minimumOptions - remaining.count)
-    }
-
-    /// Parses a positive whole number from ASCII or locale-specific Unicode
-    /// decimal digits (e.g. Arabic-Indic `٠-٩`, Persian `۰-۹`, Devanagari `०-९`).
-    /// Rejects signs, decimals, grouping separators, non-digits, zero, and overflow.
-    static func parsePositiveWholeNumber(_ raw: String) -> UInt64? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        var value: UInt64 = 0
-        for scalar in trimmed.unicodeScalars {
-            guard scalar.properties.generalCategory == .decimalNumber,
-                  let numericValue = scalar.properties.numericValue,
-                  numericValue >= 0, numericValue <= 9 else {
-                return nil
-            }
-            let digit = UInt64(numericValue)
-            let (multiplied, overflowMul) = value.multipliedReportingOverflow(by: 10)
-            guard !overflowMul else { return nil }
-            let (sum, overflowAdd) = multiplied.addingReportingOverflow(digit)
-            guard !overflowAdd else { return nil }
-            value = sum
-        }
-        guard value > 0 else { return nil }
-        return value
-    }
-
-    static func customDurationSeconds(amount: String, unit: CustomDurationUnit) -> UInt64? {
-        guard let whole = parsePositiveWholeNumber(amount) else { return nil }
-        let (seconds, overflow) = whole.multipliedReportingOverflow(by: unit.secondsPerUnit)
-        guard !overflow,
-              (minimumCustomDurationSeconds...maximumCustomDurationSeconds).contains(seconds) else {
-            return nil
-        }
-        return seconds
     }
 
     /// Blank option rows are ignored so an unused trailing row never blocks Send.
@@ -236,31 +186,18 @@ nonisolated struct PollDraft: Equatable {
         let folded = labels.map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
         guard Set(folded).count == folded.count else { return .failure(.duplicateOption) }
 
-        let durationSeconds: UInt64?
-        switch duration {
-        case .none:
-            durationSeconds = nil
-        case .oneHour, .oneDay, .oneWeek:
-            durationSeconds = duration.seconds
-        case .custom:
-            guard let seconds = Self.customDurationSeconds(
-                amount: customDurationAmount,
-                unit: customDurationUnit
+        var durationSeconds = duration.seconds
+        if duration == .custom {
+            guard let seconds = GroupRetentionPresentation.customSeconds(
+                value: customDurationAmount,
+                unit: customDurationUnit,
+                in: Self.customDurationRange
             ) else {
                 return .failure(.invalidCustomDuration)
             }
             durationSeconds = seconds
         }
-
-        let endsAt: UInt64?
-        if let durationSeconds {
-            let baseSeconds = UInt64(max(0, now.timeIntervalSince1970))
-            let (deadline, overflow) = baseSeconds.addingReportingOverflow(durationSeconds)
-            guard !overflow else { return .failure(.invalidCustomDuration) }
-            endsAt = deadline
-        } else {
-            endsAt = nil
-        }
+        let endsAt = durationSeconds.map { UInt64(max(0, now.timeIntervalSince1970)) + $0 }
 
         return .success(Submission(
             question: question,

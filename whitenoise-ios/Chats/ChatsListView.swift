@@ -40,13 +40,6 @@ struct ChatsListView: View {
         return offered && visible
     }
 
-    private var otherProfileRequestPresented: Bool {
-        let hasRequest: Bool = appState.deviceLinks.otherProfileRequest(using: appState) != nil
-        let noSheet: Bool = appState.deviceLinks.sheet == nil
-        let visible: Bool = chatsVisible && !showDiagnosticsPrompt && !secondarySheetVisible
-        return hasRequest && noSheet && visible
-    }
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appDensity) private var density
     @ScaledMetric(relativeTo: .title3) private var selectionIndicatorWidth = 24.0
@@ -56,9 +49,21 @@ struct ChatsListView: View {
     @State private var showNewChat = false
     @State private var showSettings = false
     @State private var showDevices = false
+    /// Regular width: Settings' Share and Connect, shown in the detail column.
+    @State private var showShareInDetail = false
     @State private var showChatSyncInfo = false
     @State private var showAddProfile = false
     @State private var dismissAddProfileAfterSettingsRemoval = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The selected chat's identifiers, restored into the split detail column. No message content.
+    @SceneStorage("chats.selectedGroupIdHex") private var storedSelectedGroupIdHex: String?
+    @SceneStorage("chats.selectedAccountRef") private var storedSelectedAccountRef: String?
+    @State private var selectionRestored = false
+    @State private var storedSelectionLoadingGroupIdHex: String?
+    /// The reader's place in the open chat. Held here, outside the layout that a width change replaces.
+    @State private var readerPlace: ReaderPlace?
+    @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
+    /// The selection is the navigation path: the detail column (regular width) or the pushed chat (compact).
     @State private var path: [ChatNavigationTarget] = []
     @State private var search = ChatListSearchPresentation()
     @State private var identifierQuery = RecipientQueryModel()
@@ -130,7 +135,18 @@ struct ChatsListView: View {
         }
     }
 
+    struct ReaderPlace: Equatable {
+        /// The selected navigation the place was read under; a fresh open has a new one.
+        let navigationId: UUID
+        let groupIdHex: String
+        /// Nil at the live tail.
+        let messageIdHex: String?
+        let layout: ChatSplitLayout
+    }
+
     struct ChatNavigationTarget: Hashable {
+        /// Identifies one selected navigation, so a fresh open never inherits a reader place.
+        let navigationId = UUID()
         let groupIdHex: String
         let messageIdHex: String?
         let unreadMessageIdHex: String?
@@ -149,6 +165,22 @@ struct ChatsListView: View {
             let unreadMessageId = unreadMessageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.unreadMessageIdHex = unreadMessageId?.isEmpty == false ? unreadMessageId : nil
         }
+
+        // Retries of the same navigation attempt construct a new ChatNavigationTarget with
+        // the same destination and performance token, so `navigationId` stays outside value equality.
+        static func == (lhs: ChatNavigationTarget, rhs: ChatNavigationTarget) -> Bool {
+            lhs.groupIdHex == rhs.groupIdHex
+                && lhs.messageIdHex == rhs.messageIdHex
+                && lhs.unreadMessageIdHex == rhs.unreadMessageIdHex
+                && lhs.performance == rhs.performance
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(groupIdHex)
+            hasher.combine(messageIdHex)
+            hasher.combine(unreadMessageIdHex)
+            hasher.combine(performance)
+        }
     }
 
 
@@ -166,8 +198,142 @@ struct ChatsListView: View {
             searchText: search.query,
             revision: viewModel?.visibleRowsRevision ?? 0
         )
-        NavigationStack(path: $path) {
-            VStack(spacing: 0) {
+        Group {
+            if ChatSplitSelection.layout(for: sizeClass) == .split {
+                NavigationSplitView(columnVisibility: $splitVisibility) {
+                    splitSidebar(visibleRows: visibleRows, visibleRowIds: visibleRowIds, visibleRowsKey: visibleRowsKey)
+                } detail: {
+                    splitDetail
+                }
+                // The column keeps its own pushed pages (e.g. Settings sub-pages), which
+                // an identity on its content does not clear. Rebuilding the split on a
+                // mode change discards them when Settings opens or closes.
+                .id(splitMode)
+            } else {
+                NavigationStack(path: $path) {
+                    chatListColumn(visibleRows: visibleRows, visibleRowIds: visibleRowIds, visibleRowsKey: visibleRowsKey)
+                        .navigationDestination(for: ChatNavigationTarget.self) { target in
+                            chatDestination(for: target)
+                        }
+                        .navigationDestination(isPresented: $showDevices) {
+                            LinkedDevicesView()
+                        }
+                        .navigationDestination(isPresented: $showSettings) {
+                            settingsScreen
+                        }
+                }
+            }
+        }
+        // Kept outside the sidebar so they stay live while Settings replaces the list.
+        .onChange(of: appState.activeAccountRef) { oldAccount, newAccount in
+            // A query typed against the previous profile's chats must not
+            // survive into the next one's list.
+            exitSearch()
+            pendingMute = nil
+            endSelectionMode()
+            // A conversation from the previous account must not stay in the detail column.
+            path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
+            readerPlace = nil
+        }
+        .onChange(of: sizeClass) { _, _ in
+            // Width changes can make the stored chat restorable (e.g. after a compact start).
+            restoreSelectionIfNeeded()
+        }
+        .onChange(of: showSettings) { _, isOpen in
+            // Closing Settings returns the selected chat to the detail column.
+            if !isOpen {
+                showDevices = false
+                showShareInDetail = false
+            }
+        }
+        // The stored chat's row may arrive after the first bind; retry as rows change.
+        .onChange(of: viewModel?.visibleRowsRevision) { _, _ in
+            restoreSelectionIfNeeded()
+        }
+        .sheet(isPresented: $showAddProfile, onDismiss: {
+            secondarySheetVisible = false
+            dismissAddProfileAfterSettingsRemoval = false
+        }) {
+            AddProfileSheet(onCompletion: completeAddedProfile)
+        }
+        .task(id: dismissAddProfileAfterSettingsRemoval && !showSettings) {
+            guard dismissAddProfileAfterSettingsRemoval, !showSettings else { return }
+            // Let Settings leave the navigation stack beneath the opaque sheet first.
+            await Task.yield()
+            guard !Task.isCancelled, dismissAddProfileAfterSettingsRemoval, !showSettings else { return }
+            showAddProfile = false
+        }
+        // Warm path: a chat created / deep-linked while the list is on screen.
+        .onChange(of: appState.navigation.pendingChatPerformance?.id) { _, _ in
+            if appState.pendingChatId != nil { consumePendingChat() }
+        }
+        // Cold path: a deep link that set pendingChatId before this appeared.
+        .task { consumePendingChat() }
+        // Account-keyed bindings live here, not in the sidebar column, so they
+        // follow the active account while Settings replaces the list at regular width.
+        .task(id: subscriptionScope) {
+            // The inbox needs the block list so a direct chat with a
+            // blocked peer can say so instead of previewing their message.
+            await blockedUsers.run(using: appState, target: nil)
+        }
+        .task(id: BlockedAuthorsToken(
+            accountIdHexes: blockedUsers.blockedAccountIds,
+            isViewModelReady: viewModel != nil
+        )) {
+            viewModel?.applyBlockedAccounts(blockedUsers.blockedAccountIds)
+        }
+        .task(id: subscriptionScope) {
+            // Own both creation and binding here so bind() can't be skipped
+            // by a nil viewModel: the lazy-creation task could fire after
+            // this one, leaving the list permanently empty and unbound.
+            let vm = viewModel ?? ChatsListViewModel(appState: appState)
+            if viewModel == nil { viewModel = vm }
+            vm.refreshExpiredPreviews()
+            if subscriptionScope.isRuntimeAvailable {
+                listViewport.reset()
+            }
+            let viewport = listViewport
+            vm.windowWillChange = { [weak viewport] snapshot in viewport?.prepare(for: snapshot) }
+            await vm.bind(accountRef: appState.activeAccountRef, force: true, mode: listMode)
+            restoreSelectionIfNeeded()
+        }
+    }
+
+    /// Regular width: the sidebar is the chat list, or Settings while it is open.
+    @ViewBuilder
+    private func splitSidebar(
+        visibleRows: [ChatsListViewModel.Item],
+        visibleRowIds: Set<String>,
+        visibleRowsKey: VisibleRowsKey
+    ) -> some View {
+        if showSettings {
+            settingsScreen
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showSettings = false } label: {
+                            Label("Chats", systemImage: "chevron.backward")
+                        }
+                        .tint(SidebarPalette.label)
+                    }
+                }
+                // The system grey selection, not the app's primary-tinted black. Row labels
+                // use the adaptive label color, so the selected row stays dark in light mode.
+                .tint(SidebarPalette.selectionBackground)
+        } else {
+            chatListColumn(visibleRows: visibleRows, visibleRowIds: visibleRowIds, visibleRowsKey: visibleRowsKey)
+        }
+    }
+
+    /// The chat list shared by both layouts. Navigation destinations are added by
+    /// the layout that owns them, because a sidebar cannot push.
+    @ViewBuilder
+    private func chatListColumn(
+        visibleRows: [ChatsListViewModel.Item],
+        visibleRowIds: Set<String>,
+        visibleRowsKey: VisibleRowsKey
+    ) -> some View {
+        // Built in stages: one modifier chain this long exceeds the type checker's budget.
+        let listColumn = VStack(spacing: 0) {
                 Group {
                     if let viewModel {
                         content(viewModel: viewModel, rows: visibleRows)
@@ -206,6 +372,7 @@ struct ChatsListView: View {
             }
             // The bulk-leave sheet stays up while it waits, so it shows the prompt itself.
             .groupChangeAdvisoryAlert(leaveAdvisoryPrompter, isEnabled: !showBulkLeaveConfirmation)
+        let titledColumn = listColumn
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -227,6 +394,10 @@ struct ChatsListView: View {
                             .disabled(selectionMutationInProgress)
                     }
                 } else {
+                    // Stage Manager window controls sit over the leading edge at regular width.
+                    if sizeClass == .regular, #available(iOS 26.0, *) {
+                        ToolbarSpacer(.fixed, placement: .topBarLeading)
+                    }
                     if #available(iOS 26.0, *) {
                         ToolbarItem(placement: .topBarLeading) {
                             settingsButton
@@ -300,25 +471,8 @@ struct ChatsListView: View {
                 await appState.historyNotices.refresh(using: appState)
             }
             .animation(.smooth(duration: 0.2), value: appState.isConnectivityCatchUpInProgress)
-            // Registered at a stable level so navigation works even when the
-            // visible list is empty (e.g. just-created or deep-linked chats).
-            .navigationDestination(for: ChatNavigationTarget.self) { target in
-                if let viewModel {
-                    ChatDestination(
-                        target: target,
-                        viewModel: viewModel,
-                        appState: appState,
-                        onGroupLeft: { groupIdHex in
-                            viewModel.markGroupLeft(groupIdHex: groupIdHex)
-                            path.removeAll { $0.groupIdHex == groupIdHex }
-                        },
-                        onGroupDeleted: { groupIdHex in
-                            viewModel.removeChatListRow(groupIdHex: groupIdHex)
-                            path.removeAll { $0.groupIdHex == groupIdHex }
-                        }
-                    )
-                }
-            }
+            .background { keyboardShortcutButtons(rows: visibleRows) }
+        let observedColumn = titledColumn
             .onAppear {
                 chatsVisible = true
                 appState.productAnalytics.record(.screen(.inbox))
@@ -375,27 +529,7 @@ struct ChatsListView: View {
             } message: {
                 Text(LinkThisDeviceCopy.offer)
             }
-            // A request for another signed-in profile: comparing needs that profile active.
-            .alert(
-                "Link a New Device?",
-                isPresented: Binding(
-                    get: { otherProfileRequestPresented },
-                    // Each button puts away its own request; deriving one here
-                    // could put away the next request instead.
-                    set: { _ in }
-                ),
-                presenting: appState.deviceLinks.otherProfileRequest(using: appState)
-            ) { request in
-                Button("Not Now", role: .cancel) { appState.deviceLinks.dismissOtherProfileRequest(request) }
-                Button("Review") {
-                    appState.deviceLinks.dismissOtherProfileRequest(request)
-                    Task { await appState.deviceLinks.reviewOtherProfileRequest(request, using: appState) }
-                }
-            } message: { request in
-                Text(L10n.formatted(
-                    "A device wants to link %@.", appState.displayName(forAccountIdHex: request.accountIdHex)
-                ))
-            }
+        let presentedColumn = observedColumn
             .sheet(isPresented: $showDiagnosticsPrompt) {
                 DiagnosticsConsentSheet()
                     .appAppearance()
@@ -424,55 +558,7 @@ struct ChatsListView: View {
                 .onAppear { secondarySheetVisible = true }
                 .appAppearance()
             }
-            .navigationDestination(isPresented: $showDevices) {
-                LinkedDevicesView()
-            }
-            .navigationDestination(isPresented: $showSettings) {
-                if let viewModel {
-                    SettingsView(chatsViewModel: viewModel, onAddProfile: {
-                        secondarySheetVisible = true
-                        showAddProfile = true
-                    })
-                }
-            }
-            .sheet(isPresented: $showAddProfile, onDismiss: {
-                secondarySheetVisible = false
-                dismissAddProfileAfterSettingsRemoval = false
-            }) {
-                AddProfileSheet(onCompletion: completeAddedProfile)
-            }
-            .task(id: dismissAddProfileAfterSettingsRemoval && !showSettings) {
-                guard dismissAddProfileAfterSettingsRemoval, !showSettings else { return }
-                // Let Settings leave the navigation stack beneath the opaque sheet first.
-                await Task.yield()
-                guard !Task.isCancelled, dismissAddProfileAfterSettingsRemoval, !showSettings else { return }
-                showAddProfile = false
-            }
-            .task(id: subscriptionScope) {
-                // The inbox needs the block list so a direct chat with a
-                // blocked peer can say so instead of previewing their message.
-                await blockedUsers.run(using: appState, target: nil)
-            }
-            .task(id: BlockedAuthorsToken(
-                accountIdHexes: blockedUsers.blockedAccountIds,
-                isViewModelReady: viewModel != nil
-            )) {
-                viewModel?.applyBlockedAccounts(blockedUsers.blockedAccountIds)
-            }
-            .task(id: subscriptionScope) {
-                // Own both creation and binding here so bind() can't be skipped
-                // by a nil viewModel: the lazy-creation task could fire after
-                // this one, leaving the list permanently empty and unbound.
-                let vm = viewModel ?? ChatsListViewModel(appState: appState)
-                if viewModel == nil { viewModel = vm }
-                vm.refreshExpiredPreviews()
-                if subscriptionScope.isRuntimeAvailable {
-                    listViewport.reset()
-                }
-                let viewport = listViewport
-                vm.windowWillChange = { [weak viewport] snapshot in viewport?.prepare(for: snapshot) }
-                await vm.bind(accountRef: appState.activeAccountRef, force: true, mode: listMode)
-            }
+        presentedColumn
             .onAppear {
                 // Reflect messages we sent from a conversation (which emit no
                 // event) when returning to the list.
@@ -489,13 +575,6 @@ struct ChatsListView: View {
             .onChange(of: appState.markdownTimestampClock.formatGeneration) { _, _ in
                 viewModel?.refreshDisplayProjections()
             }
-            // A query typed against the previous profile's chats must not
-            // survive into the next one's list.
-            .onChange(of: appState.activeAccountRef) { _, _ in
-                exitSearch()
-                pendingMute = nil
-                endSelectionMode()
-            }
             .onChange(of: appState.runtimeGeneration) { _, _ in
                 pendingMute = nil
                 bulkLeave.cancelConfirmation()
@@ -510,13 +589,22 @@ struct ChatsListView: View {
                     viewModel?.refreshDisplayProjections()
                 }
             }
-        }
-        // Warm path: a chat created / deep-linked while the list is on screen.
-        .onChange(of: appState.navigation.pendingChatPerformance?.id) { _, _ in
-            if appState.pendingChatId != nil { consumePendingChat() }
-        }
-        // Cold path: a deep link that set pendingChatId before this appeared.
-        .task { consumePendingChat() }
+            .onChange(of: path) { _, newPath in
+                storedSelectedGroupIdHex = newPath.last?.groupIdHex
+                storedSelectedAccountRef = newPath.isEmpty ? nil : appState.activeAccountRef
+                // A layout change keeps the same path entry, so only a closed or replaced navigation clears it.
+                if newPath.last?.navigationId != readerPlace?.navigationId {
+                    readerPlace = nil
+                }
+            }
+            .onDisappear {
+                // Sign-out clears the active account before this list is removed, so
+                // no stored chat survives it.
+                if appState.activeAccountRef == nil {
+                    storedSelectedGroupIdHex = nil
+                    storedSelectedAccountRef = nil
+                }
+            }
     }
 
     private var incomingFileShareBinding: Binding<IncomingFileShare?> {
@@ -785,6 +873,9 @@ struct ChatsListView: View {
         let isPreparingLeave = leaveActionState.preparingGroupIds.contains(item.id)
         let isLeaving = leaveActionState.leavingGroupIds.contains(item.id)
         let rowActionInProgress = isDeleting || isUpdating || isPreparingLeave || isLeaving || bulkLeave.isBusy
+        // Regular width: the row whose conversation fills the detail column keeps the sidebar's selection grey.
+        let isOpenInSplit = ChatSplitSelection.layout(for: sizeClass) == .split
+            && path.last?.groupIdHex == item.id
 
         return HStack(spacing: 12) {
             if selectionMode {
@@ -817,6 +908,10 @@ struct ChatsListView: View {
             }
         }
         .contentShape(.rect)
+        // Matches the Settings sidebar's selection grey; see splitSidebar.
+        .listRowBackground(isOpenInSplit ? SidebarPalette.selectionBackground : Color.clear)
+        // Pointer feedback on iPad trackpads and mice; no effect on iPhone.
+        .hoverEffect(.highlight)
         .onTapGesture {
             guard !rowActionInProgress else { return }
             if selectionMode {
@@ -833,7 +928,10 @@ struct ChatsListView: View {
         })
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityAddTraits(selectionMode && selectedChatIds.contains(item.id) ? .isSelected : [])
+        // In selection mode the trait is the bulk selection; the open chat is only indicated outside it.
+        .accessibilityAddTraits(
+            (selectionMode ? selectedChatIds.contains(item.id) : isOpenInSplit) ? .isSelected : []
+        )
         .accessibilityActions {
             if !selectionMode, !rowActionInProgress {
                 Button("Select chat") {
@@ -1221,14 +1319,181 @@ struct ChatsListView: View {
         let performance = appState.beginConversationOpenPerformance()
         viewModel?.retainDestination(groupIdHex: item.id)
         exitSearch()
-        path.append(
+        // Replace rather than append: one selected chat, and the split detail shows it.
+        showDevices = false
+        showShareInDetail = false
+        path = [
             ChatNavigationTarget(
                 groupIdHex: item.id,
                 messageIdHex: item.firstUnreadMessageIdHex,
                 unreadMessageIdHex: item.firstUnreadMessageIdHex,
                 performance: performance
             )
+        ]
+    }
+
+    @ViewBuilder
+    private func chatDestination(for target: ChatNavigationTarget) -> some View {
+        if let viewModel {
+            let layout = ChatSplitSelection.layout(for: sizeClass)
+            ChatDestination(
+                target: readerRestoredTarget(for: target, layout: layout),
+                viewModel: viewModel,
+                appState: appState,
+                onGroupLeft: { groupIdHex in
+                    viewModel.markGroupLeft(groupIdHex: groupIdHex)
+                    path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
+                },
+                onGroupDeleted: { groupIdHex in
+                    viewModel.removeChatListRow(groupIdHex: groupIdHex)
+                    path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
+                },
+                onReaderPlaceChanged: { messageIdHex in
+                    readerPlace = ReaderPlace(
+                        navigationId: target.navigationId,
+                        groupIdHex: target.groupIdHex,
+                        messageIdHex: messageIdHex,
+                        layout: layout
+                    )
+                }
+            )
+        }
+    }
+
+    /// The open chat is rebuilt when the width crosses the breakpoint. Reopen it at the
+    /// reader's place recorded in the other layout, so the switch keeps their position.
+    /// Only the same selected navigation qualifies; a fresh open keeps its explicit target.
+    private func readerRestoredTarget(for target: ChatNavigationTarget, layout: ChatSplitLayout) -> ChatNavigationTarget {
+        guard let readerPlace, readerPlace.navigationId == target.navigationId,
+              readerPlace.groupIdHex == target.groupIdHex, readerPlace.layout != layout,
+              readerPlace.messageIdHex != target.messageIdHex else { return target }
+        return ChatNavigationTarget(
+            groupIdHex: target.groupIdHex,
+            messageIdHex: readerPlace.messageIdHex,
+            unreadMessageIdHex: target.unreadMessageIdHex,
+            performance: target.performance
         )
+    }
+
+    @ViewBuilder private var settingsScreen: some View {
+        if let viewModel {
+            SettingsView(
+                chatsViewModel: viewModel,
+                onAddProfile: {
+                    secondarySheetVisible = true
+                    showAddProfile = true
+                },
+                onShowInDetail: ChatSplitSelection.layout(for: sizeClass) == .split
+                    ? { showSettingsInDetail($0) }
+                    : nil
+            )
+        }
+    }
+
+    /// Regular width: Settings' Devices and Share and Connect open in the detail column.
+    private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
+        switch destination {
+        case .shareAndConnect:
+            showDevices = false
+            showShareInDetail = true
+        case .devices:
+            showShareInDetail = false
+            showDevices = true
+        }
+    }
+
+    /// Only Settings and the chat list swap the split sidebar. Opening Devices or
+    /// Share and Connect must not rebuild it, which would reset the sidebar's state.
+    private var splitMode: String {
+        showSettings ? "settings" : "chats"
+    }
+
+    /// Regular width: the detail shows Devices, Share and Connect from Settings,
+    /// or the selected chat. Other Settings pages push within the sidebar. Back
+    /// clears the chat and reveals the sidebar, so a hidden sidebar is never left without a way back.
+    @ViewBuilder private var splitDetail: some View {
+        if showDevices {
+            LinkedDevicesView()
+        } else if showSettings, showShareInDetail, let active = appState.activeAccount {
+            ShareAndConnectView(accountIdHex: active.accountIdHex)
+        } else if !showSettings, let target = path.last {
+            chatDestination(for: target)
+                .id(target)
+                .environment(\.chatDetailClose, closeSelectedChat)
+        } else if showSettings {
+            ContentUnavailableView(
+                "Choose a Setting",
+                systemImage: "gearshape",
+                description: Text("Pick an option from the sidebar.")
+            )
+        } else {
+            ContentUnavailableView(
+                "Select a Chat",
+                systemImage: "bubble.left.and.bubble.right",
+                description: Text("Choose a conversation from the list.")
+            )
+        }
+    }
+
+    /// Hidden buttons carry the hardware-keyboard shortcuts, so they show in
+    /// the Command-key overlay on iPad.
+    private func keyboardShortcutButtons(rows: [ChatsListViewModel.Item]) -> some View {
+        Group {
+            Button("New Message") { showNewChat = true }
+                .keyboardShortcut("n", modifiers: .command)
+            Button("Search Chats") { search.activate() }
+                .keyboardShortcut("f", modifiers: .command)
+            Button("Previous Chat") { selectAdjacent(in: rows, offset: -1) }
+                .keyboardShortcut(.upArrow, modifiers: .option)
+            Button("Next Chat") { selectAdjacent(in: rows, offset: 1) }
+                .keyboardShortcut(.downArrow, modifiers: .option)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    private func selectAdjacent(in rows: [ChatsListViewModel.Item], offset: Int) {
+        guard let id = ChatSplitSelection.adjacentGroupId(
+            to: path.last?.groupIdHex, in: rows.map(\.id), offset: offset
+        ), let item = rows.first(where: { $0.id == id }) else { return }
+        navigate(to: item)
+    }
+
+    /// Restores the stored chat once per view, only in the split layout and only
+    /// for the account it was stored under, and only when its row still exists.
+    /// The one-shot flag is set only after a restore happens, so a later attempt
+    /// (row arrives, or the width becomes regular) can still succeed.
+    /// A stored chat outside the loaded window is read on its own first, so the
+    /// restore doesn't wait for a window change that may never come.
+    private func restoreSelectionIfNeeded(allowLoad: Bool = true) {
+        guard !selectionRestored, ChatSplitSelection.layout(for: sizeClass) == .split, path.isEmpty,
+              let groupIdHex = ChatSplitSelection.restoredGroupId(
+                  stored: storedSelectedGroupIdHex,
+                  storedAccount: storedSelectedAccountRef,
+                  activeAccount: appState.activeAccountRef
+              ),
+              let viewModel else { return }
+        guard viewModel.item(groupIdHex: groupIdHex) != nil else {
+            if allowLoad, !viewModel.isLoading, storedSelectionLoadingGroupIdHex != groupIdHex {
+                storedSelectionLoadingGroupIdHex = groupIdHex
+                Task {
+                    await viewModel.refreshRow(groupIdHex: groupIdHex)
+                    storedSelectionLoadingGroupIdHex = nil
+                    restoreSelectionIfNeeded(allowLoad: false)
+                }
+            }
+            return
+        }
+        selectionRestored = true
+        path = [ChatNavigationTarget(groupIdHex: groupIdHex)]
+    }
+
+    /// Clears the selected chat and reveals the sidebar; used by the detail column's back control.
+    private func closeSelectedChat() {
+        path = []
+        showShareInDetail = false
+        splitVisibility = .all
     }
 
     @ViewBuilder
@@ -1317,6 +1582,10 @@ struct ChatsListView: View {
         showSettings = true
     }
 
+    private var avatarSize: CGFloat {
+        sizeClass == .regular ? 34 : 44
+    }
+
     private var settingsButton: some View {
         Button {
             openSettings()
@@ -1327,7 +1596,8 @@ struct ChatsListView: View {
                     title: appState.displayName(forAccountIdHex: active.accountIdHex),
                     pictureURL: appState.avatarURL(forAccountIdHex: active.accountIdHex)
                 )
-                .frame(width: 44, height: 44)
+                // Same 34 pt box as the filter and search icons at regular width.
+                .frame(width: avatarSize, height: avatarSize)
             } else {
                 Image(systemName: "person.crop.circle")
             }
@@ -1371,20 +1641,13 @@ struct ChatsListView: View {
         _ item: ChatsListViewModel.Item,
         manuallyUnread: Bool
     ) async -> Bool {
-        guard let ref = appState.activeAccountRef else { return false }
-        do {
-            let client = try appState.currentMarmotClient()
-            if let row = try await client.setChatManuallyUnread(
-                accountRef: ref,
-                groupIdHex: item.id,
-                manuallyUnread: manuallyUnread
-            ) {
-                viewModel?.applyChatListRow(row)
-            }
-            await viewModel?.refreshRow(groupIdHex: item.id, retainAsDestination: false)
-            return true
-        } catch {
+        guard let viewModel else { return false }
+        switch await viewModel.setManuallyUnread(groupIdHex: item.id, manuallyUnread: manuallyUnread) {
+        case .failed:
             return false
+        case .applied, .superseded:
+            await viewModel.refreshRow(groupIdHex: item.id, retainAsDestination: false)
+            return true
         }
     }
 
@@ -1546,6 +1809,7 @@ struct ChatsListView: View {
                 groupIdHex: groupIdHex
             )
             viewModel?.removeChatListRow(groupIdHex: groupIdHex)
+            path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
             Haptics.warning()
             return true
         } catch {
@@ -1840,6 +2104,7 @@ struct ChatDestination: View {
     let appState: AppState
     let onGroupLeft: (String) -> Void
     let onGroupDeleted: (String) -> Void
+    var onReaderPlaceChanged: ((String?) -> Void)? = nil
     @State private var timedOut = false
     @State private var retryPerformance: ConversationOpenPerformance?
 
@@ -1873,7 +2138,8 @@ struct ChatDestination: View {
                 viewModel: viewModel,
                 appState: appState,
                 onGroupLeft: onGroupLeft,
-                onGroupDeleted: onGroupDeleted
+                onGroupDeleted: onGroupDeleted,
+                onReaderPlaceChanged: onReaderPlaceChanged
             )
             .equatable()
         } else if timedOut {
@@ -1924,6 +2190,7 @@ private struct ChatDestinationConversation: View, Equatable {
     let appState: AppState
     let onGroupLeft: (String) -> Void
     let onGroupDeleted: (String) -> Void
+    let onReaderPlaceChanged: ((String?) -> Void)?
 
     static func == (lhs: ChatDestinationConversation, rhs: ChatDestinationConversation) -> Bool {
         ChatDestinationConversationInputs(lhs) == ChatDestinationConversationInputs(rhs)
@@ -1953,12 +2220,33 @@ private struct ChatDestinationConversation: View, Equatable {
             onGroupChanged: { viewModel.applyLocalGroupChange($0) },
             onGroupLeft: onGroupLeft,
             onGroupDeleted: onGroupDeleted,
-            onDraftChanged: { viewModel.refreshDisplayProjections() }
+            onDraftChanged: { viewModel.refreshDisplayProjections() },
+            onReaderPlaceChanged: onReaderPlaceChanged
         )
         .id(target.groupIdHex)
         .onAppear {
             HostActionPerformance.conversationBecameVisible(groupIdHex: target.groupIdHex)
         }
+        .background {
+            ManualUnreadClearOnOpen(groupIdHex: target.groupIdHex, viewModel: viewModel, appState: appState)
+        }
+    }
+}
+
+/// Reads runtime lifecycle state in its own body so a suspend/resume does not
+/// invalidate `ChatDestinationConversation` and rebuild the conversation.
+private struct ManualUnreadClearOnOpen: View {
+    let groupIdHex: String
+    let viewModel: ChatsListViewModel
+    let appState: AppState
+
+    var body: some View {
+        // Keyed on runtime readiness so a chat opened during foreground resume
+        // still clears its reminder once the runtime is back.
+        Color.clear
+            .task(id: "\(groupIdHex)/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)") {
+                await viewModel.clearManualUnreadReminderOnOpen(groupIdHex: groupIdHex)
+            }
     }
 }
 

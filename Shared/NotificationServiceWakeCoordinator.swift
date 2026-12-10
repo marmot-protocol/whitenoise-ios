@@ -17,6 +17,7 @@ nonisolated protocol NotificationServiceWakeRuntime: AnyObject, Sendable {
     func applicationBadgeCount() async -> Int?
     func localNotificationsEnabled(accountRefs: Set<String>) async -> [String: Bool]
     func archivedChatKeys(accountRefs: Set<String>) async -> Set<String>
+    func knownDisplayNames(accountIdHexes: [String]) async -> [String: String]
     func shutdownAndClose() async throws
 }
 
@@ -70,6 +71,13 @@ nonisolated final class LiveNotificationServiceWakeRuntime: NotificationServiceW
         await NotificationServiceStorageReader.archivedChatKeys(
             marmot: marmot,
             accountRefs: accountRefs
+        )
+    }
+
+    func knownDisplayNames(accountIdHexes: [String]) async -> [String: String] {
+        await NotificationServiceStorageReader.knownDisplayNames(
+            marmot: marmot,
+            accountIdHexes: accountIdHexes
         )
     }
 
@@ -714,6 +722,15 @@ private final class NotificationServiceWakeSession {
                     accountRefs: accountsRequiringArchivedLookup
                 )
                 guard await continueCollection(using: runtime) else { return }
+                let mentionLookups = LocalNotificationProjection.mentionLookupAccountIdHexes(
+                    in: result.notifications,
+                    previewMode: policy.previewMode
+                )
+                var knownNames: [String: String] = [:]
+                if !mentionLookups.isEmpty {
+                    knownNames = await runtime.knownDisplayNames(accountIdHexes: mentionLookups)
+                    guard await continueCollection(using: runtime) else { return }
+                }
                 // Refresh the SpringBoard badge count only while ample
                 // proactive budget margin remains and no successor wake is
                 // waiting, so the synchronous aggregate unread scan does not
@@ -743,6 +760,7 @@ private final class NotificationServiceWakeSession {
                     notifyMode: policy.notifyMode,
                     mentionsBreakThroughMute: policy.mentionsBreakThroughMute,
                     nickname: policy.nickname,
+                    knownName: { knownNames[$0] },
                     previewMode: policy.previewMode
                 )
                 // An empty wake can't be attributed: the engine drops
