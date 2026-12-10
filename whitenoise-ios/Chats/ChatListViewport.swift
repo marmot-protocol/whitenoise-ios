@@ -50,10 +50,6 @@ final class ChatListViewport {
     private var isRestoring = false
     private var programmaticScroll: UUID?
 
-    var isProgrammaticScrollActive: Bool {
-        programmaticScroll != nil
-    }
-
     func beginProgrammaticScroll() -> UUID {
         let token = UUID()
         programmaticScroll = token

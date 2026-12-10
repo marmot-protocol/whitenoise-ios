@@ -80,6 +80,49 @@ struct AppStateGateTests {
         ))
     }
 
+    /// The mention-name read awaits before presenting; the eligibility check
+    /// must run after it, so leaving the app during the read presents nothing.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func foregroundNotificationIsRecheckedAfterTheMentionNameRead() async throws {
+        try await withTestClient { client in
+            var scheduled: [UNNotificationRequest] = []
+            let heldRead = Mutex<(entered: TestLatch, release: TestLatch)?>(nil)
+            let appState = AppState.test(
+                client: client,
+                notifications: AppNotifications(notificationRequestScheduler: { scheduled.append($0) }),
+                notificationMentionNameRead: NotificationMentionNameRead { _, _ in
+                    if let hold = heldRead.withLock({ $0 }) {
+                        hold.entered.signal()
+                        await hold.release.hold()
+                    }
+                    return [:]
+                }
+            )
+            let coordinator = appState.notificationCoordinator
+
+            await coordinator.presentRuntimeNotificationUpdate(
+                notificationUpdate(notificationKey: "presented"),
+                host: appState
+            )
+            #expect(scheduled.count == 1)
+
+            let hold = (entered: TestLatch(), release: TestLatch())
+            heldRead.withLock { $0 = hold }
+            let presenting = Task {
+                await coordinator.presentRuntimeNotificationUpdate(
+                    notificationUpdate(notificationKey: "left-app"),
+                    host: appState
+                )
+            }
+            try await hold.entered.wait()
+            appState.setAppSceneActive(false)
+            hold.release.signal()
+            await presenting.value
+
+            #expect(scheduled.count == 1)
+        }
+    }
+
     @Test func archivedNotificationCacheKeepsEntriesForInterleavedAccounts() {
         var cache = NotificationArchivedKeysCache()
         let now = ContinuousClock.now

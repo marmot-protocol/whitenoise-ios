@@ -65,6 +65,14 @@ nonisolated struct ComposerHoldSnapshot: Equatable {
     var replyTargetMessageIdHex: String?
 }
 
+/// A voice note clears only the text its hold started with; text typed or
+/// dictated while the note was preparing stays for the user to send.
+nonisolated enum VoiceNoteDraftText {
+    static func draftAfterAttaching(current: String, atHoldStart: String) -> String {
+        current == atHoldStart ? "" : current
+    }
+}
+
 /// Joins dictated text onto the existing draft.
 nonisolated enum DictationTextMerge {
     static func merged(draft: String, transcript: String) -> String {

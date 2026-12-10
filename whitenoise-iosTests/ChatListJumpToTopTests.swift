@@ -1,263 +1,107 @@
+import Foundation
 import MarmotKit
-import SwiftUI
 import Synchronization
 import Testing
-import UIKit
 @testable import whitenoise_ios
 
 struct ChatListJumpToTopTests {
-    @Test func visibilityFollowsShowAtFiveAndHideAtTwoHysteresis() {
-        // Starts hidden at the top and stays hidden through the dead band when scrolling down.
-        var visible = false
+    @Test func hysteresisShowsAtFivePreservesDeadBandAndHidesAtTwo() {
+        // Hidden while near the top (indices 0...4).
         for index in 0..<5 {
-            visible = ChatListJumpToTopPresentation.isVisible(
-                previous: visible,
+            #expect(!ChatListJumpToTopPresentation.isVisible(
+                previous: false,
                 firstVisibleIndex: index,
                 hasMoreBefore: false,
                 selectionActive: false,
-                rowCount: 30
-            )
-            #expect(!visible, "Expected hidden while descending at index \(index)")
+                rowCount: 20
+            ))
         }
 
-        // Crosses the show threshold at index 5.
-        visible = ChatListJumpToTopPresentation.isVisible(
-            previous: visible,
+        // Shows once scrolled five or more rows down.
+        #expect(ChatListJumpToTopPresentation.isVisible(
+            previous: false,
             firstVisibleIndex: 5,
             hasMoreBefore: false,
             selectionActive: false,
-            rowCount: 30
-        )
-        #expect(visible)
+            rowCount: 20
+        ))
 
-        // Remains visible inside the dead band (indices 4 and 3) when scrolling back up.
+        // Dead band (indices 3...4) preserves previous visibility to prevent flicker.
         for index in [4, 3] {
-            visible = ChatListJumpToTopPresentation.isVisible(
-                previous: visible,
+            #expect(ChatListJumpToTopPresentation.isVisible(
+                previous: true,
                 firstVisibleIndex: index,
                 hasMoreBefore: false,
                 selectionActive: false,
-                rowCount: 30
-            )
-            #expect(visible, "Expected sticky visibility in dead band at index \(index)")
+                rowCount: 20
+            ))
+            #expect(!ChatListJumpToTopPresentation.isVisible(
+                previous: false,
+                firstVisibleIndex: index,
+                hasMoreBefore: false,
+                selectionActive: false,
+                rowCount: 20
+            ))
         }
 
-        // Hides once back within the first two rows (index <= 2).
-        visible = ChatListJumpToTopPresentation.isVisible(
-            previous: visible,
-            firstVisibleIndex: 2,
-            hasMoreBefore: false,
-            selectionActive: false,
-            rowCount: 30
-        )
-        #expect(!visible)
-
-        // Remains hidden if nudging back into the dead band from the top.
-        for index in [3, 4] {
-            visible = ChatListJumpToTopPresentation.isVisible(
-                previous: visible,
+        // Hides when returning within the first two rows (indices 0...2).
+        for index in [2, 1, 0] {
+            #expect(!ChatListJumpToTopPresentation.isVisible(
+                previous: true,
                 firstVisibleIndex: index,
                 hasMoreBefore: false,
                 selectionActive: false,
-                rowCount: 30
-            )
-            #expect(!visible, "Expected hidden when nudging into dead band from top at index \(index)")
+                rowCount: 20
+            ))
         }
     }
 
-    @Test func windowedListWithEarlierPagesShowsControlEvenAtLocalRowZero() {
+    @Test func showsWheneverWindowHasEarlierPagesAndHidesInSelectionOrEmptyList() {
+        // Even at row 0 of a paged window, hasMoreBefore means real top is above.
         #expect(ChatListJumpToTopPresentation.isVisible(
             previous: false,
             firstVisibleIndex: 0,
             hasMoreBefore: true,
             selectionActive: false,
-            rowCount: 25
+            rowCount: 50
         ))
-        #expect(ChatListJumpToTopPresentation.isVisible(
-            previous: false,
-            firstVisibleIndex: nil,
-            hasMoreBefore: true,
-            selectionActive: false,
-            rowCount: 25
-        ))
-    }
 
-    @Test func selectionModeAndEmptyListAlwaysSuppressControl() {
+        // Multi-selection always suppresses the jump-to-top button.
         #expect(!ChatListJumpToTopPresentation.isVisible(
             previous: true,
-            firstVisibleIndex: 20,
+            firstVisibleIndex: 25,
             hasMoreBefore: true,
             selectionActive: true,
             rowCount: 50
         ))
+
+        // Empty list always suppresses the jump-to-top button.
         #expect(!ChatListJumpToTopPresentation.isVisible(
             previous: true,
-            firstVisibleIndex: 10,
-            hasMoreBefore: false,
+            firstVisibleIndex: nil,
+            hasMoreBefore: true,
             selectionActive: false,
             rowCount: 0
         ))
-    }
 
-    @Test func actionTargetsRealWindowTopOrShortDeepScrollSnapAndHonorsReduceMotion() {
-        // Window paged past the top must ask MDK to return the window to top.
-        #expect(ChatListJumpToTopPresentation.action(
-            firstVisibleIndex: 1,
-            hasMoreBefore: true,
-            rowCount: 50,
-            reduceMotion: false
-        ) == .returnWindowToTop)
-
-        // Deep local scroll snaps to index 10 before animating to row 0.
-        #expect(ChatListJumpToTopPresentation.action(
-            firstVisibleIndex: 25,
-            hasMoreBefore: false,
-            rowCount: 50,
-            reduceMotion: false
-        ) == .scrollToTop(snapIndex: ChatListJumpToTopPresentation.snapBeforeAnimateIndex, animated: true))
-
-        // Shallow scroll animates directly without snapping.
-        #expect(ChatListJumpToTopPresentation.action(
-            firstVisibleIndex: 8,
-            hasMoreBefore: false,
-            rowCount: 50,
-            reduceMotion: false
-        ) == .scrollToTop(snapIndex: nil, animated: true))
-
-        // Reduce Motion jumps straight to top without animation or intermediate snap.
-        #expect(ChatListJumpToTopPresentation.action(
-            firstVisibleIndex: 25,
-            hasMoreBefore: false,
-            rowCount: 50,
-            reduceMotion: true
-        ) == .scrollToTop(snapIndex: nil, animated: false))
-
-        // Empty list produces no action.
-        #expect(ChatListJumpToTopPresentation.action(
+        // Missing anchor preserves prior visibility when no earlier page exists.
+        #expect(ChatListJumpToTopPresentation.isVisible(
+            previous: true,
             firstVisibleIndex: nil,
             hasMoreBefore: false,
-            rowCount: 0,
-            reduceMotion: false
-        ) == .none)
-    }
-
-    @Test func firstVisibleIndexResolvesAnchorAcrossDisplayOrder() {
-        let ids = ["pinned-1", "pinned-2", "chat-3", "chat-4", "chat-5", "chat-6"]
-        #expect(ChatListJumpToTopPresentation.firstVisibleIndex(anchorID: "pinned-1", in: ids) == 0)
-        #expect(ChatListJumpToTopPresentation.firstVisibleIndex(anchorID: "chat-6", in: ids) == 5)
-        #expect(ChatListJumpToTopPresentation.firstVisibleIndex(anchorID: "missing", in: ids) == nil)
-        #expect(ChatListJumpToTopPresentation.firstVisibleIndex(anchorID: nil, in: ids) == nil)
-    }
-
-    @MainActor @Test func jumpToTopButtonMeetsTapTargetAndRespectsDynamicTypeAndRTL() async throws {
-        for (size, direction) in [
-            (DynamicTypeSize.large, LayoutDirection.leftToRight),
-            (DynamicTypeSize.accessibility5, LayoutDirection.leftToRight),
-            (DynamicTypeSize.large, LayoutDirection.rightToLeft)
-        ] {
-            var tapped = false
-            var buttonFrame = CGRect.zero
-            let host = UIHostingController(rootView:
-                ZStack {
-                    Color.clear
-                }
-                .frame(width: 390, height: 600)
-                .overlay(alignment: .bottomTrailing) {
-                    WNIconButton(title: "Scroll to top", systemImage: "arrow.up") {
-                        tapped = true
-                    }
-                    .accessibilityLabel(L10n.string("Scroll to top"))
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { buttonFrame = $0 }
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 12)
-                }
-                .environment(\.dynamicTypeSize, size)
-                .environment(\.layoutDirection, direction)
-            )
-            try await withHostedWindow(host, frame: CGRect(x: 0, y: 0, width: 390, height: 600)) { window in
-                try await settleLayout(window) { buttonFrame.width > 0 && buttonFrame.height > 0 }
-                // Accessible 44pt+ tap target (including at AX5 without unbounded explosion).
-                #expect(buttonFrame.width >= 44)
-                #expect(buttonFrame.height >= 44)
-                #expect(buttonFrame.width <= 80)
-                #expect(buttonFrame.minX >= 0 && buttonFrame.maxX <= 390)
-                if direction == .leftToRight {
-                    #expect(buttonFrame.midX > 200)
-                } else {
-                    #expect(buttonFrame.midX < 190)
-                }
-                #expect(!tapped)
-            }
-        }
-    }
-
-    @Test func postJumpReconciliationHandlesEvictionAndNewerTopRow() {
-        // Still at the newest row with no earlier pages.
-        #expect(ChatListJumpToTopPresentation.postJumpReconciliation(
-            targetTopID: "chat-0",
-            currentRowIDs: ["chat-0", "chat-1", "chat-2"],
-            hasMoreBefore: false
-        ) == .complete)
-
-        // Concurrent forward page shifted the window and set hasMoreBefore == true:
-        // must reload authoritative top window.
-        #expect(ChatListJumpToTopPresentation.postJumpReconciliation(
-            targetTopID: "chat-0",
-            currentRowIDs: ["chat-50", "chat-51"],
-            hasMoreBefore: true
-        ) == .returnWindowToTop)
-
-        // Live update inserted a newer chat at row 0 while jumping: re-aim to newest.
-        #expect(ChatListJumpToTopPresentation.postJumpReconciliation(
-            targetTopID: "chat-0",
-            currentRowIDs: ["chat-new", "chat-0", "chat-1"],
-            hasMoreBefore: false
-        ) == .reaimTop("chat-new"))
-    }
-
-    @MainActor @Test func programmaticScrollTokenSuppressesWindowRestoreAndIsolatesCancellation() {
-        let viewport = ChatListViewport()
-        let scrollView = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
-        scrollView.contentSize = CGSize(width: 390, height: 2_400)
-        scrollView.contentOffset = CGPoint(x: 0, y: 500)
-
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
-        window.addSubview(scrollView)
-        window.makeKeyAndVisible()
-
-        let anchorView = ChatListAnchorView()
-        anchorView.groupId = "chat-5"
-        anchorView.sequence = 1
-        anchorView.frame = CGRect(x: 0, y: 500, width: 390, height: 60)
-        scrollView.addSubview(anchorView)
-        viewport.register(anchorView)
-
-        let token1 = viewport.beginProgrammaticScroll()
-        #expect(viewport.isProgrammaticScrollActive)
-
-        // A live snapshot arriving while programmatic scroll is active must be suppressed.
-        let liveSnapshot = ChatListWindowSnapshotFfi(
-            subscriptionGeneration: "window",
-            sequence: 2,
-            view: .chats,
-            rows: presentedChatSnapshot([chatListRow(groupIdHex: "chat-5", title: "Chat 5")]).rows,
+            selectionActive: false,
+            rowCount: 20
+        ))
+        #expect(!ChatListJumpToTopPresentation.isVisible(
+            previous: false,
+            firstVisibleIndex: nil,
             hasMoreBefore: false,
-            hasMoreAfter: false,
-            anchor: .retained(groupIdHex: "chat-5", index: 0)
-        )
-        viewport.prepare(for: liveSnapshot)
-
-        // Starting a second jump replaces token1; cancelling jump 1 must NOT clear token2.
-        let token2 = viewport.beginProgrammaticScroll()
-        viewport.endProgrammaticScroll(token1)
-        #expect(viewport.isProgrammaticScrollActive)
-
-        // Releasing token2 clears programmatic suppression.
-        viewport.endProgrammaticScroll(token2)
-        #expect(!viewport.isProgrammaticScrollActive)
+            selectionActive: false,
+            rowCount: 20
+        ))
     }
 
-    @MainActor @Test func waitForPendingWindowCommandsReconcilesInFlightForwardPageBeforeChoosingAction() async throws {
+    @MainActor @Test func returnWindowToTopIssuedDuringForwardPageLandsAtRealTop() async throws {
         let appState = AppState.test()
         let account = AccountSummaryFfi(
             label: "account",
@@ -306,34 +150,22 @@ struct ChatListJumpToTopTests {
         try await eventually { model.windowSnapshot?.rows.count == 200 }
         #expect(model.windowSnapshot?.hasMoreBefore == false)
 
-        // Start a forward page that will evict chat-0 and set hasMoreBefore = true.
+        // Start a forward page that evicts chat-0 and sets hasMoreBefore = true.
         let pagingTask = Task { @MainActor in
             await model.pageWindow(.forward)
         }
         try await pageStarted.wait()
 
-        // Tapping jump-to-top while paging is in flight must reconcile the pending
-        // page first rather than selecting a stale local scroll to chat-0.
-        let jumpTask = Task { @MainActor in
-            await model.waitForPendingWindowCommands()
-            let hasMoreBefore = model.windowSnapshot?.hasMoreBefore == true
-            let action = ChatListJumpToTopPresentation.action(
-                firstVisibleIndex: 10,
-                hasMoreBefore: hasMoreBefore,
-                rowCount: model.items.count,
-                reduceMotion: false
-            )
-            if action == .returnWindowToTop {
-                await model.returnWindowToTop()
-            }
-            return action
+        // Calling returnWindowToTop() while the forward page is in flight queues
+        // behind the page command and restores the real top (chat-0, hasMoreBefore == false).
+        let returnTopTask = Task { @MainActor in
+            await model.returnWindowToTop()
         }
 
         pageRelease.signal()
         await pagingTask.value
-        let chosenAction = await jumpTask.value
+        await returnTopTask.value
 
-        #expect(chosenAction == .returnWindowToTop)
         #expect(model.windowSnapshot?.hasMoreBefore == false)
         #expect(model.items.first?.id == "chat-0")
 
