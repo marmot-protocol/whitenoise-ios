@@ -269,7 +269,7 @@ extension GroupSharedMediaPresentationTests {
         #expect(!GroupSharedMediaPresentation.needsLinkScan(items: voice + file, hasMoreAttachments: false))
     }
 
-    @Test @MainActor func fallbackRowTargetsMatchingCategoryIconAndLocalizedPlural() {
+    @Test @MainActor func fallbackRowTargetsMatchingCategoryAndLocalizedPlural() {
         let voice = GroupSharedMediaPresentation.FallbackRow.voice(count: 1)
         let voices = GroupSharedMediaPresentation.FallbackRow.voice(count: 3)
         let file = GroupSharedMediaPresentation.FallbackRow.files(count: 1)
@@ -278,10 +278,10 @@ extension GroupSharedMediaPresentationTests {
         let links = GroupSharedMediaPresentation.FallbackRow.links(count: 5)
         let generic = GroupSharedMediaPresentation.FallbackRow.generic
 
-        #expect(voice.category == .voice && voice.systemImage == "waveform")
-        #expect(file.category == .files && file.systemImage == "doc")
-        #expect(link.category == .links && link.systemImage == "link")
-        #expect(generic.category == .media && generic.systemImage == "photo.on.rectangle.angled")
+        #expect(voice.category == .voice)
+        #expect(file.category == .files)
+        #expect(link.category == .links)
+        #expect(generic.category == .media)
 
         #expect(!voice.title.isEmpty && voice.title != voices.title)
         #expect(!file.title.isEmpty && file.title != files.title)

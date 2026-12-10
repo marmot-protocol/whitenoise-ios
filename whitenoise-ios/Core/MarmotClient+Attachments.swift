@@ -26,17 +26,22 @@ extension MarmotClient {
                                  nextCursor: page.nextCursor, hasMore: page.hasMore)
     }
 
-    /// Pages ascending message history backwards and extracts HTTP(S) links
-    /// newest-first. Returns `nil` only when `shouldContinue` signals a
-    /// superseded caller.
+    /// Pages ascending message history backwards off the MainActor and extracts
+    /// HTTP(S) links newest-first. Returns `nil` only when `shouldContinue`
+    /// signals a superseded caller.
+    @concurrent
     func scanSharedMediaLinks(
         accountRef: String,
         groupIdHex: String,
         messageLimit: Int = SharedMediaLibraryPresentation.linkScanMessageLimit,
         pageLimit: UInt32 = SharedMediaLibraryPresentation.linkScanPageLimit,
-        shouldContinue: @MainActor () throws -> Bool = { true }
+        stopAfterFirstLink: Bool = false,
+        shouldContinue: @escaping @Sendable () async throws -> Bool = { true }
     ) async throws -> SharedMediaLibraryPresentation.LinkScanResult? {
-        try await SharedMediaLibraryPresentation.scanLinks(messageLimit: messageLimit) { before, beforeMessageId in
+        try await SharedMediaLibraryPresentation.scanLinks(
+            messageLimit: messageLimit,
+            stopAfterFirstLink: stopAfterFirstLink
+        ) { [self] before, beforeMessageId in
             let page = try await timelineMessages(
                 accountRef: accountRef,
                 query: TimelineMessageQueryFfi(
@@ -53,14 +58,18 @@ extension MarmotClient {
                     limit: pageLimit
                 )
             )
-            guard try shouldContinue() else { return nil }
+            guard try await shouldContinue() else { return nil }
             return SharedMediaLibraryPresentation.LinkScanPage(
                 messages: page.messages.map {
                     SharedMediaLibraryPresentation.LinkScanRecord(
                         messageIdHex: $0.messageIdHex,
                         kind: $0.kind,
                         content: $0.deleted ? "" : $0.plaintext,
-                        timelineAt: $0.timelineAt
+                        timelineAt: $0.timelineAt,
+                        isLinkEligible: SharedMediaLibraryPresentation.isLinkEligibleMessage(
+                            kind: $0.kind,
+                            tags: $0.tags
+                        )
                     )
                 },
                 hasMoreBefore: page.hasMoreBefore

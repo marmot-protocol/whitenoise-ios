@@ -176,17 +176,23 @@ nonisolated enum GroupSharedMediaPresentation {
                 case .upsert(let trigger, let message):
                     switch trigger {
                     case .newMessage:
-                        guard message.kind == SharedMediaLibraryPresentation.chatMessageKind,
-                              !message.deleted else { return false }
+                        guard SharedMediaLibraryPresentation.isLinkEligibleMessage(
+                            kind: message.kind,
+                            tags: message.tags
+                        ), !message.deleted else { return false }
                         let record = SharedMediaLibraryPresentation.LinkScanRecord(
                             messageIdHex: message.messageIdHex,
                             kind: message.kind,
                             content: message.plaintext,
-                            timelineAt: message.timelineAt
+                            timelineAt: message.timelineAt,
+                            isLinkEligible: true
                         )
                         return !SharedMediaLibraryPresentation.linkItems(from: [record]).isEmpty
                     case .messageEditedOrReprojected, .messageDeleted:
-                        return message.kind == SharedMediaLibraryPresentation.chatMessageKind
+                        return SharedMediaLibraryPresentation.isLinkEligibleMessage(
+                            kind: message.kind,
+                            tags: message.tags
+                        )
                     case .snapshotRefresh:
                         return true
                     case .reactionAdded, .reactionRemoved, .replyPreviewChanged,
@@ -198,7 +204,9 @@ nonisolated enum GroupSharedMediaPresentation {
             }
         }
 
-        if update.update.messages.contains(where: { $0.kind == SharedMediaLibraryPresentation.chatMessageKind }) {
+        if update.update.messages.contains(where: {
+            SharedMediaLibraryPresentation.isLinkEligibleMessage(kind: $0.kind, tags: $0.tags)
+        }) {
             return true
         }
         switch update.update.chatListTrigger {

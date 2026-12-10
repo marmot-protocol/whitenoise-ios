@@ -33,6 +33,13 @@ final class GroupDetailsMarmotDouble {
         return SendSummaryFfi(published: 0, messageIds: [])
     }
 
+    var updateMessageRetention: @MainActor (
+        _ accountRef: String, _ groupIdHex: String, _ disappearingMessageSecs: UInt64
+    ) async throws -> SendSummaryFfi = { _, _, _ in
+        Issue.record("unexpected message retention update")
+        return SendSummaryFfi(published: 0, messageIds: [])
+    }
+
     /// The shared media the read returns.
     var sharedMedia: @MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> [MediaRecordFfi] = { _, _ in
         Issue.record("unexpected shared media read")
@@ -41,8 +48,6 @@ final class GroupDetailsMarmotDouble {
 
     /// Optional full preview override when a test needs pagination or link-count metadata.
     var sharedMediaPreview: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> GroupSharedMediaPreview)?
-    /// Optional override for targeted link-summary rescans.
-    var sharedMediaLinks: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> Int?)?
 
     var setGroupArchived: @MainActor (
         _ accountRef: String, _ groupIdHex: String, _ archived: Bool
@@ -110,6 +115,9 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
         clearGroupImage: { _, accountRef, groupIdHex in
             try await marmot.clearGroupImage(accountRef, groupIdHex)
         },
+        updateMessageRetention: { _, accountRef, groupIdHex, disappearingMessageSecs in
+            try await marmot.updateMessageRetention(accountRef, groupIdHex, disappearingMessageSecs)
+        },
         sharedMedia: { _, accountRef, groupIdHex in
             if let override = marmot.sharedMediaPreview {
                 return try await override(accountRef, groupIdHex)
@@ -120,12 +128,6 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
                 hasMoreAttachments: false,
                 authoritativeLinkCount: 0
             )
-        },
-        sharedMediaLinks: { _, accountRef, groupIdHex in
-            if let override = marmot.sharedMediaLinks {
-                return try await override(accountRef, groupIdHex)
-            }
-            return 0
         },
         setGroupArchived: { _, accountRef, groupIdHex, archived in
             try await marmot.setGroupArchived(accountRef, groupIdHex, archived)

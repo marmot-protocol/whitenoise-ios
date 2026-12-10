@@ -35,6 +35,7 @@ struct GroupDetailsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Bindable var viewModel: ConversationViewModel
     var openAddMembersOnAppear = false
     var onGroupChanged: (AppGroupRecordFfi) -> Void = { _ in }
@@ -64,6 +65,9 @@ struct GroupDetailsView: View {
         viewModel.canEditGroup && !viewModel.isGroupDisbandingOrDisbanded
     }
     private var isDirectMessage: Bool { viewModel.groupDisplay.isDirectMessage }
+    private var retentionPresentation: GroupRetentionControlPresentation {
+        model.retentionPresentation
+    }
     /// Membership or epoch changes can change which leaves advertise linked devices
     /// or reflect an automatic activation commit.
     private var accountDevicesActivationKey: String {
@@ -229,6 +233,9 @@ struct GroupDetailsView: View {
             .groupChangeAdvisoryAlert(model.advisoryPrompter)
             .appAppearance()
         }
+        .onChange(of: model.canEditRetention) { _, _ in
+            model.reconcileRetentionEditorAccess()
+        }
         .sheet(isPresented: $model.showRetentionEditor) {
             GroupRetentionEditorSheet(
                 currentSeconds: viewModel.group.disappearingMessageSecs,
@@ -263,7 +270,7 @@ struct GroupDetailsView: View {
         )
         .onDisappear {
             model.advisoryPrompter.cancelPending()
-            model.cancelSharedMediaLinkRefresh()
+            model.cancelSharedMediaLoad()
         }
         .fullScreenCover(item: $sharedMediaGallery) { gallery in
             MessageMediaFullscreenGalleryView(
@@ -596,7 +603,7 @@ struct GroupDetailsView: View {
                         }
                     }
                     DetailsQuickAction(title: "Disappearing") {
-                        Button { model.showRetentionEditor = true } label: {
+                        Button { model.openRetentionEditor() } label: {
                             Image(systemName: "timer")
                         }
                         .disabled(!isAdmin || model.membershipActionInFlight)
@@ -702,13 +709,26 @@ struct GroupDetailsView: View {
                     appearance: .circular,
                     action: { model.setMuted(!model.isMuted, using: appState) }
                 )
-                DetailsActionButton(
-                    title: "Disappearing",
-                    systemImage: "timer",
-                    isDisabled: !isAdmin || model.membershipActionInFlight,
-                    appearance: .circular,
-                    action: { model.showRetentionEditor = true }
-                )
+                switch retentionPresentation.header {
+                case .actionButton(let isEnabled):
+                    DetailsActionButton(
+                        title: "Disappearing",
+                        systemImage: "timer",
+                        isDisabled: !isEnabled,
+                        appearance: .circular,
+                        action: { model.openRetentionEditor() }
+                    )
+                case .readOnlyStatus(
+                    let compactDuration,
+                    let showsLockBadge,
+                    let accessibilityValue
+                ):
+                    readOnlyRetentionHeaderStatus(
+                        compactDuration: compactDuration,
+                        showsLockBadge: showsLockBadge,
+                        accessibilityValue: accessibilityValue
+                    )
+                }
                 DetailsActionButton(
                     title: "Search",
                     systemImage: "magnifyingglass",
@@ -721,6 +741,62 @@ struct GroupDetailsView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
+    }
+
+    private func readOnlyRetentionHeaderStatus(
+        compactDuration: String,
+        showsLockBadge: Bool,
+        accessibilityValue: String
+    ) -> some View {
+        let borderOpacity = colorSchemeContrast == .increased ? 1.0 : 0.7
+        let borderWidth: CGFloat = colorSchemeContrast == .increased ? 1.75 : 1.5
+        return VStack(spacing: 6) {
+            ZStack(alignment: .bottomTrailing) {
+                Circle()
+                    .strokeBorder(
+                        .secondary.opacity(borderOpacity),
+                        style: StrokeStyle(lineWidth: borderWidth, dash: [4, 3])
+                    )
+                    .frame(width: 44, height: 44)
+                    .overlay {
+                        Image(systemName: "timer")
+                            .font(.body.weight(.medium))
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .foregroundStyle(.secondary)
+                    }
+                if showsLockBadge {
+                    Image(systemName: "lock.fill")
+                        .font(.caption2.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .foregroundStyle(.secondary)
+                        .padding(3)
+                        .background(
+                            Circle()
+                                .fill(Color(uiColor: .systemGroupedBackground))
+                        )
+                        .offset(x: 2, y: 2)
+                }
+            }
+            .accessibilityHidden(true)
+            VStack(spacing: 2) {
+                Text("Disappearing")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(DetailsQuickActionsGridLayout.labelMinimumScaleFactor)
+                Text(compactDuration)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Disappearing messages")
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(.isStaticText)
     }
 
     private func openGroupInfoEditor() {
@@ -755,15 +831,13 @@ struct GroupDetailsView: View {
 
     private var settingsSection: some View {
         Section {
-            if isAdmin {
+            if retentionPresentation.canEdit {
                 Button {
-                    model.showRetentionEditor = true
+                    model.openRetentionEditor()
                 } label: {
                     settingsRow(title: "Disappearing messages", systemImage: "timer") {
                         HStack(spacing: 6) {
-                            Text(GroupSystemEventPresentation.retentionSettingLabel(
-                                seconds: viewModel.group.disappearingMessageSecs
-                            ))
+                            Text(retentionPresentation.durationLabel)
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
@@ -773,11 +847,27 @@ struct GroupDetailsView: View {
                 .buttonStyle(.plain)
                 .disabled(model.membershipActionInFlight)
             } else {
-                settingsRow(title: "Disappearing messages", systemImage: "timer") {
-                    Text(GroupSystemEventPresentation.retentionSettingLabel(
-                        seconds: viewModel.group.disappearingMessageSecs
-                    ))
+                LabeledContent {
+                    Text(retentionPresentation.durationLabel)
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Disappearing messages")
+                            if let reason = retentionPresentation.readOnlyReason {
+                                Text(reason)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "timer")
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isStaticText)
             }
 
             Button {

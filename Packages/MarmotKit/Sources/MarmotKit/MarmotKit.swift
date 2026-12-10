@@ -3616,6 +3616,13 @@ public func FfiConverterTypeGroupStateSubscription_lower(_ value: GroupStateSubs
 
 public protocol MarmotProtocol: AnyObject, Sendable {
 
+    /**
+     * Release the staging of uploaded `attachments` this host will not admit, such as a
+     * send cancelled after its upload returned or one refused for good. An attachment a
+     * pending or engine-owned message already owns keeps its staging. Repeating it is safe.
+     */
+    func abandonUploadedMedia(accountRef: String, groupIdHex: String, attachments: [MediaAttachmentReferenceFfi]) async throws
+
     func acceptGroupInvite(accountRef: String, groupIdHex: String) async throws  -> AppGroupRecordFfi
 
     /**
@@ -4364,6 +4371,11 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func dismissDeviceGroupMoveSibling(accountRef: String, moveId: String, slotIdHex: String) async throws  -> DeviceLinkSnapshotFfi
 
     /**
+     * Dismiss one durable expired-invitation observation locally by `custody_id`.
+     */
+    func dismissExpiredInvitation(accountRef: String, custodyId: String) async throws
+
+    /**
      * Dismiss one notice once the user accepts that this history may be
      * incomplete. Durable, and recorded as its own outcome, never as
      * recovered history. Returns false for a stale id; `InvalidHex` for a
@@ -4487,6 +4499,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * backfill finishes; that is retryable and must not be treated as a miss.
      */
     func existingDirectConversation(accountRef: String, peerAccountId: String) async throws  -> ExistingDirectConversationFfi?
+
+    /**
+     * List durable unresolved expired-invitation observations for `group_id_hex`,
+     * or across all groups of the account when `group_id_hex` is `None`.
+     */
+    func expiredInvitations(accountRef: String, groupIdHex: String?) async throws  -> [AppExpiredInvitationFfi]
 
     /**
      * Export the active account's private key as a password-encrypted NIP-49
@@ -4750,10 +4768,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func inviteDeliveries(accountRef: String, groupIdHex: String?) async throws  -> [InviteDeliveryFfi]
 
     /**
-     * Invite eligible accounts from `member_refs` and report each account's
-     * resolution outcome. A nonempty request with no eligible account creates
-     * no operation or Commit. Empty requests and native membership-edit
-     * refusals remain errors.
+     * Invite eligible accounts from `member_refs` atomically in a single Commit
+     * and report each account's resolution outcome. A nonempty request with no
+     * eligible account creates no operation or Commit. Empty requests, oversized
+     * or mixed-limit invites, active-plan conflicts, and native membership-edit
+     * refusals fail atomically; use [`Self::invite_members_with_plan`] for
+     * durable size-driven batching and per-invitee execution failures.
      */
     func inviteMembers(accountRef: String, groupIdHex: String, memberRefs: [String]) async throws  -> InviteMembersResultFfi
 
@@ -4770,12 +4790,37 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func inviteMembersDetailedWithInitialAdmins(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String]) async throws  -> GroupInviteResultFfi
 
     /**
-     * Invite `member_refs` and grant admin to `initial_admin_refs` in the
-     * same invite commit. Each initial admin must be requested as an invitee;
-     * only selected accounts receive the grant. Inspect ordered member outcomes
-     * even when the optional operation is present.
+     * Invite `member_refs` and grant admin to `initial_admin_refs` atomically
+     * in one invite commit. Each initial admin must be requested as an invitee;
+     * only selected accounts receive the grant. Use [`Self::invite_members_with_plan`]
+     * for durable size-driven batching and per-invitee execution failures.
      */
     func inviteMembersWithInitialAdmins(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String]) async throws  -> InviteMembersResultFfi
+
+    /**
+     * Invite `member_refs` (and promote `initial_admin_refs`), automatically
+     * splitting into a durable SQLite-backed multi-batch invite plan when
+     * relay limits, mixed target limits, or an already-active plan require it.
+     *
+     * Small invites whose single Commit and inline Welcomes fit relay limits
+     * execute on the fast single-Commit path with `plan = None`. Larger,
+     * mixed-limit, or queued invites return `plan = Some(...)` carrying the
+     * durable `plan_id`, `held_reason`, and typed per-invitee statuses; poll
+     * [`Self::invite_plan`] or [`Self::invite_plans`] to observe background
+     * batch completion.
+     */
+    func inviteMembersWithPlan(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String]) async throws  -> InviteMembersWithPlanResultFfi
+
+    /**
+     * Read one durable batched invite plan by `plan_id`.
+     */
+    func invitePlan(accountRef: String, planId: String) async throws  -> AppInvitePlanFfi?
+
+    /**
+     * List durable batched invite plans for `group_id_hex`, or all active
+     * durable invite plans for the account when `group_id_hex` is `None`.
+     */
+    func invitePlans(accountRef: String, groupIdHex: String?) async throws  -> [AppInvitePlanFfi]
 
     /**
      * Return whether `account_ref` currently follows `user_ref`, using the
@@ -5506,10 +5551,10 @@ public protocol MarmotProtocol: AnyObject, Sendable {
 
     /**
      * Fetch one referenced event from relays when it is missing or stale,
-     * then return its local state. An event-ID preview never refetches once
-     * every relay answered the fetch that cached it; otherwise, and for
-     * `naddr` previews, it refetches after 30 minutes. Calls within 30
-     * seconds of a finished fetch for the same reference return local state.
+     * then return its local state. An event-ID preview refetches after 30
+     * minutes if relay coverage was incomplete or the preview predates
+     * relay hint retention. `naddr` previews also refetch after 30 minutes.
+     * Calls within 30 seconds of a finished fetch for the same reference return local state.
      * A failed or empty fetch keeps prior content.
      */
     func resolvePublicEventPreview(accountRef: String, reference: String) async throws  -> PublicEventPreviewFfi
@@ -5714,6 +5759,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Atomically consume this draft revision and admit its token-bound message.
      */
     func sendMessageDraftWithClientToken(accountRef: String, revision: MessageDraftRevisionFfi, attachments: [MediaAttachmentReferenceFfi], clientToken: String) async throws  -> LocalSendAcceptanceFfi
+
+    /**
+     * [`Marmot::send_prepared_media_with_client_token`] as a reply, with the reply tags and
+     * target rule of [`Marmot::reply_to_message_with_client_token`]. A captured draft is
+     * consumed only while that revision is current and replies to the same target.
+     */
+    func sendPreparedMediaReplyWithClientToken(accountRef: String, groupIdHex: String, targetMessageId: String, attachments: [MediaAttachmentReferenceFfi], caption: String?, clientToken: String, consumingDraft: MessageDraftRevisionFfi?) async throws  -> LocalSendAcceptanceFfi
 
     /**
      * Admit an immutable ordinary-media snapshot and consume only its unchanged captured draft.
@@ -6122,6 +6174,14 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * NIP-59 gift-wrapped). Additive to `report_message`, which is unchanged.
      */
     func submitModerationReport(accountRef: String, reportedPubkey: String, reason: ReportReasonFfi, explanation: String, origin: ModerationReportOriginFfi) async throws  -> ModerationReportOutcomeFfi
+
+    /**
+     * Durably admit a kind-9 message carrying ordered, uploaded attachments
+     * and application tags under [`Marmot::send_tagged_media`]'s rules.
+     * Preserve each reference's upload epoch identity. The original payload
+     * and token recover the same local send identity after restart.
+     */
+    func submitTaggedMedia(accountRef: String, groupIdHex: String, attachments: [MediaAttachmentReferenceFfi], caption: String?, tags: [[String]], clientToken: String) async throws  -> LocalSendAcceptanceFfi
 
     /**
      * Durably admit a kind-9 reply with application tags. MDK owns the reply's `e` and `q` tags.
@@ -6713,6 +6773,29 @@ public static func newWithSecretStore(rootPath: String, relayUrls: [String], sec
 }
 
 
+
+    /**
+     * Release the staging of uploaded `attachments` this host will not admit, such as a
+     * send cancelled after its upload returned or one refused for good. An attachment a
+     * pending or engine-owned message already owns keeps its staging. Repeating it is safe.
+     */
+open func abandonUploadedMedia(accountRef: String, groupIdHex: String, attachments: [MediaAttachmentReferenceFfi])async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_abandon_uploaded_media(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterSequenceTypeMediaAttachmentReferenceFfi.lower(attachments)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_void,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_void,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_void,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
 
 open func acceptGroupInvite(accountRef: String, groupIdHex: String)async throws  -> AppGroupRecordFfi  {
     return
@@ -9008,6 +9091,27 @@ open func dismissDeviceGroupMoveSibling(accountRef: String, moveId: String, slot
 }
 
     /**
+     * Dismiss one durable expired-invitation observation locally by `custody_id`.
+     */
+open func dismissExpiredInvitation(accountRef: String, custodyId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_dismiss_expired_invitation(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(custodyId)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_void,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_void,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_void,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * Dismiss one notice once the user accepts that this history may be
      * incomplete. Durable, and recorded as its own outcome, never as
      * recovered history. Returns false for a stale id; `InvalidHex` for a
@@ -9342,6 +9446,28 @@ open func existingDirectConversation(accountRef: String, peerAccountId: String)a
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterOptionTypeExistingDirectConversationFfi.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * List durable unresolved expired-invitation observations for `group_id_hex`,
+     * or across all groups of the account when `group_id_hex` is `None`.
+     */
+open func expiredInvitations(accountRef: String, groupIdHex: String?)async throws  -> [AppExpiredInvitationFfi]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_expired_invitations(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterOptionString.lower(groupIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeAppExpiredInvitationFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -10102,10 +10228,12 @@ open func inviteDeliveries(accountRef: String, groupIdHex: String?)async throws 
 }
 
     /**
-     * Invite eligible accounts from `member_refs` and report each account's
-     * resolution outcome. A nonempty request with no eligible account creates
-     * no operation or Commit. Empty requests and native membership-edit
-     * refusals remain errors.
+     * Invite eligible accounts from `member_refs` atomically in a single Commit
+     * and report each account's resolution outcome. A nonempty request with no
+     * eligible account creates no operation or Commit. Empty requests, oversized
+     * or mixed-limit invites, active-plan conflicts, and native membership-edit
+     * refusals fail atomically; use [`Self::invite_members_with_plan`] for
+     * durable size-driven batching and per-invitee execution failures.
      */
 open func inviteMembers(accountRef: String, groupIdHex: String, memberRefs: [String])async throws  -> InviteMembersResultFfi  {
     return
@@ -10170,10 +10298,10 @@ open func inviteMembersDetailedWithInitialAdmins(accountRef: String, groupIdHex:
 }
 
     /**
-     * Invite `member_refs` and grant admin to `initial_admin_refs` in the
-     * same invite commit. Each initial admin must be requested as an invitee;
-     * only selected accounts receive the grant. Inspect ordered member outcomes
-     * even when the optional operation is present.
+     * Invite `member_refs` and grant admin to `initial_admin_refs` atomically
+     * in one invite commit. Each initial admin must be requested as an invitee;
+     * only selected accounts receive the grant. Use [`Self::invite_members_with_plan`]
+     * for durable size-driven batching and per-invitee execution failures.
      */
 open func inviteMembersWithInitialAdmins(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String])async throws  -> InviteMembersResultFfi  {
     return
@@ -10189,6 +10317,79 @@ open func inviteMembersWithInitialAdmins(accountRef: String, groupIdHex: String,
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeInviteMembersResultFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Invite `member_refs` (and promote `initial_admin_refs`), automatically
+     * splitting into a durable SQLite-backed multi-batch invite plan when
+     * relay limits, mixed target limits, or an already-active plan require it.
+     *
+     * Small invites whose single Commit and inline Welcomes fit relay limits
+     * execute on the fast single-Commit path with `plan = None`. Larger,
+     * mixed-limit, or queued invites return `plan = Some(...)` carrying the
+     * durable `plan_id`, `held_reason`, and typed per-invitee statuses; poll
+     * [`Self::invite_plan`] or [`Self::invite_plans`] to observe background
+     * batch completion.
+     */
+open func inviteMembersWithPlan(accountRef: String, groupIdHex: String, memberRefs: [String], initialAdminRefs: [String])async throws  -> InviteMembersWithPlanResultFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_invite_members_with_plan(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterSequenceString.lower(memberRefs),FfiConverterSequenceString.lower(initialAdminRefs)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeInviteMembersWithPlanResultFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Read one durable batched invite plan by `plan_id`.
+     */
+open func invitePlan(accountRef: String, planId: String)async throws  -> AppInvitePlanFfi?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_invite_plan(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(planId)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterOptionTypeAppInvitePlanFfi.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * List durable batched invite plans for `group_id_hex`, or all active
+     * durable invite plans for the account when `group_id_hex` is `None`.
+     */
+open func invitePlans(accountRef: String, groupIdHex: String?)async throws  -> [AppInvitePlanFfi]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_invite_plans(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterOptionString.lower(groupIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeAppInvitePlanFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -12332,10 +12533,10 @@ open func resetIncompleteAccountSetup(nsec: String, acknowledgePossibleKeyPackag
 
     /**
      * Fetch one referenced event from relays when it is missing or stale,
-     * then return its local state. An event-ID preview never refetches once
-     * every relay answered the fetch that cached it; otherwise, and for
-     * `naddr` previews, it refetches after 30 minutes. Calls within 30
-     * seconds of a finished fetch for the same reference return local state.
+     * then return its local state. An event-ID preview refetches after 30
+     * minutes if relay coverage was incomplete or the preview predates
+     * relay hint retention. `naddr` previews also refetch after 30 minutes.
+     * Calls within 30 seconds of a finished fetch for the same reference return local state.
      * A failed or empty fetch keeps prior content.
      */
 open func resolvePublicEventPreview(accountRef: String, reference: String)async throws  -> PublicEventPreviewFfi  {
@@ -12938,6 +13139,29 @@ open func sendMessageDraftWithClientToken(accountRef: String, revision: MessageD
                 uniffi_marmot_uniffi_fn_method_marmot_send_message_draft_with_client_token(
                     self.uniffiClonePointer(),
                     FfiConverterString.lower(accountRef),FfiConverterTypeMessageDraftRevisionFfi_lower(revision),FfiConverterSequenceTypeMediaAttachmentReferenceFfi.lower(attachments),FfiConverterString.lower(clientToken)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeLocalSendAcceptanceFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * [`Marmot::send_prepared_media_with_client_token`] as a reply, with the reply tags and
+     * target rule of [`Marmot::reply_to_message_with_client_token`]. A captured draft is
+     * consumed only while that revision is current and replies to the same target.
+     */
+open func sendPreparedMediaReplyWithClientToken(accountRef: String, groupIdHex: String, targetMessageId: String, attachments: [MediaAttachmentReferenceFfi], caption: String?, clientToken: String, consumingDraft: MessageDraftRevisionFfi?)async throws  -> LocalSendAcceptanceFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_send_prepared_media_reply_with_client_token(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterString.lower(targetMessageId),FfiConverterSequenceTypeMediaAttachmentReferenceFfi.lower(attachments),FfiConverterOptionString.lower(caption),FfiConverterString.lower(clientToken),FfiConverterOptionTypeMessageDraftRevisionFfi.lower(consumingDraft)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -14043,6 +14267,30 @@ open func submitModerationReport(accountRef: String, reportedPubkey: String, rea
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeModerationReportOutcomeFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Durably admit a kind-9 message carrying ordered, uploaded attachments
+     * and application tags under [`Marmot::send_tagged_media`]'s rules.
+     * Preserve each reference's upload epoch identity. The original payload
+     * and token recover the same local send identity after restart.
+     */
+open func submitTaggedMedia(accountRef: String, groupIdHex: String, attachments: [MediaAttachmentReferenceFfi], caption: String?, tags: [[String]], clientToken: String)async throws  -> LocalSendAcceptanceFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_submit_tagged_media(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterSequenceTypeMediaAttachmentReferenceFfi.lower(attachments),FfiConverterOptionString.lower(caption),FfiConverterSequenceSequenceString.lower(tags),FfiConverterString.lower(clientToken)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeLocalSendAcceptanceFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -19579,6 +19827,148 @@ public func FfiConverterTypeAppBlobEndpointFfi_lower(_ value: AppBlobEndpointFfi
 }
 
 
+public struct AppExpiredInvitationFfi {
+    public var custodyId: String
+    public var groupIdHex: String
+    public var inviteeAccountIdHex: String
+    public var keyPackageEventIdHex: String
+    public var commitIdHex: String?
+    public var targetEpoch: UInt64
+    public var leafIndex: UInt32
+    public var isOwnDevice: Bool
+    public var releasedAt: UInt64
+    public var availableUntil: UInt64
+    public var observedAt: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(custodyId: String, groupIdHex: String, inviteeAccountIdHex: String, keyPackageEventIdHex: String, commitIdHex: String?, targetEpoch: UInt64, leafIndex: UInt32, isOwnDevice: Bool, releasedAt: UInt64, availableUntil: UInt64, observedAt: UInt64) {
+        self.custodyId = custodyId
+        self.groupIdHex = groupIdHex
+        self.inviteeAccountIdHex = inviteeAccountIdHex
+        self.keyPackageEventIdHex = keyPackageEventIdHex
+        self.commitIdHex = commitIdHex
+        self.targetEpoch = targetEpoch
+        self.leafIndex = leafIndex
+        self.isOwnDevice = isOwnDevice
+        self.releasedAt = releasedAt
+        self.availableUntil = availableUntil
+        self.observedAt = observedAt
+    }
+}
+
+#if compiler(>=6)
+extension AppExpiredInvitationFfi: Sendable {}
+#endif
+
+
+extension AppExpiredInvitationFfi: Equatable, Hashable {
+    public static func ==(lhs: AppExpiredInvitationFfi, rhs: AppExpiredInvitationFfi) -> Bool {
+        if lhs.custodyId != rhs.custodyId {
+            return false
+        }
+        if lhs.groupIdHex != rhs.groupIdHex {
+            return false
+        }
+        if lhs.inviteeAccountIdHex != rhs.inviteeAccountIdHex {
+            return false
+        }
+        if lhs.keyPackageEventIdHex != rhs.keyPackageEventIdHex {
+            return false
+        }
+        if lhs.commitIdHex != rhs.commitIdHex {
+            return false
+        }
+        if lhs.targetEpoch != rhs.targetEpoch {
+            return false
+        }
+        if lhs.leafIndex != rhs.leafIndex {
+            return false
+        }
+        if lhs.isOwnDevice != rhs.isOwnDevice {
+            return false
+        }
+        if lhs.releasedAt != rhs.releasedAt {
+            return false
+        }
+        if lhs.availableUntil != rhs.availableUntil {
+            return false
+        }
+        if lhs.observedAt != rhs.observedAt {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(custodyId)
+        hasher.combine(groupIdHex)
+        hasher.combine(inviteeAccountIdHex)
+        hasher.combine(keyPackageEventIdHex)
+        hasher.combine(commitIdHex)
+        hasher.combine(targetEpoch)
+        hasher.combine(leafIndex)
+        hasher.combine(isOwnDevice)
+        hasher.combine(releasedAt)
+        hasher.combine(availableUntil)
+        hasher.combine(observedAt)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppExpiredInvitationFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppExpiredInvitationFfi {
+        return
+            try AppExpiredInvitationFfi(
+                custodyId: FfiConverterString.read(from: &buf),
+                groupIdHex: FfiConverterString.read(from: &buf),
+                inviteeAccountIdHex: FfiConverterString.read(from: &buf),
+                keyPackageEventIdHex: FfiConverterString.read(from: &buf),
+                commitIdHex: FfiConverterOptionString.read(from: &buf),
+                targetEpoch: FfiConverterUInt64.read(from: &buf),
+                leafIndex: FfiConverterUInt32.read(from: &buf),
+                isOwnDevice: FfiConverterBool.read(from: &buf),
+                releasedAt: FfiConverterUInt64.read(from: &buf),
+                availableUntil: FfiConverterUInt64.read(from: &buf),
+                observedAt: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppExpiredInvitationFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.custodyId, into: &buf)
+        FfiConverterString.write(value.groupIdHex, into: &buf)
+        FfiConverterString.write(value.inviteeAccountIdHex, into: &buf)
+        FfiConverterString.write(value.keyPackageEventIdHex, into: &buf)
+        FfiConverterOptionString.write(value.commitIdHex, into: &buf)
+        FfiConverterUInt64.write(value.targetEpoch, into: &buf)
+        FfiConverterUInt32.write(value.leafIndex, into: &buf)
+        FfiConverterBool.write(value.isOwnDevice, into: &buf)
+        FfiConverterUInt64.write(value.releasedAt, into: &buf)
+        FfiConverterUInt64.write(value.availableUntil, into: &buf)
+        FfiConverterUInt64.write(value.observedAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppExpiredInvitationFfi_lift(_ buf: RustBuffer) throws -> AppExpiredInvitationFfi {
+    return try FfiConverterTypeAppExpiredInvitationFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppExpiredInvitationFfi_lower(_ value: AppExpiredInvitationFfi) -> RustBuffer {
+    return FfiConverterTypeAppExpiredInvitationFfi.lower(value)
+}
+
+
 public struct AppGroupEncryptedMediaComponentFfi {
     public var componentId: UInt32
     public var component: String
@@ -20448,6 +20838,454 @@ public func FfiConverterTypeAppGroupRecordFfi_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeAppGroupRecordFfi_lower(_ value: AppGroupRecordFfi) -> RustBuffer {
     return FfiConverterTypeAppGroupRecordFfi.lower(value)
+}
+
+
+public struct AppInvitePlanBatchFfi {
+    public var members: [String]
+    public var treeMode: AppInviteTreeModeFfi
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(members: [String], treeMode: AppInviteTreeModeFfi) {
+        self.members = members
+        self.treeMode = treeMode
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanBatchFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanBatchFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanBatchFfi, rhs: AppInvitePlanBatchFfi) -> Bool {
+        if lhs.members != rhs.members {
+            return false
+        }
+        if lhs.treeMode != rhs.treeMode {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(members)
+        hasher.combine(treeMode)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanBatchFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanBatchFfi {
+        return
+            try AppInvitePlanBatchFfi(
+                members: FfiConverterSequenceString.read(from: &buf),
+                treeMode: FfiConverterTypeAppInviteTreeModeFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanBatchFfi, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.members, into: &buf)
+        FfiConverterTypeAppInviteTreeModeFfi.write(value.treeMode, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanBatchFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanBatchFfi {
+    return try FfiConverterTypeAppInvitePlanBatchFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanBatchFfi_lower(_ value: AppInvitePlanBatchFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanBatchFfi.lower(value)
+}
+
+
+public struct AppInvitePlanFfi {
+    public var planId: String
+    public var groupIdHex: String
+    public var source: AppInvitePlanSourceFfi
+    public var status: AppInvitePlanStatusFfi
+    public var heldReason: AppInvitePlanHoldReasonFfi?
+    public var createdAtMs: UInt64
+    public var updatedAtMs: UInt64
+    public var nextAttemptAtMs: UInt64
+    public var retryAttempts: UInt32
+    public var directoryIncompleteAttempts: UInt32
+    public var nextBatchSeq: UInt64
+    public var inFlight: AppInvitePlanInFlightFfi?
+    public var pendingBatches: [AppInvitePlanBatchFfi]
+    public var terminalFailureKind: String?
+    public var members: [AppInvitePlanMemberFfi]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(planId: String, groupIdHex: String, source: AppInvitePlanSourceFfi, status: AppInvitePlanStatusFfi, heldReason: AppInvitePlanHoldReasonFfi?, createdAtMs: UInt64, updatedAtMs: UInt64, nextAttemptAtMs: UInt64, retryAttempts: UInt32, directoryIncompleteAttempts: UInt32, nextBatchSeq: UInt64, inFlight: AppInvitePlanInFlightFfi?, pendingBatches: [AppInvitePlanBatchFfi], terminalFailureKind: String?, members: [AppInvitePlanMemberFfi]) {
+        self.planId = planId
+        self.groupIdHex = groupIdHex
+        self.source = source
+        self.status = status
+        self.heldReason = heldReason
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+        self.nextAttemptAtMs = nextAttemptAtMs
+        self.retryAttempts = retryAttempts
+        self.directoryIncompleteAttempts = directoryIncompleteAttempts
+        self.nextBatchSeq = nextBatchSeq
+        self.inFlight = inFlight
+        self.pendingBatches = pendingBatches
+        self.terminalFailureKind = terminalFailureKind
+        self.members = members
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanFfi, rhs: AppInvitePlanFfi) -> Bool {
+        if lhs.planId != rhs.planId {
+            return false
+        }
+        if lhs.groupIdHex != rhs.groupIdHex {
+            return false
+        }
+        if lhs.source != rhs.source {
+            return false
+        }
+        if lhs.status != rhs.status {
+            return false
+        }
+        if lhs.heldReason != rhs.heldReason {
+            return false
+        }
+        if lhs.createdAtMs != rhs.createdAtMs {
+            return false
+        }
+        if lhs.updatedAtMs != rhs.updatedAtMs {
+            return false
+        }
+        if lhs.nextAttemptAtMs != rhs.nextAttemptAtMs {
+            return false
+        }
+        if lhs.retryAttempts != rhs.retryAttempts {
+            return false
+        }
+        if lhs.directoryIncompleteAttempts != rhs.directoryIncompleteAttempts {
+            return false
+        }
+        if lhs.nextBatchSeq != rhs.nextBatchSeq {
+            return false
+        }
+        if lhs.inFlight != rhs.inFlight {
+            return false
+        }
+        if lhs.pendingBatches != rhs.pendingBatches {
+            return false
+        }
+        if lhs.terminalFailureKind != rhs.terminalFailureKind {
+            return false
+        }
+        if lhs.members != rhs.members {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(planId)
+        hasher.combine(groupIdHex)
+        hasher.combine(source)
+        hasher.combine(status)
+        hasher.combine(heldReason)
+        hasher.combine(createdAtMs)
+        hasher.combine(updatedAtMs)
+        hasher.combine(nextAttemptAtMs)
+        hasher.combine(retryAttempts)
+        hasher.combine(directoryIncompleteAttempts)
+        hasher.combine(nextBatchSeq)
+        hasher.combine(inFlight)
+        hasher.combine(pendingBatches)
+        hasher.combine(terminalFailureKind)
+        hasher.combine(members)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanFfi {
+        return
+            try AppInvitePlanFfi(
+                planId: FfiConverterString.read(from: &buf),
+                groupIdHex: FfiConverterString.read(from: &buf),
+                source: FfiConverterTypeAppInvitePlanSourceFfi.read(from: &buf),
+                status: FfiConverterTypeAppInvitePlanStatusFfi.read(from: &buf),
+                heldReason: FfiConverterOptionTypeAppInvitePlanHoldReasonFfi.read(from: &buf),
+                createdAtMs: FfiConverterUInt64.read(from: &buf),
+                updatedAtMs: FfiConverterUInt64.read(from: &buf),
+                nextAttemptAtMs: FfiConverterUInt64.read(from: &buf),
+                retryAttempts: FfiConverterUInt32.read(from: &buf),
+                directoryIncompleteAttempts: FfiConverterUInt32.read(from: &buf),
+                nextBatchSeq: FfiConverterUInt64.read(from: &buf),
+                inFlight: FfiConverterOptionTypeAppInvitePlanInFlightFfi.read(from: &buf),
+                pendingBatches: FfiConverterSequenceTypeAppInvitePlanBatchFfi.read(from: &buf),
+                terminalFailureKind: FfiConverterOptionString.read(from: &buf),
+                members: FfiConverterSequenceTypeAppInvitePlanMemberFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.planId, into: &buf)
+        FfiConverterString.write(value.groupIdHex, into: &buf)
+        FfiConverterTypeAppInvitePlanSourceFfi.write(value.source, into: &buf)
+        FfiConverterTypeAppInvitePlanStatusFfi.write(value.status, into: &buf)
+        FfiConverterOptionTypeAppInvitePlanHoldReasonFfi.write(value.heldReason, into: &buf)
+        FfiConverterUInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterUInt64.write(value.updatedAtMs, into: &buf)
+        FfiConverterUInt64.write(value.nextAttemptAtMs, into: &buf)
+        FfiConverterUInt32.write(value.retryAttempts, into: &buf)
+        FfiConverterUInt32.write(value.directoryIncompleteAttempts, into: &buf)
+        FfiConverterUInt64.write(value.nextBatchSeq, into: &buf)
+        FfiConverterOptionTypeAppInvitePlanInFlightFfi.write(value.inFlight, into: &buf)
+        FfiConverterSequenceTypeAppInvitePlanBatchFfi.write(value.pendingBatches, into: &buf)
+        FfiConverterOptionString.write(value.terminalFailureKind, into: &buf)
+        FfiConverterSequenceTypeAppInvitePlanMemberFfi.write(value.members, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanFfi {
+    return try FfiConverterTypeAppInvitePlanFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanFfi_lower(_ value: AppInvitePlanFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanFfi.lower(value)
+}
+
+
+public struct AppInvitePlanInFlightFfi {
+    public var batchSeq: UInt64
+    public var state: AppInvitePlanInFlightStateFfi
+    public var treeMode: AppInviteTreeModeFfi
+    public var commitIdHex: String?
+    public var members: [String]
+    public var initialAdmins: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(batchSeq: UInt64, state: AppInvitePlanInFlightStateFfi, treeMode: AppInviteTreeModeFfi, commitIdHex: String?, members: [String], initialAdmins: [String]) {
+        self.batchSeq = batchSeq
+        self.state = state
+        self.treeMode = treeMode
+        self.commitIdHex = commitIdHex
+        self.members = members
+        self.initialAdmins = initialAdmins
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanInFlightFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanInFlightFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanInFlightFfi, rhs: AppInvitePlanInFlightFfi) -> Bool {
+        if lhs.batchSeq != rhs.batchSeq {
+            return false
+        }
+        if lhs.state != rhs.state {
+            return false
+        }
+        if lhs.treeMode != rhs.treeMode {
+            return false
+        }
+        if lhs.commitIdHex != rhs.commitIdHex {
+            return false
+        }
+        if lhs.members != rhs.members {
+            return false
+        }
+        if lhs.initialAdmins != rhs.initialAdmins {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(batchSeq)
+        hasher.combine(state)
+        hasher.combine(treeMode)
+        hasher.combine(commitIdHex)
+        hasher.combine(members)
+        hasher.combine(initialAdmins)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanInFlightFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanInFlightFfi {
+        return
+            try AppInvitePlanInFlightFfi(
+                batchSeq: FfiConverterUInt64.read(from: &buf),
+                state: FfiConverterTypeAppInvitePlanInFlightStateFfi.read(from: &buf),
+                treeMode: FfiConverterTypeAppInviteTreeModeFfi.read(from: &buf),
+                commitIdHex: FfiConverterOptionString.read(from: &buf),
+                members: FfiConverterSequenceString.read(from: &buf),
+                initialAdmins: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanInFlightFfi, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.batchSeq, into: &buf)
+        FfiConverterTypeAppInvitePlanInFlightStateFfi.write(value.state, into: &buf)
+        FfiConverterTypeAppInviteTreeModeFfi.write(value.treeMode, into: &buf)
+        FfiConverterOptionString.write(value.commitIdHex, into: &buf)
+        FfiConverterSequenceString.write(value.members, into: &buf)
+        FfiConverterSequenceString.write(value.initialAdmins, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanInFlightFfi {
+    return try FfiConverterTypeAppInvitePlanInFlightFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightFfi_lower(_ value: AppInvitePlanInFlightFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanInFlightFfi.lower(value)
+}
+
+
+public struct AppInvitePlanMemberFfi {
+    public var position: UInt32
+    public var accountIdHex: String
+    public var initialAdmin: Bool
+    public var treeMode: AppInviteTreeModeFfi
+    public var status: AppInvitePlanMemberStatusFfi
+    public var updatedAtMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(position: UInt32, accountIdHex: String, initialAdmin: Bool, treeMode: AppInviteTreeModeFfi, status: AppInvitePlanMemberStatusFfi, updatedAtMs: UInt64) {
+        self.position = position
+        self.accountIdHex = accountIdHex
+        self.initialAdmin = initialAdmin
+        self.treeMode = treeMode
+        self.status = status
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+#if compiler(>=6)
+extension AppInvitePlanMemberFfi: Sendable {}
+#endif
+
+
+extension AppInvitePlanMemberFfi: Equatable, Hashable {
+    public static func ==(lhs: AppInvitePlanMemberFfi, rhs: AppInvitePlanMemberFfi) -> Bool {
+        if lhs.position != rhs.position {
+            return false
+        }
+        if lhs.accountIdHex != rhs.accountIdHex {
+            return false
+        }
+        if lhs.initialAdmin != rhs.initialAdmin {
+            return false
+        }
+        if lhs.treeMode != rhs.treeMode {
+            return false
+        }
+        if lhs.status != rhs.status {
+            return false
+        }
+        if lhs.updatedAtMs != rhs.updatedAtMs {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(position)
+        hasher.combine(accountIdHex)
+        hasher.combine(initialAdmin)
+        hasher.combine(treeMode)
+        hasher.combine(status)
+        hasher.combine(updatedAtMs)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanMemberFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanMemberFfi {
+        return
+            try AppInvitePlanMemberFfi(
+                position: FfiConverterUInt32.read(from: &buf),
+                accountIdHex: FfiConverterString.read(from: &buf),
+                initialAdmin: FfiConverterBool.read(from: &buf),
+                treeMode: FfiConverterTypeAppInviteTreeModeFfi.read(from: &buf),
+                status: FfiConverterTypeAppInvitePlanMemberStatusFfi.read(from: &buf),
+                updatedAtMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppInvitePlanMemberFfi, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.position, into: &buf)
+        FfiConverterString.write(value.accountIdHex, into: &buf)
+        FfiConverterBool.write(value.initialAdmin, into: &buf)
+        FfiConverterTypeAppInviteTreeModeFfi.write(value.treeMode, into: &buf)
+        FfiConverterTypeAppInvitePlanMemberStatusFfi.write(value.status, into: &buf)
+        FfiConverterUInt64.write(value.updatedAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanMemberFfi {
+    return try FfiConverterTypeAppInvitePlanMemberFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFfi_lower(_ value: AppInvitePlanMemberFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanMemberFfi.lower(value)
 }
 
 
@@ -34103,6 +34941,76 @@ public func FfiConverterTypeInviteMembersResultFfi_lower(_ value: InviteMembersR
 }
 
 
+public struct InviteMembersWithPlanResultFfi {
+    public var invite: InviteMembersResultFfi
+    public var plan: AppInvitePlanFfi?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(invite: InviteMembersResultFfi, plan: AppInvitePlanFfi?) {
+        self.invite = invite
+        self.plan = plan
+    }
+}
+
+#if compiler(>=6)
+extension InviteMembersWithPlanResultFfi: Sendable {}
+#endif
+
+
+extension InviteMembersWithPlanResultFfi: Equatable, Hashable {
+    public static func ==(lhs: InviteMembersWithPlanResultFfi, rhs: InviteMembersWithPlanResultFfi) -> Bool {
+        if lhs.invite != rhs.invite {
+            return false
+        }
+        if lhs.plan != rhs.plan {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(invite)
+        hasher.combine(plan)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInviteMembersWithPlanResultFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InviteMembersWithPlanResultFfi {
+        return
+            try InviteMembersWithPlanResultFfi(
+                invite: FfiConverterTypeInviteMembersResultFfi.read(from: &buf),
+                plan: FfiConverterOptionTypeAppInvitePlanFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: InviteMembersWithPlanResultFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeInviteMembersResultFfi.write(value.invite, into: &buf)
+        FfiConverterOptionTypeAppInvitePlanFfi.write(value.plan, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInviteMembersWithPlanResultFfi_lift(_ buf: RustBuffer) throws -> InviteMembersWithPlanResultFfi {
+    return try FfiConverterTypeInviteMembersWithPlanResultFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInviteMembersWithPlanResultFfi_lower(_ value: InviteMembersWithPlanResultFfi) -> RustBuffer {
+    return FfiConverterTypeInviteMembersWithPlanResultFfi.lower(value)
+}
+
+
 /**
  * How the Welcome's inbox relays answered, as counts, never names: `total`
  * relays it is sent to and `accepted` that stored it; of the rest, by the
@@ -41429,6 +42337,10 @@ public struct PublicEventPreviewFfi {
      * When a relay last confirmed the event, in Unix seconds.
      */
     public var fetchedAt: UInt64?
+    /**
+     * A `nostr:` URI with public relay hints for the verified event, when available.
+     */
+    public var shareReference: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -41441,11 +42353,15 @@ public struct PublicEventPreviewFfi {
          */eventJson: String?,
         /**
          * When a relay last confirmed the event, in Unix seconds.
-         */fetchedAt: UInt64?) {
+         */fetchedAt: UInt64?,
+        /**
+         * A `nostr:` URI with public relay hints for the verified event, when available.
+         */shareReference: String? = nil) {
         self.reference = reference
         self.state = state
         self.eventJson = eventJson
         self.fetchedAt = fetchedAt
+        self.shareReference = shareReference
     }
 }
 
@@ -41468,6 +42384,9 @@ extension PublicEventPreviewFfi: Equatable, Hashable {
         if lhs.fetchedAt != rhs.fetchedAt {
             return false
         }
+        if lhs.shareReference != rhs.shareReference {
+            return false
+        }
         return true
     }
 
@@ -41476,6 +42395,7 @@ extension PublicEventPreviewFfi: Equatable, Hashable {
         hasher.combine(state)
         hasher.combine(eventJson)
         hasher.combine(fetchedAt)
+        hasher.combine(shareReference)
     }
 }
 
@@ -41491,7 +42411,8 @@ public struct FfiConverterTypePublicEventPreviewFfi: FfiConverterRustBuffer {
                 reference: FfiConverterString.read(from: &buf),
                 state: FfiConverterTypePublicEventPreviewStateFfi.read(from: &buf),
                 eventJson: FfiConverterOptionString.read(from: &buf),
-                fetchedAt: FfiConverterOptionUInt64.read(from: &buf)
+                fetchedAt: FfiConverterOptionUInt64.read(from: &buf),
+                shareReference: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -41500,6 +42421,7 @@ public struct FfiConverterTypePublicEventPreviewFfi: FfiConverterRustBuffer {
         FfiConverterTypePublicEventPreviewStateFfi.write(value.state, into: &buf)
         FfiConverterOptionString.write(value.eventJson, into: &buf)
         FfiConverterOptionUInt64.write(value.fetchedAt, into: &buf)
+        FfiConverterOptionString.write(value.shareReference, into: &buf)
     }
 }
 
@@ -48664,6 +49586,12 @@ public enum AppGroupHydrationQuarantineReasonFfi {
      * state.
      */
     case rewindRestoreFailed
+    /**
+     * Stored group uses an MLS ciphersuite not enabled in this runtime's
+     * supported ciphersuites; reopening with that suite configured and
+     * re-hydrating recovers the group.
+     */
+    case unsupportedCiphersuite
 }
 
 
@@ -48692,6 +49620,8 @@ public struct FfiConverterTypeAppGroupHydrationQuarantineReasonFfi: FfiConverter
         case 5: return .pendingCommitRecoveryFailed
 
         case 6: return .rewindRestoreFailed
+
+        case 7: return .unsupportedCiphersuite
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -48724,6 +49654,10 @@ public struct FfiConverterTypeAppGroupHydrationQuarantineReasonFfi: FfiConverter
         case .rewindRestoreFailed:
             writeInt(&buf, Int32(6))
 
+
+        case .unsupportedCiphersuite:
+            writeInt(&buf, Int32(7))
+
         }
     }
 }
@@ -48745,6 +49679,625 @@ public func FfiConverterTypeAppGroupHydrationQuarantineReasonFfi_lower(_ value: 
 
 
 extension AppGroupHydrationQuarantineReasonFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanHoldReasonFfi {
+
+    case groupCommitUndelivered
+    case groupCatchingUp
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanHoldReasonFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanHoldReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanHoldReasonFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanHoldReasonFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .groupCommitUndelivered
+
+        case 2: return .groupCatchingUp
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanHoldReasonFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .groupCommitUndelivered:
+            writeInt(&buf, Int32(1))
+
+
+        case .groupCatchingUp:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanHoldReasonFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanHoldReasonFfi {
+    return try FfiConverterTypeAppInvitePlanHoldReasonFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanHoldReasonFfi_lower(_ value: AppInvitePlanHoldReasonFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanHoldReasonFfi.lower(value)
+}
+
+
+extension AppInvitePlanHoldReasonFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanInFlightStateFfi {
+
+    case staging
+    case publishing
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanInFlightStateFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanInFlightStateFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanInFlightStateFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanInFlightStateFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .staging
+
+        case 2: return .publishing
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanInFlightStateFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .staging:
+            writeInt(&buf, Int32(1))
+
+
+        case .publishing:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightStateFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanInFlightStateFfi {
+    return try FfiConverterTypeAppInvitePlanInFlightStateFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanInFlightStateFfi_lower(_ value: AppInvitePlanInFlightStateFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanInFlightStateFfi.lower(value)
+}
+
+
+extension AppInvitePlanInFlightStateFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanMemberFailureFfi {
+
+    case missingKeyPackage
+    case obsoleteKeyPackage
+    case invalidKeyPackage
+    case incompatibleKeyPackage
+    case missingInboxRoute
+    case directoryLookupIncomplete
+    case eventTooLarge(artifact: OversizedArtifactFfi, sizeClass: EventSizeClassFfi
+    )
+    case notGroupAdmin
+    case groupTerminal
+    case groupUnavailable
+    case noUsableRelay
+    case missingRequiredCapabilities
+    case blobUploadFailed
+    case stageFailed
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanMemberFailureFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanMemberFailureFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanMemberFailureFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanMemberFailureFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .missingKeyPackage
+
+        case 2: return .obsoleteKeyPackage
+
+        case 3: return .invalidKeyPackage
+
+        case 4: return .incompatibleKeyPackage
+
+        case 5: return .missingInboxRoute
+
+        case 6: return .directoryLookupIncomplete
+
+        case 7: return .eventTooLarge(artifact: try FfiConverterTypeOversizedArtifactFfi.read(from: &buf), sizeClass: try FfiConverterTypeEventSizeClassFfi.read(from: &buf)
+        )
+
+        case 8: return .notGroupAdmin
+
+        case 9: return .groupTerminal
+
+        case 10: return .groupUnavailable
+
+        case 11: return .noUsableRelay
+
+        case 12: return .missingRequiredCapabilities
+
+        case 13: return .blobUploadFailed
+
+        case 14: return .stageFailed
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanMemberFailureFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .missingKeyPackage:
+            writeInt(&buf, Int32(1))
+
+
+        case .obsoleteKeyPackage:
+            writeInt(&buf, Int32(2))
+
+
+        case .invalidKeyPackage:
+            writeInt(&buf, Int32(3))
+
+
+        case .incompatibleKeyPackage:
+            writeInt(&buf, Int32(4))
+
+
+        case .missingInboxRoute:
+            writeInt(&buf, Int32(5))
+
+
+        case .directoryLookupIncomplete:
+            writeInt(&buf, Int32(6))
+
+
+        case let .eventTooLarge(artifact,sizeClass):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeOversizedArtifactFfi.write(artifact, into: &buf)
+            FfiConverterTypeEventSizeClassFfi.write(sizeClass, into: &buf)
+
+
+        case .notGroupAdmin:
+            writeInt(&buf, Int32(8))
+
+
+        case .groupTerminal:
+            writeInt(&buf, Int32(9))
+
+
+        case .groupUnavailable:
+            writeInt(&buf, Int32(10))
+
+
+        case .noUsableRelay:
+            writeInt(&buf, Int32(11))
+
+
+        case .missingRequiredCapabilities:
+            writeInt(&buf, Int32(12))
+
+
+        case .blobUploadFailed:
+            writeInt(&buf, Int32(13))
+
+
+        case .stageFailed:
+            writeInt(&buf, Int32(14))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFailureFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanMemberFailureFfi {
+    return try FfiConverterTypeAppInvitePlanMemberFailureFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberFailureFfi_lower(_ value: AppInvitePlanMemberFailureFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanMemberFailureFfi.lower(value)
+}
+
+
+extension AppInvitePlanMemberFailureFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanMemberStatusFfi {
+
+    case pending
+    case inFlight
+    case confirmed(commitIdHex: String
+    )
+    case alreadyMember
+    case failed(failure: AppInvitePlanMemberFailureFfi
+    )
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanMemberStatusFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanMemberStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanMemberStatusFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanMemberStatusFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .pending
+
+        case 2: return .inFlight
+
+        case 3: return .confirmed(commitIdHex: try FfiConverterString.read(from: &buf)
+        )
+
+        case 4: return .alreadyMember
+
+        case 5: return .failed(failure: try FfiConverterTypeAppInvitePlanMemberFailureFfi.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanMemberStatusFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .pending:
+            writeInt(&buf, Int32(1))
+
+
+        case .inFlight:
+            writeInt(&buf, Int32(2))
+
+
+        case let .confirmed(commitIdHex):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(commitIdHex, into: &buf)
+
+
+        case .alreadyMember:
+            writeInt(&buf, Int32(4))
+
+
+        case let .failed(failure):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeAppInvitePlanMemberFailureFfi.write(failure, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberStatusFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanMemberStatusFfi {
+    return try FfiConverterTypeAppInvitePlanMemberStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanMemberStatusFfi_lower(_ value: AppInvitePlanMemberStatusFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanMemberStatusFfi.lower(value)
+}
+
+
+extension AppInvitePlanMemberStatusFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanSourceFfi {
+
+    case invite
+    case foundingCreate
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanSourceFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanSourceFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanSourceFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanSourceFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .invite
+
+        case 2: return .foundingCreate
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanSourceFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .invite:
+            writeInt(&buf, Int32(1))
+
+
+        case .foundingCreate:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanSourceFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanSourceFfi {
+    return try FfiConverterTypeAppInvitePlanSourceFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanSourceFfi_lower(_ value: AppInvitePlanSourceFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanSourceFfi.lower(value)
+}
+
+
+extension AppInvitePlanSourceFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInvitePlanStatusFfi {
+
+    case active
+    case completed
+    case completedWithFailures
+    case failed
+}
+
+
+#if compiler(>=6)
+extension AppInvitePlanStatusFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInvitePlanStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanStatusFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInvitePlanStatusFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .active
+
+        case 2: return .completed
+
+        case 3: return .completedWithFailures
+
+        case 4: return .failed
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInvitePlanStatusFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .active:
+            writeInt(&buf, Int32(1))
+
+
+        case .completed:
+            writeInt(&buf, Int32(2))
+
+
+        case .completedWithFailures:
+            writeInt(&buf, Int32(3))
+
+
+        case .failed:
+            writeInt(&buf, Int32(4))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanStatusFfi_lift(_ buf: RustBuffer) throws -> AppInvitePlanStatusFfi {
+    return try FfiConverterTypeAppInvitePlanStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInvitePlanStatusFfi_lower(_ value: AppInvitePlanStatusFfi) -> RustBuffer {
+    return FfiConverterTypeAppInvitePlanStatusFfi.lower(value)
+}
+
+
+extension AppInvitePlanStatusFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum AppInviteTreeModeFfi {
+
+    case inline
+    case reference
+}
+
+
+#if compiler(>=6)
+extension AppInviteTreeModeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppInviteTreeModeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInviteTreeModeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppInviteTreeModeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .inline
+
+        case 2: return .reference
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppInviteTreeModeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .inline:
+            writeInt(&buf, Int32(1))
+
+
+        case .reference:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInviteTreeModeFfi_lift(_ buf: RustBuffer) throws -> AppInviteTreeModeFfi {
+    return try FfiConverterTypeAppInviteTreeModeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppInviteTreeModeFfi_lower(_ value: AppInviteTreeModeFfi) -> RustBuffer {
+    return FfiConverterTypeAppInviteTreeModeFfi.lower(value)
+}
+
+
+extension AppInviteTreeModeFfi: Equatable, Hashable {}
 
 
 
@@ -55253,6 +56806,12 @@ public enum InviteDeliveryProblemFfi {
      * in time). MDK looks it up again at its next retry.
      */
     case inboxLookupFailed
+    /**
+     * Every relay tried refused the Welcome because it did not meet the
+     * relay's NIP-13 proof-of-work requirement (even after MDK's bounded PoW
+     * retry).
+     */
+    case proofOfWorkRequired
 }
 
 
@@ -55283,6 +56842,8 @@ public struct FfiConverterTypeInviteDeliveryProblemFfi: FfiConverterRustBuffer {
         case 6: return .keyPackageRetired
 
         case 7: return .inboxLookupFailed
+
+        case 8: return .proofOfWorkRequired
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -55318,6 +56879,10 @@ public struct FfiConverterTypeInviteDeliveryProblemFfi: FfiConverterRustBuffer {
 
         case .inboxLookupFailed:
             writeInt(&buf, Int32(7))
+
+
+        case .proofOfWorkRequired:
+            writeInt(&buf, Int32(8))
 
         }
     }
@@ -57529,6 +59094,7 @@ public enum MarmotKitError: Swift.Error {
      * offer a retry: it fails the same way while those relays stay.
      */
     case NoUsableRelay
+    case RatchetTreeBlobUploadFailed
     /**
      * No current kind-3 event was found on the account's known outbox/default
      * relays. Retrying after directory/relay recovery is safe; publishing from
@@ -57974,189 +59540,190 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
             sizeClass: try FfiConverterTypeEventSizeClassFfi.read(from: &buf)
             )
         case 41: return .NoUsableRelay
-        case 42: return .FollowListUnavailable
-        case 43: return .FollowListTooLarge
-        case 44: return .TransportClosed
-        case 45: return .RuntimeBusy
-        case 46: return .AccountSessionBusy
-        case 47: return .AccountSetupRecoveryRequired
-        case 48: return .AccountSetupRetryRequired
-        case 49: return .OnboardingActionUnavailable
-        case 50: return .OnboardingRequired
-        case 51: return .AccountSetupResetNotApplicable
-        case 52: return .AccountSetupKeyPackageRecoveryAvailable
-        case 53: return .RuntimeStopping
-        case 54: return .AttachmentModeRequired
-        case 55: return .AttachmentAccountSignedOut
-        case 56: return .AccountCatchUp(
+        case 42: return .RatchetTreeBlobUploadFailed
+        case 43: return .FollowListUnavailable
+        case 44: return .FollowListTooLarge
+        case 45: return .TransportClosed
+        case 46: return .RuntimeBusy
+        case 47: return .AccountSessionBusy
+        case 48: return .AccountSetupRecoveryRequired
+        case 49: return .AccountSetupRetryRequired
+        case 50: return .OnboardingActionUnavailable
+        case 51: return .OnboardingRequired
+        case 52: return .AccountSetupResetNotApplicable
+        case 53: return .AccountSetupKeyPackageRecoveryAvailable
+        case 54: return .RuntimeStopping
+        case 55: return .AttachmentModeRequired
+        case 56: return .AttachmentAccountSignedOut
+        case 57: return .AccountCatchUp(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 57: return .NotGroupAdmin(
+        case 58: return .NotGroupAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 58: return .AdminCannotSelfRemove(
+        case 59: return .AdminCannotSelfRemove(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 59: return .LeaveAlreadyRequested(
+        case 60: return .LeaveAlreadyRequested(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 60: return .LeaveNotBlocked(
+        case 61: return .LeaveNotBlocked(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 61: return .WouldRemoveLastAdmin(
+        case 62: return .WouldRemoveLastAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 62: return .DisbandingUnsupportedMembers(
+        case 63: return .DisbandingUnsupportedMembers(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdsHex: try FfiConverterSequenceString.read(from: &buf)
             )
-        case 63: return .DisbandingNotEnabled(
+        case 64: return .DisbandingNotEnabled(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 64: return .AccountDevicesActivationRefused(
+        case 65: return .AccountDevicesActivationRefused(
             groupIdHex: try FfiConverterString.read(from: &buf),
             reason: try FfiConverterTypeAccountDevicesActivationFfi.read(from: &buf)
             )
-        case 65: return .GroupDisbanding(
+        case 66: return .GroupDisbanding(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 66: return .GroupRemoved(
+        case 67: return .GroupRemoved(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 67: return .GroupCatchingUp(
+        case 68: return .GroupCatchingUp(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 68: return .GroupCommitUndelivered(
+        case 69: return .GroupCommitUndelivered(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 69: return .GroupCommitPending(
+        case 70: return .GroupCommitPending(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 70: return .MemberNotInGroup(
+        case 71: return .MemberNotInGroup(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 71: return .AlreadyAdmin(
+        case 72: return .AlreadyAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 72: return .NotAdmin(
+        case 73: return .NotAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 73: return .StorageBusy(
+        case 74: return .StorageBusy(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 74: return .StorageClosed(
+        case 75: return .StorageClosed(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 75: return .StorageFull(
+        case 76: return .StorageFull(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 76: return .SecretNotFound(
+        case 77: return .SecretNotFound(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 77: return .KeystoreUnavailable(
+        case 78: return .KeystoreUnavailable(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 78: return .EmptyPassphrase
-        case 79: return .EncryptionFailed(
+        case 79: return .EmptyPassphrase
+        case 80: return .EncryptionFailed(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 80: return .Io(
+        case 81: return .Io(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 81: return .ExternalSignerUnavailable(
+        case 82: return .ExternalSignerUnavailable(
             account: try FfiConverterString.read(from: &buf)
             )
-        case 82: return .ExternalSignerMismatch
-        case 83: return .Nip46(
+        case 83: return .ExternalSignerMismatch
+        case 84: return .Nip46(
             reason: try FfiConverterTypeNip46ErrorFfi.read(from: &buf)
             )
-        case 84: return .ExternalSignerRejected
-        case 85: return .GroupSendQueueFull(
+        case 85: return .ExternalSignerRejected
+        case 86: return .GroupSendQueueFull(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 86: return .GroupUnrecoverableRepairRequired(
+        case 87: return .GroupUnrecoverableRepairRequired(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 87: return .InvalidSticker(
+        case 88: return .InvalidSticker(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 88: return .StickerNotFound
-        case 89: return .StickerNetwork(
+        case 89: return .StickerNotFound
+        case 90: return .StickerNetwork(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 90: return .StickerImport(
+        case 91: return .StickerImport(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 91: return .StickerImportUnsupported
-        case 92: return .InvalidEmojiSet(
+        case 92: return .StickerImportUnsupported
+        case 93: return .InvalidEmojiSet(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 93: return .EmojiSetNotFound
-        case 94: return .EmojiSetNetwork(
+        case 94: return .EmojiSetNotFound
+        case 95: return .EmojiSetNetwork(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 95: return .EmojiImageTooLarge(
+        case 96: return .EmojiImageTooLarge(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 96: return .EmojiImageUnsupported(
+        case 97: return .EmojiImageUnsupported(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 97: return .EmojiSetLimit(
+        case 98: return .EmojiSetLimit(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 98: return .EmojiSetChanged(
+        case 99: return .EmojiSetChanged(
             currentEventIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 99: return .EmojiSetInstallCancelled
-        case 100: return .AccountUnlinked(
+        case 100: return .EmojiSetInstallCancelled
+        case 101: return .AccountUnlinked(
             accountRef: try FfiConverterString.read(from: &buf)
             )
-        case 101: return .GroupRecoveryUnsettled(
+        case 102: return .GroupRecoveryUnsettled(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 102: return .GroupRecoverySourceMismatch(
+        case 103: return .GroupRecoverySourceMismatch(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 103: return .Runtime(
+        case 104: return .Runtime(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 104: return .AccountWorkerBusy
-        case 105: return .AccountWorkerResponseTimedOut
-        case 106: return .ChatWindowInvalidLimit
-        case 107: return .ChatWindowStale
-        case 108: return .ChatWindowAnchorOutside
-        case 109: return .ChatWindowClosed
-        case 110: return .ChatWindowQuery(
+        case 105: return .AccountWorkerBusy
+        case 106: return .AccountWorkerResponseTimedOut
+        case 107: return .ChatWindowInvalidLimit
+        case 108: return .ChatWindowStale
+        case 109: return .ChatWindowAnchorOutside
+        case 110: return .ChatWindowClosed
+        case 111: return .ChatWindowQuery(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 111: return .InvalidChatListQuery(
+        case 112: return .InvalidChatListQuery(
             reason: try FfiConverterTypeChatListQueryErrorFfi.read(from: &buf)
             )
-        case 112: return .ConversationWindowInvalidLimit
-        case 113: return .MessageDraftRevisionConflict
-        case 114: return .ConversationWindowStale
-        case 115: return .ConversationWindowWrongGeneration
-        case 116: return .ConversationWindowAnchorOutside
-        case 117: return .ConversationWindowClosed
-        case 118: return .ConversationWindowNotReady
-        case 119: return .ConversationWindowTimedOut
-        case 120: return .ConversationWindowInvalidTarget
-        case 121: return .ConversationWindowQuery(
+        case 113: return .ConversationWindowInvalidLimit
+        case 114: return .MessageDraftRevisionConflict
+        case 115: return .ConversationWindowStale
+        case 116: return .ConversationWindowWrongGeneration
+        case 117: return .ConversationWindowAnchorOutside
+        case 118: return .ConversationWindowClosed
+        case 119: return .ConversationWindowNotReady
+        case 120: return .ConversationWindowTimedOut
+        case 121: return .ConversationWindowInvalidTarget
+        case 122: return .ConversationWindowQuery(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 122: return .ConversationWindowPresentation(
+        case 123: return .ConversationWindowPresentation(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 123: return .ConversationWindowMessageNotRetained
-        case 124: return .InvalidAppComponent(
+        case 124: return .ConversationWindowMessageNotRetained
+        case 125: return .InvalidAppComponent(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 125: return .ReactionNotFound
-        case 126: return .IncompatibleKeyPackage
-        case 127: return .RelayCheckRunning
+        case 126: return .ReactionNotFound
+        case 127: return .IncompatibleKeyPackage
+        case 128: return .RelayCheckRunning
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -58363,399 +59930,403 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(41))
 
 
-        case .FollowListUnavailable:
+        case .RatchetTreeBlobUploadFailed:
             writeInt(&buf, Int32(42))
 
 
-        case .FollowListTooLarge:
+        case .FollowListUnavailable:
             writeInt(&buf, Int32(43))
 
 
-        case .TransportClosed:
+        case .FollowListTooLarge:
             writeInt(&buf, Int32(44))
 
 
-        case .RuntimeBusy:
+        case .TransportClosed:
             writeInt(&buf, Int32(45))
 
 
-        case .AccountSessionBusy:
+        case .RuntimeBusy:
             writeInt(&buf, Int32(46))
 
 
-        case .AccountSetupRecoveryRequired:
+        case .AccountSessionBusy:
             writeInt(&buf, Int32(47))
 
 
-        case .AccountSetupRetryRequired:
+        case .AccountSetupRecoveryRequired:
             writeInt(&buf, Int32(48))
 
 
-        case .OnboardingActionUnavailable:
+        case .AccountSetupRetryRequired:
             writeInt(&buf, Int32(49))
 
 
-        case .OnboardingRequired:
+        case .OnboardingActionUnavailable:
             writeInt(&buf, Int32(50))
 
 
-        case .AccountSetupResetNotApplicable:
+        case .OnboardingRequired:
             writeInt(&buf, Int32(51))
 
 
-        case .AccountSetupKeyPackageRecoveryAvailable:
+        case .AccountSetupResetNotApplicable:
             writeInt(&buf, Int32(52))
 
 
-        case .RuntimeStopping:
+        case .AccountSetupKeyPackageRecoveryAvailable:
             writeInt(&buf, Int32(53))
 
 
-        case .AttachmentModeRequired:
+        case .RuntimeStopping:
             writeInt(&buf, Int32(54))
 
 
-        case .AttachmentAccountSignedOut:
+        case .AttachmentModeRequired:
             writeInt(&buf, Int32(55))
 
 
-        case let .AccountCatchUp(details):
+        case .AttachmentAccountSignedOut:
             writeInt(&buf, Int32(56))
+
+
+        case let .AccountCatchUp(details):
+            writeInt(&buf, Int32(57))
             FfiConverterString.write(details, into: &buf)
 
 
         case let .NotGroupAdmin(groupIdHex):
-            writeInt(&buf, Int32(57))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .AdminCannotSelfRemove(groupIdHex):
             writeInt(&buf, Int32(58))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .LeaveAlreadyRequested(groupIdHex):
+        case let .AdminCannotSelfRemove(groupIdHex):
             writeInt(&buf, Int32(59))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .LeaveNotBlocked(groupIdHex):
+        case let .LeaveAlreadyRequested(groupIdHex):
             writeInt(&buf, Int32(60))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .WouldRemoveLastAdmin(groupIdHex):
+        case let .LeaveNotBlocked(groupIdHex):
             writeInt(&buf, Int32(61))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .DisbandingUnsupportedMembers(groupIdHex,memberIdsHex):
+        case let .WouldRemoveLastAdmin(groupIdHex):
             writeInt(&buf, Int32(62))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case let .DisbandingUnsupportedMembers(groupIdHex,memberIdsHex):
+            writeInt(&buf, Int32(63))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterSequenceString.write(memberIdsHex, into: &buf)
 
 
         case let .DisbandingNotEnabled(groupIdHex):
-            writeInt(&buf, Int32(63))
+            writeInt(&buf, Int32(64))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
         case let .AccountDevicesActivationRefused(groupIdHex,reason):
-            writeInt(&buf, Int32(64))
+            writeInt(&buf, Int32(65))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterTypeAccountDevicesActivationFfi.write(reason, into: &buf)
 
 
         case let .GroupDisbanding(groupIdHex):
-            writeInt(&buf, Int32(65))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .GroupRemoved(groupIdHex):
             writeInt(&buf, Int32(66))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .GroupCatchingUp(groupIdHex):
+        case let .GroupRemoved(groupIdHex):
             writeInt(&buf, Int32(67))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .GroupCommitUndelivered(groupIdHex):
+        case let .GroupCatchingUp(groupIdHex):
             writeInt(&buf, Int32(68))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .GroupCommitPending(groupIdHex):
+        case let .GroupCommitUndelivered(groupIdHex):
             writeInt(&buf, Int32(69))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .MemberNotInGroup(groupIdHex,memberIdHex):
+        case let .GroupCommitPending(groupIdHex):
             writeInt(&buf, Int32(70))
             FfiConverterString.write(groupIdHex, into: &buf)
-            FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .AlreadyAdmin(groupIdHex,memberIdHex):
+        case let .MemberNotInGroup(groupIdHex,memberIdHex):
             writeInt(&buf, Int32(71))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .NotAdmin(groupIdHex,memberIdHex):
+        case let .AlreadyAdmin(groupIdHex,memberIdHex):
             writeInt(&buf, Int32(72))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .StorageBusy(details):
+        case let .NotAdmin(groupIdHex,memberIdHex):
             writeInt(&buf, Int32(73))
-            FfiConverterString.write(details, into: &buf)
+            FfiConverterString.write(groupIdHex, into: &buf)
+            FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .StorageClosed(details):
+        case let .StorageBusy(details):
             writeInt(&buf, Int32(74))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .StorageFull(details):
+        case let .StorageClosed(details):
             writeInt(&buf, Int32(75))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .SecretNotFound(details):
+        case let .StorageFull(details):
             writeInt(&buf, Int32(76))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .KeystoreUnavailable(details):
+        case let .SecretNotFound(details):
             writeInt(&buf, Int32(77))
             FfiConverterString.write(details, into: &buf)
 
 
-        case .EmptyPassphrase:
+        case let .KeystoreUnavailable(details):
             writeInt(&buf, Int32(78))
-
-
-        case let .EncryptionFailed(details):
-            writeInt(&buf, Int32(79))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .Io(details):
+        case .EmptyPassphrase:
+            writeInt(&buf, Int32(79))
+
+
+        case let .EncryptionFailed(details):
             writeInt(&buf, Int32(80))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .ExternalSignerUnavailable(account):
+        case let .Io(details):
             writeInt(&buf, Int32(81))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case let .ExternalSignerUnavailable(account):
+            writeInt(&buf, Int32(82))
             FfiConverterString.write(account, into: &buf)
 
 
         case .ExternalSignerMismatch:
-            writeInt(&buf, Int32(82))
+            writeInt(&buf, Int32(83))
 
 
         case let .Nip46(reason):
-            writeInt(&buf, Int32(83))
+            writeInt(&buf, Int32(84))
             FfiConverterTypeNip46ErrorFfi.write(reason, into: &buf)
 
 
         case .ExternalSignerRejected:
-            writeInt(&buf, Int32(84))
+            writeInt(&buf, Int32(85))
 
 
         case let .GroupSendQueueFull(groupIdHex):
-            writeInt(&buf, Int32(85))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .GroupUnrecoverableRepairRequired(groupIdHex):
             writeInt(&buf, Int32(86))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .InvalidSticker(details):
+        case let .GroupUnrecoverableRepairRequired(groupIdHex):
             writeInt(&buf, Int32(87))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case let .InvalidSticker(details):
+            writeInt(&buf, Int32(88))
             FfiConverterString.write(details, into: &buf)
 
 
         case .StickerNotFound:
-            writeInt(&buf, Int32(88))
+            writeInt(&buf, Int32(89))
 
 
         case let .StickerNetwork(details):
-            writeInt(&buf, Int32(89))
-            FfiConverterString.write(details, into: &buf)
-
-
-        case let .StickerImport(details):
             writeInt(&buf, Int32(90))
             FfiConverterString.write(details, into: &buf)
 
 
-        case .StickerImportUnsupported:
+        case let .StickerImport(details):
             writeInt(&buf, Int32(91))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case .StickerImportUnsupported:
+            writeInt(&buf, Int32(92))
 
 
         case let .InvalidEmojiSet(details):
-            writeInt(&buf, Int32(92))
+            writeInt(&buf, Int32(93))
             FfiConverterString.write(details, into: &buf)
 
 
         case .EmojiSetNotFound:
-            writeInt(&buf, Int32(93))
+            writeInt(&buf, Int32(94))
 
 
         case let .EmojiSetNetwork(details):
-            writeInt(&buf, Int32(94))
-            FfiConverterString.write(details, into: &buf)
-
-
-        case let .EmojiImageTooLarge(details):
             writeInt(&buf, Int32(95))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .EmojiImageUnsupported(details):
+        case let .EmojiImageTooLarge(details):
             writeInt(&buf, Int32(96))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .EmojiSetLimit(details):
+        case let .EmojiImageUnsupported(details):
             writeInt(&buf, Int32(97))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .EmojiSetChanged(currentEventIdHex):
+        case let .EmojiSetLimit(details):
             writeInt(&buf, Int32(98))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case let .EmojiSetChanged(currentEventIdHex):
+            writeInt(&buf, Int32(99))
             FfiConverterString.write(currentEventIdHex, into: &buf)
 
 
         case .EmojiSetInstallCancelled:
-            writeInt(&buf, Int32(99))
+            writeInt(&buf, Int32(100))
 
 
         case let .AccountUnlinked(accountRef):
-            writeInt(&buf, Int32(100))
+            writeInt(&buf, Int32(101))
             FfiConverterString.write(accountRef, into: &buf)
 
 
         case let .GroupRecoveryUnsettled(groupIdHex):
-            writeInt(&buf, Int32(101))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .GroupRecoverySourceMismatch(groupIdHex):
             writeInt(&buf, Int32(102))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .Runtime(details):
+        case let .GroupRecoverySourceMismatch(groupIdHex):
             writeInt(&buf, Int32(103))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case let .Runtime(details):
+            writeInt(&buf, Int32(104))
             FfiConverterString.write(details, into: &buf)
 
 
         case .AccountWorkerBusy:
-            writeInt(&buf, Int32(104))
-
-
-        case .AccountWorkerResponseTimedOut:
             writeInt(&buf, Int32(105))
 
 
-        case .ChatWindowInvalidLimit:
+        case .AccountWorkerResponseTimedOut:
             writeInt(&buf, Int32(106))
 
 
-        case .ChatWindowStale:
+        case .ChatWindowInvalidLimit:
             writeInt(&buf, Int32(107))
 
 
-        case .ChatWindowAnchorOutside:
+        case .ChatWindowStale:
             writeInt(&buf, Int32(108))
 
 
-        case .ChatWindowClosed:
+        case .ChatWindowAnchorOutside:
             writeInt(&buf, Int32(109))
 
 
-        case let .ChatWindowQuery(details):
+        case .ChatWindowClosed:
             writeInt(&buf, Int32(110))
+
+
+        case let .ChatWindowQuery(details):
+            writeInt(&buf, Int32(111))
             FfiConverterString.write(details, into: &buf)
 
 
         case let .InvalidChatListQuery(reason):
-            writeInt(&buf, Int32(111))
+            writeInt(&buf, Int32(112))
             FfiConverterTypeChatListQueryErrorFfi.write(reason, into: &buf)
 
 
         case .ConversationWindowInvalidLimit:
-            writeInt(&buf, Int32(112))
-
-
-        case .MessageDraftRevisionConflict:
             writeInt(&buf, Int32(113))
 
 
-        case .ConversationWindowStale:
+        case .MessageDraftRevisionConflict:
             writeInt(&buf, Int32(114))
 
 
-        case .ConversationWindowWrongGeneration:
+        case .ConversationWindowStale:
             writeInt(&buf, Int32(115))
 
 
-        case .ConversationWindowAnchorOutside:
+        case .ConversationWindowWrongGeneration:
             writeInt(&buf, Int32(116))
 
 
-        case .ConversationWindowClosed:
+        case .ConversationWindowAnchorOutside:
             writeInt(&buf, Int32(117))
 
 
-        case .ConversationWindowNotReady:
+        case .ConversationWindowClosed:
             writeInt(&buf, Int32(118))
 
 
-        case .ConversationWindowTimedOut:
+        case .ConversationWindowNotReady:
             writeInt(&buf, Int32(119))
 
 
-        case .ConversationWindowInvalidTarget:
+        case .ConversationWindowTimedOut:
             writeInt(&buf, Int32(120))
 
 
-        case let .ConversationWindowQuery(details):
+        case .ConversationWindowInvalidTarget:
             writeInt(&buf, Int32(121))
-            FfiConverterString.write(details, into: &buf)
 
 
-        case let .ConversationWindowPresentation(details):
+        case let .ConversationWindowQuery(details):
             writeInt(&buf, Int32(122))
             FfiConverterString.write(details, into: &buf)
 
 
-        case .ConversationWindowMessageNotRetained:
+        case let .ConversationWindowPresentation(details):
             writeInt(&buf, Int32(123))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case .ConversationWindowMessageNotRetained:
+            writeInt(&buf, Int32(124))
 
 
         case let .InvalidAppComponent(details):
-            writeInt(&buf, Int32(124))
+            writeInt(&buf, Int32(125))
             FfiConverterString.write(details, into: &buf)
 
 
         case .ReactionNotFound:
-            writeInt(&buf, Int32(125))
-
-
-        case .IncompatibleKeyPackage:
             writeInt(&buf, Int32(126))
 
 
-        case .RelayCheckRunning:
+        case .IncompatibleKeyPackage:
             writeInt(&buf, Int32(127))
+
+
+        case .RelayCheckRunning:
+            writeInt(&buf, Int32(128))
 
         }
     }
@@ -66079,6 +67650,54 @@ fileprivate struct FfiConverterOptionTypeAppGroupRecordFfi: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAppInvitePlanFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAppInvitePlanFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAppInvitePlanFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAppInvitePlanInFlightFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanInFlightFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAppInvitePlanInFlightFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAppInvitePlanInFlightFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAttachmentEntryFfi: FfiConverterRustBuffer {
     typealias SwiftType = AttachmentEntryFfi?
 
@@ -67375,6 +68994,30 @@ fileprivate struct FfiConverterOptionTypeAccountDevicesBlockFfi: FfiConverterRus
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAppInvitePlanHoldReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AppInvitePlanHoldReasonFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAppInvitePlanHoldReasonFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAppInvitePlanHoldReasonFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAttachmentAcquisitionModeFfi: FfiConverterRustBuffer {
     typealias SwiftType = AttachmentAcquisitionModeFfi?
 
@@ -68302,6 +69945,31 @@ fileprivate struct FfiConverterSequenceTypeAppBlobEndpointFfi: FfiConverterRustB
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAppExpiredInvitationFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AppExpiredInvitationFfi]
+
+    public static func write(_ value: [AppExpiredInvitationFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppExpiredInvitationFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppExpiredInvitationFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppExpiredInvitationFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppExpiredInvitationFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAppGroupMemberIdsFfi: FfiConverterRustBuffer {
     typealias SwiftType = [AppGroupMemberIdsFfi]
 
@@ -68369,6 +70037,81 @@ fileprivate struct FfiConverterSequenceTypeAppGroupRecordFfi: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAppGroupRecordFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAppInvitePlanBatchFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AppInvitePlanBatchFfi]
+
+    public static func write(_ value: [AppInvitePlanBatchFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppInvitePlanBatchFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppInvitePlanBatchFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppInvitePlanBatchFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppInvitePlanBatchFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAppInvitePlanFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AppInvitePlanFfi]
+
+    public static func write(_ value: [AppInvitePlanFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppInvitePlanFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppInvitePlanFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppInvitePlanFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppInvitePlanFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAppInvitePlanMemberFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AppInvitePlanMemberFfi]
+
+    public static func write(_ value: [AppInvitePlanMemberFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppInvitePlanMemberFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppInvitePlanMemberFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppInvitePlanMemberFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppInvitePlanMemberFfi.read(from: &buf))
         }
         return seq
     }
@@ -71396,6 +73139,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_groupstatesubscription_snapshot() != 50946) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_abandon_uploaded_media() != 61208) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_accept_group_invite() != 61156) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -71732,6 +73478,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_dismiss_device_group_move_sibling() != 10135) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_dismiss_expired_invitation() != 28141) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_dismiss_history_notice() != 11041) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -71772,6 +73521,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_existing_direct_conversation() != 61761) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_expired_invitations() != 37923) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_export_encrypted_secret_key() != 6808) {
@@ -71879,7 +73631,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_invite_deliveries() != 15380) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members() != 5727) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members() != 3457) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_detailed() != 38676) {
@@ -71888,7 +73640,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_detailed_with_initial_admins() != 42855) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_with_initial_admins() != 18640) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_with_initial_admins() != 1988) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_members_with_plan() != 61936) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_plan() != 29580) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_invite_plans() != 3852) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_is_following() != 21250) {
@@ -72209,7 +73970,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_reset_incomplete_account_setup() != 58104) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_resolve_public_event_preview() != 26469) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_resolve_public_event_preview() != 17479) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_resume_maintenance() != 1654) {
@@ -72294,6 +74055,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_message_draft_with_client_token() != 11648) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_send_prepared_media_reply_with_client_token() != 40180) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_prepared_media_with_client_token() != 565) {
@@ -72453,6 +74217,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_submit_moderation_report() != 50855) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_submit_tagged_media() != 32753) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_submit_tagged_reply() != 20459) {

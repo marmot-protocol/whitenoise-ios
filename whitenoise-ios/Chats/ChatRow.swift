@@ -183,6 +183,10 @@ struct ChatRow: View {
         activeAccountIdHex: String?,
         senderName: (String) -> String
     ) -> ChatRowPreviewPresentation {
+        if case .membershipEnded = item.departureStatus,
+           let departure = departurePreview(for: item, activeAccountIdHex: activeAccountIdHex) {
+            return ChatRowPreviewPresentation(prefix: nil, body: departure)
+        }
         switch item.departureStatus {
         case .leaving:
             return ChatRowPreviewPresentation(prefix: nil, body: L10n.string("Leaving…"))
@@ -239,6 +243,48 @@ struct ChatRow: View {
             body: body.isEmpty ? L10n.string("New message") : body,
             systemImageName: symbolName
         )
+    }
+
+    private static func departurePreview(
+        for item: ChatsListViewModel.Item,
+        activeAccountIdHex: String?
+    ) -> String? {
+        guard item.selectedPreview != .empty,
+              let latest = item.lastMessage,
+              latest.kind == MessageSemantics.kindGroupSystem,
+              let event = latest.groupSystem,
+              explainsDeparture(event, sender: latest.sender, activeAccountIdHex: activeAccountIdHex),
+              let text = item.previewText, !text.isEmpty
+        else { return nil }
+        return text
+    }
+
+    private static func explainsDeparture(
+        _ event: GroupSystemEventFfi,
+        sender: String,
+        activeAccountIdHex: String?
+    ) -> Bool {
+        let isMe = { (accountIdHex: String?) -> Bool in
+            guard let me = normalizedAccountId(activeAccountIdHex),
+                  let other = normalizedAccountId(accountIdHex)
+            else { return false }
+            return me == other
+        }
+        switch event.systemType.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "group_disbanded":
+            return true
+        case "member_removed":
+            return isMe(event.subjectAccountIdHex)
+        case "member_left":
+            return isMe(event.actorAccountIdHex ?? (sender.isEmpty ? event.subjectAccountIdHex : sender))
+        default:
+            return false
+        }
+    }
+
+    private static func normalizedAccountId(_ accountIdHex: String?) -> String? {
+        let value = accountIdHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return value.isEmpty ? nil : value
     }
 
     static func automaticAvatarURL(_ url: URL?, pendingConfirmation: Bool) -> URL? {

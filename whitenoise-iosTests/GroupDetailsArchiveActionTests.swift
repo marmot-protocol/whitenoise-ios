@@ -598,15 +598,23 @@ struct GroupDetailsArchiveActionTests {
                 model.conversation = conversation
 
                 // Start with an empty attachment-free group (hidden section).
+                @MainActor
+                final class LinkScanProbe {
+                    var nextCount: Int? = 0
+                    var scanCount = 0
+                }
+                let probe = LinkScanProbe()
                 marmot.sharedMediaPreview = { _, _ in
-                    GroupSharedMediaPreview(
+                    probe.scanCount += 1
+                    return GroupSharedMediaPreview(
                         items: [],
                         version: nil,
                         hasMoreAttachments: false,
-                        authoritativeLinkCount: 0
+                        authoritativeLinkCount: probe.nextCount
                     )
                 }
                 await model.loadSharedMedia(using: appState)
+                #expect(probe.scanCount == 1)
                 #expect(GroupSharedMediaPresentation.sectionContent(
                     items: model.sharedMediaItems,
                     hasMoreAttachments: model.sharedMediaHasMoreAttachments,
@@ -614,16 +622,7 @@ struct GroupDetailsArchiveActionTests {
                 ) == .hidden)
 
                 // Receiving the first text-only link reveals Shared Media with 1 link.
-                @MainActor
-                final class LinkScanProbe {
-                    var nextCount: Int? = 1
-                    var scanCount = 0
-                }
-                let probe = LinkScanProbe()
-                marmot.sharedMediaLinks = { _, _ in
-                    probe.scanCount += 1
-                    return probe.nextCount
-                }
+                probe.nextCount = 1
                 let firstLink = timelineRecord(
                     messageIdHex: "m-1", groupIdHex: groupIdHex, plaintext: "https://one.example", timelineAt: 10
                 )
@@ -640,7 +639,7 @@ struct GroupDetailsArchiveActionTests {
                 )
                 model.observeProjectionUpdate(firstUpdate, using: appState)
                 try await eventually { model.sharedMediaAuthoritativeLinkCount == 1 }
-                #expect(probe.scanCount == 1)
+                #expect(probe.scanCount == 2)
                 #expect(GroupSharedMediaPresentation.sectionContent(
                     items: model.sharedMediaItems,
                     hasMoreAttachments: model.sharedMediaHasMoreAttachments,
@@ -665,7 +664,7 @@ struct GroupDetailsArchiveActionTests {
                 )
                 model.observeProjectionUpdate(secondUpdate, using: appState)
                 try await eventually { model.sharedMediaAuthoritativeLinkCount == 2 }
-                #expect(probe.scanCount == 2)
+                #expect(probe.scanCount == 3)
 
                 // Deletion updates the count down to 1.
                 probe.nextCount = 1
@@ -705,35 +704,39 @@ struct GroupDetailsArchiveActionTests {
                     authoritativeLinkCount: model.sharedMediaAuthoritativeLinkCount
                 ) == .fallback(.generic))
 
-                // Account switch while a link refresh is in flight discards the stale result.
+                // Account switch while a reload is in flight discards the stale result.
                 probe.nextCount = 1
-                await model.refreshLinkSummary(using: appState)
+                await model.loadSharedMedia(using: appState, force: true)
                 #expect(model.sharedMediaAuthoritativeLinkCount == 1)
 
                 let startedSwitch = TestLatch()
                 let releaseSwitch = TestLatch()
-                marmot.sharedMediaLinks = { _, _ in
+                marmot.sharedMediaPreview = { _, _ in
                     startedSwitch.signal()
                     try await releaseSwitch.wait()
-                    return 99
+                    return GroupSharedMediaPreview(
+                        items: [], version: nil, hasMoreAttachments: false, authoritativeLinkCount: 99
+                    )
                 }
-                let staleAccountTask = Task { await model.refreshLinkSummary(using: appState) }
+                let staleAccountTask = Task { await model.loadSharedMedia(using: appState, force: true) }
                 try await startedSwitch.wait()
                 appState.activeAccountRef = "account-2"
                 releaseSwitch.signal()
                 await staleAccountTask.value
                 #expect(model.sharedMediaAuthoritativeLinkCount == 1)
 
-                // Runtime replacement while a link refresh is in flight also discards the stale result.
+                // Runtime replacement while a reload is in flight also discards the stale result.
                 appState.activeAccountRef = "account-1"
                 let startedRuntime = TestLatch()
                 let releaseRuntime = TestLatch()
-                marmot.sharedMediaLinks = { _, _ in
+                marmot.sharedMediaPreview = { _, _ in
                     startedRuntime.signal()
                     try await releaseRuntime.wait()
-                    return 88
+                    return GroupSharedMediaPreview(
+                        items: [], version: nil, hasMoreAttachments: false, authoritativeLinkCount: 88
+                    )
                 }
-                let staleRuntimeTask = Task { await model.refreshLinkSummary(using: appState) }
+                let staleRuntimeTask = Task { await model.loadSharedMedia(using: appState, force: true) }
                 try await startedRuntime.wait()
                 await appState.runtimeLifecycle.startRuntimeSuspension().value
                 await appState.runtimeLifecycle.startForegroundActivation().value

@@ -156,7 +156,7 @@ final class SharedMediaLibraryViewModel {
                 groupIdHex: groupIdHex,
                 messageLimit: Self.linkScanMessageLimit,
                 pageLimit: Self.linkScanPageLimit,
-                shouldContinue: { [weak self] in
+                shouldContinue: { @MainActor [weak self] in
                     _ = try scope.currentClient(in: appState)
                     return self?.linkRequest == request
                 }

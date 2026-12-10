@@ -33,6 +33,8 @@ final class GroupDetailsViewModel {
     var transcriptExportURL: URL?
     var showTranscriptShareSheet = false
     var transcriptExportError: String?
+    var isCopyingMemberList = false
+    var memberListCopyError: String?
     private var sharedMediaVersion: AttachmentHistoryVersion?
     var sharedMediaItems: [GroupSharedMediaItem] = []
     private(set) var sharedMediaHasMoreAttachments = false
@@ -40,8 +42,7 @@ final class GroupDetailsViewModel {
     var isLoadingSharedMedia = false
     var sharedMediaError: String?
     @ObservationIgnored private var sharedMediaLoadGeneration = 0
-    @ObservationIgnored private var sharedMediaLinkRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingLinkSummaryRefresh = false
+    @ObservationIgnored private var sharedMediaLoadTask: Task<Void, Never>?
     var notifyMode: ChatNotifyMode = .all
     var isMuteStateLoaded = false
     var notifyModeError: String?
@@ -324,9 +325,6 @@ final class GroupDetailsViewModel {
               force || (!isLoadingSharedMedia && !didLoadSharedMedia) else { return }
         sharedMediaLoadGeneration &+= 1
         let generation = sharedMediaLoadGeneration
-        sharedMediaLinkRefreshTask?.cancel()
-        sharedMediaLinkRefreshTask = nil
-        pendingLinkSummaryRefresh = false
         isLoadingSharedMedia = true
         sharedMediaError = nil
         defer {
@@ -351,16 +349,6 @@ final class GroupDetailsViewModel {
             sharedMediaHasMoreAttachments = preview.hasMoreAttachments
             sharedMediaAuthoritativeLinkCount = preview.authoritativeLinkCount
             didLoadSharedMedia = true
-            let shouldRescanLinks = pendingLinkSummaryRefresh
-            pendingLinkSummaryRefresh = false
-            if shouldRescanLinks,
-               GroupSharedMediaPresentation.needsLinkScan(
-                items: sharedMediaItems,
-                hasMoreAttachments: sharedMediaHasMoreAttachments
-               ) {
-                isLoadingSharedMedia = false
-                scheduleLinkSummaryRefresh(using: appState)
-            }
         } catch is CancellationError {
             return
         } catch {
@@ -386,72 +374,23 @@ final class GroupDetailsViewModel {
     func invalidateLinkSummary(using appState: AppState) {
         guard !localResetCompleted, let conversation, !conversation.isLocallyReset,
               appState.activeAccountRef != nil else { return }
-        if isLoadingSharedMedia {
-            pendingLinkSummaryRefresh = true
-            return
-        }
-        guard didLoadSharedMedia,
-              GroupSharedMediaPresentation.needsLinkScan(
+        let shouldReload = isLoadingSharedMedia || (
+            didLoadSharedMedia && GroupSharedMediaPresentation.needsLinkScan(
                 items: sharedMediaItems,
                 hasMoreAttachments: sharedMediaHasMoreAttachments
-              ) else { return }
-        scheduleLinkSummaryRefresh(using: appState)
-    }
-
-    func cancelSharedMediaLinkRefresh() {
-        sharedMediaLinkRefreshTask?.cancel()
-        sharedMediaLinkRefreshTask = nil
-        pendingLinkSummaryRefresh = false
-    }
-
-    private func scheduleLinkSummaryRefresh(using appState: AppState) {
-        sharedMediaLinkRefreshTask?.cancel()
-        sharedMediaLinkRefreshTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.refreshLinkSummary(using: appState)
-        }
-    }
-
-    func refreshLinkSummary(using appState: AppState) async {
-        guard !localResetCompleted, didLoadSharedMedia, !isLoadingSharedMedia,
-              let conversation, !conversation.isLocallyReset,
-              let accountRef = appState.activeAccountRef,
-              GroupSharedMediaPresentation.needsLinkScan(
-                items: sharedMediaItems,
-                hasMoreAttachments: sharedMediaHasMoreAttachments
-              ) else { return }
-        sharedMediaLoadGeneration &+= 1
-        let generation = sharedMediaLoadGeneration
-        let capturedRuntimeGeneration = appState.runtimeGeneration
-        var capturedClient: MarmotClient?
-        do {
-            let client = try appState.currentMarmotClient()
-            capturedClient = client
-            let linkCount = try await marmotCalls.sharedMediaLinks(
-                client,
-                accountRef,
-                conversation.group.groupIdHex
             )
-            try Task.checkCancellation()
-            guard sharedMediaLoadGeneration == generation,
-                  appState.runtimeGeneration == capturedRuntimeGeneration,
-                  appState.activeAccountRef == accountRef, appState.client === client,
-                  !localResetCompleted, !conversation.isLocallyReset,
-                  GroupSharedMediaPresentation.needsLinkScan(
-                    items: sharedMediaItems,
-                    hasMoreAttachments: sharedMediaHasMoreAttachments
-                  ) else { return }
-            sharedMediaAuthoritativeLinkCount = linkCount
-        } catch is CancellationError {
-            return
-        } catch {
-            guard sharedMediaLoadGeneration == generation,
-                  appState.runtimeGeneration == capturedRuntimeGeneration,
-                  appState.activeAccountRef == accountRef,
-                  capturedClient == nil || appState.client === capturedClient,
-                  !localResetCompleted, !conversation.isLocallyReset else { return }
-            sharedMediaAuthoritativeLinkCount = nil
+        )
+        guard shouldReload else { return }
+        sharedMediaLoadTask?.cancel()
+        sharedMediaLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.loadSharedMedia(using: appState, force: true)
         }
+    }
+
+    func cancelSharedMediaLoad() {
+        sharedMediaLoadTask?.cancel()
+        sharedMediaLoadTask = nil
     }
 
     func updateGroupImage(
@@ -533,12 +472,58 @@ final class GroupDetailsViewModel {
         }
     }
 
+    var retentionPresentation: GroupRetentionControlPresentation {
+        guard let conversation else {
+            return GroupRetentionControlPresentation.resolve(
+                canEditGroup: false,
+                isActiveParticipant: false,
+                isGroupDisbandingOrDisbanded: false,
+                isGroupUnrecoverable: false,
+                membershipActionInFlight: membershipActionInFlight,
+                disappearingMessageSecs: 0
+            )
+        }
+        return GroupRetentionControlPresentation.resolve(
+            canEditGroup: conversation.canEditGroup,
+            isActiveParticipant: conversation.isActiveParticipant,
+            isGroupDisbandingOrDisbanded: conversation.isGroupDisbandingOrDisbanded,
+            isGroupUnrecoverable: conversation.isGroupUnrecoverable,
+            membershipActionInFlight: membershipActionInFlight,
+            disappearingMessageSecs: conversation.group.disappearingMessageSecs
+        )
+    }
+
+    var canEditRetention: Bool {
+        retentionPresentation.canEdit
+    }
+
+    /// Opens the disappearing-messages editor only when the user currently has
+    /// edit permission and no other group mutation is in flight.
+    @discardableResult
+    func openRetentionEditor() -> Bool {
+        guard canEditRetention, !membershipActionInFlight else { return false }
+        showRetentionEditor = true
+        return true
+    }
+
+    /// Dismisses an open disappearing-messages editor if the user lost edit
+    /// permission (demotion or group disbanding).
+    func reconcileRetentionEditorAccess() {
+        if !canEditRetention {
+            showRetentionEditor = false
+        }
+    }
+
     /// Publishes a new disappearing-messages retention. The engine prunes
     /// retroactively on enable/shorten, so the timeline window is reloaded
     /// after the group state refresh to evict any locally pruned rows.
     @discardableResult
     func updateRetention(seconds: UInt64, using appState: AppState) async -> Bool {
         guard let conversation, let accountRef = appState.activeAccountRef else { return false }
+        guard canEditRetention else {
+            showRetentionEditor = false
+            return false
+        }
         guard seconds != conversation.group.disappearingMessageSecs else { return true }
         guard !membershipActionInFlight else { return false }
         membershipActionInFlight = true
@@ -548,11 +533,13 @@ final class GroupDetailsViewModel {
                 L10n.string("Updating disappearing messages…"),
                 message: L10n.string("Publishing group update.")
             ))
-            let summary = try await performGroupChange(accountRef: accountRef, using: appState) { client in
-                try await client.updateMessageRetention(
-                    accountRef: accountRef,
-                    groupIdHex: conversation.group.groupIdHex,
-                    disappearingMessageSecs: seconds
+            let groupIdHex = conversation.group.groupIdHex
+            let summary = try await performGroupChange(accountRef: accountRef, using: appState) {
+                try await self.marmotCalls.updateMessageRetention(
+                    appState,
+                    accountRef,
+                    groupIdHex,
+                    seconds
                 )
             }
             await refreshGroupManagementAndNotify()
@@ -892,7 +879,7 @@ final class GroupDetailsViewModel {
             localResetCompleted = true
             appState.conversationDraftStore.finishGroupReset(accountRef: accountRef, groupIdHex: groupId, succeeded: true)
             sharedMediaLoadGeneration &+= 1
-            cancelSharedMediaLinkRefresh()
+            cancelSharedMediaLoad()
             sharedMediaVersion = nil
             sharedMediaItems = []
             sharedMediaHasMoreAttachments = false
@@ -965,14 +952,30 @@ final class GroupDetailsViewModel {
         using appState: AppState,
         _ change: (MarmotClient) async throws -> Result
     ) async throws -> Result {
+        try await performGroupChange(accountRef: accountRef, isInvite: isInvite, using: appState) {
+            try await change(appState.currentMarmotClient())
+        }
+    }
+
+    private func performGroupChange<Result>(
+        accountRef: String,
+        isInvite: Bool = false,
+        using appState: AppState,
+        _ change: () async throws -> Result
+    ) async throws -> Result {
         guard let groupIdHex = conversation?.group.groupIdHex else { throw GroupDetailsActionError.noActiveAccount }
         return try await GroupChangeAdvisoryRetry.perform(
-            prompter: advisoryPrompter,
-            isInvite: isInvite,
-            client: { try appState.currentMarmotClient() },
-            accountRef: accountRef,
-            groupIdHex: groupIdHex,
-            change
+            change,
+            consent: { advisory in
+                await self.advisoryPrompter.requestConsent(for: advisory, isInvite: isInvite)
+            },
+            acknowledge: { advisory in
+                _ = try await appState.currentMarmotClient().acknowledgeGroupChangeAdvisory(
+                    advisory,
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex
+                )
+            }
         )
     }
 
@@ -1088,6 +1091,42 @@ final class GroupDetailsViewModel {
         } catch {
             transcriptExportError = UserFacingError.message(for: error)
         }
+    }
+
+    /// Copies the member list CSV to the clipboard. Names come from the stored kind 0 profiles (never private
+    /// nicknames) and the text is built off the main actor. A tap during a running copy or before the roster
+    /// loads is ignored. A failed profile read copies nothing and sets `memberListCopyError`. The clipboard is
+    /// left alone when the screen's task was cancelled or the account or runtime changed meanwhile. Returns
+    /// whether the clipboard was written.
+    func copyMemberList(_ roster: [GroupMemberListMember], using appState: AppState) async -> Bool {
+        guard !isCopyingMemberList, !roster.isEmpty, !localResetCompleted,
+              let accountRef = appState.activeAccountRef,
+              let client = try? appState.currentMarmotClient()
+        else { return false }
+
+        isCopyingMemberList = true
+        defer { isCopyingMemberList = false }
+
+        let csv: String
+        do {
+            csv = try await GroupMemberListCSV.csv(
+                members: roster,
+                loadProfile: { accountIdHex in
+                    try await client.userProfileForEditing(accountIdHex: accountIdHex)
+                }
+            )
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError) {
+                memberListCopyError = UserFacingError.message(for: error)
+            }
+            return false
+        }
+        guard !Task.isCancelled, !localResetCompleted,
+              appState.activeAccountRef == accountRef, appState.client === client
+        else { return false }
+
+        UIPasteboard.general.string = csv
+        return true
     }
 
     func cleanupTranscriptExportFile() {
