@@ -72,7 +72,7 @@ struct RecipientRow<Trailing: View>: View {
 
     private var knownName: String? {
         appState.knownDisplayName(forAccountIdHex: accountIdHex)
-            ?? AppState.resolvedKnownDisplayName(
+            ?? IdentityPresentation.knownName(
                 profile: profileOverride,
                 projectedName: nil,
                 localAccountLabel: nil

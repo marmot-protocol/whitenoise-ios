@@ -63,7 +63,7 @@ import Testing
         // Above the 64 KiB inline-digest cutoff, payloads receive an O(1) identity token
         // so equality and hashing never scan or fault mapped bytes.
         let payload = Data(repeating: 0x2a, count: 65 * 1024)
-        let draftID = UUID()
+        let draftID = UUID().uuidString
         let firstDraft = MediaDraftAttachment(
             id: draftID,
             fileName: "large.mov",
@@ -129,7 +129,7 @@ import Testing
     }
 
     @Test func smallAttachmentEqualityMatchesByContentDigestAndDistinguishesPayloads() {
-        let sameID = UUID()
+        let sameID = UUID().uuidString
         let first = MediaDraftAttachment(id: sameID, fileName: "note.txt", mediaType: "text/plain", data: Data("same".utf8), dim: nil)
         let reconstructed = MediaDraftAttachment(id: sameID, fileName: "note.txt", mediaType: "text/plain", data: Data("same".utf8), dim: nil)
         let modified = MediaDraftAttachment(id: sameID, fileName: "note.txt", mediaType: "text/plain", data: Data("diff".utf8), dim: nil)
@@ -141,5 +141,12 @@ import Testing
         #expect(first.displayItem != modified.displayItem)
         #expect(first.displayItem.isSameDocumentSource(as: reconstructed.displayItem))
         #expect(!first.displayItem.isSameDocumentSource(as: modified.displayItem))
+    }
+
+    @Test func gainingOrLosingReactionPickerHandlerRedraws() {
+        let record = message(id: hex("01"))
+        let readOnly = MessageBubble(record: record, status: .sent, onOpenReactionPicker: nil)
+        let interactive = MessageBubble(record: record, status: .sent, onOpenReactionPicker: {})
+        #expect(readOnly != interactive)
     }
 }

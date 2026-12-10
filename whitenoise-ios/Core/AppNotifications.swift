@@ -278,7 +278,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         lastRegistrationError = UserFacingError.message(for: error)
     }
 
-    func present(update: NotificationUpdateFfi) async {
+    /// `knownNames` names the accounts the preview mentions; the caller reads
+    /// them before its last eligibility check.
+    func present(update: NotificationUpdateFfi, knownNames: [String: String] = [:]) async {
         guard !(appState?.isAccountUnlinked(
             accountIdHex: update.accountIdHex,
             accountRef: update.accountRef
@@ -295,6 +297,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
                     contactAccountIdHex: contactAccountIdHex
                 )
             },
+            knownName: { knownNames[$0] },
             previewMode: previewMode
         ) else {
             return
@@ -353,8 +356,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     ) async -> UNNotificationPresentationOptions {
         let accountIdHex = LocalNotificationProjection.accountIdHex(from: userInfo)
         let route = LocalNotificationProjection.route(from: userInfo)
-        let accountRef = (userInfo[LocalNotificationProjection.accountRefKey] as? String)
-            ?? route?.accountRef
+        let accountRef = userInfo[LocalNotificationProjection.accountRefKey] as? String
         if appState?.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef) ?? false {
             return []
         }
@@ -706,6 +708,21 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             removeEntireConversation: conversationStillHasUnread == false
         )
         removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
+    /// Removes delivered local notifications for waiting agent items (approvals/questions)
+    /// that transitioned out of `waiting`, keyed by each item's first-event `messageIdHex`.
+    func removeDeliveredNotificationsForSettledAgentItems(
+        accountRef: String,
+        groupIdHex: String,
+        settledItemMessageIdHexes: Set<String>
+    ) async {
+        await reconcileDeliveredNotificationsAfterRead(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            readMessageIdHexes: settledItemMessageIdHexes,
+            conversationStillHasUnread: true
+        )
     }
 
     private func pendingNotificationDescriptors() async -> [DeliveredNotificationDescriptor] {

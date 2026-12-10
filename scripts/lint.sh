@@ -3,9 +3,9 @@
 # scripts/lint.sh — single source of truth for Swift linting in this repo.
 #
 # Used by:
-#   - `just lint`            (manual local invocation)
-#   - `just precommit`       (full local gate before push)
-#   - `.github/workflows/lint.yml` (CI gate)
+#   - `just lint` / `just checks` (manual local invocation)
+#   - `just precommit`            (full local gate before push)
+#   - `.github/workflows/ios-ci.yml` via `.github/actions/static-checks/action.yml` (CI gate)
 #
 # Reads the CI env var to switch reporter:
 #   CI=true        → github-actions-logging   (inline PR annotations)
@@ -19,7 +19,7 @@
 
 set -euo pipefail
 
-REQUIRED_SWIFTLINT_VERSION="0.65.1"   # bump in lockstep with .github/workflows/lint.yml
+REQUIRED_SWIFTLINT_VERSION="0.65.1"   # bump in lockstep with .github/actions/static-checks/action.yml
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"

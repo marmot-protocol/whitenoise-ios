@@ -61,8 +61,16 @@ nonisolated enum DictationModelStatus: Equatable {
 /// attachments or a reply), release must not send it unseen.
 nonisolated struct ComposerHoldSnapshot: Equatable {
     var draft: String
-    var attachmentIDs: [UUID]
+    var attachmentIDs: [MediaDraftAttachment.ID]
     var replyTargetMessageIdHex: String?
+}
+
+/// A voice note clears only the text its hold started with; text typed or
+/// dictated while the note was preparing stays for the user to send.
+nonisolated enum VoiceNoteDraftText {
+    static func draftAfterAttaching(current: String, atHoldStart: String) -> String {
+        current == atHoldStart ? "" : current
+    }
 }
 
 /// Joins dictated text onto the existing draft.

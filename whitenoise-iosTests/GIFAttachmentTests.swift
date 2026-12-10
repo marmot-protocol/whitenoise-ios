@@ -197,4 +197,114 @@ struct GIFAttachmentTests {
         #expect(attachment.fileName.hasSuffix(".jpg"))
         #expect(try AttachmentGIF.source(from: attachment.data) == nil)
     }
+
+    // MARK: - Animated WebP
+
+    private func makeStaticWebP() throws -> Data {
+        try #require(Data(base64Encoded: "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="))
+    }
+
+    private func makeAnimatedWebP(
+        canvasWidth: Int = 1,
+        canvasHeight: Int = 1,
+        frameCount: Int = 2,
+        loopCount: Int = 2
+    ) throws -> Data {
+        func le16(_ value: Int) -> [UInt8] {
+            [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)]
+        }
+        func le24(_ value: Int) -> [UInt8] {
+            [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF), UInt8((value >> 16) & 0xFF)]
+        }
+        func le32(_ value: Int) -> [UInt8] {
+            [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF), UInt8((value >> 16) & 0xFF), UInt8((value >> 24) & 0xFF)]
+        }
+        func chunk(_ fourCC: String, _ payload: [UInt8]) -> [UInt8] {
+            var bytes = Array(fourCC.utf8) + le32(payload.count) + payload
+            if !payload.count.isMultiple(of: 2) { bytes.append(0) }
+            return bytes
+        }
+
+        let staticWebP = try makeStaticWebP()
+        let vp8lChunk = Array(staticWebP.dropFirst(12))
+        let vp8x = chunk("VP8X", [0x12, 0x00, 0x00, 0x00] + le24(canvasWidth - 1) + le24(canvasHeight - 1))
+        let anim = chunk("ANIM", [0x00, 0x00, 0x00, 0x00] + le16(loopCount))
+        var body = Array("WEBP".utf8) + vp8x + anim
+        for _ in 0..<frameCount {
+            let anmfPayload = le24(0) + le24(0) + le24(0) + le24(0) + le24(80) + [0x00] + vp8lChunk
+            body += chunk("ANMF", anmfPayload)
+        }
+        return Data(Array("RIFF".utf8) + le32(body.count) + body)
+    }
+
+    @Test func recognizesWebPSignature() throws {
+        #expect(AttachmentGIF.hasWebPSignature(try makeStaticWebP()))
+        #expect(AttachmentGIF.hasWebPSignature(try makeAnimatedWebP()))
+        #expect(!AttachmentGIF.hasWebPSignature(try makeGIF()))
+        #expect(!AttachmentGIF.hasWebPSignature(Data([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])))
+        #expect(!AttachmentGIF.hasWebPSignature(Data("RIFF".utf8)))
+    }
+
+    @Test(arguments: ["image/webp", "Image/WebP", " image/webp; charset=binary "])
+    func recognizesWebPMediaType(mediaType: String) {
+        let item = MessageMediaAttachment(id: "webp", reference: nil, fileName: "sticker.webp",
+            mediaType: mediaType, dim: nil, localData: nil)
+        #expect(item.isWebP)
+        #expect(!item.isGIF)
+        #expect(item.supportsAnimatedPlayback)
+        #expect(item.isTranscriptGalleryMedia)
+
+        let still = MessageMediaAttachment(id: "still", reference: nil, fileName: "photo.jpg",
+            mediaType: "image/jpeg", dim: nil, localData: nil)
+        #expect(!still.isWebP)
+        #expect(!still.supportsAnimatedPlayback)
+    }
+
+    @Test func animatedSourceAcceptsAnimatedWebPAndSkipsStaticWebP() throws {
+        let animated = try makeAnimatedWebP(frameCount: 2, loopCount: 3)
+        let animatedSource = try #require(try AttachmentGIF.animatedSource(from: animated))
+        #expect(CGImageSourceGetType(animatedSource) as String? == UTType.webP.identifier)
+        #expect(CGImageSourceGetCount(animatedSource) == 2)
+        #expect(GiphyAnimatedImageUIView.sourceLoopCount(for: animatedSource) == 3)
+
+        let infinite = try makeAnimatedWebP(frameCount: 2, loopCount: 0)
+        let infiniteSource = try #require(try AttachmentGIF.animatedSource(from: infinite))
+        #expect(GiphyAnimatedImageUIView.sourceLoopCount(for: infiniteSource) == 0)
+
+        let still = try makeStaticWebP()
+        #expect(try AttachmentGIF.animatedSource(from: still) == nil)
+
+        // Extended VP8X WebP without the animation flag (0x02) stays a still without invoking ImageIO.
+        var staticVP8X = try makeAnimatedWebP(frameCount: 2, loopCount: 0)
+        staticVP8X[20] &= ~0x02
+        #expect(try AttachmentGIF.animatedSource(from: staticVP8X) == nil)
+    }
+
+    @Test func animatedSourceRejectsUnsafeOrCorruptWebP() throws {
+        let truncated = Data(try makeAnimatedWebP().prefix(40))
+        #expect(throws: MediaDraftProcessor.Failure.self) {
+            try AttachmentGIF.animatedSource(from: truncated)
+        }
+
+        let oversizedCanvas = try makeAnimatedWebP(canvasWidth: 5000, canvasHeight: 1, frameCount: 2)
+        #expect(throws: MediaDraftProcessor.Failure.self) {
+            try AttachmentGIF.animatedSource(from: oversizedCanvas)
+        }
+
+        let excessiveCanvasPixels = try makeAnimatedWebP(canvasWidth: 4096, canvasHeight: 4096, frameCount: 3)
+        #expect(throws: MediaDraftProcessor.Failure.self) {
+            try AttachmentGIF.animatedSource(from: excessiveCanvasPixels)
+        }
+
+        let overlong = try makeAnimatedWebP(frameCount: 1001)
+        #expect(throws: MediaDraftProcessor.Failure.self) {
+            try AttachmentGIF.animatedSource(from: overlong)
+        }
+
+        var oversizedBytes = try makeAnimatedWebP()
+        oversizedBytes.append(Data(repeating: 0, count: MediaDraftProcessor.maxImageAttachmentBytes))
+        #expect(throws: MediaDraftProcessor.Failure.self) {
+            try AttachmentGIF.animatedSource(from: oversizedBytes)
+        }
+    }
 }

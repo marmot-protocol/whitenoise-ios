@@ -344,6 +344,19 @@ final class GiphyAnimatedImageUIView: UIImageView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    nonisolated static func sourceLoopCount(for source: CGImageSource) -> Int {
+        let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        if let loops = gif?[kCGImagePropertyGIFLoopCount] as? Int {
+            return loops
+        }
+        let webp = properties?[kCGImagePropertyWebPDictionary] as? [CFString: Any]
+        if let loops = webp?[kCGImagePropertyWebPLoopCount] as? Int {
+            return loops
+        }
+        return 1
+    }
+
     func play(data: Data, id: UUID, loopMode: LoopMode = .forever, onCompletion: ((PlaybackEnd) -> Void)? = nil) {
         guard playbackID != id else { return }
         stop()
@@ -355,9 +368,7 @@ final class GiphyAnimatedImageUIView: UIImageView {
         var remainingFrames: Int?
         if loopMode == .source,
            let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
-            let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
-            let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-            let loops = gif?[kCGImagePropertyGIFLoopCount] as? Int ?? 1
+            let loops = Self.sourceLoopCount(for: source)
             if loops > 0 {
                 remainingFrames = CGImageSourceGetCount(source) * loops
             }

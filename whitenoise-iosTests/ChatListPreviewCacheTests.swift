@@ -384,6 +384,114 @@ struct ChatListPreviewCacheTests {
         }
     }
 
+    @Test func endedMembershipShowsTheSystemRowThatEndedIt() throws {
+        let alice = hex("aa")
+        let me = hex("cc")
+        let naming = GroupSystemEventNaming(currentAccountIdHex: me, displayName: names)
+        let cases: [(membership: SelfMembershipFfi, event: GroupSystemEventFfi)] = [
+            (.removed, systemEvent("group_disbanded", actor: alice)),
+            (.removed, systemEvent("member_removed", actor: alice, subject: me)),
+            (.left, systemEvent("member_left", actor: me))
+        ]
+        for language in [AppLanguage.english, .spanish] {
+            try withAppLanguage(language) {
+                for testCase in cases {
+                    let conversationText = try #require(GroupSystemEventPresentation.displayText(
+                        projected: testCase.event, sender: alice, currentAccountIdHex: me, displayName: names
+                    ))
+                    let item = endedItem(testCase.event, membership: testCase.membership, naming: naming)
+
+                    #expect(item.departureStatus == .membershipEnded(testCase.membership))
+                    #expect(ChatRow.previewPresentation(
+                        for: item, activeAccountIdHex: me, senderName: { _ in "Wrong sender" }
+                    ) == ChatRowPreviewPresentation(prefix: nil, body: conversationText))
+                }
+            }
+        }
+    }
+
+    @Test func endedMembershipKeepsTheDepartureTextWhenTheLatestSystemRowIsUnrelated() {
+        let alice = hex("aa")
+        let bob = hex("bb")
+        let me = hex("cc")
+        let naming = GroupSystemEventNaming(currentAccountIdHex: me, displayName: names)
+        let cases: [(membership: SelfMembershipFfi, event: GroupSystemEventFfi, expected: String)] = [
+            (.deviceRemoved, systemEvent("group_renamed", actor: alice, name: "Walks"),
+             L10n.string("You were removed from this chat.")),
+            (.removed, systemEvent("member_added", actor: alice, subject: bob),
+             L10n.string("You were removed from this chat.")),
+            (.removed, systemEvent("member_removed", actor: alice, subject: bob),
+             L10n.string("You were removed from this chat.")),
+            (.left, systemEvent("member_left", actor: bob),
+             L10n.string("You left this chat."))
+        ]
+        for testCase in cases {
+            let item = endedItem(testCase.event, membership: testCase.membership, naming: naming)
+
+            #expect(ChatRow.previewPresentation(
+                for: item, activeAccountIdHex: me, senderName: { _ in "Wrong sender" }
+            ) == ChatRowPreviewPresentation(prefix: nil, body: testCase.expected))
+        }
+    }
+
+    @Test func endedMembershipIgnoresAnUnprojectedSystemRow() {
+        let alice = hex("aa")
+        let me = hex("cc")
+        let item = ChatsListViewModel.Item(
+            row: row(
+                lastMessage: preview(
+                    sender: alice,
+                    plaintext: #"{"v":1,"system_type":"group_disbanded","data":{"actor":"\#(alice)"}}"#,
+                    kind: MessageSemantics.kindGroupSystem
+                ),
+                selfMembership: .removed
+            ),
+            avatarURL: nil,
+            title: "Room",
+            systemEventNaming: GroupSystemEventNaming(currentAccountIdHex: me, displayName: names)
+        )
+
+        #expect(item.previewText?.isEmpty != false)
+        #expect(ChatRow.previewPresentation(
+            for: item, activeAccountIdHex: me, senderName: { _ in "Wrong sender" }
+        ) == ChatRowPreviewPresentation(prefix: nil, body: L10n.string("You were removed from this chat.")))
+    }
+
+    @Test func disbandedGroupPreviewNamesWhoEndedIt() {
+        let actor = hex("aa")
+        withAppLanguage(.spanish) {
+            let item = ChatsListViewModel.Item(
+                row: row(
+                    lastMessage: preview(
+                        sender: actor, plaintext: "",
+                        kind: MessageSemantics.kindGroupSystem,
+                        groupSystem: systemEvent("group_disbanded", actor: actor)
+                    ),
+                    selfMembership: .removed
+                ),
+                avatarURL: nil,
+                title: "Room",
+                systemEventNaming: GroupSystemEventNaming(currentAccountIdHex: hex("cc"), displayName: names)
+            )
+
+            #expect(ChatRow.previewPresentation(
+                for: item, activeAccountIdHex: hex("cc"), senderName: { $0 }
+            ).body == L10n.formatted("%@ ended the group", "Alice"))
+        }
+    }
+
+    @Test func endedMembershipWithoutASystemRowKeepsTheDepartureText() {
+        let item = ChatsListViewModel.Item(
+            row: row(lastMessage: preview(plaintext: "bye"), selfMembership: .removed),
+            avatarURL: nil,
+            title: "Room"
+        )
+
+        #expect(ChatRow.previewPresentation(
+            for: item, activeAccountIdHex: nil, senderName: { $0 }
+        ).body == L10n.string("You were removed from this chat."))
+    }
+
     @Test func groupSystemPreviewUsesTheSenderWhenTheProjectionOmitsTheActor() {
         let subject = hex("bb")
         withAppLanguage(.english) {
@@ -753,11 +861,42 @@ struct ChatListPreviewCacheTests {
         )
     }
 
+    private func endedItem(
+        _ event: GroupSystemEventFfi,
+        membership: SelfMembershipFfi,
+        naming: GroupSystemEventNaming
+    ) -> ChatsListViewModel.Item {
+        ChatsListViewModel.Item(
+            row: row(
+                lastMessage: preview(
+                    sender: hex("aa"), plaintext: "",
+                    kind: MessageSemantics.kindGroupSystem, groupSystem: event
+                ),
+                selfMembership: membership
+            ),
+            avatarURL: nil,
+            title: "Room",
+            isDirectMessage: false,
+            systemEventNaming: naming
+        )
+    }
+
     private func memberAdded(actor: String?, subject: String?) -> GroupSystemEventFfi {
         GroupSystemEventFfi(
             provenance: .authenticatedGroupState, actorDisplayName: nil, subjectDisplayName: nil,
             systemType: "member_added", text: "Member added", actorAccountIdHex: actor,
             subjectAccountIdHex: subject, name: nil, oldName: nil,
+            oldRetentionSeconds: nil, newRetentionSeconds: nil
+        )
+    }
+
+    private func systemEvent(
+        _ systemType: String, actor: String?, subject: String? = nil, name: String? = nil
+    ) -> GroupSystemEventFfi {
+        GroupSystemEventFfi(
+            provenance: .authenticatedGroupState, actorDisplayName: nil, subjectDisplayName: nil,
+            systemType: systemType, text: "", actorAccountIdHex: actor,
+            subjectAccountIdHex: subject, name: name, oldName: nil,
             oldRetentionSeconds: nil, newRetentionSeconds: nil
         )
     }

@@ -183,10 +183,28 @@ nonisolated struct NotificationCatchUpCalls: Sendable {
     )
 }
 
+/// Names the accounts a foreground notification's preview mentions, from MDK's
+/// local identity cache. Nothing is read when the preview mode hides text.
+nonisolated struct NotificationMentionNameRead: Sendable {
+    var read: @MainActor (MarmotClient, NotificationUpdateFfi) async -> [String: String]
+
+    static let live = NotificationMentionNameRead { client, update in
+        let accountIdHexes = LocalNotificationProjection.mentionLookupAccountIdHexes(
+            in: [update],
+            previewMode: NotificationPreviewStore.mode()
+        )
+        guard !accountIdHexes.isEmpty else { return [:] }
+        return await client.profileProjections(
+            for: accountIdHexes.map { ProfileProjectionRequest(accountIdHex: $0, localAccountLabel: nil) }
+        ).compactMapValues(\.knownDisplayName)
+    }
+}
+
 @MainActor
 @Observable
 final class NotificationCoordinator {
     @ObservationIgnored private let catchUpCalls: NotificationCatchUpCalls
+    @ObservationIgnored private let mentionNameRead: NotificationMentionNameRead
     @ObservationIgnored private let notificationDriver = NotificationDriver()
     @ObservationIgnored private var nativePushRegistrationTask: Task<Void, Never>?
     @ObservationIgnored private var connectivityCatchUpTask: Task<Void, Never>?
@@ -195,8 +213,12 @@ final class NotificationCoordinator {
     private(set) var isForegroundCatchUpRunning = false
     private var notificationSubscriptionFailureToastPresented = false
     private var nativePushRegistrationFailureToastPresented = false
-    init(catchUpCalls: NotificationCatchUpCalls = .live) {
+    init(
+        catchUpCalls: NotificationCatchUpCalls = .live,
+        mentionNameRead: NotificationMentionNameRead = .live
+    ) {
         self.catchUpCalls = catchUpCalls
+        self.mentionNameRead = mentionNameRead
     }
 
     private static let notificationSubscriptionInitialRetryDelayNanoseconds: UInt64 = 1_000_000_000
@@ -242,35 +264,7 @@ final class NotificationCoordinator {
             },
             present: { [weak self, weak host] update in
                 guard let self, let host else { return }
-                guard self.canPresentRuntimeNotificationUpdate(host: host) else { return }
-                let localNotificationsEnabled = await self.localNotificationsEnabledForPresentation(
-                    accountRef: update.accountRef,
-                    host: host
-                )
-                let isArchived = await self.chatIsArchivedForPresentation(update: update, host: host)
-                guard self.canPresentRuntimeNotificationUpdate(host: host) else { return }
-                let shouldPresent = await MainActor.run {
-                    guard self.canPresentRuntimeNotificationUpdate(host: host) else { return false }
-                    // Read at the decision point so a mode change during the
-                    // off-main settings read can't present against a stale value.
-                    let notifyMode = ChatMuteStore.notifyMode(
-                        accountIdHex: update.accountIdHex,
-                        groupIdHex: update.groupIdHex
-                    )
-                    let mentionsBreakThroughMute = MutedChatMentionsStore.mentionsBreakThroughMute()
-                    self.noteNotificationSubscriptionDelivery()
-                    return self.shouldPresentLocalNotification(
-                        update,
-                        localNotificationsEnabled: localNotificationsEnabled,
-                        isArchived: isArchived,
-                        notifyMode: notifyMode,
-                        mentionsBreakThroughMute: mentionsBreakThroughMute,
-                        host: host
-                    )
-                }
-                guard shouldPresent else { return }
-                guard self.canPresentRuntimeNotificationUpdate(host: host) else { return }
-                await host.notifications.present(update: update)
+                await self.presentRuntimeNotificationUpdate(update, host: host)
             },
             reportError: { [weak self, weak host] error in
                 guard let self, let host else { return }
@@ -280,6 +274,44 @@ final class NotificationCoordinator {
             }
         )
         notificationDriver.start(runner: runner)
+    }
+
+    /// Every read happens before the last eligibility check, so nothing that
+    /// changes during a read (scene, runtime, sign-out, visible chat) is missed.
+    func presentRuntimeNotificationUpdate(
+        _ update: NotificationUpdateFfi,
+        host: NotificationCoordinatorHost
+    ) async {
+        guard canPresentRuntimeNotificationUpdate(host: host) else { return }
+        let localNotificationsEnabled = await localNotificationsEnabledForPresentation(
+            accountRef: update.accountRef,
+            host: host
+        )
+        let isArchived = await chatIsArchivedForPresentation(update: update, host: host)
+        let knownNames = await mentionedNamesForPresentation(update: update, host: host)
+        guard canPresentRuntimeNotificationUpdate(host: host) else { return }
+        let shouldPresent = await MainActor.run {
+            guard self.canPresentRuntimeNotificationUpdate(host: host) else { return false }
+            // Read at the decision point so a mode change during the
+            // off-main settings read can't present against a stale value.
+            let notifyMode = ChatMuteStore.notifyMode(
+                accountIdHex: update.accountIdHex,
+                groupIdHex: update.groupIdHex
+            )
+            let mentionsBreakThroughMute = MutedChatMentionsStore.mentionsBreakThroughMute()
+            self.noteNotificationSubscriptionDelivery()
+            return self.shouldPresentLocalNotification(
+                update,
+                localNotificationsEnabled: localNotificationsEnabled,
+                isArchived: isArchived,
+                notifyMode: notifyMode,
+                mentionsBreakThroughMute: mentionsBreakThroughMute,
+                host: host
+            )
+        }
+        guard shouldPresent else { return }
+        guard canPresentRuntimeNotificationUpdate(host: host) else { return }
+        await host.notifications.present(update: update, knownNames: knownNames)
     }
 
     @discardableResult
@@ -392,6 +424,19 @@ final class NotificationCoordinator {
               let client = host.client
         else { return true }
         return await client.localNotificationsEnabledForPresentation(accountRef: accountRef)
+    }
+
+    private func mentionedNamesForPresentation(
+        update: NotificationUpdateFfi,
+        host: NotificationCoordinatorHost
+    ) async -> [String: String] {
+        guard !Task.isCancelled,
+              host.isAppSceneActive,
+              !host.runtimeSuspendedForBackground,
+              !host.isRuntimeSuspendingForNotificationCoordinator,
+              let client = host.client
+        else { return [:] }
+        return await mentionNameRead.read(client, update)
     }
 
     func notificationSettings(
@@ -664,10 +709,13 @@ final class NotificationCoordinator {
     }
 
     func cancelNativePushRegistrationTask() async {
-        let task = nativePushRegistrationTask
-        nativePushRegistrationTask = nil
-        task?.cancel()
-        await task?.value
+        while let task = nativePushRegistrationTask {
+            task.cancel()
+            await task.value
+            if nativePushRegistrationTask == task {
+                nativePushRegistrationTask = nil
+            }
+        }
     }
 
     func catchUpAfterForegroundActivation(host: NotificationCoordinatorHost) async {

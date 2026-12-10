@@ -75,6 +75,16 @@ final class ChatsListViewModel {
         category: "Performance"
     )
 
+    enum ManualUnreadOutcome: Equatable {
+        /// Marmot accepted the write and the row it returned was applied.
+        case applied
+        /// Marmot accepted the write, but the answer was not applied: the account,
+        /// the runtime or the task changed, or the chat's row changed during the call.
+        case superseded
+        /// The call could not be made, or Marmot reported an error.
+        case failed
+    }
+
     struct Item: Equatable, Identifiable {
         let row: ChatListRowFfi
         let avatarURL: URL?
@@ -724,6 +734,55 @@ final class ChatsListViewModel {
             return
         } catch {
             // The subscription remains authoritative and may still deliver it.
+        }
+    }
+
+    /// Opening a chat clears its manual unread reminder, as Mark Read does.
+    /// The conversation's read marker only calls Marmot when the read position
+    /// advances, so a reminder on an already-read chat would otherwise survive
+    /// the visit. A chat with unread messages is left to the read marker, whose
+    /// mark also clears the reminder. Best-effort: Mark Read still clears it.
+    func clearManualUnreadReminderOnOpen(groupIdHex: String) async {
+        guard let previousItem = item(groupIdHex: groupIdHex),
+              previousItem.row.manuallyMarkedUnread, previousItem.row.unreadCount == 0
+        else { return }
+        // The result is ignored. A newer row or a failure leaves the reminder to the
+        // subscription and to Mark Read.
+        await setManuallyUnread(groupIdHex: groupIdHex, manuallyUnread: false)
+    }
+
+    /// Sets or clears a chat's manual unread reminder and applies the row Marmot
+    /// returns. `.applied` means the row was applied. `.superseded` means Marmot
+    /// accepted the write but its answer was not applied, because the account,
+    /// the runtime or the task changed, or the chat's row changed during the call.
+    /// `.failed` means the call could not be made or Marmot reported an error.
+    @discardableResult
+    func setManuallyUnread(groupIdHex: String, manuallyUnread: Bool) async -> ManualUnreadOutcome {
+        guard let accountRef = currentAccount, let appState, appState.canUseLiveRuntimeWork else { return .failed }
+        do {
+            let generation = appState.runtimeGeneration
+            let startedRow = item(groupIdHex: groupIdHex)?.row
+            let row = try await projectionClient(appState).setChatManuallyUnread(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                manuallyUnread: manuallyUnread
+            )
+            guard !Task.isCancelled, currentAccount == accountRef,
+                  appState.runtimeGeneration == generation,
+                  // A newer row from the subscription wins; it carries the change too.
+                  item(groupIdHex: groupIdHex)?.row == startedRow
+            else { return .superseded }
+            if let row {
+                applyChatListRow(row)
+                // Keep the retained destination copy current: the window may drop this chat, and a stale copy
+                // would make every foreground resume send the same clear again.
+                if destinationItems[groupIdHex] != nil {
+                    destinationItems[groupIdHex] = itemByGroupId[groupIdHex]
+                }
+            }
+            return .applied
+        } catch {
+            return .failed
         }
     }
 

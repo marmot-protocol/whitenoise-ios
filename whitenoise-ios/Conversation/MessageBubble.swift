@@ -408,6 +408,7 @@ extension MessageBubble: Equatable {
             && (lhs.onGoToMessage == nil) == (rhs.onGoToMessage == nil)
             && (lhs.onViewEditHistory == nil) == (rhs.onViewEditHistory == nil)
             && (lhs.onTapReaction == nil) == (rhs.onTapReaction == nil)
+            && (lhs.onOpenReactionPicker == nil) == (rhs.onOpenReactionPicker == nil)
             && (lhs.onFailedTap == nil) == (rhs.onFailedTap == nil)
             && (lhs.onSenderAvatarTap == nil) == (rhs.onSenderAvatarTap == nil)
     }
@@ -490,6 +491,7 @@ struct MessageBubble: View {
     var identityAvatar: ((String) -> URL?)? = nil
     var identityAvatarAsset: ((String) -> AvatarAssetFfi?)? = nil
     var onTapReaction: ((ConversationViewModel.ReactionTally) -> Void)?
+    var onOpenReactionPicker: (() -> Void)?
     var onShowReactionDetails: (String?) -> Void = { _ in }
     var onReplyPreviewTap: () -> Void = {}
     var onLoadMedia = ConversationMediaLoader { _ in Data() }
@@ -1710,9 +1712,7 @@ struct MessageBubble: View {
         return ReactionMetadataRowLayout(reactionsOnLeadingEdge: isFromMe) {
             ReactionPillLayout(preHiddenReactionCount: preHiddenCount, alignsLeading: isFromMe) {
                 ForEach(Array(pills.enumerated()), id: \.element.emoji) { index, tally in
-                    reactionChip(emoji: tally.emoji, mine: tally.mine, onTap: {
-                        if let onTapReaction { onTapReaction(tally) } else { onShowReactionDetails(tally.emoji) }
-                    }) {
+                    reactionChip(emoji: tally.emoji, mine: tally.mine) {
                         reactionLabel(tally)
                     }
                     .layoutValue(key: ReactionMetadataSubviewRoleKey.self, value: .reaction(index))
@@ -1721,7 +1721,7 @@ struct MessageBubble: View {
                     let hiddenCount = preHiddenCount + hiddenRenderedCount
                     if hiddenCount > 0 {
                         let includesMine = allPills.suffix(hiddenRenderedCount + allPills.count - pills.count).contains(where: \.mine)
-                        reactionChip(emoji: nil, mine: includesMine, onTap: { onShowReactionDetails(nil) }) {
+                        reactionChip(emoji: nil, mine: includesMine) {
                             if pills.isEmpty {
                                 Text(L10n.string("Reactions"))
                             } else {
@@ -1740,6 +1740,9 @@ struct MessageBubble: View {
                     .accessibilityValue(L10n.plural("%lld reactions", Int64(totalCount)))
                     .accessibilityAddTraits(mine ? .isSelected : [])
                     .accessibilityActions {
+                        if let onOpenReactionPicker {
+                            Button(L10n.string("More reactions")) { onOpenReactionPicker() }
+                        }
                         if let onTapReaction {
                             ForEach(pills, id: \.emoji) { tally in
                                 let name = CustomEmojiShortcode.spokenReaction(tally.emoji)
@@ -1761,7 +1764,7 @@ struct MessageBubble: View {
         .padding(.top, -7)
     }
 
-    private func reactionChip<Label: View>(emoji: String?, mine: Bool, onTap: @escaping () -> Void,
+    private func reactionChip<Label: View>(emoji: String?, mine: Bool,
                                            @ViewBuilder label: () -> Label) -> some View {
         label()
             .font(.system(size: 12, weight: .bold, design: .monospaced))
@@ -1779,8 +1782,8 @@ struct MessageBubble: View {
             .contentShape(.rect)
             .gesture(
                 LongPressGesture()
-                    .onEnded { _ in onShowReactionDetails(emoji) }
-                    .exclusively(before: TapGesture().onEnded(onTap))
+                    .onEnded { _ in onOpenReactionPicker?() }
+                    .exclusively(before: TapGesture().onEnded { onShowReactionDetails(emoji) })
             )
     }
 
@@ -2906,7 +2909,7 @@ private struct MessageMediaTile: View {
         // the tapped slot's own bytes and acquisition state.
         if let cached, demand == .automatic || item.reference == nil {
             image = cached.image
-            gifData = item.isGIF ? cached.sourceData : nil
+            gifData = item.supportsAnimatedPlayback ? cached.sourceData : nil
             loadedImageID = item.id
             didFail = false
             return cached.sourceData
@@ -2942,7 +2945,7 @@ private struct MessageMediaTile: View {
                 return nil
             }
             image = decoded
-            gifData = item.isGIF ? data : nil
+            gifData = item.supportsAnimatedPlayback ? data : nil
             loadedImageID = item.id
             if cached == nil {
                 MessageMediaThumbnailDecoder.store(decoded, sourceData: data, for: thumbnailCacheKey, maxPixelSize: maxPixelSize)
@@ -5192,7 +5195,7 @@ private struct MessageMediaFullscreenImagePage: View {
                 WNMediaSurface().ignoresSafeArea()
 
                 if let image {
-                    AttachmentGIFPlayback(contentID: item.id, data: item.isGIF ? imageData : nil,
+                    AttachmentGIFPlayback(contentID: item.id, data: item.supportsAnimatedPlayback ? imageData : nil,
                         activity: isSelected ? .active : .inactive) { playback in
                         ZoomableMediaImage(image: image, isSelected: isSelected,
                             onTap: onToggleChrome, onZoomChanged: onZoomChanged,

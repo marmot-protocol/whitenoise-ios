@@ -153,8 +153,9 @@ nonisolated enum NewDeviceLinkStep: Equatable {
 
 /// What the device already signed in shows for one link request.
 nonisolated enum DeviceLinkPromptPresentation {
-    /// Whether the request still waits on this device, so it may present itself.
-    /// One MDK can't link yet presents itself too, saying why, as on the Mac.
+    /// Whether the request still waits on this device, so it surfaces in the
+    /// Chats banner and Devices screen (including ones MDK can't link yet,
+    /// which explain why once opened).
     static func needsAttention(_ state: DeviceLinkPromptStateFfi) -> Bool {
         switch state {
         case .preparing, .comparing, .competingRequests, .rateLimited, .cannotLink, .tooManyDevices, .linking: true
@@ -210,28 +211,50 @@ nonisolated enum DeviceLinkPromptPresentation {
     }
 }
 
-/// Which link request, if any, presents itself on the device already signed in.
+/// Lists waiting link requests for the Chats banner and Devices screen.
 nonisolated enum DeviceLinkPromptPolicy {
-    /// Keeps the request already on screen while MDK still lists it, through
-    /// its finished states, so the user sees the outcome. Otherwise the newest
-    /// request that needs attention and that the user hasn't put away.
-    static func promptToPresent(
-        prompts: [DeviceLinkPromptFfi],
-        presentedID: String?,
-        dismissedIDs: Set<String>
-    ) -> String? {
-        if let presentedID, prompts.contains(where: { $0.promptId == presentedID }) {
-            return presentedID
-        }
-        return prompts.last {
-            !dismissedIDs.contains($0.promptId) && DeviceLinkPromptPresentation.needsAttention($0.state)
-        }?.promptId
-    }
-
     /// Requests still waiting here, newest first, for the Devices screen and
     /// the Chats banner.
     static func pending(_ prompts: [DeviceLinkPromptFfi]) -> [DeviceLinkPromptFfi] {
         prompts.filter { DeviceLinkPromptPresentation.needsAttention($0.state) }.reversed()
+    }
+}
+
+/// Tracks unanswered or declined link requests in an in-memory rolling window
+/// so repeated prompts escalate to a single warning banner while a request is
+/// waiting. This is a UI heuristic cleared on relaunch, not durable MDK
+/// security state; durable prompt history belongs in MDK.
+nonisolated struct DeviceLinkRepeatedRequestTracker: Equatable, Sendable {
+    static let windowSeconds: TimeInterval = 3_600
+    static let warningThreshold = 2
+
+    private(set) var seenRequests: [String: Date] = [:]
+    private(set) var approvedRequests: Set<String> = []
+
+    mutating func record(promptIDs: [String], at now: Date = .now) {
+        let currentIDs = Set(promptIDs)
+        prune(before: now.addingTimeInterval(-Self.windowSeconds), keeping: currentIDs)
+        for promptID in promptIDs
+        where seenRequests[promptID] == nil && !approvedRequests.contains(promptID) {
+            seenRequests[promptID] = now
+        }
+    }
+
+    /// Approved requests are expected user-initiated links, not suspicious
+    /// unanswered/declined attempts, so remove them from the tracker and ignore
+    /// stale snapshots that still list them.
+    mutating func recordApproved(promptID: String) {
+        approvedRequests.insert(promptID)
+        seenRequests.removeValue(forKey: promptID)
+    }
+
+    func hasRepeatedRequests(at now: Date = .now) -> Bool {
+        let cutoff = now.addingTimeInterval(-Self.windowSeconds)
+        return seenRequests.values.count(where: { $0 >= cutoff }) >= Self.warningThreshold
+    }
+
+    private mutating func prune(before cutoff: Date, keeping activeIDs: Set<String>) {
+        seenRequests = seenRequests.filter { $0.value >= cutoff || activeIDs.contains($0.key) }
     }
 }
 
@@ -471,6 +494,7 @@ nonisolated struct ChatSyncProgressBanner: Equatable {
 /// The one device item the Chats list shows above the chats, most urgent first.
 nonisolated enum DeviceAttentionBanner: Equatable {
     case compromiseWarning
+    case repeatedLinkRequests
     case linkRequest(promptID: String)
     case linkingThisDevice
     case otherProfileLinkRequest(OtherProfileLinkRequest)
@@ -481,6 +505,7 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         compromiseWarningCount: Int,
         pendingPromptIDs: [String],
         presentedPromptID: String?,
+        hasRepeatedLinkRequests: Bool = false,
         newDeviceStep: NewDeviceLinkStep,
         newDeviceFlowVisible: Bool,
         otherProfileRequest: OtherProfileLinkRequest? = nil,
@@ -490,7 +515,7 @@ nonisolated enum DeviceAttentionBanner: Equatable {
     ) -> DeviceAttentionBanner? {
         if compromiseWarningCount > 0 { return .compromiseWarning }
         if let promptID = pendingPromptIDs.first(where: { $0 != presentedPromptID }) {
-            return .linkRequest(promptID: promptID)
+            return hasRepeatedLinkRequests ? .repeatedLinkRequests : .linkRequest(promptID: promptID)
         }
         if newDeviceStep.isInProgress, !newDeviceFlowVisible { return .linkingThisDevice }
         if let otherProfileRequest { return .otherProfileLinkRequest(otherProfileRequest) }
@@ -530,6 +555,52 @@ nonisolated struct AccountDevicesBlockerRow: Identifiable, Equatable {
 }
 
 nonisolated enum AccountDevicesActivationPresentation {
+    enum EnableOutcome: Equatable, Sendable {
+        case confirmed
+        case queued
+        case awaitingConfirmation
+
+        @MainActor var toast: Toast {
+            switch self {
+            case .confirmed:
+                return .success(
+                    L10n.string("Linked devices turned on"),
+                    message: L10n.string("Members’ linked devices can now join this chat.")
+                )
+            case .queued:
+                return .warning(
+                    L10n.string("Linked devices pending"),
+                    message: L10n.string("Saved and waiting to send. Linked devices can join once the update is confirmed.")
+                )
+            case .awaitingConfirmation:
+                return .warning(
+                    L10n.string("Linked devices pending"),
+                    message: L10n.string("Delivery confirmation is pending. Linked devices can join once the update is confirmed.")
+                )
+            }
+        }
+    }
+
+    /// Resolves the user-facing outcome after `enableAccountDevices` returns.
+    /// Linked devices are reported as enabled only once MDK confirms the commit
+    /// in group state (`refreshedActivation == .alreadyEnabled`). A missing,
+    /// failed, or non-`.alreadyEnabled` refresh—even after `.published`—must
+    /// report a pending outcome rather than claiming linked devices can join.
+    static func enableOutcome(
+        disposition: SendAcceptDispositionFfi,
+        refreshedActivation: AccountDevicesActivationFfi?
+    ) -> EnableOutcome {
+        if refreshedActivation == .alreadyEnabled {
+            return .confirmed
+        }
+        switch disposition {
+        case .acceptedPending:
+            return .queued
+        case .published, .completionUnknown:
+            return .awaitingConfirmation
+        }
+    }
+
     /// Why MDK refused to turn it on. Group details offers the action only on
     /// `eligible`, so this words a refusal that raced a membership change.
     static func blocker(_ activation: AccountDevicesActivationFfi) -> String? {
