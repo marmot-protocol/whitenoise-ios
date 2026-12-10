@@ -83,14 +83,26 @@ final class ComposerRestingSurface: UIControl {
     }
 }
 
+/// Hardware keyboard keys intercepted only while an autocomplete popup is active.
+enum ComposerHardwareKey: Equatable {
+    case upArrow
+    case downArrow
+    case tab
+    case enter
+    case escape
+}
+
 struct ComposerTextInput: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
     let fontSize: CGFloat
     let focusRequest: Int
     let onPasteImage: (UIImage) -> Void
-    var onPasteFiles: (ComposerPastedFileBatch) -> Void = { _ in }
+    var onPasteFiles: (([ComposerPastedFileItem]) -> Void)? = nil
     var onBeginEditing: () -> Void = {}
+    var onSelectionChange: (NSRange) -> Void = { _ in }
+    var selectionOverride: (id: Int, location: Int)? = nil
+    var onHardwareKey: ((ComposerHardwareKey) -> Bool)? = nil
     var dictation: ComposerDictationGesture?
     /// Dictation owns the field; a tap must not raise the keyboard under it.
     var blocksEditing = false
@@ -109,6 +121,7 @@ struct ComposerTextInput: UIViewRepresentable {
         textView.delegate = context.coordinator
         textView.onPasteImage = onPasteImage
         textView.onPasteFiles = onPasteFiles
+        textView.onHardwareKey = onHardwareKey
         textView.backgroundColor = .clear
         textView.font = .systemFont(ofSize: fontSize)
         textView.textColor = .label
@@ -136,6 +149,7 @@ struct ComposerTextInput: UIViewRepresentable {
         context.coordinator.parent = self
         uiView.onPasteImage = onPasteImage
         uiView.onPasteFiles = onPasteFiles
+        uiView.onHardwareKey = onHardwareKey
         context.coordinator.updateDictationAvailability()
         if uiView.text != text {
             uiView.text = text
@@ -145,6 +159,15 @@ struct ComposerTextInput: UIViewRepresentable {
                 fittingWidth: uiView.bounds.width,
                 revealSelection: uiView.isFirstResponder
             )
+        }
+        if let override = selectionOverride,
+           override.id != context.coordinator.lastSelectionOverrideId {
+            context.coordinator.lastSelectionOverrideId = override.id
+            let clamped = min(max(0, override.location), (uiView.text as NSString).length)
+            let range = NSRange(location: clamped, length: 0)
+            if uiView.selectedRange != range {
+                uiView.selectedRange = range
+            }
         }
 
         let receivedFocusRequest = focusRequest > context.coordinator.lastFocusRequest
@@ -186,6 +209,7 @@ struct ComposerTextInput: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: ComposerTextInput
         var lastFocusRequest: Int
+        var lastSelectionOverrideId: Int = 0
         private weak var container: ComposerTextInputContainer?
         private weak var dictationPress: UILongPressGestureRecognizer?
         private var pendingFocusTask: Task<Void, Never>?
@@ -319,6 +343,7 @@ struct ComposerTextInput: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             rememberKeyboardLanguage(of: textView)
             parent.text = textView.text
+            parent.onSelectionChange(textView.selectedRange)
             textView.invalidateIntrinsicContentSize()
             guard let textView = textView as? ImagePasteTextView else { return }
             textView.updateScrollability(
@@ -329,6 +354,7 @@ struct ComposerTextInput: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            parent.onSelectionChange(textView.selectedRange)
             (textView as? ImagePasteTextView)?.revealSelectionAfterLayout()
         }
 
@@ -349,9 +375,61 @@ struct ComposerTextInput: UIViewRepresentable {
 
 final class ImagePasteTextView: UITextView {
     var onPasteImage: ((UIImage) -> Void)?
-    var onPasteFiles: ((ComposerPastedFileBatch) -> Void)?
+    var onPasteFiles: (([ComposerPastedFileItem]) -> Void)?
+    var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
+    private var interceptedHardwareKeyCodes: Set<UIKeyboardHIDUsage> = []
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let onHardwareKey {
+            var remaining = presses
+            for press in presses {
+                guard let key = press.key else { continue }
+                let mapped: ComposerHardwareKey?
+                switch key.keyCode {
+                case .keyboardUpArrow: mapped = .upArrow
+                case .keyboardDownArrow: mapped = .downArrow
+                case .keyboardTab: mapped = .tab
+                case .keyboardReturnOrEnter:
+                    mapped = key.modifierFlags.isEmpty ? .enter : nil
+                case .keyboardEscape: mapped = .escape
+                default: mapped = nil
+                }
+                if let mapped, onHardwareKey(mapped) {
+                    interceptedHardwareKeyCodes.insert(key.keyCode)
+                    remaining.remove(press)
+                }
+            }
+            if remaining.isEmpty { return }
+            super.pressesBegan(remaining, with: event)
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = filterInterceptedPresses(presses)
+        guard !remaining.isEmpty else { return }
+        super.pressesEnded(remaining, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = filterInterceptedPresses(presses)
+        guard !remaining.isEmpty else { return }
+        super.pressesCancelled(remaining, with: event)
+    }
+
+    private func filterInterceptedPresses(_ presses: Set<UIPress>) -> Set<UIPress> {
+        guard !interceptedHardwareKeyCodes.isEmpty else { return presses }
+        var remaining = presses
+        for press in presses {
+            if let keyCode = press.key?.keyCode, interceptedHardwareKeyCodes.remove(keyCode) != nil {
+                remaining.remove(press)
+            }
+        }
+        return remaining
+    }
 
     func naturalContentHeight(fittingWidth: CGFloat) -> CGFloat {
         guard fittingWidth.isFinite, fittingWidth > 0 else { return contentSize.height }
@@ -394,8 +472,7 @@ final class ImagePasteTextView: UITextView {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)),
            UIPasteboard.general.hasImages
-           || UIPasteboard.general.contains(pasteboardTypes: ComposerPasteFilePolicy.pasteboardCheckTypes)
-        {
+           || UIPasteboard.general.contains(pasteboardTypes: ComposerPasteFilePolicy.pasteboardCheckTypes) {
             return true
         }
         return super.canPerformAction(action, withSender: sender)
@@ -414,25 +491,19 @@ final class ImagePasteTextView: UITextView {
             if case .fileAttachments(let fileIndices, let captionIndices) = ComposerPasteFilePolicy.route(
                 descriptors: descriptors
             ) {
-                let files = fileIndices.map { index in
-                    ComposerPastedFileItem(
-                        provider: providers[index],
+                let items: [ComposerPastedFileItem] = fileIndices.map { index in
+                    let provider = providers[index]
+                    return ComposerPastedFileItem(
+                        provider: provider,
                         classification: ComposerPasteFilePolicy.classify(descriptors[index]),
-                        suggestedName: descriptors[index].suggestedName
+                        suggestedName: provider.suggestedName
                     )
                 }
-                let captions: [ComposerPastedCaptionItem] = captionIndices.compactMap { index in
-                    guard let typeIdentifier = ComposerPasteFilePolicy.preferredCaptionTypeIdentifier(
-                        in: descriptors[index].registeredTypeIdentifiers
-                    ) else {
-                        return nil
-                    }
-                    return ComposerPastedCaptionItem(
-                        provider: providers[index],
-                        typeIdentifier: typeIdentifier
-                    )
+                let caption = Self.captionText(from: pasteboard, itemIndices: captionIndices)
+                onPasteFiles(items)
+                if let caption {
+                    insertText(caption)
                 }
-                onPasteFiles(ComposerPastedFileBatch(files: files, captions: captions))
                 return
             }
         }
@@ -459,6 +530,30 @@ final class ImagePasteTextView: UITextView {
         if let text = content.text {
             insertText(text)
         }
+    }
+
+    private static func captionText(from pasteboard: UIPasteboard, itemIndices: [Int]) -> String? {
+        guard !itemIndices.isEmpty else { return nil }
+        let indexSet = IndexSet(itemIndices)
+        let types = [UTType.utf8PlainText.identifier, UTType.plainText.identifier]
+        for type in types {
+            guard let values = pasteboard.values(forPasteboardType: type, inItemSet: indexSet) else {
+                continue
+            }
+            let parts = values.compactMap { value -> String? in
+                if let text = value as? String {
+                    return ComposerImagePasteText.text(string: text, url: nil)
+                }
+                if let data = value as? Data, let text = String(data: data, encoding: .utf8) {
+                    return ComposerImagePasteText.text(string: text, url: nil)
+                }
+                return nil
+            }
+            if !parts.isEmpty {
+                return parts.joined(separator: "\n")
+            }
+        }
+        return nil
     }
 }
 
@@ -496,7 +591,7 @@ enum ComposerRichTextPaste {
     }
 }
 
-nonisolated enum ComposerImagePasteText {
+enum ComposerImagePasteText {
     static func text(string: String?, url: URL?) -> String? {
         guard let string else { return nil }
         let text = string.replacingOccurrences(of: "\u{FFFC}", with: "")

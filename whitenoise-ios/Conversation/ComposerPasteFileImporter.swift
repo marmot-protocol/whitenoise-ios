@@ -26,8 +26,8 @@ nonisolated struct ComposerPasteItemDescriptor: Equatable, Sendable {
     }
 }
 
-/// A single attachment item extracted from `UIPasteboard.itemProviders` during
-/// an explicit user paste action.
+/// A single file item extracted from `UIPasteboard.itemProviders` during an
+/// explicit user paste action.
 nonisolated struct ComposerPastedFileItem: Sendable {
     let classification: ComposerPasteFilePolicy.ItemClassification
     let suggestedName: String?
@@ -48,32 +48,8 @@ nonisolated struct ComposerPastedFileItem: Sendable {
     }
 }
 
-/// A separate inline-text item copied alongside file attachments (never an
-/// attachment item's own textual representation).
-nonisolated struct ComposerPastedCaptionItem: Sendable {
-    let typeIdentifier: String
-    private let providerBox: UncheckedItemProviderBox
-
-    var provider: NSItemProvider {
-        providerBox.provider
-    }
-
-    init(provider: NSItemProvider, typeIdentifier: String) {
-        self.providerBox = UncheckedItemProviderBox(provider: provider)
-        self.typeIdentifier = typeIdentifier
-    }
-}
-
-/// Payload handed from `ImagePasteTextView` to `ConversationView` for an
-/// explicit file paste.
-nonisolated struct ComposerPastedFileBatch: Sendable {
-    let files: [ComposerPastedFileItem]
-    let captions: [ComposerPastedCaptionItem]
-}
-
-/// `NSItemProvider` is not annotated `Sendable` in Foundation, but its
-/// file-representation loading API (`loadFileRepresentation`) is thread-safe
-/// and each item is consumed by a single staging operation.
+/// `NSItemProvider` is not annotated `Sendable` in Foundation, but
+/// `loadFileRepresentation` is thread-safe and each item is consumed once.
 // swiftlint:disable:next no_unchecked_sendable
 private nonisolated final class UncheckedItemProviderBox: @unchecked Sendable {
     let provider: NSItemProvider
@@ -88,20 +64,12 @@ private nonisolated final class UncheckedItemProviderBox: @unchecked Sendable {
 nonisolated enum ComposerPasteFilePolicy {
     enum ItemClassification: Equatable, Sendable {
         case supportedFile(typeIdentifier: String, kind: MediaAttachmentKind)
-        /// Prefers resolving `public.file-url` to the target file on disk so
-        /// inline filename/URL surrogates are not imported as file contents.
-        /// When `UIPasteboard` synthesizes `public.file-url` without exposing
-        /// a readable file URL (e.g. `PBItem` round-trip of `NSItemProvider(contentsOf:)`),
-        /// `fallbackTextTypeIdentifier` allows loading the file-backed text
-        /// representation via `loadFileRepresentation`.
         case fileURL(fallbackTextTypeIdentifier: String?)
         case unsupportedFile
         case inlineText
     }
 
     enum PasteboardRoute: Equatable, Sendable {
-        /// One or more file items, plus any *separate* inline-text items copied
-        /// alongside them (never reading a file item's own text representation).
         case fileAttachments(fileIndices: [Int], captionIndices: [Int])
         case defaultPaste
     }
@@ -112,8 +80,6 @@ nonisolated enum ComposerPasteFilePolicy {
         UTType.rtfd.identifier,
     ]
 
-    /// Types that ordinary text/link/rich-text copies expose on iOS without
-    /// representing a file attachment.
     private static let inlineTextIdentifiers: Set<String> = [
         UTType.plainText.identifier,
         UTType.utf8PlainText.identifier,
@@ -129,14 +95,6 @@ nonisolated enum ComposerPasteFilePolicy {
         UTType.rtfd.identifier,
     ]
 
-    private static let captionTextPriority: [String] = [
-        UTType.utf8PlainText.identifier,
-        UTType.plainText.identifier,
-        UTType.utf16PlainText.identifier,
-        UTType.utf16ExternalPlainText.identifier,
-        UTType.text.identifier,
-    ]
-
     private static let inlineTextDocumentExtensions: Set<String> = [
         "txt",
         "rtf",
@@ -145,9 +103,8 @@ nonisolated enum ComposerPasteFilePolicy {
     ]
 
     /// Metadata-only type list checked via `UIPasteboard.contains(pasteboardTypes:)`
-    /// inside `canPerformAction(_:withSender:)`. Checking type identifiers avoids
-    /// reading clipboard data or triggering iOS paste prompts ahead of an explicit
-    /// user paste.
+    /// inside `canPerformAction(_:withSender:)` so iOS does not trigger paste
+    /// permission prompts ahead of an explicit user paste.
     static let pasteboardCheckTypes: [String] = {
         var types: [String] = [
             UTType.pdf.identifier,
@@ -167,8 +124,7 @@ nonisolated enum ComposerPasteFilePolicy {
         for ext in MediaAttachmentPolicy.supportedDocumentExtensions.sorted()
         where !inlineTextDocumentExtensions.contains(ext) {
             if let identifier = UTType(filenameExtension: ext)?.identifier,
-               !types.contains(identifier)
-            {
+               !types.contains(identifier) {
                 types.append(identifier)
             }
         }
@@ -178,13 +134,23 @@ nonisolated enum ComposerPasteFilePolicy {
     /// Classifies one clipboard item provider into at most one attachment
     /// representation so multi-UTI providers are never imported twice.
     ///
-    /// When `public.file-url` is present alongside an inline-text type (such as
-    /// a filename or URL surrogate for `notes.txt`), `.fileURLFallback` is
-    /// preferred over the inline-text representation so the importer resolves
-    /// the actual file on disk instead of the surrogate string.
+    /// Items carrying inline text with no file signal (`public.file-url`,
+    /// open-in-place registration, or explicit file `suggestedName`) stay
+    /// `.inlineText` so rich-text or spreadsheet-range copies never lose text.
     static func classify(_ descriptor: ComposerPasteItemDescriptor) -> ItemClassification {
         let identifiers = descriptor.registeredTypeIdentifiers
         guard !identifiers.isEmpty else { return .inlineText }
+
+        let hasFileURL = identifiers.contains(UTType.fileURL.identifier)
+        let isRichTextClipboard = identifiers.contains(where: { richTextClipboardIdentifiers.contains($0) })
+        let hasFileSignal = hasFileURL
+            || !descriptor.openInPlaceTypeIdentifiers.isEmpty
+            || hasExplicitFileName(descriptor.suggestedName, isRichTextClipboard: isRichTextClipboard)
+        let hasInlineText = identifiers.contains(where: { inlineTextIdentifiers.contains($0) })
+
+        if hasInlineText, !hasFileSignal {
+            return .inlineText
+        }
 
         if let supported = firstSupportedNonTextRepresentation(
             in: identifiers,
@@ -193,266 +159,230 @@ nonisolated enum ComposerPasteFilePolicy {
             return supported
         }
 
-        if identifiers.contains(UTType.fileURL.identifier) {
-            let fallbackTextType: String?
-            if case .supportedFile(let textType, .document) = firstSupportedInlineTextDocument(
-                in: identifiers,
-                suggestedName: descriptor.suggestedName
-            ) {
-                fallbackTextType = textType
-            } else {
-                fallbackTextType = nil
-            }
-            return .fileURL(fallbackTextTypeIdentifier: fallbackTextType)
+        if hasFileURL {
+            return .fileURL(
+                fallbackTextTypeIdentifier: firstSupportedInlineTextDocumentIdentifier(
+                    in: identifiers,
+                    suggestedName: descriptor.suggestedName
+                )
+            )
         }
 
-        if isStandaloneInlineTextFile(descriptor),
-           let textDoc = firstSupportedInlineTextDocument(
+        if hasFileSignal,
+           let textDocIdentifier = firstSupportedInlineTextDocumentIdentifier(
                in: identifiers,
                suggestedName: descriptor.suggestedName
-           )
-        {
-            return textDoc
+           ) {
+            return .supportedFile(typeIdentifier: textDocIdentifier, kind: .document)
         }
 
-        if containsExplicitUnsupportedFileType(in: identifiers) {
+        if hasUnsupportedFileRepresentation(in: identifiers) {
             return .unsupportedFile
         }
 
         return .inlineText
     }
 
-    /// Routes an explicit paste using provider metadata alone (without reading
-    /// any clipboard payload synchronously on the MainActor).
+    /// Decides whether an explicit paste should route through file attachment
+    /// staging or stay on the existing text / `#861` image-and-RTFD path.
     static func route(descriptors: [ComposerPasteItemDescriptor]) -> PasteboardRoute {
+        guard !descriptors.isEmpty else { return .defaultPaste }
         let classifications = descriptors.map(classify)
-        let hasNonImageFileItem = classifications.contains { classification in
-            switch classification {
-            case .supportedFile(_, let kind):
-                kind != .image
-            case .fileURL, .unsupportedFile:
-                true
-            case .inlineText:
-                false
-            }
-        }
-        guard hasNonImageFileItem else { return .defaultPaste }
-
         var fileIndices: [Int] = []
         var captionIndices: [Int] = []
+        var hasNonImageFile = false
+
         for (index, classification) in classifications.enumerated() {
             switch classification {
-            case .inlineText:
-                if preferredCaptionTypeIdentifier(in: descriptors[index].registeredTypeIdentifiers) != nil {
-                    captionIndices.append(index)
-                }
-            case .supportedFile, .fileURL, .unsupportedFile:
+            case .supportedFile(_, let kind):
                 fileIndices.append(index)
+                if kind != .image {
+                    hasNonImageFile = true
+                }
+            case .fileURL, .unsupportedFile:
+                fileIndices.append(index)
+                hasNonImageFile = true
+            case .inlineText:
+                captionIndices.append(index)
             }
         }
+
+        guard !fileIndices.isEmpty, hasNonImageFile else { return .defaultPaste }
         return .fileAttachments(fileIndices: fileIndices, captionIndices: captionIndices)
     }
 
-    static func preferredCaptionTypeIdentifier(in identifiers: [String]) -> String? {
-        for candidate in captionTextPriority where identifiers.contains(candidate) {
-            return candidate
-        }
-        return nil
-    }
-
-    /// Returns true only when `ext` maps to `mediaType` under
-    /// `MediaAttachmentPolicy`, rejecting misleading suffixes like `.v2`.
-    static func extensionMatchesMediaType(_ ext: String, mediaType: String) -> Bool {
-        let canonical = MediaAttachmentPolicy.canonicalMediaType(mediaType)
-        let lowerExt = ext.lowercased()
-        if let inferred = MediaAttachmentPolicy.mediaType(forFileExtension: lowerExt) {
-            let canonicalInferred = MediaAttachmentPolicy.canonicalMediaType(inferred)
-            if canonicalInferred == canonical {
-                return true
-            }
-            if MediaAttachmentPolicy.fileExtension(for: canonicalInferred, fileName: nil)
-                == MediaAttachmentPolicy.fileExtension(for: canonical, fileName: nil)
-            {
-                return true
-            }
-        }
-        return MediaAttachmentPolicy.fileExtension(for: canonical, fileName: nil) == lowerExt
-    }
-
-    /// Returns a safe filename for our private staging directory, preserving the
-    /// user's meaningful filename while validating that its extension matches
-    /// the resolved media type so `MediaDraftProcessor.preparedAttachment(fromFileURL:)`
-    /// always receives a correctly typed source.
+    /// Returns a safe filename for our private staging directory, preserving
+    /// the user's filename while ensuring the final extension conforms to the
+    /// resolved media type (so `Report.v2` for a PDF stages as `Report.v2.pdf`).
     static func sanitizedStagingFileName(
         suggestedName: String?,
         sourceFileName: String?,
         mediaType: String
     ) -> String {
-        let canonicalMediaType = MediaAttachmentPolicy.canonicalMediaType(mediaType)
-        let canonicalExt = MediaAttachmentPolicy.fileExtension(for: canonicalMediaType, fileName: nil)
-        let sourceExt = MediaAttachmentPolicy.safeFileExtension(from: normalizedBaseName(sourceFileName))
-        let validatedExt: String
-        if let sourceExt, extensionMatchesMediaType(sourceExt, mediaType: canonicalMediaType) {
-            validatedExt = sourceExt
-        } else {
-            validatedExt = canonicalExt
-        }
-
         let preferred = normalizedBaseName(suggestedName) ?? normalizedBaseName(sourceFileName)
+        let fallbackExt = MediaAttachmentPolicy.fileExtension(for: mediaType, fileName: nil)
+
         guard let preferred else {
-            return "attachment.\(validatedExt)"
+            return "attachment.\(fallbackExt)"
         }
         let cleaned = preferred
             .replacingOccurrences(of: #"[^A-Za-z0-9._-]+"#, with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: ".-_"))
         guard !cleaned.isEmpty else {
-            return "attachment.\(validatedExt)"
+            return "attachment.\(fallbackExt)"
         }
-
-        if let existingExt = MediaAttachmentPolicy.safeFileExtension(from: cleaned),
-           extensionMatchesMediaType(existingExt, mediaType: canonicalMediaType)
-        {
-            if cleaned.count <= 120 {
-                return cleaned
-            }
-            let suffix = ".\(existingExt)"
-            let stem = (cleaned as NSString).deletingPathExtension
-            let prefixLength = max(1, 120 - suffix.count)
-            return "\(String(stem.prefix(prefixLength)))\(suffix)"
+        let capped = String(cleaned.prefix(120))
+        if let existingExt = MediaAttachmentPolicy.safeFileExtension(from: capped),
+           extensionMatchesMediaType(existingExt, mediaType: mediaType) {
+            return capped
         }
+        let sourceExt = MediaAttachmentPolicy.safeFileExtension(from: normalizedBaseName(sourceFileName))
+        let chosenExt: String
+        if let sourceExt, extensionMatchesMediaType(sourceExt, mediaType: mediaType) {
+            chosenExt = sourceExt
+        } else {
+            chosenExt = fallbackExt
+        }
+        return "\(capped).\(chosenExt)"
+    }
 
-        let suffix = ".\(validatedExt)"
-        let prefixLength = max(1, 120 - suffix.count)
-        return "\(String(cleaned.prefix(prefixLength)))\(suffix)"
+    private static func extensionMatchesMediaType(_ ext: String, mediaType: String) -> Bool {
+        guard let extType = UTType(filenameExtension: ext) else { return false }
+        let normalized = MediaAttachmentPolicy.canonicalMediaType(mediaType)
+        guard let expectedType = UTType(mimeType: normalized) else { return false }
+        return extType.conforms(to: expectedType) || expectedType.conforms(to: extType)
+    }
+
+    private static func hasExplicitFileName(
+        _ suggestedName: String?,
+        isRichTextClipboard: Bool
+    ) -> Bool {
+        guard !isRichTextClipboard,
+              let name = normalizedBaseName(suggestedName)
+        else { return false }
+        return MediaAttachmentPolicy.safeFileExtension(from: name) != nil
     }
 
     private static func normalizedBaseName(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = raw
-            .replacingOccurrences(of: "\\", with: "/")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let component = trimmed.split(separator: "/").last.map(String.init)
-        guard let component, !component.isEmpty, component != ".", component != ".." else {
-            return nil
-        }
-        return component
-    }
-
-    private static func isStandaloneInlineTextFile(_ descriptor: ComposerPasteItemDescriptor) -> Bool {
-        let hasRichWrapper = descriptor.registeredTypeIdentifiers.contains {
-            richTextClipboardIdentifiers.contains($0)
-        }
-        guard !hasRichWrapper else { return false }
-        if !descriptor.openInPlaceTypeIdentifiers.isEmpty { return true }
-        if let name = descriptor.suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !name.isEmpty
-        {
-            return true
-        }
-        return false
+        let last = URL(fileURLWithPath: trimmed).lastPathComponent
+        guard !last.isEmpty, last != ".", last != "..", last != "/" else { return nil }
+        return last
     }
 
     private static func firstSupportedNonTextRepresentation(
         in identifiers: [String],
         suggestedName: String?
     ) -> ItemClassification? {
-        var fallbackAbstractImage: String?
+        var imageCandidate: String?
         for identifier in identifiers {
-            if identifier == UTType.fileURL.identifier || inlineTextIdentifiers.contains(identifier) {
+            if inlineTextIdentifiers.contains(identifier)
+                || identifier == UTType.fileURL.identifier
+                || identifier == UTType.item.identifier
+                || identifier == UTType.data.identifier
+                || identifier == UTType.content.identifier
+                || identifier == UTType.svg.identifier {
                 continue
             }
             guard let type = UTType(identifier) else { continue }
-            if type == .svg || identifier == UTType.svg.identifier {
-                continue
-            }
-            if type.conforms(to: .image) {
-                if identifier == UTType.image.identifier {
-                    fallbackAbstractImage = fallbackAbstractImage ?? identifier
-                    continue
-                }
-                if let mime = type.preferredMIMEType {
-                    guard MediaAttachmentPolicy.isDecodableImageMediaType(mime) else { continue }
-                }
-                return .supportedFile(typeIdentifier: identifier, kind: .image)
-            }
-            if type.conforms(to: .movie) {
-                if let mediaType = MediaAttachmentPolicy.mediaType(
-                    typeIdentifier: identifier,
-                    fileName: suggestedName,
-                    fallbackKind: nil
-                ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: suggestedName) {
-                    return .supportedFile(typeIdentifier: identifier, kind: .video)
-                }
-                continue
-            }
-            if type.conforms(to: .audio) {
-                if let mediaType = MediaAttachmentPolicy.mediaType(
-                    typeIdentifier: identifier,
-                    fileName: suggestedName,
-                    fallbackKind: nil
-                ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: suggestedName) {
-                    return .supportedFile(typeIdentifier: identifier, kind: .audio)
-                }
-                continue
-            }
-            if let mediaType = MediaAttachmentPolicy.mediaType(
-                typeIdentifier: identifier,
-                fileName: suggestedName,
-                fallbackKind: nil
-            ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: suggestedName) {
-                let kind = MediaAttachmentKind.classify(mediaType: mediaType, fileName: suggestedName)
-                if kind != .unsupported {
+            if type.conforms(to: .svg) { continue }
+
+            let kind = MediaDraftProcessor.kind(for: identifier, fileName: suggestedName)
+            switch kind {
+            case .video, .audio:
+                if isSupportedRepresentation(type: type, kind: kind, suggestedName: suggestedName) {
                     return .supportedFile(typeIdentifier: identifier, kind: kind)
                 }
+            case .document:
+                if isSupportedRepresentation(type: type, kind: .document, suggestedName: suggestedName) {
+                    return .supportedFile(typeIdentifier: identifier, kind: .document)
+                }
+            case .image:
+                if imageCandidate == nil, isSupportedImageRepresentation(type: type) {
+                    imageCandidate = identifier
+                }
+            case .unsupported:
+                continue
             }
         }
-        if let fallbackAbstractImage {
-            return .supportedFile(typeIdentifier: fallbackAbstractImage, kind: .image)
+        if let imageCandidate {
+            return .supportedFile(typeIdentifier: imageCandidate, kind: .image)
         }
         return nil
     }
 
-    private static func firstSupportedInlineTextDocument(
+    private static func firstSupportedInlineTextDocumentIdentifier(
         in identifiers: [String],
         suggestedName: String?
-    ) -> ItemClassification? {
+    ) -> String? {
         for identifier in identifiers {
-            guard inlineTextIdentifiers.contains(identifier),
-                  identifier != UTType.url.identifier,
-                  !richTextClipboardIdentifiers.contains(identifier),
-                  identifier != UTType.webArchive.identifier
-            else { continue }
-            if let mediaType = MediaAttachmentPolicy.mediaType(
-                typeIdentifier: identifier,
-                fileName: suggestedName,
-                fallbackKind: nil
-            ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: suggestedName) {
-                return .supportedFile(typeIdentifier: identifier, kind: .document)
+            guard let type = UTType(identifier) else { continue }
+            if type.conforms(to: .rtf) || type.conforms(to: .html) || type.conforms(to: .plainText) {
+                if let ext = MediaAttachmentPolicy.safeFileExtension(from: suggestedName),
+                   !MediaAttachmentPolicy.supportedDocumentExtensions.contains(ext) {
+                    continue
+                }
+                return identifier
             }
         }
         return nil
     }
 
-    private static func containsExplicitUnsupportedFileType(in identifiers: [String]) -> Bool {
+    private static func isSupportedRepresentation(
+        type: UTType,
+        kind: MediaAttachmentKind,
+        suggestedName: String?
+    ) -> Bool {
+        let candidateFileName = suggestedName ?? type.preferredFilenameExtension.map { "file.\($0)" }
+        if let mediaType = MediaAttachmentPolicy.mediaType(
+            typeIdentifier: type.identifier,
+            fileName: candidateFileName,
+            fallbackKind: kind == .document ? nil : kind
+        ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: candidateFileName) {
+            return true
+        }
+        return false
+    }
+
+    private static func isSupportedImageRepresentation(type: UTType) -> Bool {
+        guard !type.conforms(to: .svg) else { return false }
+        if let mime = type.preferredMIMEType {
+            return MediaAttachmentPolicy.isDecodableImageMediaType(mime)
+        }
+        return type.conforms(to: .jpeg)
+            || type.conforms(to: .png)
+            || type.conforms(to: .gif)
+            || type.conforms(to: .webP)
+            || type.conforms(to: .heic)
+            || type.conforms(to: .heif)
+    }
+
+    private static func hasUnsupportedFileRepresentation(in identifiers: [String]) -> Bool {
         for identifier in identifiers {
-            if inlineTextIdentifiers.contains(identifier) || identifier == UTType.fileURL.identifier {
+            if inlineTextIdentifiers.contains(identifier)
+                || identifier == UTType.item.identifier
+                || identifier == UTType.data.identifier
+                || identifier == UTType.content.identifier {
                 continue
             }
             guard let type = UTType(identifier) else { continue }
-            if type == .svg
-                || type.conforms(to: .movie)
-                || type.conforms(to: .audio)
+            if type.conforms(to: .svg)
                 || type.conforms(to: .archive)
-                || type.conforms(to: .executable)
                 || type.conforms(to: .diskImage)
+                || type.conforms(to: .executable)
                 || type.conforms(to: .package)
-                || type.conforms(to: .font)
-                || type.conforms(to: .threeDContent)
-                || type.conforms(to: .database)
+                || type.conforms(to: .audiovisualContent)
+                || type.conforms(to: .audio)
+                || type.conforms(to: .movie)
                 || type.conforms(to: .spreadsheet)
                 || type.conforms(to: .presentation)
-            {
+                || type.conforms(to: .database)
+                || type.conforms(to: .font)
+                || type.conforms(to: .sourceCode)
+                || type.conforms(to: .script)
+                || type.conforms(to: .fileURL) {
                 return true
             }
         }
@@ -460,555 +390,359 @@ nonisolated enum ComposerPasteFilePolicy {
     }
 }
 
-/// Guards async paste imports against account switches, conversation changes,
-/// runtime rebuilds, or view dismissal.
-nonisolated struct ComposerPasteSessionContext: Equatable, Sendable {
-    let accountRef: String?
-    let groupIdHex: String
-    let runtimeGeneration: Int
-    let viewModelID: ObjectIdentifier?
-
-    func isValid(
-        current: ComposerPasteSessionContext,
-        isOnScreen: Bool,
-        isEditing: Bool,
-        hasSavedDraft: Bool,
-        admitsNewAttachments: Bool,
-        canAddMediaAttachments: Bool
-    ) -> Bool {
-        self == current
-            && isOnScreen
-            && !isEditing
-            && hasSavedDraft
-            && admitsNewAttachments
-            && canAddMediaAttachments
-    }
-}
-
-/// Stages clipboard `NSItemProvider` file representations off the MainActor into
-/// a private complete-protection directory, validates type and size bounds
-/// before copying, hands off to `MediaDraftProcessor.preparedAttachment(fromFileURL:)`,
-/// and guarantees removal of temporary files on success, failure, or cancellation.
-///
-/// Uses `loadFileRepresentation` exclusively (never `loadDataRepresentation`)
-/// so oversized payloads are rejected by file size before allocating resident
-/// memory.
+/// Stages clipboard files into a private `.complete`-protected temporary
+/// directory off the MainActor so `ConversationView.addFileAttachments(_:)`
+/// validates and attaches them through the same path as the Files picker.
 nonisolated enum ComposerPasteFileImporter {
-    static let directoryName = "WhiteNoisePastedMedia"
-    static let staleAge: TimeInterval = 60 * 60
     static let maxFileURLRepresentationBytes = 8 * 1024
-    static let maxCaptionBytes = 64 * 1024
-    private static let protectedAttributes: [FileAttributeKey: Any] = [
-        .protectionKey: FileProtectionType.complete,
-    ]
 
-    static var defaultDirectory: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent(directoryName, isDirectory: true)
+    struct StagingResult: Sendable {
+        let stagingDirectory: URL?
+        let stagedURLs: [URL]
+        let hadOverflow: Bool
+        let firstFailure: (any Error & Sendable)?
     }
 
-    private struct StagedFile: Sendable {
-        let containerDirectory: URL
-        let fileURL: URL
-    }
-
-    /// Accessed exclusively while holding `Mutex<TransferState>`.
-    private struct TransferState: ~Copyable {
-        var progress: Progress?
-        var cancelled = false
-        var resumed = false
-    }
-
+    /// Single-resume gate guarding an `NSItemProvider` completion against task
+    /// cancellation.
     private final class TransferGate: Sendable {
-        private let state = Mutex(TransferState())
+        private let progress = Mutex<Progress?>(nil)
+        private let finished = Mutex(false)
 
-        var isCancelled: Bool {
-            state.withLock { $0.cancelled }
-        }
-
-        func install(_ progress: Progress) {
-            let shouldCancelNow = state.withLock { current -> Bool in
-                current.progress = progress
-                return current.cancelled
+        func setProgress(_ value: Progress) {
+            let alreadyFinished = finished.withLock { $0 }
+            if alreadyFinished {
+                value.cancel()
+                return
             }
-            if shouldCancelNow {
-                progress.cancel()
-            }
+            progress.withLock { $0 = value }
         }
 
         func cancel() {
-            let progress = state.withLock { current -> Progress? in
-                current.cancelled = true
-                return current.progress
-            }
-            progress?.cancel()
+            let current = progress.withLock { $0 }
+            current?.cancel()
         }
 
-        func resumeIfNeeded<T>(
-            _ continuation: CheckedContinuation<T, Error>,
-            with result: Result<T, Error>
-        ) {
-            let shouldResume = state.withLock { current -> Bool in
-                guard !current.resumed else { return false }
-                current.resumed = true
+        func claimFinish() -> Bool {
+            finished.withLock { value in
+                guard !value else { return false }
+                value = true
                 return true
             }
-            guard shouldResume else { return }
-            continuation.resume(with: result)
         }
     }
 
-    static func prepare(
-        _ item: ComposerPastedFileItem,
-        alongsideByteCounts existingByteCounts: [Int],
-        stagingDirectory: URL = defaultDirectory,
-        now: Date = Date()
-    ) async throws -> MediaDraftAttachment {
-        let task = Task.detached(priority: .userInitiated) { () async throws -> MediaDraftAttachment in
-            try Task.checkCancellation()
-            let staged: StagedFile
-            switch item.classification {
-            case .unsupportedFile, .inlineText:
-                throw MediaDraftProcessor.Failure.unsupportedAttachment
-            case .supportedFile(let typeIdentifier, let expectedKind):
-                staged = try await stageFileRepresentation(
-                    provider: item.provider,
-                    typeIdentifier: typeIdentifier,
-                    expectedKind: expectedKind,
-                    suggestedName: item.suggestedName,
-                    alongsideByteCounts: existingByteCounts,
-                    stagingDirectory: stagingDirectory,
-                    now: now
-                )
-            case .fileURL(let fallbackTextTypeIdentifier):
-                staged = try await stageFileURLRepresentation(
-                    provider: item.provider,
-                    fallbackTextTypeIdentifier: fallbackTextTypeIdentifier,
-                    suggestedName: item.suggestedName,
-                    alongsideByteCounts: existingByteCounts,
-                    stagingDirectory: stagingDirectory,
-                    now: now
-                )
-            }
-            defer { try? FileManager.default.removeItem(at: staged.containerDirectory) }
-            try Task.checkCancellation()
-            return try await MediaDraftProcessor.preparedAttachment(fromFileURL: staged.fileURL)
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-
-    /// Loads a separate intentional caption item off the MainActor via a
-    /// size-bounded file representation (never reading unbounded bytes into RAM).
-    static func loadCaption(_ item: ComposerPastedCaptionItem) async throws -> String? {
-        let task = Task.detached(priority: .userInitiated) { () async throws -> String? in
-            try Task.checkCancellation()
-            let raw = try await readBoundedUTF8FileRepresentation(
-                provider: item.provider,
-                typeIdentifier: item.typeIdentifier,
-                maxBytes: maxCaptionBytes,
-                failureOnInvalid: MediaFileUploadFailure.sourceUnavailable
-            )
-            guard let candidate = ComposerImagePasteText.text(string: raw, url: nil) else {
-                return nil
-            }
-            if let parsedURL = URL(string: candidate), parsedURL.isFileURL {
-                return nil
-            }
-            return candidate
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-
-    /// Maps any underlying staging/IO failure to a sanitized, user-facing error
-    /// that never exposes private file paths.
-    static func sanitizedError(_ error: Error) -> Error {
-        if error is CancellationError { return error }
-        if error is MediaDraftProcessor.Failure { return error }
-        if error is MediaFileUploadFailure { return error }
-        return MediaFileUploadFailure.sourceUnavailable
-    }
-
-    private static func stageFileRepresentation(
-        provider: NSItemProvider,
-        typeIdentifier: String,
-        expectedKind: MediaAttachmentKind,
-        suggestedName: String?,
-        alongsideByteCounts: [Int],
-        stagingDirectory: URL,
-        now: Date
-    ) async throws -> StagedFile {
-        let gate = TransferGate()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let progress = provider.loadFileRepresentation(
-                    forTypeIdentifier: typeIdentifier
-                ) { sourceURL, error in
-                    guard !gate.isCancelled else {
-                        gate.resumeIfNeeded(continuation, with: .failure(CancellationError()))
-                        return
-                    }
-                    guard error == nil, let sourceURL else {
-                        gate.resumeIfNeeded(
-                            continuation,
-                            with: .failure(MediaFileUploadFailure.sourceUnavailable)
-                        )
-                        return
-                    }
-                    let result = Result<StagedFile, Error> {
-                        try copyBoundedProtectedFile(
-                            from: sourceURL,
-                            preferredTypeIdentifier: typeIdentifier,
-                            fallbackKind: expectedKind,
-                            suggestedName: suggestedName,
-                            alongsideByteCounts: alongsideByteCounts,
-                            stagingDirectory: stagingDirectory,
-                            now: now
-                        )
-                    }
-                    if gate.isCancelled {
-                        if case .success(let staged) = result {
-                            try? FileManager.default.removeItem(at: staged.containerDirectory)
-                        }
-                        gate.resumeIfNeeded(continuation, with: .failure(CancellationError()))
-                        return
-                    }
-                    gate.resumeIfNeeded(continuation, with: result)
+    /// Stages up to `maxFiles` supported clipboard file items into a private
+    /// temp directory. Unsupported items are reported via `firstFailure`
+    /// without consuming `maxFiles` slots.
+    @concurrent
+    static func stageFiles(
+        _ items: [ComposerPastedFileItem],
+        maxFiles: Int,
+        stagingRoot: URL = FileManager.default.temporaryDirectory
+    ) async -> StagingResult {
+        var firstFailure: (any Error & Sendable)?
+        var eligible: [ComposerPastedFileItem] = []
+        for item in items {
+            if case .unsupportedFile = item.classification {
+                if firstFailure == nil {
+                    firstFailure = MediaDraftProcessor.Failure.unsupportedAttachment
                 }
-                gate.install(progress)
-            }
-        } onCancel: {
-            gate.cancel()
-        }
-    }
-
-    private enum BoundedFileReadError: Error {
-        case providerUnavailable
-        case invalidOrOversized
-    }
-
-    private static func stageFileURLRepresentation(
-        provider: NSItemProvider,
-        fallbackTextTypeIdentifier: String?,
-        suggestedName: String?,
-        alongsideByteCounts: [Int],
-        stagingDirectory: URL,
-        now: Date
-    ) async throws -> StagedFile {
-        let resolvedURL: URL?
-        do {
-            let data = try await readBoundedFileRepresentationData(
-                provider: provider,
-                typeIdentifier: UTType.fileURL.identifier,
-                maxBytes: maxFileURLRepresentationBytes
-            )
-            if let parsed = parseFileURL(from: data) {
-                resolvedURL = parsed
-            } else if provider.canLoadObject(ofClass: URL.self),
-                      let objectURL = try? await loadFileURLObject(from: provider)
-            {
-                resolvedURL = objectURL
             } else {
-                resolvedURL = nil
-            }
-        } catch BoundedFileReadError.invalidOrOversized {
-            throw MediaDraftProcessor.Failure.unsupportedAttachment
-        } catch BoundedFileReadError.providerUnavailable {
-            if provider.canLoadObject(ofClass: URL.self),
-               let objectURL = try? await loadFileURLObject(from: provider)
-            {
-                resolvedURL = objectURL
-            } else {
-                resolvedURL = nil
+                eligible.append(item)
             }
         }
 
-        if let fileURL = resolvedURL {
-            let isSecurityScoped = fileURL.startAccessingSecurityScopedResource()
-            defer {
-                if isSecurityScoped {
-                    fileURL.stopAccessingSecurityScopedResource()
-                }
-            }
-            try Task.checkCancellation()
-            return try copyBoundedProtectedFile(
-                from: fileURL,
-                preferredTypeIdentifier: nil,
-                fallbackKind: nil,
-                suggestedName: suggestedName,
-                alongsideByteCounts: alongsideByteCounts,
-                stagingDirectory: stagingDirectory,
-                now: now
+        let cappedMax = max(0, maxFiles)
+        let hadOverflow = eligible.count > cappedMax
+        let selected = Array(eligible.prefix(cappedMax))
+        guard !selected.isEmpty else {
+            return StagingResult(
+                stagingDirectory: nil,
+                stagedURLs: [],
+                hadOverflow: hadOverflow,
+                firstFailure: firstFailure
             )
         }
 
-        guard let fallbackTextTypeIdentifier else {
-            throw MediaDraftProcessor.Failure.unsupportedAttachment
-        }
-        try Task.checkCancellation()
-        return try await stageFileRepresentation(
-            provider: provider,
-            typeIdentifier: fallbackTextTypeIdentifier,
-            expectedKind: .document,
-            suggestedName: suggestedName,
-            alongsideByteCounts: alongsideByteCounts,
-            stagingDirectory: stagingDirectory,
-            now: now
-        )
-    }
-
-    /// Loads a `URL` object reference from a `UIPasteboard` `PBItem` when
-    /// UIKit exposes `public.file-url` as an `NSURL` object rather than a file
-    /// representation. Loads only the URL reference, never the target file bytes.
-    private static func loadFileURLObject(from provider: NSItemProvider) async throws -> URL {
-        let gate = TransferGate()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let progress = provider.loadObject(ofClass: URL.self) { url, error in
-                    guard !gate.isCancelled else {
-                        gate.resumeIfNeeded(continuation, with: .failure(CancellationError()))
-                        return
-                    }
-                    guard error == nil, let url, url.isFileURL else {
-                        gate.resumeIfNeeded(
-                            continuation,
-                            with: .failure(MediaDraftProcessor.Failure.unsupportedAttachment)
-                        )
-                        return
-                    }
-                    gate.resumeIfNeeded(continuation, with: .success(url))
-                }
-                gate.install(progress)
-            }
-        } onCancel: {
-            gate.cancel()
-        }
-    }
-
-    private static func parseFileURL(from data: Data) -> URL? {
-        if let raw = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           let url = URL(string: raw),
-           url.isFileURL
-        {
-            return url
-        }
-        if let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) {
-            if let list = plist as? [String], let first = list.first,
-               let url = URL(string: first), url.isFileURL
-            {
-                return url
-            }
-            if let str = plist as? String, let url = URL(string: str), url.isFileURL {
-                return url
-            }
-        }
-        return nil
-    }
-
-    /// Reads a small representation (`public.file-url` or separate caption item)
-    /// via `loadFileRepresentation`, verifying regular-file status and byte
-    /// count BEFORE reading into memory.
-    private static func readBoundedFileRepresentationData(
-        provider: NSItemProvider,
-        typeIdentifier: String,
-        maxBytes: Int
-    ) async throws -> Data {
-        let gate = TransferGate()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let progress = provider.loadFileRepresentation(
-                    forTypeIdentifier: typeIdentifier
-                ) { sourceURL, error in
-                    guard !gate.isCancelled else {
-                        gate.resumeIfNeeded(continuation, with: .failure(CancellationError()))
-                        return
-                    }
-                    guard error == nil, let sourceURL else {
-                        gate.resumeIfNeeded(continuation, with: .failure(BoundedFileReadError.providerUnavailable))
-                        return
-                    }
-                    let result = Result<Data, Error> {
-                        let resolvedURL = sourceURL.resolvingSymlinksInPath()
-                        let values = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                        guard values?.isRegularFile == true,
-                              let size = values?.fileSize,
-                              size <= maxBytes
-                        else {
-                            throw BoundedFileReadError.invalidOrOversized
-                        }
-                        let data = try Data(contentsOf: resolvedURL)
-                        guard data.count <= maxBytes else {
-                            throw BoundedFileReadError.invalidOrOversized
-                        }
-                        return data
-                    }
-                    if gate.isCancelled {
-                        gate.resumeIfNeeded(continuation, with: .failure(CancellationError()))
-                        return
-                    }
-                    gate.resumeIfNeeded(continuation, with: result)
-                }
-                gate.install(progress)
-            }
-        } onCancel: {
-            gate.cancel()
-        }
-    }
-
-    private static func readBoundedUTF8FileRepresentation(
-        provider: NSItemProvider,
-        typeIdentifier: String,
-        maxBytes: Int,
-        failureOnInvalid: Error
-    ) async throws -> String {
-        let data: Data
+        let stagingDirectory: URL
         do {
-            data = try await readBoundedFileRepresentationData(
-                provider: provider,
-                typeIdentifier: typeIdentifier,
-                maxBytes: maxBytes
-            )
-        } catch BoundedFileReadError.providerUnavailable, BoundedFileReadError.invalidOrOversized {
-            throw failureOnInvalid
-        }
-        guard let string = String(data: data, encoding: .utf8) else {
-            throw failureOnInvalid
-        }
-        return string
-    }
-
-    private static func copyBoundedProtectedFile(
-        from sourceURL: URL,
-        preferredTypeIdentifier: String?,
-        fallbackKind: MediaAttachmentKind?,
-        suggestedName: String?,
-        alongsideByteCounts: [Int],
-        stagingDirectory: URL,
-        now: Date
-    ) throws -> StagedFile {
-        let resolvedSourceURL = sourceURL.resolvingSymlinksInPath()
-        let values = try? resolvedSourceURL.resourceValues(
-            forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey, .nameKey]
-        )
-        guard values?.isRegularFile == true else {
-            throw MediaDraftProcessor.Failure.unsupportedAttachment
-        }
-
-        let sourceFileName = values?.name ?? resolvedSourceURL.lastPathComponent
-        let effectiveTypeIdentifier = preferredTypeIdentifier ?? values?.contentType?.identifier
-        let probeName = suggestedName ?? sourceFileName
-        let resolvedKind = resolveSupportedKind(
-            typeIdentifier: effectiveTypeIdentifier,
-            fileName: probeName,
-            sourceFileName: sourceFileName,
-            fallbackKind: fallbackKind
-        )
-        guard resolvedKind != .unsupported else {
-            throw MediaDraftProcessor.Failure.unsupportedAttachment
-        }
-
-        guard let mediaType = MediaAttachmentPolicy.mediaType(
-            typeIdentifier: effectiveTypeIdentifier,
-            fileName: probeName,
-            fallbackKind: resolvedKind
-        ) ?? MediaAttachmentPolicy.mediaType(
-            typeIdentifier: values?.contentType?.identifier,
-            fileName: sourceFileName,
-            fallbackKind: resolvedKind
-        ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: probeName)
-            || MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: sourceFileName)
-        else {
-            throw MediaDraftProcessor.Failure.unsupportedAttachment
-        }
-
-        if let declaredSize = values?.fileSize {
-            try validateSizeBounds(
-                byteCount: declaredSize,
-                kind: resolvedKind,
-                alongsideByteCounts: alongsideByteCounts
-            )
-        }
-
-        let manager = FileManager.default
-        do {
-            try manager.createDirectory(
-                at: stagingDirectory,
-                withIntermediateDirectories: true,
-                attributes: protectedAttributes
-            )
-            try? manager.setAttributes(protectedAttributes, ofItemAtPath: stagingDirectory.path)
+            stagingDirectory = try createPrivateStagingDirectory(in: stagingRoot)
         } catch {
-            throw MediaFileUploadFailure.sourceUnavailable
-        }
-        MediaUploadSourceFiles.removeStale(in: stagingDirectory, olderThan: staleAge, now: now)
-
-        let containerDirectory = stagingDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let safeName = ComposerPasteFilePolicy.sanitizedStagingFileName(
-            suggestedName: suggestedName,
-            sourceFileName: sourceFileName,
-            mediaType: mediaType
-        )
-        let stagedURL = containerDirectory.appendingPathComponent(safeName, isDirectory: false)
-
-        do {
-            try manager.createDirectory(
-                at: containerDirectory,
-                withIntermediateDirectories: true,
-                attributes: protectedAttributes
+            return StagingResult(
+                stagingDirectory: nil,
+                stagedURLs: [],
+                hadOverflow: hadOverflow,
+                firstFailure: firstFailure ?? MediaFileUploadFailure.sourceUnavailable
             )
-            try manager.copyItem(at: resolvedSourceURL, to: stagedURL)
-            guard MediaUploadSourceFiles.isRegularFile(at: stagedURL) else {
-                throw MediaDraftProcessor.Failure.unsupportedAttachment
+        }
+
+        var stagedURLs: [URL] = []
+        for item in selected {
+            if Task.isCancelled {
+                removeStagingDirectory(stagingDirectory)
+                return StagingResult(
+                    stagingDirectory: nil,
+                    stagedURLs: [],
+                    hadOverflow: false,
+                    firstFailure: nil
+                )
             }
-            try manager.setAttributes(protectedAttributes, ofItemAtPath: stagedURL.path)
-            let copiedSize = (try? stagedURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-            guard let copiedSize else {
+            do {
+                let staged = try await stageItem(item, stagingDirectory: stagingDirectory)
+                stagedURLs.append(staged)
+            } catch is CancellationError {
+                removeStagingDirectory(stagingDirectory)
+                return StagingResult(
+                    stagingDirectory: nil,
+                    stagedURLs: [],
+                    hadOverflow: false,
+                    firstFailure: nil
+                )
+            } catch let failure as MediaDraftProcessor.Failure {
+                if firstFailure == nil { firstFailure = failure }
+            } catch let failure as MediaFileUploadFailure {
+                if firstFailure == nil { firstFailure = failure }
+            } catch {
+                if firstFailure == nil { firstFailure = MediaFileUploadFailure.sourceUnavailable }
+            }
+        }
+
+        if stagedURLs.isEmpty || Task.isCancelled {
+            removeStagingDirectory(stagingDirectory)
+            return StagingResult(
+                stagingDirectory: nil,
+                stagedURLs: [],
+                hadOverflow: hadOverflow,
+                firstFailure: firstFailure
+            )
+        }
+
+        return StagingResult(
+            stagingDirectory: stagingDirectory,
+            stagedURLs: stagedURLs,
+            hadOverflow: hadOverflow,
+            firstFailure: firstFailure
+        )
+    }
+
+    /// Stages a single provider into `stagingDirectory` using `loadFileRepresentation`
+    /// exclusively (never `loadDataRepresentation`).
+    static func stageItem(
+        _ item: ComposerPastedFileItem,
+        stagingDirectory: URL
+    ) async throws -> URL {
+        try Task.checkCancellation()
+        switch item.classification {
+        case .supportedFile(let typeIdentifier, let kind):
+            return try await loadFile(
+                provider: item.provider,
+                typeIdentifier: typeIdentifier
+            ) { tempURL in
+                try copyProtectedFile(
+                    from: tempURL,
+                    typeIdentifier: typeIdentifier,
+                    expectedKind: kind,
+                    suggestedName: item.suggestedName,
+                    stagingDirectory: stagingDirectory
+                )
+            }
+        case .fileURL(let fallbackTextTypeIdentifier):
+            do {
+                let resolvedURL = try await resolveFileURL(from: item.provider)
+                return try copyResolvedFileURL(
+                    resolvedURL,
+                    suggestedName: item.suggestedName,
+                    stagingDirectory: stagingDirectory
+                )
+            } catch let failure as MediaFileUploadFailure where failure == .sourceUnavailable {
+                guard let fallbackTextTypeIdentifier else { throw failure }
+                return try await loadFile(
+                    provider: item.provider,
+                    typeIdentifier: fallbackTextTypeIdentifier
+                ) { tempURL in
+                    try copyProtectedFile(
+                        from: tempURL,
+                        typeIdentifier: fallbackTextTypeIdentifier,
+                        expectedKind: .document,
+                        suggestedName: item.suggestedName,
+                        stagingDirectory: stagingDirectory
+                    )
+                }
+            }
+        case .unsupportedFile, .inlineText:
+            throw MediaDraftProcessor.Failure.unsupportedAttachment
+        }
+    }
+
+    static func createPrivateStagingDirectory(in root: URL) throws -> URL {
+        let dir = root.appendingPathComponent("wn-paste-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        return dir
+    }
+
+    static func removeStagingDirectory(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Single cancellable `NSItemProvider.loadFileRepresentation` wrapper.
+    /// `handle` runs synchronously inside UIKit's callback before the temporary
+    /// source URL is deleted on callback return.
+    private static func loadFile<T: Sendable>(
+        provider: NSItemProvider,
+        typeIdentifier: String,
+        handle: @escaping @Sendable (URL) throws -> T
+    ) async throws -> T {
+        let gate = TransferGate()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let progress = provider.loadFileRepresentation(
+                    forTypeIdentifier: typeIdentifier
+                ) { tempURL, error in
+                    guard gate.claimFinish() else { return }
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    if error != nil {
+                        continuation.resume(throwing: MediaFileUploadFailure.sourceUnavailable)
+                        return
+                    }
+                    guard let tempURL else {
+                        continuation.resume(throwing: MediaFileUploadFailure.sourceUnavailable)
+                        return
+                    }
+                    do {
+                        continuation.resume(returning: try handle(tempURL))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+                gate.setProgress(progress)
+                if Task.isCancelled {
+                    gate.cancel()
+                    if gate.claimFinish() {
+                        continuation.resume(throwing: CancellationError())
+                    }
+                }
+            }
+        } onCancel: {
+            gate.cancel()
+        }
+    }
+
+    private static func resolveFileURL(from provider: NSItemProvider) async throws -> URL {
+        try await loadFile(
+            provider: provider,
+            typeIdentifier: UTType.fileURL.identifier
+        ) { tempURL in
+            let values = try tempURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values.isRegularFile != false else {
                 throw MediaFileUploadFailure.sourceUnavailable
             }
-            try validateSizeBounds(
-                byteCount: copiedSize,
-                kind: resolvedKind,
-                alongsideByteCounts: alongsideByteCounts
-            )
-            return StagedFile(containerDirectory: containerDirectory, fileURL: stagedURL)
-        } catch {
-            try? manager.removeItem(at: containerDirectory)
-            throw sanitizedError(error)
-        }
-    }
-
-    private static func resolveSupportedKind(
-        typeIdentifier: String?,
-        fileName: String?,
-        sourceFileName: String?,
-        fallbackKind: MediaAttachmentKind?
-    ) -> MediaAttachmentKind {
-        let primary = MediaDraftProcessor.kind(for: typeIdentifier, fileName: fileName)
-        if primary != .unsupported { return primary }
-        let secondary = MediaDraftProcessor.kind(for: typeIdentifier, fileName: sourceFileName)
-        if secondary != .unsupported { return secondary }
-        return fallbackKind ?? .unsupported
-    }
-
-    private static func validateSizeBounds(
-        byteCount: Int,
-        kind: MediaAttachmentKind,
-        alongsideByteCounts: [Int]
-    ) throws {
-        guard byteCount <= MediaDraftProcessor.maxSourceBytes(for: kind) else {
-            throw MediaDraftProcessor.Failure.attachmentTooLarge(byteCount)
-        }
-        if MediaDraftProcessor.sendsSourceBytes(kind) {
-            guard MediaFileUploadLimit.fits(byteCount, alongside: alongsideByteCounts) else {
-                throw MediaFileUploadFailure.exceedsTransferLimit(attachmentCount: alongsideByteCounts.count + 1)
+            if let fileSize = values.fileSize, fileSize > maxFileURLRepresentationBytes {
+                throw MediaFileUploadFailure.sourceUnavailable
             }
+            let data = try Data(contentsOf: tempURL, options: .mappedIfSafe)
+            guard data.count <= maxFileURLRepresentationBytes,
+                  let text = String(data: data, encoding: .utf8)?
+                      .trimmingCharacters(in: .whitespacesAndNewlines),
+                  let url = URL(string: text),
+                  url.isFileURL
+            else {
+                throw MediaFileUploadFailure.sourceUnavailable
+            }
+            return url
+        }
+    }
+
+    private static func copyResolvedFileURL(
+        _ url: URL,
+        suggestedName: String?,
+        stagingDirectory: URL
+    ) throws -> URL {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .contentTypeKey, .nameKey])
+        guard values.isDirectory != true, values.isRegularFile != false else {
+            throw MediaDraftProcessor.Failure.unsupportedAttachment
+        }
+        let fileName = suggestedName ?? values.name ?? url.lastPathComponent
+        let typeIdentifier = values.contentType?.identifier
+        let kind = MediaDraftProcessor.kind(for: typeIdentifier, fileName: fileName)
+        return try copyProtectedFile(
+            from: url,
+            typeIdentifier: typeIdentifier,
+            expectedKind: kind,
+            suggestedName: fileName,
+            stagingDirectory: stagingDirectory
+        )
+    }
+
+    private static func copyProtectedFile(
+        from sourceURL: URL,
+        typeIdentifier: String?,
+        expectedKind: MediaAttachmentKind,
+        suggestedName: String?,
+        stagingDirectory: URL
+    ) throws -> URL {
+        let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isDirectoryKey, .contentTypeKey])
+        guard values.isDirectory != true, values.isRegularFile != false else {
+            throw MediaDraftProcessor.Failure.unsupportedAttachment
+        }
+        let candidateFileName = suggestedName ?? sourceURL.lastPathComponent
+        let resolvedTypeIdentifier = values.contentType?.identifier ?? typeIdentifier
+        let kind = MediaDraftProcessor.kind(
+            for: resolvedTypeIdentifier,
+            fileName: candidateFileName
+        )
+        let effectiveKind = (expectedKind == .document && kind != .document && kind != .unsupported)
+            ? kind
+            : expectedKind
+        guard effectiveKind != .unsupported,
+              let mediaType = MediaAttachmentPolicy.mediaType(
+                  typeIdentifier: resolvedTypeIdentifier,
+                  fileName: candidateFileName,
+                  fallbackKind: effectiveKind == .document ? nil : effectiveKind
+              ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: candidateFileName) else {
+            throw MediaDraftProcessor.Failure.unsupportedAttachment
+        }
+        if let fileSize = values.fileSize {
+            guard fileSize > 0 else { throw MediaFileUploadFailure.sourceUnavailable }
+            let limit = MediaDraftProcessor.maxSourceBytes(for: effectiveKind)
+            guard fileSize <= limit else {
+                throw MediaDraftProcessor.Failure.attachmentTooLarge(fileSize)
+            }
+        }
+
+        let safeName = ComposerPasteFilePolicy.sanitizedStagingFileName(
+            suggestedName: suggestedName,
+            sourceFileName: sourceURL.lastPathComponent,
+            mediaType: mediaType
+        )
+        let itemDir = stagingDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let stagedURL = itemDir.appendingPathComponent(safeName)
+        do {
+            try FileManager.default.createDirectory(
+                at: itemDir,
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.complete]
+            )
+            try FileManager.default.copyItem(at: sourceURL, to: stagedURL)
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.complete],
+                ofItemAtPath: stagedURL.path
+            )
+            return stagedURL
+        } catch {
+            try? FileManager.default.removeItem(at: itemDir)
+            throw MediaFileUploadFailure.sourceUnavailable
         }
     }
 }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Observation
 import MarmotKit
@@ -208,6 +209,14 @@ final class ConversationViewModel {
     /// and resolves who answered settled items.
     let agentInteractions = AgentInteractionStore()
     @ObservationIgnored private var agentRequestSenderLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var agentStateHydrationTask: Task<Void, Never>?
+    @ObservationIgnored private var agentProjectionCancellable: AnyCancellable?
+    @ObservationIgnored private var agentParticipantsCache: (
+        timelineGeneration: Int,
+        pendingRevision: Int,
+        isTwoPersonChat: Bool,
+        participants: [AgentChatParticipant]
+    )?
 
     // Timeline surface forwarded from `timelineStore` (observation propagates
     // through these computed reads because `timelineStore` is `@Observable`).
@@ -275,13 +284,26 @@ final class ConversationViewModel {
     enum WindowRuntime: Equatable { case ready(Int), failed(Int) }
     private(set) var windowRuntime: WindowRuntime?
     private(set) var conversationWindow: ConversationWindowSnapshotFfi?
+    /// Send capability from the last window snapshot that had a live epoch.
+    private(set) var lastLiveCanSend: Bool?
     private var windowSubscription: ConversationWindowSubscription?
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
     private var startRequest = UUID()
     @ObservationIgnored private var windowCommandTask: Task<Void, Never>?
-    private(set) var viewportIntent: ConversationViewportIntent = .followingLatest
+    private(set) var viewportIntent: ConversationViewportIntent = .followingLatest {
+        didSet {
+            guard viewportIntent != oldValue, let onReaderPlaceChanged else { return }
+            switch viewportIntent {
+            case .followingLatest: onReaderPlaceChanged(nil)
+            case .history(let messageId): onReaderPlaceChanged(messageId)
+            }
+        }
+    }
+    /// Reports the reader's place (nil at the live tail) to the view that owns this model.
+    @ObservationIgnored var onReaderPlaceChanged: ((String?) -> Void)?
     private(set) var expandedBodies = ExpandedMessageBodies()
+    @ObservationIgnored private var agentAutoExpandTracker = AgentAutoExpandTracker()
     private(set) var paginationRetryToken = 0
     private var pageAdmission = ConversationPageAdmission()
     var isAwaitingPageCompletion: Bool { pageAdmission.unresolvedRevision != nil }
@@ -696,6 +718,20 @@ final class ConversationViewModel {
             isLocallyReset: isLocallyReset,
             isActiveParticipant: isActiveParticipant,
             hasLoadingGraceExpired: hasLoadingGraceExpired
+        )
+    }
+
+    /// Whether the message menu offers actions that need sending: also true while the
+    /// conversation window is reconnecting (no subscription, or no live epoch yet) and
+    /// the last live snapshot allowed sending.
+    var offersSendActions: Bool {
+        MessageActionsReconnect.offersSendActions(
+            canSendNow: canSendMessages,
+            isSubscribed: windowSubscription != nil,
+            hasLiveEpoch: conversationWindow?.header.epoch != nil,
+            isLocallyReset: isLocallyReset,
+            isInactive: inactiveGroupMessage != nil,
+            lastLiveCanSend: lastLiveCanSend
         )
     }
 
@@ -1256,6 +1292,8 @@ final class ConversationViewModel {
         groupDetailsTask?.cancel()
         tailRefreshTask.cancel()
         agentRequestSenderLoadTask?.cancel()
+        agentStateHydrationTask?.cancel()
+        agentProjectionCancellable?.cancel()
         composer.cancelDraftMediaUploads()
     }
 
@@ -1283,6 +1321,8 @@ final class ConversationViewModel {
         }
         usesConversationWindow = true
         startLiveTimeline(accountRef: accountRef)
+        startOffWindowAgentStateHydration(accountRef: accountRef)
+        startOffWindowAgentProjectionObservation(accountRef: accountRef)
         guard canStartLiveWork else { return }
         readMarker.flushIfNeeded()
         startLiveGroupState(accountRef: accountRef)
@@ -1785,6 +1825,10 @@ final class ConversationViewModel {
         timelineTask = nil
         groupStateTask?.cancel()
         groupStateTask = nil
+        agentStateHydrationTask?.cancel()
+        agentStateHydrationTask = nil
+        agentProjectionCancellable?.cancel()
+        agentProjectionCancellable = nil
         groupDetailsTask?.cancel()
         groupDetailsTask = nil
         if preservePendingReadMarks {
@@ -1906,7 +1950,11 @@ final class ConversationViewModel {
         }
     }
 
-    private func acceptConversationWindow(_ snapshot: ConversationWindowSnapshotFfi, from window: ConversationWindowSubscription) {
+    private func acceptConversationWindow(
+        _ snapshot: ConversationWindowSnapshotFfi,
+        from window: ConversationWindowSubscription,
+        origin: AgentAutoExpandTracker.UpdateOrigin = .liveOrNewer
+    ) {
         guard windowSubscription === window,
               windowCursor?.accept(generation: snapshot.revision.generation, sequence: snapshot.revision.sequence) == true else { return }
         if let previous = conversationWindow, previous.revision.generation == snapshot.revision.generation {
@@ -1921,10 +1969,13 @@ final class ConversationViewModel {
                 }
             }
         }
-        installConversationWindow(snapshot)
+        installConversationWindow(snapshot, origin: origin)
     }
 
-    func installConversationWindow(_ snapshot: ConversationWindowSnapshotFfi) {
+    func installConversationWindow(
+        _ snapshot: ConversationWindowSnapshotFfi,
+        origin: AgentAutoExpandTracker.UpdateOrigin = .liveOrNewer
+    ) {
         let applyTiming = appState?.productAnalytics.beginTiming()
         defer { appState?.productAnalytics.recordStage(.timelineApply, since: applyTiming) }
         let nextIdentities = Dictionary(snapshot.identities.map { ($0.accountIdHex, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -1943,6 +1994,10 @@ final class ConversationViewModel {
         }
         let previousWindow = conversationWindow
         conversationWindow = snapshot
+        // Only assign on change: this is observed and would invalidate the view.
+        if snapshot.header.epoch != nil, lastLiveCanSend != snapshot.header.capabilities.canSend {
+            lastLiveCanSend = snapshot.header.capabilities.canSend
+        }
         // Mutating an observed property invalidates the whole conversation view,
         // so only touch the admission when a page is actually pending.
         if pageAdmission.unresolvedRevision != nil {
@@ -1964,6 +2019,28 @@ final class ConversationViewModel {
         } else { windowAnchorMessageId = nil }
         timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: snapshot.messages.map(\.timeline),
             hasMoreBefore: snapshot.hasMoreBefore, hasMoreAfter: snapshot.hasMoreAfter))
+        let autoExpandRows = snapshot.messages.map { msg -> AgentAutoExpandTracker.WindowRow in
+            let timeline = msg.timeline
+            return AgentAutoExpandTracker.WindowRow(
+                messageIdHex: timeline.messageIdHex,
+                sender: timeline.sender,
+                direction: timeline.direction,
+                kind: timeline.kind,
+                timelineAt: timeline.timelineAt,
+                hasAgentItem: timeline.agentItem != nil,
+                tags: timeline.tags
+            )
+        }
+        let autoExpandedIds = agentAutoExpandTracker.observe(
+            rows: autoExpandRows,
+            readState: AgentAutoExpandTracker.ReadState(snapshot.readState),
+            origin: origin,
+            myAccountId: myAccountId,
+            knownOffWindowAgentIds: timelineStore.offWindowAgentAccountIds
+        )
+        for messageId in autoExpandedIds {
+            expandedBodies.insert(rowID: timelineStore.displayID(for: messageId), messageID: messageId)
+        }
         readMarker.seedFlushedWatermark(
             messageIdHex: snapshot.readState.lastReadMessageIdHex,
             unreadCount: snapshot.readState.unreadCount,
@@ -2102,11 +2179,20 @@ final class ConversationViewModel {
             guard !Task.isCancelled, self.windowSubscription === window else { return }
             switch result {
             case .applied(let snapshot):
+                let origin: AgentAutoExpandTracker.UpdateOrigin
                 switch command {
-                case .latest, .jump: self.navigationFailure = nil
-                case .anchor, .page: break
+                case .latest:
+                    self.navigationFailure = nil
+                    origin = .liveOrNewer
+                case .jump:
+                    self.navigationFailure = nil
+                    origin = .olderOrJump
+                case .page(.older):
+                    origin = .olderOrJump
+                case .page(.newer), .anchor:
+                    origin = .liveOrNewer
                 }
-                self.acceptConversationWindow(snapshot, from: window)
+                self.acceptConversationWindow(snapshot, from: window, origin: origin)
             case .superseded: break
             case .awaitingProjection(let error):
                 if case .page = command, let attemptedRevision {
@@ -2507,16 +2593,132 @@ final class ConversationViewModel {
         timelineStore.subagentThreadItems(forTaskMessageId: taskMessageIdHex)
     }
 
-    var activeRunningAgentTurns: [AgentItemProjection] {
-        timelineStore.activeRunningTurns()
+    var agentChatParticipants: [AgentChatParticipant] {
+        let generation = timelineProjectionGeneration
+        let pendingRevision = agentInteractions.pendingRevision
+        let twoPerson = isTwoPersonChat
+        if let cached = agentParticipantsCache,
+           cached.timelineGeneration == generation,
+           cached.pendingRevision == pendingRevision,
+           cached.isTwoPersonChat == twoPerson {
+            return cached.participants
+        }
+        let built = timelineStore.agentChatParticipants(
+            pendingRequests: Array(agentInteractions.pendingByKey.values),
+            isTwoPersonChat: twoPerson
+        )
+        agentParticipantsCache = (generation, pendingRevision, twoPerson, built)
+        return built
     }
 
-    var waitingAgentSubagents: [(task: AgentItemProjection, waiting: AgentItemProjection)] {
-        timelineStore.waitingSubagentTasks()
+    /// Primary participant driving the bottom activity bar (prefers one with a
+    /// running turn, then one with waiting interactions, then latest session).
+    var primaryAgentParticipant: AgentChatParticipant? {
+        let participants = agentChatParticipants
+        if let running = participants.last(where: { $0.runningTurn != nil }) {
+            return running
+        }
+        if let waiting = participants.last(where: { !$0.waitingInteractions.isEmpty }) {
+            return waiting
+        }
+        if let withSession = participants.last(where: { $0.session != nil }) {
+            return withSession
+        }
+        return participants.last
+    }
+
+    var allWaitingAgentInteractions: [AgentWaitingInteraction] {
+        agentChatParticipants.flatMap(\.waitingInteractions)
+    }
+
+    var activeRunningAgentTurns: [AgentItemProjection] {
+        agentChatParticipants.compactMap(\.runningTurn)
+    }
+
+    var activeRunningAgentSubagents: [AgentActiveSubagent] {
+        agentChatParticipants.flatMap(\.activeSubagents)
+    }
+
+    func waitingForText(for projection: AgentItemProjection, isApproval: Bool) -> String? {
+        guard let rights = sessionRights(forAgent: projection.sender) else { return nil }
+        let holders = isApproval ? rights.approve : rights.prompt
+        return AgentRightsPresentation.waitingForText(
+            holders: holders,
+            myAccountId: myAccountId,
+            displayName: { self.windowDisplayName(for: $0) },
+            isApproval: isApproval
+        )
+    }
+
+    func agentSlashCommandCandidates(
+        for draft: String,
+        selectionUTF16: NSRange?
+    ) -> [AgentSlashCommandCandidate] {
+        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+            return []
+        }
+        let sources: [AgentSlashCommandQuery.SourceSession] = latestAgentSessions.compactMap { proj in
+            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
+            return AgentSlashCommandQuery.SourceSession(
+                agentAccountIdHex: proj.sender,
+                agentDisplayName: windowDisplayName(for: proj.sender),
+                commands: body.commands
+            )
+        }
+        guard !sources.isEmpty else { return [] }
+        return AgentSlashCommandQuery.candidates(from: sources, matching: session.query)
+    }
+
+    func applyAgentSlashCommand(
+        _ candidate: AgentSlashCommandCandidate,
+        to draft: inout String,
+        selectionUTF16: NSRange?
+    ) -> Int? {
+        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+            return nil
+        }
+        let result = AgentSlashCommandQuery.replacing(
+            session: session,
+            in: draft,
+            with: candidate.name
+        )
+        draft = result.text
+        return result.caretUTF16Location
     }
 
     var latestAgentSessions: [AgentItemProjection] {
         timelineStore.latestAgentSessions()
+    }
+
+    /// Liveness status notice for `agentPubkeyHex` (D-199). Only shown in the
+    /// owner's two-person chat with the agent.
+    func latestAgentLiveness(forAgent agentPubkeyHex: String) -> AgentItemProjection? {
+        guard isTwoPersonChat else { return nil }
+        return agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.livenessNotice
+    }
+
+    /// Whether Stop should be offered for `agentPubkeyHex` based on `session.capabilities.interrupt` (D-196).
+    func canInterruptAgent(_ agentPubkeyHex: String) -> Bool {
+        agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.canInterrupt ?? true
+    }
+
+    /// Current session item's first-event `messageIdHex` for `agentPubkeyHex`,
+    /// used as the optional `e` tag on `set`/`own`/`new_session` requests.
+    func sessionMessageId(forAgent agentPubkeyHex: String) -> String? {
+        agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.session?.messageIdHex
+    }
+
+    /// Current session's `rights` for `agentPubkeyHex` (informational only, D-176/D-182).
+    func sessionRights(forAgent agentPubkeyHex: String) -> AgentItemBody.SessionRights? {
+        agentChatParticipants.first(where: {
+            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
+        })?.session?.sessionBody?.rights
     }
 
     /// D-041: a secret question may only be answered from the chat when there are
@@ -2534,10 +2736,69 @@ final class ConversationViewModel {
     }
 
     func reconcileAgentInteractions() {
-        agentInteractions.reconcile(settledEventIds: timelineStore.settledAgentEventIds)
+        agentInteractions.reconcile(settledEvents: timelineStore.settledAgentEvents)
+        let settledWaitingIds = timelineStore.consumeSettledWaitingNotificationIds()
+        if !settledWaitingIds.isEmpty,
+           let appState,
+           let accountRef = appState.activeAccountRef {
+            let groupIdHex = group.groupIdHex
+            Task { @MainActor in
+                await appState.notifications.removeDeliveredNotificationsForSettledAgentItems(
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex,
+                    settledItemMessageIdHexes: settledWaitingIds
+                )
+            }
+        }
         let missing = agentInteractions.unknownSettledEventIds(in: timelineStore.allAgentItemProjections())
         guard !missing.isEmpty else { return }
         loadKind1202RequestSenders(for: missing)
+    }
+
+    /// Subscribes synchronously with unlimited demand to MDK's live projection
+    /// stream for this conversation so bursts of edits/deletions targeting
+    /// off-window `session` and liveness `notice(kind: "status")` items
+    /// (heartbeats, model/context updates, settlements) are never dropped.
+    func startOffWindowAgentProjectionObservation(accountRef: String) {
+        guard let appState else { return }
+        let groupIdHex = group.groupIdHex
+        agentProjectionCancellable?.cancel()
+        agentProjectionCancellable = appState.attachmentProjectionUpdates.sink { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard event.update.groupIdHex.caseInsensitiveCompare(groupIdHex) == .orderedSame,
+                      event.accountIdHex.caseInsensitiveCompare(accountRef) == .orderedSame
+                else { return }
+                if self.timelineStore.observeOffWindowAgentProjectionUpdate(event.update) {
+                    self.reconcileAgentInteractions()
+                }
+            }
+        }
+    }
+
+    /// Hydrates MDK's already-folded `session` and liveness `notice(kind: "status")`
+    /// records from durable storage so header/sheet controls remain populated even
+    /// when their first events sit thousands of messages outside the active window.
+    func startOffWindowAgentStateHydration(accountRef: String) {
+        guard let appState else { return }
+        let groupIdHex = group.groupIdHex
+        let calls = agentRequestCalls
+        agentStateHydrationTask?.cancel()
+        agentStateHydrationTask = Task { @MainActor [weak self] in
+            guard let records = try? await AgentOffWindowHydration.hydrate(
+                groupIdHex: groupIdHex,
+                fetchFirstEvents: {
+                    try await calls.loadAgentItemFirstEvents(appState, accountRef, groupIdHex)
+                },
+                fetchTimelinePage: { query in
+                    try await calls.loadTimelinePage(appState, accountRef, query)
+                }
+            ), !Task.isCancelled else { return }
+            guard let self else { return }
+            if self.timelineStore.applyHydratedAgentRecords(records) {
+                self.reconcileAgentInteractions()
+            }
+        }
     }
 
     private func loadKind1202RequestSenders(for queriedIds: Set<String>) {
@@ -2634,7 +2895,10 @@ final class ConversationViewModel {
     }
 
     func sendAgentNewSession(agentPubkeyHex: String) async {
-        let payload = AgentRequestBuilder.newSession(agentPubkeyHex: agentPubkeyHex)
+        let payload = AgentRequestBuilder.newSession(
+            agentPubkeyHex: agentPubkeyHex,
+            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
+        )
         await sendAgentRequest(
             key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agentPubkeyHex),
             summary: L10n.string("New session"),
@@ -2647,15 +2911,18 @@ final class ConversationViewModel {
         setting: AgentItemBody.SessionSetting,
         value: String
     ) async {
+        let displayValue = setting.optionPresentation(for: value).primaryLabel
         let payload = AgentRequestBuilder.setSetting(
             agentPubkeyHex: agentPubkeyHex,
             settingId: setting.id,
             value: value,
-            label: setting.label
+            label: setting.label,
+            valueDisplayLabel: displayValue,
+            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
         )
         await sendAgentRequest(
             key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agentPubkeyHex, settingId: setting.id),
-            summary: "\(setting.label): \(value)",
+            summary: "\(setting.label): \(displayValue)",
             payload: payload
         )
     }
@@ -2667,7 +2934,8 @@ final class ConversationViewModel {
         let payload = AgentRequestBuilder.ownAction(
             agentPubkeyHex: agentPubkeyHex,
             actionId: action.id,
-            label: action.label
+            label: action.label,
+            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
         )
         await sendAgentRequest(
             key: AgentInteractionStore.ownActionKey(agentPubkeyHex: agentPubkeyHex, actionId: action.id),

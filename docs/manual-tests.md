@@ -976,8 +976,11 @@ Developer Tools setting.
       another device?"; Link This iPhone starts the link. A never asks this.
       Fallbacks: Devices → Link to Another Device on B; Add a New Device, or
       tapping B's sign-in, on A shows the steps and waits.
-- [ ] B: Start Linking shows Waiting for Your Other Device. A presents Link New
-      Device over whatever screen is open, then the same seven emoji as B.
+- [ ] B: Start Linking shows Waiting for Your Other Device. A does **not**
+      auto-present Link New Device over the current screen; instead, A surfaces
+      the request in the Chats banner and Devices → Link Requests. Tapping the
+      request opens Link New Device showing the same seven emoji as B, and the
+      Link button stays disabled for about 1 second after the emoji appear.
 - [ ] Name the device on A, keep both toggles on, tap They Match — Link Device;
       tap They Match on B. B goes through Confirm on Your Other Device and
       Linking… to Device Linked; A shows Device Linked.
@@ -988,9 +991,13 @@ Developer Tools setting.
       Remove from This Device deletes B's copy. Signing in on B again offers
       Remove Unlinked Profile?, then sets up afresh and can link again.
 - [ ] Another profile: with a second profile active on A, start a link for the
-      first profile from B. A shows "Link a New Device?" naming the profile and
-      a Chats banner; Not Now keeps it under Devices → Other Profiles; Review
-      switches profiles and shows the emoji.
+      first profile from B. A does **not** auto-present a modal alert; A shows a
+      Chats banner naming the profile and lists the request under Devices →
+      Other Profiles. Tapping Review switches profiles and shows the emoji.
+- [ ] Repeated link requests: trigger two distinct link requests for the same
+      profile within an hour without approving the first. While a request is
+      still waiting, the Chats banner escalates to the repeated-request warning;
+      once no waiting request remains, the banner clears.
 - [ ] Names: approving a first link asks for this device's name too; afterwards
       no device reads "Unnamed device" on either side. Device Linked on the new
       device offers Name This iPhone; Save renames it on every device.
@@ -1465,6 +1472,23 @@ iOS 26 and UIKit takes over the navigation bar when a native field activates.
       links, promote a member, remove admin status, and remove a member.
 - [ ] Group Details: a non-admin sees the member list but no add/manage
       controls.
+- [ ] Non-admin disappearing-message controls: in a 3+ member group with a
+      non-admin account, open Group Info (both with disappearing messages Off
+      and with an active timer such as 1 day). Verify the header Disappearing
+      item is visually read-only without relying only on opacity or color
+      (dashed ring + lock badge + compact current duration), never opens the
+      editor or triggers haptics/loading on tap, and the Settings row shows the
+      current duration with "Only admins can change this." and no chevron.
+      Verify live promotion to admin enables both controls without reopening
+      Group Info, and live demotion while the retention editor sheet is open
+      dismisses the sheet and reverts both controls to read-only. Confirm an
+      ended/disbanded group shows read-only status without the admin-only
+      explanation, and a 2-member direct message still allows editing
+      disappearing messages. Check Light/Dark mode, Increased Contrast,
+      Differentiate Without Color, Bold Text, accessibility Dynamic Type (AX3),
+      compact iPhone, iPad, RTL, a verbose localization (such as German),
+      VoiceOver (announced as static text with duration and admin-only reason,
+      no Button trait), and Voice Control (not numbered as a tappable button).
 - [ ] Group Details: an admin who isn't the last admin leaves directly (MDK
       steps them down); the last admin cannot leave or step down until another
       admin exists.
@@ -1960,14 +1984,16 @@ Marmot root. Automated simulator checks do not replace these device checks.
       deleted or hidden message shows “No reactions”; a failed read shows Retry.
       Switching profiles or backgrounding/resuming never shows another profile's list.
 - [ ] Developer Key Packages shows current and superseded relay events.
-- [ ] Without saved acceptance, first-account Welcome shows the policy links and **Agree &
-      Continue** before Sign In/Sign Up. Opening either policy does not accept it.
-      Agree & Continue reveals both account actions without starting either flow.
-      Cancelling account setup, relaunching, and removing all accounts keep saved
-      acceptance; Erase App Data restores the agreement. Add Profile goes directly
-      to Sign In/Sign Up, including on older installations without saved acceptance.
-      Opening Add Profile does not save acceptance on the user's behalf.
-      The Terms of Service link opens
+- [ ] Without saved acceptance, first-account Welcome shows the agreement notice
+      with both policy links alongside **Sign In** and **Sign Up** immediately.
+      Opening either policy or dismissing/leaving Welcome without choosing Sign In
+      or Sign Up does not accept it. Tapping **Sign In** or **Sign Up** saves
+      acceptance and opens that flow directly. Cancelling account setup,
+      relaunching, and removing all accounts keep saved acceptance (returning
+      Welcome shows no notice); Erase App Data restores the notice. Add Profile
+      shows Sign In and Sign Up with no notice, including on older installations
+      without saved acceptance, and opening Add Profile does not save acceptance
+      on the user's behalf. The Terms of Service link opens
       https://whitenoise.chat/terms and Acceptable Use Policy opens #section-7.
 
 - [ ] In a blocked direct chat, the composer explains “You blocked this user” and
@@ -2207,25 +2233,56 @@ Marmot root. Automated simulator checks do not replace these device checks.
 - [ ] Leave or get removed from a group on this device while its conversation
       is open: the composer and recovery banner update without reopening it.
 
+## iPad layout, keyboard and pointer
+
+Run on an iPad (13-inch) and on a 1/2 Split View width. Each step is one check.
+
+- [ ] Full-screen landscape: the chat list is the sidebar and the selected
+      conversation fills the detail column. Tapping another chat updates the
+      detail column without a back step.
+- [ ] Rotate to portrait and back: the selected chat, its scroll position and its
+      draft stay in place.
+- [ ] Stage Manager: resize the window narrower until it is compact width. The app
+      shows the single stack, with the open chat pushed. Widen it again: the chat
+      is back in the detail column with no duplicate.
+- [ ] Split View at 1/2 and 1/3: at a compact width the stack layout appears; the
+      iPhone swipe-back still returns to the list.
+- [ ] Slide Over: the app is compact and behaves as it does on iPhone.
+- [ ] Settings (top-left avatar) at regular width replaces the chat list in the
+      sidebar and shows a Chats back button. Back returns to the same chat.
+      Devices shows in the detail column.
+- [ ] Composer and Settings stay at a readable width (no edge-to-edge text) on a
+      full-width 13-inch iPad.
+- [ ] Hardware keyboard: Command-N opens New Message; Command-F opens chat search;
+      Option-Down and Option-Up move to the next and previous chat; Command-W
+      closes the chat. Holding Command shows these in the shortcut overlay.
+- [ ] Trackpad: hovering a chat row highlights it; toolbar buttons show a pointer
+      effect.
+- [ ] Drag an image and a file from Files into the composer: each is attached
+      as if picked from the file importer.
+- [ ] Relaunch with a chat open at regular width: the same chat is restored. Switch
+      accounts before relaunching: no conversation from the old account is restored.
+- [ ] Sign out, wipe, switch account and app lock while a chat is open at regular
+      width: no conversation content is visible in any column.
+- [ ] Every confirmation dialog (delete chat, leave, mute, block) shows as a
+      popover anchored to its control, not at an arbitrary point on iPad.
+
 ## Pasting file attachments into the composer
 
-Needs a physical iPhone (and a nearby signed-in Mac for Universal Clipboard) to
-exercise cross-app paste permission prompts and Handoff file transfers.
+Run on a physical iPhone/iPad (and Mac for Universal Clipboard) so real `UIPasteboard`
+providers and paste permission prompts are exercised.
 
-- [ ] Copy a PDF, DOCX, ZIP, CSV, M4A, MP3, or MP4 file in the Files app, open
-      a conversation, tap the message field, and confirm Paste appears without
-      triggering an unexpected iOS paste prompt before tapping Paste.
-- [ ] Tap Paste: the file stages into the composer's attachment strip with its
-      filename preserved, can be previewed or removed before sending, and sends
-      encrypted via the normal attachment flow (including retry on a failed send).
-- [ ] Copy a file on a nearby Mac via Universal Clipboard and paste it into the
-      composer on iPhone; verify the file imports without blocking the UI and
-      cancels cleanly if you leave the chat mid-transfer.
-- [ ] Paste ordinary plain text, a web URL, and a Notes/Safari mixed image +
-      caption selection: plain text stays inline text, and mixed image + caption
-      still attaches the image and inserts the caption.
-- [ ] Paste an unsupported file (such as an SVG or disk image) or an oversized
-      file: verify a recoverable error toast appears, no private file path is
-      shown, and the existing composer draft remains intact.
-- [ ] With VoiceOver enabled, paste a supported file and an unsupported file and
-      verify VoiceOver announces added attachment counts and validation errors.
+- [ ] Copy a PDF, CSV, MP3, or MP4 in Files, tap Paste in a conversation composer,
+      confirm the attachment stages with its filename and sends cleanly.
+- [ ] Copy a rich-text selection in Pages, Keynote, or Word (or a cell range in
+      Numbers/Excel) and paste into the composer: the plain text pastes inline
+      and is NOT turned into an `attachment.pdf` or error toast.
+- [ ] Copy a PDF or text file on a Mac signed into the same Apple Account and paste
+      into White Noise on iOS over Universal Clipboard; confirm slow imports complete
+      after brief background/foreground switches and cancel cleanly if you navigate
+      out of the chat.
+- [ ] Copy an unsupported file (e.g., `.dmg` or `.svg`) alongside a supported PDF
+      and paste: the unsupported file reports an error toast without consuming a
+      slot from the supported PDF.
+- [ ] Confirm focusing the composer never triggers an iOS "Paste from …" permission
+      banner ahead of an explicit Paste tap.

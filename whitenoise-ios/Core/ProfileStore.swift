@@ -13,7 +13,7 @@ struct ProfileDisplayProjection: Equatable {
     var localAccountLabel: String?
 
     var knownDisplayName: String? {
-        AppState.resolvedKnownDisplayName(
+        IdentityPresentation.knownName(
             profile: profile,
             projectedName: projectedName,
             localAccountLabel: localAccountLabel
@@ -229,7 +229,7 @@ final class ProfileStore {
     }
 
     /// Cache-only display-name read for bounded batch projections. The
-    /// projection's name is already sanitized by `resolvedKnownDisplayName`.
+    /// projection's name is already sanitized by `IdentityPresentation.knownName`.
     func cachedKnownDisplayName(forAccountIdHex id: String) -> String? {
         _ = appState?.profileRefreshGeneration
         return contactNickname(forAccountIdHex: id) ?? profileProjectionCache[id]?.knownDisplayName

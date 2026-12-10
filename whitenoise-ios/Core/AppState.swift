@@ -736,6 +736,7 @@ final class AppState {
             delay in try await Task.sleep(for: delay)
         },
         notificationCatchUpCalls: NotificationCatchUpCalls = .live,
+        notificationMentionNameRead: NotificationMentionNameRead = .live,
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
@@ -747,7 +748,10 @@ final class AppState {
         self.accountRefreshReads = accountRefreshReads
         self.nativePushRestoreOperations = nativePushRestoreOperations
         self.retentionSweeper = MessageRetentionSweeper(sleep: retentionSweepSleep)
-        self.notificationCoordinator = NotificationCoordinator(catchUpCalls: notificationCatchUpCalls)
+        self.notificationCoordinator = NotificationCoordinator(
+            catchUpCalls: notificationCatchUpCalls,
+            mentionNameRead: notificationMentionNameRead
+        )
         self.runtimeLifecycle = RuntimeLifecycle(
             client: client,
             suspendedRuntimeTelemetryBuildConfig: suspendedRuntimeTelemetryBuildConfig,

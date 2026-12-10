@@ -51,7 +51,7 @@ struct ComposerFilePasteTests {
         )
     }
 
-    @Test func ordinaryTextURLAndRichTextStayInlineText() {
+    @Test func ordinaryTextRichTextPDFAndSpreadsheetRangesStayInlineText() {
         #expect(
             ComposerPasteFilePolicy.classify(
                 ComposerPasteItemDescriptor(registeredTypeIdentifiers: [UTType.utf8PlainText.identifier])
@@ -80,12 +80,25 @@ struct ComposerFilePasteTests {
                 )
             ) == .inlineText
         )
+
+        // Rich-text copy (e.g. Pages/Keynote over Universal Clipboard) carrying
+        // UTF-8 + RTF + PDF with no file signal stays inline text.
+        let richTextWithPDF = ComposerPasteItemDescriptor(
+            registeredTypeIdentifiers: [UTType.utf8PlainText.identifier, UTType.rtf.identifier, UTType.pdf.identifier]
+        )
+        #expect(ComposerPasteFilePolicy.classify(richTextWithPDF) == .inlineText)
+        #expect(ComposerPasteFilePolicy.route(descriptors: [richTextWithPDF]) == .defaultPaste)
+
+        // Copied spreadsheet range carrying an unsupported spreadsheet type
+        // alongside UTF-8 text and no file signal stays inline text.
+        let spreadsheetRange = ComposerPasteItemDescriptor(
+            registeredTypeIdentifiers: [UTType.spreadsheet.identifier, UTType.utf8PlainText.identifier]
+        )
+        #expect(ComposerPasteFilePolicy.classify(spreadsheetRange) == .inlineText)
+        #expect(ComposerPasteFilePolicy.route(descriptors: [spreadsheetRange]) == .defaultPaste)
     }
 
     @Test func prefersFileURLOverInlineTextSurrogatesAndDeduplicatesMultiUTIProviders() {
-        // When a text document provider advertises both public.file-url and a
-        // plain-text representation (which may be a filename/URL surrogate),
-        // prefer resolving the real file URL instead of the surrogate string.
         let notesWithFileURL = ComposerPasteItemDescriptor(
             registeredTypeIdentifiers: [UTType.utf8PlainText.identifier, UTType.fileURL.identifier],
             suggestedName: "notes.txt"
@@ -95,9 +108,6 @@ struct ComposerFilePasteTests {
                 == .fileURL(fallbackTextTypeIdentifier: UTType.utf8PlainText.identifier)
         )
 
-        // Standalone plain-text file provider without public.file-url (e.g.
-        // NSItemProvider(contentsOf:) with suggestedName) still classifies as a
-        // text document.
         let standaloneNotes = ComposerPasteItemDescriptor(
             registeredTypeIdentifiers: [UTType.plainText.identifier],
             suggestedName: "notes.txt"
@@ -107,7 +117,6 @@ struct ComposerFilePasteTests {
                 == .supportedFile(typeIdentifier: UTType.plainText.identifier, kind: .document)
         )
 
-        // Multi-UTI binary file classifies once under the concrete file UTI.
         let multiUTIPdf = ComposerPasteItemDescriptor(
             registeredTypeIdentifiers: [UTType.pdf.identifier, UTType.fileURL.identifier, UTType.utf8PlainText.identifier],
             suggestedName: "report.pdf"
@@ -137,8 +146,6 @@ struct ComposerFilePasteTests {
     }
 
     @Test func routesOnlySeparateIntentionalCaptionsAndNeverFileRepresentations() {
-        // A text file item advertising UTF-8 text produces NO caption index so
-        // its body is never read synchronously or duplicated into the draft.
         let textFileOnly = ComposerPasteFilePolicy.route(descriptors: [
             ComposerPasteItemDescriptor(
                 registeredTypeIdentifiers: [UTType.utf8PlainText.identifier],
@@ -147,8 +154,6 @@ struct ComposerFilePasteTests {
         ])
         #expect(textFileOnly == .fileAttachments(fileIndices: [0], captionIndices: []))
 
-        // A PDF item that also exposes a UTF-8 representation (filename/URL
-        // surrogate) produces NO caption index.
         let pdfWithSurrogate = ComposerPasteFilePolicy.route(descriptors: [
             ComposerPasteItemDescriptor(
                 registeredTypeIdentifiers: [UTType.pdf.identifier, UTType.utf8PlainText.identifier],
@@ -157,8 +162,6 @@ struct ComposerFilePasteTests {
         ])
         #expect(pdfWithSurrogate == .fileAttachments(fileIndices: [0], captionIndices: []))
 
-        // A separate inline-text provider alongside a PDF routes as an
-        // intentional caption item.
         let pdfAndSeparateCaption = ComposerPasteFilePolicy.route(descriptors: [
             ComposerPasteItemDescriptor(
                 registeredTypeIdentifiers: [UTType.pdf.identifier],
@@ -170,13 +173,11 @@ struct ComposerFilePasteTests {
         ])
         #expect(pdfAndSeparateCaption == .fileAttachments(fileIndices: [0], captionIndices: [1]))
 
-        // Image-only stays on the existing #861 path.
         let imageOnly = ComposerPasteFilePolicy.route(descriptors: [
             ComposerPasteItemDescriptor(registeredTypeIdentifiers: [UTType.png.identifier]),
         ])
         #expect(imageOnly == .defaultPaste)
 
-        // Mixed image + PDF routes both as file attachments.
         let mixedImageAndPdf = ComposerPasteFilePolicy.route(descriptors: [
             ComposerPasteItemDescriptor(registeredTypeIdentifiers: [UTType.png.identifier]),
             ComposerPasteItemDescriptor(registeredTypeIdentifiers: [UTType.pdf.identifier]),
@@ -185,7 +186,6 @@ struct ComposerFilePasteTests {
     }
 
     @Test func validatesStagingExtensionAgainstResolvedMediaType() {
-        // Misleading suffix (.v2) must NOT be accepted as a PDF extension.
         #expect(
             ComposerPasteFilePolicy.sanitizedStagingFileName(
                 suggestedName: "Report.v2",
@@ -230,114 +230,14 @@ struct ComposerFilePasteTests {
         )
     }
 
-    @Test func sanitizedErrorNeverLeaksPrivateFilePaths() {
-        let rawError = NSError(
-            domain: NSCocoaErrorDomain,
-            code: NSFileReadNoSuchFileError,
-            userInfo: [
-                NSLocalizedDescriptionKey: "The file “secret.pdf” couldn’t be opened in /var/mobile/Containers/Data/secret.pdf",
-                NSFilePathErrorKey: "/var/mobile/Containers/Data/secret.pdf",
-            ]
-        )
-        let safe = ComposerPasteFileImporter.sanitizedError(rawError)
-        let presentation = UserFacingError.present(title: "Couldn't add attachment", error: safe)
-        #expect(!presentation.message.contains("/var/mobile"))
-        #expect(!presentation.message.contains("secret.pdf"))
-        #expect(!presentation.diagnostic.contains("/var/mobile"))
-    }
-
-    @Test func sessionContextRejectsStaleAccountConversationRuntimeOrEditState() {
-        final class Token {}
-        let vm1 = Token()
-        let vm2 = Token()
-        let baseline = ComposerPasteSessionContext(
-            accountRef: "acct-1",
-            groupIdHex: "group-1",
-            runtimeGeneration: 3,
-            viewModelID: ObjectIdentifier(vm1)
-        )
-
-        #expect(baseline.isValid(
-            current: baseline,
-            isOnScreen: true,
-            isEditing: false,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: ComposerPasteSessionContext(accountRef: "acct-2", groupIdHex: "group-1", runtimeGeneration: 3, viewModelID: ObjectIdentifier(vm1)),
-            isOnScreen: true,
-            isEditing: false,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: ComposerPasteSessionContext(accountRef: "acct-1", groupIdHex: "group-2", runtimeGeneration: 3, viewModelID: ObjectIdentifier(vm1)),
-            isOnScreen: true,
-            isEditing: false,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: ComposerPasteSessionContext(accountRef: "acct-1", groupIdHex: "group-1", runtimeGeneration: 4, viewModelID: ObjectIdentifier(vm1)),
-            isOnScreen: true,
-            isEditing: false,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: ComposerPasteSessionContext(accountRef: "acct-1", groupIdHex: "group-1", runtimeGeneration: 3, viewModelID: ObjectIdentifier(vm2)),
-            isOnScreen: true,
-            isEditing: false,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: baseline,
-            isOnScreen: false,
-            isEditing: false,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: baseline,
-            isOnScreen: true,
-            isEditing: true,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: baseline,
-            isOnScreen: true,
-            isEditing: false,
-            hasSavedDraft: false,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: true
-        ))
-        #expect(!baseline.isValid(
-            current: baseline,
-            isOnScreen: true,
-            isEditing: false,
-            hasSavedDraft: true,
-            admitsNewAttachments: true,
-            canAddMediaAttachments: false
-        ))
-    }
-
-    @Test func stagesMisleadingSuffixPDFAndNotesFileURLOverSurrogateWithZeroTempLeaks() async throws {
+    @Test func stagesMisleadingSuffixPDFAndNotesFileURLOverSurrogateForFilesPickerPath() async throws {
         let workDir = try makeTemporaryDirectory()
-        let stagingDir = workDir.appendingPathComponent("staging", isDirectory: true)
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
-        // 1. PDF whose suggestedName has misleading ".v2" suffix must stage as
-        // "Report.v2.pdf" so MediaDraftProcessor accepts it as application/pdf.
+        // 1. PDF with misleading ".v2" suffix stages as "Report.v2.pdf" and
+        // flows cleanly through MediaDraftProcessor.preparedAttachment(fromFileURL:).
         let pdfBytes = Data("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n".utf8)
         let pdfURL = workDir.appendingPathComponent("original.pdf")
         try pdfBytes.write(to: pdfURL)
@@ -351,18 +251,8 @@ struct ComposerFilePasteTests {
             suggestedName: pdfDescriptor.suggestedName
         )
 
-        let pdfAttachment = try await ComposerPasteFileImporter.prepare(
-            pdfItem,
-            alongsideByteCounts: [],
-            stagingDirectory: stagingDir
-        )
-        #expect(pdfAttachment.mediaType == "application/pdf")
-        #expect(pdfAttachment.fileName == "Report.v2.pdf")
-        #expect(pdfAttachment.data == pdfBytes)
-        #expect(try remainingItems(in: stagingDir).isEmpty)
-
         // 2. notes.txt advertising BOTH public.utf8-plain-text (filename surrogate)
-        // AND public.file-url must import the real file contents, NOT "notes.txt".
+        // AND public.file-url stages the real file bytes, NOT "notes.txt".
         let realNotesBody = Data("Real notes file contents — line 1\nline 2\n".utf8)
         let notesURL = workDir.appendingPathComponent("notes.txt")
         try realNotesBody.write(to: notesURL)
@@ -377,29 +267,87 @@ struct ComposerFilePasteTests {
             completion(Data(notesURL.absoluteString.utf8), nil)
             return nil
         }
-
         let notesDescriptor = ComposerPasteItemDescriptor(provider: notesProvider)
         let notesClassification = ComposerPasteFilePolicy.classify(notesDescriptor)
         #expect(notesClassification == .fileURL(fallbackTextTypeIdentifier: UTType.utf8PlainText.identifier))
 
-        let notesAttachment = try await ComposerPasteFileImporter.prepare(
-            ComposerPastedFileItem(
-                provider: notesProvider,
-                classification: notesClassification,
-                suggestedName: notesDescriptor.suggestedName
-            ),
-            alongsideByteCounts: [],
-            stagingDirectory: stagingDir
+        let notesItem = ComposerPastedFileItem(
+            provider: notesProvider,
+            classification: notesClassification,
+            suggestedName: notesDescriptor.suggestedName
         )
+
+        let staging = await ComposerPasteFileImporter.stageFiles(
+            [pdfItem, notesItem],
+            maxFiles: 10,
+            stagingRoot: stagingRoot
+        )
+        let stagingDir = try #require(staging.stagingDirectory)
+        defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
+        #expect(!staging.hadOverflow)
+        #expect(staging.firstFailure == nil)
+        #expect(staging.stagedURLs.count == 2)
+
+        let pdfAttachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[0])
+        #expect(pdfAttachment.mediaType == "application/pdf")
+        #expect(pdfAttachment.fileName == "Report.v2.pdf")
+        #expect(pdfAttachment.data == pdfBytes)
+
+        let notesAttachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[1])
         #expect(notesAttachment.mediaType == "text/plain")
         #expect(notesAttachment.fileName == "notes.txt")
         #expect(notesAttachment.data == realNotesBody)
-        #expect(try remainingItems(in: stagingDir).isEmpty)
+
+        ComposerPasteFileImporter.removeStagingDirectory(stagingDir)
+        #expect(try remainingItems(in: stagingRoot).isEmpty)
+    }
+
+    @Test func unsupportedItemsReportFailureWithoutConsumingMaxFileSlots() async throws {
+        let workDir = try makeTemporaryDirectory()
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let pdfURL = workDir.appendingPathComponent("quarterly.pdf")
+        try Data("%PDF-1.4\n%%EOF\n".utf8).write(to: pdfURL)
+        let pdfProvider = try #require(NSItemProvider(contentsOf: pdfURL))
+        pdfProvider.suggestedName = "quarterly.pdf"
+
+        let unsupportedItem = ComposerPastedFileItem(
+            provider: NSItemProvider(),
+            classification: .unsupportedFile,
+            suggestedName: "vector.svg"
+        )
+        let supportedItem = ComposerPastedFileItem(
+            provider: pdfProvider,
+            classification: .supportedFile(typeIdentifier: UTType.pdf.identifier, kind: .document),
+            suggestedName: "quarterly.pdf"
+        )
+
+        let staging = await ComposerPasteFileImporter.stageFiles(
+            [unsupportedItem, supportedItem],
+            maxFiles: 1,
+            stagingRoot: stagingRoot
+        )
+        defer {
+            if let dir = staging.stagingDirectory {
+                ComposerPasteFileImporter.removeStagingDirectory(dir)
+            }
+        }
+
+        #expect(staging.stagedURLs.count == 1)
+        #expect(!staging.hadOverflow)
+        let failure = try #require(staging.firstFailure as? MediaDraftProcessor.Failure)
+        guard case .unsupportedAttachment = failure else {
+            Issue.record("Expected unsupportedAttachment, got \(failure)")
+            return
+        }
     }
 
     @Test func rejectsUnsupportedAndOversizedFileURLRepresentationsBeforeAllocation() async throws {
         let workDir = try makeTemporaryDirectory()
-        let stagingDir = workDir.appendingPathComponent("staging", isDirectory: true)
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         let dmgURL = workDir.appendingPathComponent("installer.dmg")
@@ -414,20 +362,19 @@ struct ComposerFilePasteTests {
             classification: .fileURL(fallbackTextTypeIdentifier: nil),
             suggestedName: "installer.dmg"
         )
-        do {
-            _ = try await ComposerPasteFileImporter.prepare(
-                dmgItem,
-                alongsideByteCounts: [],
-                stagingDirectory: stagingDir
-            )
-            Issue.record("Expected unsupported file URL to throw")
-        } catch let failure as MediaDraftProcessor.Failure {
-            guard case .unsupportedAttachment = failure else {
-                Issue.record("Unexpected failure: \(failure)")
-                return
-            }
+        let dmgResult = await ComposerPasteFileImporter.stageFiles(
+            [dmgItem],
+            maxFiles: 10,
+            stagingRoot: stagingRoot
+        )
+        #expect(dmgResult.stagingDirectory == nil)
+        #expect(dmgResult.stagedURLs.isEmpty)
+        let dmgFailure = try #require(dmgResult.firstFailure as? MediaDraftProcessor.Failure)
+        guard case .unsupportedAttachment = dmgFailure else {
+            Issue.record("Unexpected failure: \(dmgFailure)")
+            return
         }
-        #expect(try remainingItems(in: stagingDir).isEmpty)
+        #expect(try remainingItems(in: stagingRoot).isEmpty)
 
         // Oversized public.file-url payload (> 8 KiB) must be rejected by file size.
         let oversizedURLFile = workDir.appendingPathComponent("huge-url.txt")
@@ -442,29 +389,25 @@ struct ComposerFilePasteTests {
             completion(oversizedURLFile, false, nil)
             return nil
         }
-        do {
-            _ = try await ComposerPasteFileImporter.prepare(
+        let oversizedResult = await ComposerPasteFileImporter.stageFiles(
+            [
                 ComposerPastedFileItem(
                     provider: oversizedURLProvider,
                     classification: .fileURL(fallbackTextTypeIdentifier: nil),
                     suggestedName: "notes.txt"
                 ),
-                alongsideByteCounts: [],
-                stagingDirectory: stagingDir
-            )
-            Issue.record("Expected oversized file-url representation to throw")
-        } catch let failure as MediaDraftProcessor.Failure {
-            guard case .unsupportedAttachment = failure else {
-                Issue.record("Unexpected failure: \(failure)")
-                return
-            }
-        }
-        #expect(try remainingItems(in: stagingDir).isEmpty)
+            ],
+            maxFiles: 10,
+            stagingRoot: stagingRoot
+        )
+        #expect(oversizedResult.stagingDirectory == nil)
+        #expect(oversizedResult.stagedURLs.isEmpty)
+        #expect((oversizedResult.firstFailure as? MediaFileUploadFailure) == .sourceUnavailable)
+        #expect(try remainingItems(in: stagingRoot).isEmpty)
     }
 
-    @Test func rejectsBatchOverflowAndStagingFailuresWithoutDataFallback() async throws {
+    @Test func stagingFailuresNeverRetryViaWholePayloadFallback() async throws {
         let workDir = try makeTemporaryDirectory()
-        let stagingDir = workDir.appendingPathComponent("staging", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         let pdfURL = workDir.appendingPathComponent("report.pdf")
@@ -488,44 +431,21 @@ struct ComposerFilePasteTests {
             suggestedName: "report.pdf"
         )
 
-        // 1. Batch overflow rejects before copying.
-        let limit = Int(maxFileMediaCiphertextBytes())
-        do {
-            _ = try await ComposerPasteFileImporter.prepare(
-                item,
-                alongsideByteCounts: [limit - 64],
-                stagingDirectory: stagingDir
-            )
-            Issue.record("Expected batch transfer limit error")
-        } catch let failure as MediaFileUploadFailure {
-            guard case .exceedsTransferLimit = failure else {
-                Issue.record("Unexpected failure: \(failure)")
-                return
-            }
-        }
-        #expect(try remainingItems(in: stagingDir).isEmpty)
-
-        // 2. Staging I/O failure (staging path is a regular file, not a directory)
-        // must fail cleanly with .sourceUnavailable and never retry via a
-        // whole-payload fallback (exactly 1 provider load per prepare call).
         let blockingFile = workDir.appendingPathComponent("not-a-directory")
         try Data("block".utf8).write(to: blockingFile)
         do {
-            _ = try await ComposerPasteFileImporter.prepare(
-                item,
-                alongsideByteCounts: [],
-                stagingDirectory: blockingFile
-            )
+            _ = try await ComposerPasteFileImporter.stageItem(item, stagingDirectory: blockingFile)
             Issue.record("Expected staging IO failure")
         } catch let failure as MediaFileUploadFailure {
             #expect(failure == .sourceUnavailable)
         }
-        #expect(fileCalls.withLock { $0 } == 2)
+        #expect(fileCalls.withLock { $0 } == 1)
     }
 
     @Test func cancelsItemProviderProgressAndLeavesNoStagedFiles() async throws {
         let workDir = try makeTemporaryDirectory()
-        let stagingDir = workDir.appendingPathComponent("staging", isDirectory: true)
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         let started = TestLatch()
@@ -553,10 +473,10 @@ struct ComposerFilePasteTests {
         )
 
         let importTask = Task {
-            try await ComposerPasteFileImporter.prepare(
-                item,
-                alongsideByteCounts: [],
-                stagingDirectory: stagingDir
+            await ComposerPasteFileImporter.stageFiles(
+                [item],
+                maxFiles: 10,
+                stagingRoot: stagingRoot
             )
         }
 
@@ -564,19 +484,17 @@ struct ComposerFilePasteTests {
         importTask.cancel()
         try await cancelled.wait()
 
-        do {
-            _ = try await importTask.value
-            Issue.record("Expected cancelled import to throw CancellationError")
-        } catch is CancellationError {
-            // Expected.
-        }
-        #expect(try remainingItems(in: stagingDir).isEmpty)
+        let result = await importTask.value
+        #expect(result.stagingDirectory == nil)
+        #expect(result.stagedURLs.isEmpty)
+        #expect(try remainingItems(in: stagingRoot).isEmpty)
     }
 
     @MainActor
-    @Test func imagePasteTextViewRoutesTextImagesNotesFileAndMixedSeparateCaptionCleanly() async throws {
+    @Test func imagePasteTextViewRoutesRichTextImagesNotesFileAndInsertsSeparateCaptionAtCursor() async throws {
         let workDir = try makeTemporaryDirectory()
-        let stagingDir = workDir.appendingPathComponent("staging", isDirectory: true)
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         let pasteboard = UIPasteboard.withUniqueName()
@@ -584,20 +502,30 @@ struct ComposerFilePasteTests {
 
         let textView = ImagePasteTextView()
         var pastedImages: [UIImage] = []
-        var pastedBatches: [ComposerPastedFileBatch] = []
+        var pastedFileBatches: [[ComposerPastedFileItem]] = []
         var fallbackCount = 0
 
         textView.onPasteImage = { pastedImages.append($0) }
-        textView.onPasteFiles = { pastedBatches.append($0) }
+        textView.onPasteFiles = { pastedFileBatches.append($0) }
 
         // 1. Ordinary plain text falls through to system paste.
         pasteboard.items = [[UTType.utf8PlainText.identifier: "Hello world"]]
         textView.performPaste(from: pasteboard) { fallbackCount += 1 }
         #expect(fallbackCount == 1)
         #expect(pastedImages.isEmpty)
-        #expect(pastedBatches.isEmpty)
+        #expect(pastedFileBatches.isEmpty)
 
-        // 2. Mixed image + caption preserves #861 behavior.
+        // 2. Rich text carrying PDF + RTF + UTF-8 with no file signal stays on default paste.
+        pasteboard.items = [[
+            UTType.utf8PlainText.identifier: "Copied from Pages",
+            UTType.rtf.identifier: Data("{\\rtf1 Copied from Pages}".utf8),
+            UTType.pdf.identifier: Data("%PDF-1.4\n%%EOF\n".utf8),
+        ]]
+        textView.performPaste(from: pasteboard) { fallbackCount += 1 }
+        #expect(fallbackCount == 2)
+        #expect(pastedFileBatches.isEmpty)
+
+        // 3. Mixed image + caption preserves #861 behavior.
         let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { ctx in
             UIColor.systemBlue.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
@@ -609,13 +537,12 @@ struct ComposerFilePasteTests {
         ]]
         textView.text = ""
         textView.performPaste(from: pasteboard) { fallbackCount += 1 }
-        #expect(fallbackCount == 1)
+        #expect(fallbackCount == 2)
         #expect(pastedImages.count == 1)
-        #expect(pastedBatches.isEmpty)
+        #expect(pastedFileBatches.isEmpty)
         #expect(textView.text == "Blue square")
 
-        // 3. Pasted notes.txt file does NOT insert its body synchronously into textView.text
-        // and produces zero caption items.
+        // 4. Pasted notes.txt file does NOT insert its body into textView.text.
         let notesURL = workDir.appendingPathComponent("notes.txt")
         let notesBody = Data("Secret body inside notes.txt\n".utf8)
         try notesBody.write(to: notesURL)
@@ -625,28 +552,12 @@ struct ComposerFilePasteTests {
 
         textView.text = ""
         textView.performPaste(from: pasteboard) { fallbackCount += 1 }
-        #expect(fallbackCount == 1)
+        #expect(fallbackCount == 2)
         #expect(textView.text.isEmpty)
-        let notesBatch = try #require(pastedBatches.last)
-        #expect(notesBatch.files.count == 1)
-        #expect(notesBatch.captions.isEmpty)
+        #expect(pastedFileBatches.last?.count == 1)
 
-        // Stage the file-backed notes.txt provider and verify its exact bytes & name.
-        let notesDescriptor = ComposerPasteItemDescriptor(provider: notesProvider)
-        let preparedNotes = try await ComposerPasteFileImporter.prepare(
-            ComposerPastedFileItem(
-                provider: notesProvider,
-                classification: ComposerPasteFilePolicy.classify(notesDescriptor),
-                suggestedName: notesDescriptor.suggestedName
-            ),
-            alongsideByteCounts: [],
-            stagingDirectory: stagingDir
-        )
-        #expect(preparedNotes.mediaType == "text/plain")
-        #expect(preparedNotes.fileName == "notes.txt")
-        #expect(preparedNotes.data == notesBody)
-
-        // 4. Separate intentional caption item + file-backed PDF routes both cleanly.
+        // 5. Separate intentional caption item + file-backed PDF inserts the
+        // caption synchronously at the cursor and dispatches only the PDF item.
         let pdfURL = workDir.appendingPathComponent("quarterly.pdf")
         let pdfBytes = Data("%PDF-1.4\n%%EOF\n".utf8)
         try pdfBytes.write(to: pdfURL)
@@ -655,36 +566,25 @@ struct ComposerFilePasteTests {
         let captionProvider = NSItemProvider(object: "Please review Q4" as NSString)
         pasteboard.itemProviders = [pdfProvider, captionProvider]
 
-        textView.text = ""
+        textView.text = "Hello  world"
+        textView.selectedRange = NSRange(location: 6, length: 0)
         textView.performPaste(from: pasteboard) { fallbackCount += 1 }
-        #expect(fallbackCount == 1)
-        #expect(textView.text.isEmpty)
-        let mixedBatch = try #require(pastedBatches.last)
-        #expect(mixedBatch.files.count == 1)
-        #expect(mixedBatch.captions.count == 1)
+        #expect(fallbackCount == 2)
+        #expect(textView.text == "Hello Please review Q4 world")
+        let pdfBatch = try #require(pastedFileBatches.last)
+        #expect(pdfBatch.count == 1)
 
-        let pdfDescriptor = ComposerPasteItemDescriptor(provider: pdfProvider)
-        let preparedPdf = try await ComposerPasteFileImporter.prepare(
-            ComposerPastedFileItem(
-                provider: pdfProvider,
-                classification: ComposerPasteFilePolicy.classify(pdfDescriptor),
-                suggestedName: pdfDescriptor.suggestedName
-            ),
-            alongsideByteCounts: [],
-            stagingDirectory: stagingDir
+        let staged = await ComposerPasteFileImporter.stageFiles(
+            pdfBatch,
+            maxFiles: 10,
+            stagingRoot: stagingRoot
         )
+        let stagingDir = try #require(staged.stagingDirectory)
+        defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
+        let preparedPdf = try await MediaDraftProcessor.preparedAttachment(fromFileURL: try #require(staged.stagedURLs.first))
         #expect(preparedPdf.mediaType == "application/pdf")
         #expect(preparedPdf.fileName == "quarterly.pdf")
         #expect(preparedPdf.data == pdfBytes)
-
-        let captionType = try #require(
-            ComposerPasteFilePolicy.preferredCaptionTypeIdentifier(in: captionProvider.registeredTypeIdentifiers)
-        )
-        let loadedCaption = try await ComposerPasteFileImporter.loadCaption(
-            ComposerPastedCaptionItem(provider: captionProvider, typeIdentifier: captionType)
-        )
-        #expect(loadedCaption == "Please review Q4")
-        #expect(try remainingItems(in: stagingDir).isEmpty)
     }
 
     private func makeTemporaryDirectory() throws -> URL {
