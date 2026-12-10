@@ -364,7 +364,7 @@ struct ProfileContentView: View {
     private var title: String {
         IdentityPresentation.text(
             accountIdHex: resolvedAccountIdHex,
-            knownName: nickname ?? AppState.resolvedKnownDisplayName(
+            knownName: nickname ?? IdentityPresentation.knownName(
                 profile: effectiveProfile,
                 projectedName: projectedDisplayName,
                 localAccountLabel: nil

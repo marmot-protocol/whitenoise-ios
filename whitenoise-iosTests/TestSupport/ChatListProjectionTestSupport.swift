@@ -18,6 +18,16 @@ final class ChatListProjectionDouble: ChatListProjectionClient {
         throw CancellationError()
     }
 
+    var setManuallyUnread: @MainActor (_ accountRef: String, _ groupIdHex: String, _ manuallyUnread: Bool) async throws
+        -> ChatListRowFfi? = { _, _, _ in
+            Issue.record("unexpected manual unread change")
+            return nil
+        }
+
+    func setChatManuallyUnread(accountRef: String, groupIdHex: String, manuallyUnread: Bool) async throws -> ChatListRowFfi? {
+        try await setManuallyUnread(accountRef, groupIdHex, manuallyUnread)
+    }
+
     func presentedChatListRow(accountRef: String, groupIdHex: String) async throws -> PresentedChatRowFfi? {
         try await presentedRow(accountRef, groupIdHex)
     }
@@ -25,6 +35,32 @@ final class ChatListProjectionDouble: ChatListProjectionClient {
     func openChatListWindowFeed(accountRef: String, view: ChatListViewFfi) async throws -> any ChatListWindowFeed {
         try await openWindow(accountRef, view)
     }
+}
+
+/// A chat list bound to a window feed that starts with `rows`. The view model holds
+/// AppState weakly, so callers keep the returned appState alive for the whole test.
+@MainActor
+func boundChatList(rows: [ChatListRowFfi], account: String = "owner") async throws
+    -> (model: ChatsListViewModel, projection: ChatListProjectionDouble, appState: AppState)
+{
+    let appState = AppState.test()
+    let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+        subscriptionGeneration: "window", sequence: 0, view: .chats,
+        rows: presentedChatSnapshot(rows).rows,
+        hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+    ))
+    let projection = ChatListProjectionDouble()
+    projection.openWindow = { _, _ in feed }
+    let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+    appState.setAppSceneActive(true)
+    await model.bind(accountRef: account, mode: .window(.chats))
+    try await eventually {
+        rows.allSatisfy { row in
+            model.item(groupIdHex: row.groupIdHex) != nil
+                && model.item(groupIdHex: row.groupIdHex)?.row.manuallyMarkedUnread == row.manuallyMarkedUnread
+        }
+    }
+    return (model, projection, appState)
 }
 
 /// An open chat-list window whose updates and command results the test supplies.

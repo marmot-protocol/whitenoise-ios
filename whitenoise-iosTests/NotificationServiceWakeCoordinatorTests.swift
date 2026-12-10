@@ -656,6 +656,55 @@ struct NotificationServiceWakeCoordinatorTests {
         #expect(deliveredContents.first?.badge == nil)
     }
 
+    @Test func wakeNamesMentionedAccountsFromOneLocalProfileRead() async throws {
+        let bob = hex("b0")
+        let bobNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: bob))
+        let lookups = Mutex<[[String]]>([])
+        let delivered = TestLatch()
+        var deliveredContents: [UNNotificationContent] = []
+        let update = notificationUpdate(
+            notificationKey: "mention-msg",
+            isDm: false,
+            isMention: true,
+            groupName: "Project Room",
+            senderName: "Alice",
+            previewText: "@\(bobNpub) can you review?"
+        )
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                FakeNotificationServiceWakeRuntime(
+                    id: 1,
+                    events: WakeEventLog(),
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(status: .newData, notifications: [update], error: nil)
+                    },
+                    onKnownDisplayNames: { ids in
+                        lookups.withLock { $0.append(ids) }
+                        return [bob: "Bob"]
+                    }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "mention", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { content in
+            deliveredContents.append(content)
+            delivered.signal()
+        }
+        try await delivered.wait()
+
+        #expect(lookups.withLock { $0 } == [[bob]])
+        #expect(deliveredContents.first?.body == "Alice mentioned you: @Bob can you review?")
+    }
+
     @Test func effectiveCollectionWaitMsBoundsToRemainingProactiveBudget() {
         #expect(NotificationServiceTimeoutPolicy.effectiveCollectionWaitMs(
             configuredMaxWaitMs: 8_000,
@@ -1603,6 +1652,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
     let onCollect: @Sendable (UInt32) async throws -> BackgroundNotificationCollectionFfi
     let onApplicationBadgeCount: @Sendable () async -> Int?
     let onLocalNotificationsEnabled: @Sendable () async -> [String: Bool]
+    let onKnownDisplayNames: @Sendable ([String]) async -> [String: String]
     let onShutdown: @Sendable () async throws -> Void
 
     init(
@@ -1612,6 +1662,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
         onCollect: @escaping @Sendable (UInt32) async throws -> BackgroundNotificationCollectionFfi,
         onApplicationBadgeCount: @escaping @Sendable () async -> Int? = { nil },
         onLocalNotificationsEnabled: @escaping @Sendable () async -> [String: Bool] = { [:] },
+        onKnownDisplayNames: @escaping @Sendable ([String]) async -> [String: String] = { _ in [:] },
         onShutdown: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.id = id
@@ -1620,6 +1671,7 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
         self.onCollect = onCollect
         self.onApplicationBadgeCount = onApplicationBadgeCount
         self.onLocalNotificationsEnabled = onLocalNotificationsEnabled
+        self.onKnownDisplayNames = onKnownDisplayNames
         self.onShutdown = onShutdown
     }
 
@@ -1645,6 +1697,10 @@ private final class FakeNotificationServiceWakeRuntime: NotificationServiceWakeR
     }
 
     func archivedChatKeys(accountRefs: Set<String>) async -> Set<String> { [] }
+
+    func knownDisplayNames(accountIdHexes: [String]) async -> [String: String] {
+        await onKnownDisplayNames(accountIdHexes)
+    }
 
     func shutdownAndClose() async throws {
         events.append("shutdown-start-\(id)")

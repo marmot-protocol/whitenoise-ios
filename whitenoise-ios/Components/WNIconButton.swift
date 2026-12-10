@@ -37,34 +37,6 @@ struct WNIconButton: View {
     }
 }
 
-/// Circular monochrome label matching `WNIconButton` for controls such as
-/// `Menu` whose trigger cannot rely on `.buttonStyle(...)` to draw the surface.
-struct WNIconMenuLabel: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    var emphasis = WNButton.Emphasis.secondary
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var diameter: CGFloat {
-        WNChromeDynamicType.scaled(WNSecondaryButtonStyle.Metrics.circleDiameter, at: dynamicTypeSize)
-    }
-
-    var body: some View {
-        Label(title, systemImage: systemImage)
-            .labelStyle(.iconOnly)
-            .font(.body.weight(.medium))
-            .imageScale(.large)
-            .modifier(WNIconGlyphStyle(emphasis: emphasis, colorScheme: colorScheme, isEnabled: isEnabled))
-            .frame(width: diameter, height: diameter)
-            .contentShape(.circle)
-            .modifier(WNIconSurface(emphasis: emphasis, colorScheme: colorScheme))
-            .wnChromeDynamicType()
-    }
-}
-
 /// The `WNIconButton` surface, applied to a button-like view that cannot be a
 /// `WNIconButton` because it carries its own action — `ShareLink`, for one.
 private struct WNIconButtonChrome: ViewModifier {

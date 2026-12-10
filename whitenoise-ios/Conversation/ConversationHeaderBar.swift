@@ -84,14 +84,11 @@ struct ConversationHeaderBar<Title: View>: View {
                                 Button(action: onSelectMessages) {
                                     Label("Select Messages", systemImage: "checkmark.circle")
                                 }
-                                .accessibilityLabel(L10n.string("Select Messages"))
                                 .accessibilityHint(L10n.string("Select multiple messages to copy, forward, or delete"))
                             } label: {
-                                WNIconMenuLabel(title: "More", systemImage: "ellipsis")
+                                Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
                             }
-                            .buttonStyle(.plain)
-                            .tint(Color.primary)
-                            .accessibilityLabel(L10n.string("More"))
+                            .wnIconButtonChrome()
                             .accessibilityHint(L10n.string("Opens conversation options"))
                         }
                     }

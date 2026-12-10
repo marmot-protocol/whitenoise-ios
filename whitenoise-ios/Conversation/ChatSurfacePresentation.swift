@@ -68,23 +68,6 @@ nonisolated struct MessageSelectionState: Equatable {
     private(set) var selectedMessageIds: Set<String> = []
     private(set) var shouldRestoreComposerFocusOnExit = false
 
-    /// Every joined conversation exposes the trailing overflow menu when
-    /// neither search nor selection is already active.
-    static func allowsEntry(
-        hasConversation: Bool,
-        hasPendingInvite: Bool,
-        isSearching: Bool,
-        isSelecting: Bool
-    ) -> Bool {
-        hasConversation && !hasPendingInvite && !isSearching && !isSelecting
-    }
-
-    /// Accessibility label for a selectable message row: describes the row
-    /// without baking selected state into the label (`.isSelected` conveys it).
-    static func rowAccessibilityLabel(body: String, fallback: String = L10n.string("Message")) -> String {
-        ContentSanitizer.compactSingleLine(body, maxLength: 120) ?? fallback
-    }
-
     /// Enters selection mode with no implicit initial selection.
     mutating func begin(composerWasFocused: Bool = false) {
         isSelecting = true

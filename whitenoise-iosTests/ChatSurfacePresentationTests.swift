@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MarmotKit
 import Testing
 import SwiftUI
 import UIKit
@@ -381,48 +382,6 @@ struct ChatSurfacePresentationTests {
         #expect(!restoreWhenUnfocused)
     }
 
-    @Test func overflowMenuAllowsSelectionAcrossConversationTypesExceptInviteSearchOrActiveSelection() {
-        // Joined DM/group/archived/read-only conversations expose Select Messages.
-        #expect(MessageSelectionState.allowsEntry(
-            hasConversation: true,
-            hasPendingInvite: false,
-            isSearching: false,
-            isSelecting: false
-        ))
-        // Pending invite, unloaded conversation, active search, or active selection hide entry.
-        #expect(!MessageSelectionState.allowsEntry(
-            hasConversation: false,
-            hasPendingInvite: false,
-            isSearching: false,
-            isSelecting: false
-        ))
-        #expect(!MessageSelectionState.allowsEntry(
-            hasConversation: true,
-            hasPendingInvite: true,
-            isSearching: false,
-            isSelecting: false
-        ))
-        #expect(!MessageSelectionState.allowsEntry(
-            hasConversation: true,
-            hasPendingInvite: false,
-            isSearching: true,
-            isSelecting: false
-        ))
-        #expect(!MessageSelectionState.allowsEntry(
-            hasConversation: true,
-            hasPendingInvite: false,
-            isSearching: false,
-            isSelecting: true
-        ))
-    }
-
-    @Test func selectionRowAccessibilityLabelDescribesMessageWithoutDuplicatingSelectedState() {
-        let labeled = MessageSelectionState.rowAccessibilityLabel(body: "  Hello\nworld  ")
-        #expect(labeled == "Hello world")
-        let fallback = MessageSelectionState.rowAccessibilityLabel(body: "   ")
-        #expect(fallback == L10n.string("Message"))
-    }
-
     @Test func reactionSurfaceCanBeWiderThanTheActionPanelWithoutLeavingScreenMargins() {
         let sixReactionsAndMore = MessageActionsPresentation.reactionWidth(
             itemCount: 7,
@@ -436,6 +395,109 @@ struct ChatSurfacePresentationTests {
         #expect(sixReactionsAndMore == 320)
         #expect(sixReactionsAndMore > MessageActionsPresentation.menuWidth)
         #expect(selectedReactionPlusMore == 358)
+    }
+
+    @Test func messageSendActionsStayOfferedOnlyThroughAReconnectThatCouldSendBefore() {
+        func offers(
+            canSendNow: Bool = false,
+            isSubscribed: Bool = false,
+            hasLiveEpoch: Bool = false,
+            isLocallyReset: Bool = false,
+            isInactive: Bool = false,
+            lastLiveCanSend: Bool? = true
+        ) -> Bool {
+            MessageActionsReconnect.offersSendActions(
+                canSendNow: canSendNow,
+                isSubscribed: isSubscribed,
+                hasLiveEpoch: hasLiveEpoch,
+                isLocallyReset: isLocallyReset,
+                isInactive: isInactive,
+                lastLiveCanSend: lastLiveCanSend
+            )
+        }
+
+        #expect(offers(canSendNow: true, isSubscribed: true, hasLiveEpoch: true))
+        #expect(offers(canSendNow: true, lastLiveCanSend: nil))
+
+        // Reconnecting: unsubscribed, or subscribed with only cached rows so far.
+        #expect(offers(isSubscribed: false, hasLiveEpoch: false))
+        #expect(offers(isSubscribed: false, hasLiveEpoch: true))
+        #expect(offers(isSubscribed: true, hasLiveEpoch: false))
+        #expect(!offers(isSubscribed: true, hasLiveEpoch: true))
+
+        for isSubscribed in [false, true] {
+            #expect(!offers(isSubscribed: isSubscribed, isLocallyReset: true))
+            #expect(!offers(isSubscribed: isSubscribed, isInactive: true))
+            #expect(!offers(isSubscribed: isSubscribed, lastLiveCanSend: false))
+            #expect(!offers(isSubscribed: isSubscribed, lastLiveCanSend: nil))
+        }
+    }
+
+    /// A nil `epoch` is a cached window, delivered before send capability is resolved.
+    private func sendWindow(sequence: UInt64, epoch: UInt64?, canSend: Bool) -> ConversationWindowSnapshotFfi {
+        var snapshot = conversationWindowSnapshot()
+        snapshot.revision.sequence = sequence
+        snapshot.header.epoch = epoch
+        snapshot.header.capabilities.canSend = canSend
+        return snapshot
+    }
+
+    @Test func conversationKeepsSendActionsThroughACachedWindowAfterUnlock() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-ref"
+        let model = ConversationViewModel(appState: appState, group: group(name: "Group"))
+
+        model.installConversationWindow(sendWindow(sequence: 1, epoch: 1, canSend: true))
+        model.installConversationWindow(sendWindow(sequence: 2, epoch: nil, canSend: false))
+
+        #expect(model.inactiveGroupMessage == nil)
+        #expect(!model.canSendMessages)
+        #expect(model.offersSendActions)
+    }
+
+    @Test func conversationDropsSendActionsOnceALiveWindowForbidsSending() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-ref"
+        let model = ConversationViewModel(appState: appState, group: group(name: "Group"))
+
+        model.installConversationWindow(sendWindow(sequence: 1, epoch: 1, canSend: true))
+        model.installConversationWindow(sendWindow(sequence: 2, epoch: 2, canSend: false))
+        #expect(!model.offersSendActions)
+
+        model.installConversationWindow(sendWindow(sequence: 3, epoch: nil, canSend: false))
+        #expect(model.inactiveGroupMessage == nil)
+        #expect(!model.offersSendActions)
+    }
+
+    @Test func blockStaysOfferedWhileTheBlockListLoadsWithoutAPendingChange() {
+        func offers(canMutate: Bool, isLoaded: Bool, hasPendingChange: Bool) -> Bool {
+            MessageActionsReconnect.offersBlock(
+                canMutate: canMutate,
+                isLoaded: isLoaded,
+                hasPendingChange: hasPendingChange
+            )
+        }
+
+        #expect(offers(canMutate: true, isLoaded: true, hasPendingChange: false))
+        #expect(offers(canMutate: false, isLoaded: false, hasPendingChange: false))
+        #expect(!offers(canMutate: false, isLoaded: false, hasPendingChange: true))
+        #expect(!offers(canMutate: false, isLoaded: true, hasPendingChange: false))
+        #expect(!offers(canMutate: false, isLoaded: true, hasPendingChange: true))
+    }
+
+    @Test func queuedReactionRunsOnlyWhenSendingIsPossibleAndReactionDetailsAreClosed() {
+        func canRun(canSendMessages: Bool, isReactionDetailsOpen: Bool) -> Bool {
+            MessageActionsReconnect.canRunQueuedReaction(
+                canSendMessages: canSendMessages,
+                isReactionDetailsOpen: isReactionDetailsOpen
+            )
+        }
+
+        #expect(canRun(canSendMessages: true, isReactionDetailsOpen: false))
+        // Running now could replace the sheet the user still has to answer.
+        #expect(!canRun(canSendMessages: true, isReactionDetailsOpen: true))
+        #expect(!canRun(canSendMessages: false, isReactionDetailsOpen: false))
+        #expect(!canRun(canSendMessages: false, isReactionDetailsOpen: true))
     }
 
     @Test func conversationDateHeadersCategorizeTodayYesterdayAndOlderDates() {
