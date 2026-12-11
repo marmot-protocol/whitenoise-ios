@@ -166,11 +166,15 @@ struct ProfileContentView: View {
         .listRowInsets(EdgeInsets())
     }
 
-    /// A blocked person's picture is never fetched, so wait for the block list to say.
+    /// A blocked person's picture is never fetched, so wait for this account's
+    /// block list to say.
     private var profilePictureURL: URL? {
-        guard allowsRemoteAvatars, model.hex != nil,
-              !isBlockablePeer || (blockedUsers.isLoaded && !blockedUsers.targetIsBlocked)
-        else { return nil }
+        guard allowsRemoteAvatars, let hex = model.hex else { return nil }
+        if isBlockablePeer {
+            guard let blocked = blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
+                  !blocked.contains(hex.lowercased())
+            else { return nil }
+        }
         return ContentSanitizer.imageURL(effectiveProfile?.picture)
     }
 
