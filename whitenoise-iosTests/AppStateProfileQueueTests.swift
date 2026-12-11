@@ -284,4 +284,189 @@ struct AppStateProfileQueueTests {
             #expect(appState.profileRefreshGeneration == generationBefore + 1)
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func nameOnlyProjectionSchedulesBoundedRefreshAndRecoversPictureWithoutRestart() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            var currentNow = ContinuousClock.now
+            let peer = hex("91")
+            var currentPicture: String?
+            var refreshCalls = 0
+            let store = ProfileStore(
+                now: { currentNow },
+                loadProjections: { _, requests in
+                    Dictionary(uniqueKeysWithValues: requests.map { req in
+                        (
+                            req.accountIdHex,
+                            ProfileDisplayProjection(
+                                profile: UserProfileMetadataFfi(
+                                    name: "Alice",
+                                    displayName: "Alice",
+                                    about: nil,
+                                    picture: currentPicture,
+                                    banner: nil,
+                                    nip05: nil,
+                                    lud16: nil
+                                ),
+                                projectedName: "Alice",
+                                localAccountLabel: nil
+                            )
+                        )
+                    })
+                },
+                relayTransport: ProfileStore.RelayRefreshTransport(
+                    bootstrapRelays: { _, _ in ["wss://bootstrap.example"] },
+                    classifyRelayEndpoints: { _, candidates in Self.allowedClassifications(candidates) },
+                    cachedTargetRelays: { _, _ in [] },
+                    refreshProfile: { _, _, _ in refreshCalls += 1 },
+                    refreshTargetRelays: { _, _, _ in [] }
+                )
+            )
+            store.appState = appState
+
+            // Initial invite/direct-peer warming loads a name-only projection and
+            // schedules a single deduplicated relay refresh even though hasRemoteIdentity is true.
+            store.warmProfileProjection(forAccountIdHex: peer, refreshAfterLoad: true)
+            _ = store.knownDisplayName(forAccountIdHex: peer)
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually {
+                store.profileProjectionLoadTask == nil
+                    && store.profileFetchQueueTask == nil
+                    && refreshCalls == 1
+            }
+
+            // A genuinely pictureless profile enters bounded backoff and does not
+            // re-enqueue on repeated renders during cooldown.
+            #expect(store.knownDisplayName(forAccountIdHex: peer) == "Alice")
+            #expect(store.avatarURL(forAccountIdHex: peer) == nil)
+            #expect(store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+            for _ in 0..<5 {
+                #expect(store.avatarURL(forAccountIdHex: peer) == nil)
+            }
+            #expect(store.queuedProfileFetchIDs.isEmpty)
+            #expect(refreshCalls == 1)
+
+            // Once cooldown expires and the contact publishes a picture, a visible
+            // read recovers it without an account switch or restart.
+            let generationBeforeRecovery = appState.profileRefreshGeneration
+            currentPicture = "https://example.com/alice-v1.png"
+            currentNow = currentNow.advanced(by: ProfileStore.initialNegativeRefreshCooldown)
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually {
+                store.profileFetchQueueTask == nil && refreshCalls == 2
+            }
+
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/alice-v1.png")
+            #expect(appState.profileRefreshGeneration > generationBeforeRecovery)
+            #expect(!store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+            #expect(store.isProfileFresh(forAccountIdHex: peer))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func staleCompleteProfileRefreshesForChangedURLAndRemovalWhileRetainingValidPixelsOnTransientFailure() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            var currentNow = ContinuousClock.now
+            let peer = hex("92")
+            var currentPicture: String? = "https://example.com/v1.png"
+            var shouldFailRefresh = false
+            var refreshCalls = 0
+            let store = ProfileStore(
+                now: { currentNow },
+                loadProjections: { _, requests in
+                    Dictionary(uniqueKeysWithValues: requests.map { req in
+                        (
+                            req.accountIdHex,
+                            ProfileDisplayProjection(
+                                profile: UserProfileMetadataFfi(
+                                    name: "Bob",
+                                    displayName: "Bob",
+                                    about: nil,
+                                    picture: currentPicture,
+                                    banner: nil,
+                                    nip05: nil,
+                                    lud16: nil
+                                ),
+                                projectedName: "Bob",
+                                localAccountLabel: nil
+                            )
+                        )
+                    })
+                },
+                relayTransport: ProfileStore.RelayRefreshTransport(
+                    bootstrapRelays: { _, _ in ["wss://bootstrap.example"] },
+                    classifyRelayEndpoints: { _, candidates in Self.allowedClassifications(candidates) },
+                    cachedTargetRelays: { _, _ in ["wss://target.example"] },
+                    refreshProfile: { _, _, _ in
+                        refreshCalls += 1
+                        if shouldFailRefresh {
+                            throw SimulatedRelayError.timedOut
+                        }
+                    },
+                    refreshTargetRelays: { _, _, _ in
+                        if shouldFailRefresh {
+                            throw SimulatedRelayError.timedOut
+                        }
+                        return ["wss://target.example"]
+                    }
+                )
+            )
+            store.appState = appState
+
+            // Initial load fetches once and marks the complete profile fresh.
+            store.warmProfileProjection(forAccountIdHex: peer, refreshAfterLoad: true)
+            try await eventually {
+                store.profileProjectionLoadTask == nil
+                    && store.profileFetchQueueTask == nil
+                    && refreshCalls == 1
+            }
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v1.png")
+            #expect(store.isProfileFresh(forAccountIdHex: peer))
+
+            // Reads inside freshProfileTTL do not re-fetch.
+            for _ in 0..<4 {
+                #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v1.png")
+            }
+            #expect(refreshCalls == 1)
+
+            // After freshness expires, a transient failure retains the valid cached
+            // avatar URL and does not enter negative backoff.
+            currentNow = currentNow.advanced(by: ProfileStore.freshProfileTTL)
+            shouldFailRefresh = true
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually { store.profileFetchQueueTask == nil && refreshCalls == 2 }
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v1.png")
+            #expect(!store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+
+            // When connectivity recovers with a changed URL, the projection updates.
+            shouldFailRefresh = false
+            currentPicture = "https://example.com/v2.png"
+            let generationBeforeChange = appState.profileRefreshGeneration
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually { store.profileFetchQueueTask == nil && refreshCalls == 3 }
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v2.png")
+            #expect(appState.profileRefreshGeneration > generationBeforeChange)
+
+            // Deliberate picture removal clears avatarURL and transitions to bounded backoff.
+            currentNow = currentNow.advanced(by: ProfileStore.freshProfileTTL)
+            currentPicture = nil
+            let generationBeforeRemoval = appState.profileRefreshGeneration
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually { store.profileFetchQueueTask == nil && refreshCalls == 4 }
+            #expect(store.avatarURL(forAccountIdHex: peer) == nil)
+            #expect(appState.profileRefreshGeneration > generationBeforeRemoval)
+            #expect(store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+            #expect(!store.isProfileFresh(forAccountIdHex: peer))
+
+            // Account removal and sign-out clear freshness tracking cleanly.
+            store.freshProfileRefreshTimestamps[peer] = currentNow
+            store.clearForAccountRemoval(accountIdHex: peer)
+            #expect(store.freshProfileRefreshTimestamps[peer] == nil)
+            store.freshProfileRefreshTimestamps[peer] = currentNow
+            store.clearForSignOut()
+            #expect(store.freshProfileRefreshTimestamps.isEmpty)
+        }
+    }
 }

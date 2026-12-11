@@ -213,4 +213,80 @@ struct NativeAvatarImageCacheTests {
             #expect(requestCalls == before + 1)
         }
     }
+
+    @Test func newerRevisionReplacesPixelsAndTransientStaleFailureRetainsWarmPixels() async throws {
+        enum SimulatedAvatarError: Error { case transient }
+
+        let cache = NativeAvatarImageCache()
+        let oldImage = UIImage()
+        let newImage = UIImage()
+        cache.insert(
+            oldImage,
+            account: "alice",
+            generation: 1,
+            reference: "ref-peer",
+            revision: 1,
+            maxPixelSize: NativeAvatarImageCache.thumbnailPixelSize
+        )
+
+        // Transient failure while MDK reports `.stale` throws without evicting
+        // the still-valid revision-1 pixels from cache.
+        let staleRev1 = AvatarAssetFfi(
+            target: "target-peer",
+            reference: "ref-peer",
+            availability: .stale,
+            acquisition: nil,
+            contentRevision: 1,
+            byteCount: 100
+        )
+        await #expect(throws: SimulatedAvatarError.self) {
+            _ = try await NativeAvatarBubble.resolveImage(
+                asset: staleRev1,
+                account: "alice",
+                generation: 1,
+                maxPixelSize: NativeAvatarImageCache.thumbnailPixelSize,
+                cache: cache,
+                requestAssets: { _, _ in throw SimulatedAvatarError.transient },
+                readAssets: { _, _, _ in [] }
+            )
+        }
+        #expect(cache.image(account: "alice", generation: 1, reference: "ref-peer", revision: 1) === oldImage)
+
+        // When MDK advances to revision 2, resolveImage reads and caches the new
+        // pixels under revision 2 without leaking to another account.
+        let readyRev2 = AvatarAssetFfi(
+            target: "target-peer",
+            reference: "ref-peer",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 2,
+            byteCount: 200
+        )
+        let upgraded = try await NativeAvatarBubble.resolveImage(
+            asset: staleRev1,
+            account: "alice",
+            generation: 1,
+            maxPixelSize: NativeAvatarImageCache.thumbnailPixelSize,
+            cache: cache,
+            requestAssets: { _, _ in [readyRev2] },
+            readAssets: { _, _, _ in
+                [AvatarBytesFfi(
+                    reference: "ref-peer",
+                    availability: .ready,
+                    contentRevision: 2,
+                    byteCount: 4,
+                    deferred: false,
+                    bytes: Data([4, 5, 6, 7]),
+                    mediaType: "image/png",
+                    width: 120,
+                    height: 120
+                )]
+            },
+            decodeImage: { _, _ in newImage }
+        )
+        #expect(upgraded?.image === newImage)
+        #expect(upgraded?.revision == 2)
+        #expect(cache.image(account: "alice", generation: 1, reference: "ref-peer", revision: 2) === newImage)
+        #expect(cache.image(account: "bob", generation: 1, reference: "ref-peer", revision: 2) == nil)
+    }
 }
