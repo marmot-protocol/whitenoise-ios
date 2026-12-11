@@ -87,6 +87,13 @@ enum SelectedChatPresentation {
         }
     }
 
+    /// The person whose profile picture is the chat's avatar, if it is one.
+    /// MDK holds that picture while they are blocked.
+    static func avatarPeer(for selected: ConversationPresentationFfi) -> String? {
+        guard selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback else { return nil }
+        return selected.peerId
+    }
+
     static func avatarSeed(for selected: ConversationPresentationFfi) -> String {
         // Match profile/member colors without replacing MDK's selected avatar or cache key.
         if selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback,

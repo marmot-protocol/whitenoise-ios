@@ -213,4 +213,46 @@ struct NativeAvatarImageCacheTests {
             #expect(requestCalls == before + 1)
         }
     }
+
+    /// Where MDK holds a chat's avatars, the bubble shows only bytes MDK
+    /// already stored and never asks it to fetch (a request would end the hold).
+    @Test func heldAvatarReadsStoredBytesWithoutRequestingThem() async throws {
+        var requestCalls = 0
+        var readCalls = 0
+        let decoded = UIImage()
+        func resolve(_ asset: AvatarAssetFfi) async throws -> NativeAvatarBubble.LoadResult? {
+            try await NativeAvatarBubble.resolveImage(
+                asset: asset,
+                account: "alice",
+                generation: 1,
+                maxPixelSize: NativeAvatarImageCache.thumbnailPixelSize,
+                cache: NativeAvatarImageCache(),
+                requestsAssets: false,
+                requestAssets: { _, _ in
+                    requestCalls += 1
+                    return [asset]
+                },
+                readAssets: { _, references, _ in
+                    readCalls += 1
+                    return [AvatarBytesFfi(
+                        reference: references[0], availability: asset.availability, contentRevision: 2,
+                        byteCount: 3, deferred: false, bytes: Data([1, 2, 3]), mediaType: "image/png",
+                        width: 1, height: 1
+                    )]
+                },
+                decodeImage: { _, _ in decoded }
+            )
+        }
+
+        for availability in [AvatarAvailabilityFfi.ready, .stale] {
+            let stored = AvatarAssetFfi(target: "target", reference: "ref", availability: availability,
+                                        acquisition: nil, contentRevision: 2, byteCount: 3)
+            #expect(try await resolve(stored)?.image === decoded)
+        }
+        let missing = AvatarAssetFfi(target: "target", reference: nil, availability: .missing,
+                                     acquisition: nil, contentRevision: 0, byteCount: 0)
+        #expect(try await resolve(missing) == nil)
+        #expect(requestCalls == 0)
+        #expect(readCalls == 2)
+    }
 }

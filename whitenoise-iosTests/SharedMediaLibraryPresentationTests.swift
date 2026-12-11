@@ -40,6 +40,16 @@ struct SharedMediaLibraryPresentationTests {
         #expect(SharedMediaLibraryPresentation.normalizedLink(oversized) == nil)
     }
 
+    /// A web scheme buried inside a token is not a link: the Links tab must not
+    /// list (and offer to open) the tail of a `javascript:` URL as if the
+    /// message had linked to it.
+    @Test func ignoresWebSchemesEmbeddedMidToken() {
+        #expect(SharedMediaLibraryPresentation.normalizedLink("javascript:alert(1)//HTTPs://player.twitch.tv/abc") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("[x](javascript:alert(1)//https://bank.example)") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("evilhttps://example.com") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("label](HTTPS://example.com/docs)") == "HTTPS://example.com/docs")
+    }
+
     @Test func deduplicatesRepeatedLinksWithinAMessageButNotAcrossMessages() {
         let records = [
             record("m1", kind: 9, content: "https://example.com https://EXAMPLE.com", at: 9),

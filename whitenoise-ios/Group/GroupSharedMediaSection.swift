@@ -437,6 +437,7 @@ struct GroupSharedMediaThumbnail: View {
     let onOpen: (Data?) -> Void
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @State private var thumbnail: UIImage?
     @State private var loads = GroupSharedMediaThumbnailLoadGate()
     @State private var didFail = false
@@ -516,9 +517,10 @@ struct GroupSharedMediaThumbnail: View {
                   ) else { return }
             thumbnail = poster
         }
-        .task(id: [item.id, MediaAutoDownloadStore.shared.attachmentPolicyRevision]) {
+        .task(id: [item.id, MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)]) {
             guard !restoreCachedThumbnail() else { return }
-            let autoDownloadAllowed = MediaAutoDownloadStore.shared.shouldAutoDownload(item.isVideo ? .video : .image)
+            let autoDownloadAllowed = allowsAutomaticMediaLoads
+                && MediaAutoDownloadStore.shared.shouldAutoDownload(item.isVideo ? .video : .image)
             guard let demand = GroupSharedMediaThumbnailDemand.onAppear(autoDownloadAllowed: autoDownloadAllowed) else {
                 awaitingManualDownload = !didFail
                 return

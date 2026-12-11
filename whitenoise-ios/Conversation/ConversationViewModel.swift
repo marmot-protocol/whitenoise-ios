@@ -232,6 +232,8 @@ final class ConversationViewModel {
     let recovery = GroupRecoveryModel()
 
     private(set) var group: AppGroupRecordFfi
+    /// Whether the live block list has loaded (`applyBlockedAuthors`).
+    private var blockListLoaded = false
     private(set) var leaveRequestPending: Bool
     private(set) var members: [AppGroupMemberRecordFfi] = []
     private(set) var groupMemberDetails: [GroupMemberDetailsFfi] = []
@@ -852,6 +854,50 @@ final class ConversationViewModel {
         conversationWindow?.pendingConfirmation ?? group.pendingConfirmation
     }
 
+    /// An unaccepted invite shows initials until the user taps to load its
+    /// avatars and group image, for the same reason media waits.
+    var showsAvatars: Bool {
+        appState?.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: hasPendingInvite, account: appState?.activeAccountRef, groupIdHex: group.groupIdHex
+        ) ?? !hasPendingInvite
+    }
+
+    /// Whether the header offers a tap to load: avatars are held and the chat
+    /// or someone in it has a picture.
+    var offersAvatarReveal: Bool {
+        !showsAvatars && (conversationWindow?.header.avatarAsset != nil || group.imageHashHex != nil
+            || windowIdentities.values.contains { $0.avatarAsset != nil })
+    }
+
+    /// MDK holds the avatars of a chat this account left or was removed from,
+    /// or whose picture is a blocked peer's, until the host asks for them. The
+    /// app never asks: those chats show only pictures MDK already stored.
+    /// Until the block list and the window's header say whose picture this
+    /// is, it waits too.
+    var avatarsHeld: Bool {
+        if group.selfMembership != .member || !blockListLoaded { return true }
+        guard let selected = conversationWindow?.header.selected else { return true }
+        return SelectedChatPresentation.avatarPeer(for: selected).map(timelineStore.isBlockedAuthor) ?? false
+    }
+
+    /// Whether host image fetches may run: a held chat's pictures come only from MDK's store.
+    var fetchesAvatars: Bool { showsAvatars && !avatarsHeld }
+
+    /// Whether the host may fetch the picture of `accountId` (a pubkey hex,
+    /// such as `memberIdHex`) here; never a blocked person's.
+    func fetchesAvatar(for accountId: String) -> Bool {
+        fetchesAvatars && !timelineStore.isBlockedAuthor(accountId)
+    }
+
+    func revealAvatars() {
+        appState?.pendingInviteAvatarReveals.reveal(account: appState?.activeAccountRef, groupIdHex: group.groupIdHex)
+    }
+
+    func identityAvatarAsset(for accountId: String) -> AvatarAssetFfi? {
+        guard showsAvatars, !timelineStore.isBlockedAuthor(accountId) else { return nil }
+        return windowIdentities[accountId]?.avatarAsset
+    }
+
     var inviterAccountIdHex: String? {
         ConversationInvitePresentation.normalizedInviterAccountId(group.welcomerAccountIdHex)
     }
@@ -928,7 +974,7 @@ final class ConversationViewModel {
     }
 
     func windowAvatarURL(for accountId: String) -> URL? {
-        guard !hasPendingInvite else { return nil }
+        guard fetchesAvatar(for: accountId) else { return nil }
         guard conversationWindow != nil else { return appState?.avatarURL(forAccountIdHex: accountId) }
         if case .remoteImage(let url, _) = windowIdentities[accountId]?.avatar { return ContentSanitizer.imageURL(url) }
         return nil
@@ -942,14 +988,14 @@ final class ConversationViewModel {
     }
 
     var selectedAvatarURL: URL? {
-        guard !hasPendingInvite else { return nil }
+        guard fetchesAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return appState.flatMap { GroupDisplay.avatarURL(for: groupDisplay, appState: $0) } }
         if case .remoteImage(let url, _) = avatar { return ContentSanitizer.imageURL(url) }
         return nil
     }
 
     var selectedImageHash: String? {
-        guard !hasPendingInvite else { return nil }
+        guard fetchesAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return group.imageHashHex }
         if case .encryptedGroupImage(let image, _) = avatar { return image.imageHashHex }
         return nil
@@ -985,8 +1031,11 @@ final class ConversationViewModel {
     /// Withhold rows authored by people this account blocks. Driven by the
     /// live block-list subscription the conversation screen owns, so the
     /// timeline reacts to a block or unblock without a stored copy of the list.
-    func applyBlockedAuthors(_ accountIdHexes: Set<String>) {
-        timelineStore.setBlockedAuthorIds(accountIdHexes)
+    /// `nil` while the block list hasn't loaded: nothing is hidden yet, but
+    /// avatars wait (`avatarsHeld`).
+    func applyBlockedAuthors(_ accountIdHexes: Set<String>?) {
+        if blockListLoaded != (accountIdHexes != nil) { blockListLoaded = accountIdHexes != nil }
+        timelineStore.setBlockedAuthorIds(accountIdHexes ?? [])
     }
 
     func record(for messageIdHex: String) -> AppMessageRecordFfi? {
@@ -3045,19 +3094,32 @@ final class ConversationViewModel {
         }
     }
 
+    /// An invite the user hasn't accepted never loads media on its own: the
+    /// sender picked the host, so a fetch would reveal the user's address and
+    /// hand the sender's bytes to the decoders before they agreed to the chat.
+    var allowsAutomaticMediaLoads: Bool { !hasPendingInvite }
+
     func data(for media: MessageMediaAttachment) async throws -> Data {
-        try await mediaDownloader.data(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard media.demand.isUserInitiated || allowsAutomaticMediaLoads else { throw AttachmentReadError.unavailable }
+        var media = media
+        // An image read without a tap stops at the size the composer decodes, so
+        // a sender can't push an oversized file into memory and the decoder.
+        if media.demand == .automatic, media.isImage, media.previewByteLimit == nil {
+            media.previewByteLimit = MediaDraftProcessor.maxImageSourceBytes
+        }
+        return try await mediaDownloader.data(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     func admitAutomaticAttachment(for media: MessageMediaAttachment) async -> Int? {
-        await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard allowsAutomaticMediaLoads else { return nil }
+        return await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     /// Requests the images in rows just beyond the viewport under the same
     /// automatic policy a visible row uses, so they are held by the time the
     /// reader reaches them.
     func prefetchMedia(nearVisibleRowKeys visibleRowKeys: Set<String>) {
-        guard MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else {
+        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else {
             mediaPrefetcher.update(candidates: [])
             return
         }
@@ -3093,7 +3155,8 @@ final class ConversationViewModel {
     }
 
     func playbackFileURL(for media: MessageMediaAttachment) async throws -> URL {
-        try await mediaDownloader.playbackFileURL(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard media.demand.isUserInitiated || allowsAutomaticMediaLoads else { throw AttachmentReadError.unavailable }
+        return try await mediaDownloader.playbackFileURL(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     /// The account, runtime and chat custom emoji images belong to; nil once

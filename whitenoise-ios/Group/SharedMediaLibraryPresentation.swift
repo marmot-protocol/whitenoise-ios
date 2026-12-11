@@ -216,25 +216,27 @@ nonisolated enum SharedMediaLibraryPresentation {
     }
 
     /// Trims wrapping punctuation and validates shape: http(s), a host, and a
-    /// bounded length. A scheme embedded mid-token (markdown destinations
-    /// like `[x](https://…)`) is sliced out rather than rejected. Returns the
+    /// bounded length. The link must start the token, or be a Markdown
+    /// destination starting right after `](` (`[x](https://…)`). A scheme
+    /// anywhere else in a token is not a link: `javascript:…//https://…` is
+    /// rejected, not sliced down to its harmless-looking tail. Returns the
     /// cleaned URL string or nil.
     static func normalizedLink(_ raw: String) -> String? {
         guard raw.count <= maxLinkLength, raw.contains("://") else { return nil }
         var value = raw.trimmingCharacters(in: leadingTrim)
-        if let schemeRange = value.range(
-            of: "https?://",
-            options: [.regularExpression, .caseInsensitive]
-        ), schemeRange.lowerBound != value.startIndex {
-            value = String(value[schemeRange.lowerBound...])
+        if !startsWithWebScheme(value), let destination = value.range(of: "](") {
+            value = String(value[destination.upperBound...])
         }
         while let last = value.unicodeScalars.last, trailingTrim.contains(last) {
             value.removeLast()
         }
-        guard value.count <= maxLinkLength else { return nil }
-        let lowered = value.lowercased()
-        guard lowered.hasPrefix("http://") || lowered.hasPrefix("https://") else { return nil }
+        guard value.count <= maxLinkLength, startsWithWebScheme(value) else { return nil }
         guard let url = URL(string: value), let host = url.host, !host.isEmpty else { return nil }
         return value
+    }
+
+    private static func startsWithWebScheme(_ value: String) -> Bool {
+        let lowered = value.prefix(8).lowercased()
+        return lowered.hasPrefix("http://") || lowered.hasPrefix("https://")
     }
 }

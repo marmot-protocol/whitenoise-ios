@@ -43,6 +43,9 @@ struct ProfileContentView: View {
     var profileOverride: UserProfileMetadataFfi?
     var isSearchPreview = false
     var showsMessageAction = true
+    /// False when opened from an unaccepted invite whose pictures the user
+    /// hasn't loaded: the inviter chose who appears there.
+    var allowsRemoteAvatars = true
     var onFollowChanged: ((Bool) -> Void)?
     var onOpenConversation: ((String) -> Void)?
 
@@ -163,8 +166,16 @@ struct ProfileContentView: View {
         .listRowInsets(EdgeInsets())
     }
 
+    /// A blocked person's picture is never fetched, so wait for this account's
+    /// block list to say.
     private var profilePictureURL: URL? {
-        ContentSanitizer.imageURL(effectiveProfile?.picture)
+        guard allowsRemoteAvatars, let hex = model.hex else { return nil }
+        if isBlockablePeer {
+            guard let blocked = blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
+                  !blocked.contains(hex.lowercased())
+            else { return nil }
+        }
+        return ContentSanitizer.imageURL(effectiveProfile?.picture)
     }
 
     private var profileAvatar: some View {

@@ -274,8 +274,7 @@ struct SharedMediaLibraryView: View {
             )
         }
         .sheet(item: $fileShare) { share in
-            ActivityShareSheet(items: [share.url], onComplete: share.finish)
-                .onDisappear(perform: share.finish)
+            AttachmentShareSheet(file: share)
         }
         .onDisappear {
             cancelPendingFileShare()

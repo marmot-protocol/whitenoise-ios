@@ -28,7 +28,7 @@ struct RemoteImageLoaderTests {
         }
     }
 
-    @Test func remoteImageFetchDoesNotAdvertiseSVGContent() throws {
+    @Test func remoteImageFetchAdvertisesOnlyFormatsTheDecoderAccepts() throws {
         let request = RemoteImageFetch.request(
             for: try #require(URL(string: "https://example.com/avatar.png")),
             accept: RemoteImageFetch.remoteImageAcceptHeader
@@ -36,15 +36,21 @@ struct RemoteImageLoaderTests {
         let accept = try #require(request.value(forHTTPHeaderField: "Accept"))
 
         #expect(!accept.contains("image/svg+xml"))
+        // The decoder refuses AVIF, so asking for it could break a display.
+        #expect(!accept.contains("image/avif"))
         #expect(accept.contains("image/png"))
         #expect(accept.contains("image/jpeg"))
         #expect(accept.contains("image/webp"))
     }
 
-    @Test func remoteImageDecoderRejectsSVGTypes() {
-        #expect(RemoteImageDecoder.isAllowedRemoteImageType(UTType.png.identifier as CFString))
-        #expect(RemoteImageDecoder.isAllowedRemoteImageType(UTType.jpeg.identifier as CFString))
-        #expect(!RemoteImageDecoder.isAllowedRemoteImageType(UTType.svg.identifier as CFString))
+    @Test func remoteImageDecoderAllowsOnlyCommonPhotoFormats() {
+        for type in [UTType.jpeg, .png, .heic, .heif, .gif, .webP] {
+            #expect(RemoteImageDecoder.isAllowedRemoteImageType(type.identifier as CFString))
+        }
+        for type in [UTType.svg, .tiff, .rawImage, .bmp, .ico, .pdf] {
+            #expect(!RemoteImageDecoder.isAllowedRemoteImageType(type.identifier as CFString))
+        }
+        #expect(!RemoteImageDecoder.isAllowedRemoteImageType("com.adobe.photoshop-image" as CFString))
         #expect(!RemoteImageDecoder.isAllowedRemoteImageType(nil))
     }
 
