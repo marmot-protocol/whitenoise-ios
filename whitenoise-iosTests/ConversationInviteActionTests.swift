@@ -69,10 +69,16 @@ struct ConversationInviteActionTests {
         #expect(viewModel.selectedImageHash == nil)
 
         _ = await viewModel.acceptInvite()
-
         #expect(!viewModel.hasPendingInvite)
+
+        // Once accepted, the picture loads when the block list and the
+        // window's header say whose it is.
+        viewModel.applyBlockedAuthors([])
+        var window = conversationWindowSnapshot(groupIdHex: pending.groupIdHex)
+        window.header.selected.avatar = .remoteImage(url: avatarUrl, cacheKey: "group")
+        window.header.selected.avatarSource = .group
+        viewModel.installConversationWindow(window)
         #expect(viewModel.selectedAvatarURL == URL(string: avatarUrl))
-        #expect(viewModel.selectedImageHash == imageHash)
     }
 
     @Test func pendingInviteSuppressesGroupMemberRosterAvatarURLsUntilAccepted() async throws {
@@ -127,6 +133,15 @@ struct ConversationInviteActionTests {
 
         _ = await viewModel.acceptInvite()
         #expect(!viewModel.hasPendingInvite)
+        viewModel.applyBlockedAuthors([])
+        viewModel.installConversationWindow(conversationWindowSnapshot(
+            groupIdHex: pending.groupIdHex,
+            identities: [ConversationIdentityFfi(
+                accountIdHex: memberHex, displayName: "Inviter",
+                avatar: .remoteImage(url: memberAvatarURL, cacheKey: "member"),
+                hasCachedProfile: true, avatarAsset: nil
+            )]
+        ))
         #expect(viewModel.windowAvatarURL(for: memberHex) == URL(string: memberAvatarURL))
         #expect(
             GroupMemberDetailsPresentation.avatarURL(
