@@ -27794,6 +27794,77 @@
         }
       }
     },
+    "Be Careful with This File" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorsicht bei dieser Datei"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Be Careful with This File"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ten cuidado con este archivo"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ole varovainen tämän tiedoston kanssa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attention à ce fichier"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attenzione a questo file"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuidado com este arquivo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Осторожно с этим файлом"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosyaya dikkat edin"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请谨慎对待此文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請謹慎處理此檔案"
+          }
+        }
+      }
+    },
     "Bitcoin silent payment" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -69313,6 +69384,77 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "檔案"
+          }
+        }
+      }
+    },
+    "Files like this can install software, run code or change settings when they’re opened. Continue only if you trust the sender and expected this file." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dateien wie diese können beim Öffnen Software installieren, Code ausführen oder Einstellungen ändern. Fahre nur fort, wenn du dem Absender vertraust und diese Datei erwartet hast."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Files like this can install software, run code or change settings when they’re opened. Continue only if you trust the sender and expected this file."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivos como este pueden instalar software, ejecutar código o cambiar ajustes al abrirse. Continúa solo si confías en el remitente y esperabas este archivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tällaiset tiedostot voivat avattaessa asentaa ohjelmistoja, suorittaa koodia tai muuttaa asetuksia. Jatka vain, jos luotat lähettäjään ja odotit tätä tiedostoa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce type de fichier peut installer des logiciels, exécuter du code ou modifier des réglages à son ouverture. Ne continuez que si vous faites confiance à l’expéditeur et attendiez ce fichier."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File come questo possono installare software, eseguire codice o modificare le impostazioni quando vengono aperti. Continua solo se ti fidi del mittente e aspettavi questo file."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivos como este podem instalar software, executar código ou alterar ajustes ao serem abertos. Continue apenas se você confia no remetente e esperava este arquivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Такие файлы при открытии могут устанавливать программы, запускать код или менять настройки. Продолжайте, только если доверяете отправителю и ждали этот файл."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bunun gibi dosyalar açıldığında yazılım yükleyebilir, kod çalıştırabilir veya ayarları değiştirebilir. Yalnızca gönderene güveniyorsanız ve bu dosyayı bekliyorduysanız devam edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此类文件在打开时可能会安装软件、运行代码或更改设置。仅当你信任发送者并且预期会收到此文件时才继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這類檔案在開啟時可能會安裝軟體、執行程式碼或更改設定。只有在你信任傳送者且預期會收到此檔案時才繼續。"
           }
         }
       }
@@ -163560,6 +163702,77 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此表情符號集已更新。請查看新版本後再安裝。"
+          }
+        }
+      }
+    },
+    "This file’s name ends in .%@, but the sender described it as a different kind of file. Other apps open files by their name, so it may not be what it seems. Continue only if you trust the sender." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Name dieser Datei endet auf .%@, aber der Absender hat sie als eine andere Art von Datei beschrieben. Andere Apps öffnen Dateien anhand ihres Namens, daher ist sie vielleicht nicht, was sie zu sein scheint. Fahre nur fort, wenn du dem Absender vertraust."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This file’s name ends in .%@, but the sender described it as a different kind of file. Other apps open files by their name, so it may not be what it seems. Continue only if you trust the sender."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nombre de este archivo termina en .%@, pero el remitente lo describió como otro tipo de archivo. Otras apps abren los archivos según su nombre, así que puede que no sea lo que parece. Continúa solo si confías en el remitente."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämän tiedoston nimen pääte on .%@, mutta lähettäjä kuvasi sen toisenlaiseksi tiedostoksi. Muut apit avaavat tiedostot nimen perusteella, joten se ei ehkä ole sitä, miltä näyttää. Jatka vain, jos luotat lähettäjään."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nom de ce fichier se termine par .%@, mais l’expéditeur l’a décrit comme un autre type de fichier. Les autres apps ouvrent les fichiers d’après leur nom : il n’est peut-être pas ce qu’il semble être. Ne continuez que si vous faites confiance à l’expéditeur."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il nome di questo file termina con .%@, ma il mittente lo ha descritto come un altro tipo di file. Le altre app aprono i file in base al nome, quindi potrebbe non essere ciò che sembra. Continua solo se ti fidi del mittente."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O nome deste arquivo termina em .%@, mas o remetente o descreveu como outro tipo de arquivo. Outros apps abrem arquivos pelo nome, então ele pode não ser o que parece. Continue apenas se você confia no remetente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Имя этого файла оканчивается на .%@, но отправитель описал его как файл другого типа. Другие приложения открывают файлы по имени, поэтому он может оказаться не тем, чем кажется. Продолжайте, только если доверяете отправителю."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosyanın adı .%@ ile bitiyor, ancak gönderen onu farklı türde bir dosya olarak tanımladı. Diğer uygulamalar dosyaları adlarına göre açar, bu yüzden göründüğü gibi olmayabilir. Yalnızca gönderene güveniyorsanız devam edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件的名称以 .%@ 结尾，但发送者将其描述为另一种类型的文件。其他 App 会根据文件名打开文件，因此它可能并非看上去那样。仅当你信任发送者时才继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此檔案的名稱以 .%@ 結尾，但傳送者將其描述為另一種類型的檔案。其他 App 會依據檔案名稱開啟檔案，因此它可能並非看起來那樣。只有在你信任傳送者時才繼續。"
           }
         }
       }

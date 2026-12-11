@@ -129,12 +129,9 @@ struct BlockedUserRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarBubble(
-                seed: row.accountIdHex,
-                title: row.displayName,
-                pictureURL: appState.avatarURL(forAccountIdHex: row.accountIdHex)
-            )
-            .frame(width: 36, height: 36)
+            // Initials only: fetching a blocked person's picture would tell their server about this device.
+            AvatarBubble(seed: row.accountIdHex, title: row.displayName)
+                .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.displayName)

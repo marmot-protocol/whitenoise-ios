@@ -308,6 +308,34 @@ struct MarkdownMessageBuilderTests {
         }
     }
 
+    /// MDK's classification is enforced, not just the scheme: an https URL
+    /// MDK marks sensitive (it carries an nsec), unknown, relative or dangerous stays text
+    /// as a link, image or autolink, so it can't be opened, copied or previewed.
+    @Test func linksMDKDoesNotClassifyAsActionableRenderAsPlainText() throws {
+        let dest = "https://example.com/?key=nsec1" + String(repeating: "q", count: 58)
+        for classification in [MarkdownLinkDestinationKindFfi.sensitive, .unknown, .relative, .dangerous] {
+            for inline in [
+                MarkdownInlineFfi.link(dest: dest, title: nil, children: [.text(content: "label")], classification: classification),
+                .image(dest: dest, title: nil, alt: [.text(content: "label")], classification: classification),
+                .autolink(url: dest, kind: .uri, classification: classification),
+            ] {
+                let attributed = try firstParagraph(doc([para([inline])]))
+                #expect(attributed.runs.allSatisfy { $0.link == nil }, "\(classification) \(inline)")
+            }
+        }
+        let web = try firstParagraph(doc([para([
+            .link(dest: dest, title: nil, children: [.text(content: "label")], classification: .web)
+        ])]))
+        #expect(web.runs.first?.link == URL(string: dest))
+        // MDK doesn't list the staging deep-link scheme, so it arrives unknown;
+        // the app's own schemes are the one unknown family that still links.
+        let staging = "marmot-staging://chat/" + String(repeating: "a", count: 64)
+        let deepLink = try firstParagraph(doc([para([
+            .link(dest: staging, title: nil, children: [.text(content: "chat")], classification: .unknown)
+        ])]))
+        #expect(deepLink.runs.first?.link == URL(string: staging))
+    }
+
     @Test func autolinksLinkifyAndEmailSynthesizesMailto() throws {
         let uri = try firstParagraph(doc([para([
             .autolink(url: "https://example.com", kind: .uri, classification: .web)

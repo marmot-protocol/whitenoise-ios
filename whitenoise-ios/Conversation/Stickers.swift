@@ -50,9 +50,11 @@ nonisolated enum StickerLoadPolicy {
     /// Whether a sticker in the timeline loads without a tap. Loading contacts
     /// the pack author's server, so a received sticker loads by itself only
     /// from a pack the person installed, and only while Photos auto-download
-    /// allows it. Their own stickers were already loaded to send them.
-    static func loadsAutomatically(isFromMe: Bool, packInstalled: Bool, autoDownloadImages: Bool) -> Bool {
-        isFromMe || (packInstalled && autoDownloadImages)
+    /// allows it. Their own stickers were already loaded to send them. Nothing
+    /// loads by itself in an invite the person hasn't accepted.
+    static func loadsAutomatically(isFromMe: Bool, packInstalled: Bool, autoDownloadImages: Bool,
+                                   inPendingInvite: Bool) -> Bool {
+        !inPendingInvite && (isFromMe || (packInstalled && autoDownloadImages))
     }
 
     /// The text that stands in for a sticker: its emoji when the pack names

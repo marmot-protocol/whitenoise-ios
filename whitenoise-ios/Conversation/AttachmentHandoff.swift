@@ -2,6 +2,7 @@ import Foundation
 import MarmotKit
 import os
 import Synchronization
+import UniformTypeIdentifiers
 
 /// MDK's handoff release, narrowed so release retries can be tested without a runtime.
 nonisolated protocol AttachmentHandoffReleasing: Sendable {
@@ -30,19 +31,24 @@ nonisolated struct LiveRuntimeHandoffReleaser: AttachmentHandoffReleasing {
 nonisolated final class AttachmentHandoffLease: Sendable {
     let url: URL
     let target: AttachmentLocalTargetFfi?
+    /// The type the sender declared, which nothing checks against the bytes or `url`'s extension.
+    let declaredMediaType: String?
     private let lease: String
     private let releaser: any AttachmentHandoffReleasing
     private let isReleased = Mutex(false)
 
-    init(lease: String, path: String, target: AttachmentLocalTargetFfi? = nil, releaser: any AttachmentHandoffReleasing) {
+    init(lease: String, path: String, target: AttachmentLocalTargetFfi? = nil, declaredMediaType: String? = nil,
+         releaser: any AttachmentHandoffReleasing) {
         self.target = target
+        self.declaredMediaType = declaredMediaType
         url = URL(fileURLWithPath: path, isDirectory: false)
         self.lease = lease
         self.releaser = releaser
     }
 
     convenience init(_ handoff: AttachmentHandoffFfi, target: AttachmentLocalTargetFfi? = nil, releaser: any AttachmentHandoffReleasing) {
-        self.init(lease: handoff.lease, path: handoff.path, target: target, releaser: releaser)
+        self.init(lease: handoff.lease, path: handoff.path, target: target, declaredMediaType: handoff.mediaType,
+                  releaser: releaser)
     }
 
     /// MDK writes the copy owner-only under the default Data Protection class, which
@@ -233,17 +239,80 @@ struct AttachmentShareFile: Identifiable {
     let id = UUID()
     let url: URL
     let lease: AttachmentHandoffLease?
+    /// Why the user should look again before other apps open a received file.
+    /// The host's own exports are the user's bytes and carry none.
+    let warning: AttachmentHandoffWarning?
 
     init(lease: AttachmentHandoffLease) {
         url = lease.url
         self.lease = lease
+        warning = AttachmentHandoffWarning(fileURL: lease.url, declaredMediaType: lease.declaredMediaType)
     }
 
     init(hostURL: URL) {
         url = hostURL
         lease = nil
+        warning = nil
     }
 
     /// Call when the share sheet completes or dismisses.
     func finish() { lease?.release() }
+}
+
+/// Other apps choose how to open a shared file from its extension. MDK keeps the
+/// sender's file name, and nothing checks it against the declared type or the bytes.
+nonisolated enum AttachmentHandoffWarning: Equatable {
+    /// Opening a file of this kind can install software, run code or change settings.
+    case riskyType(fileExtension: String)
+    /// The sender declared an image, video, audio, text or PDF, but the extension
+    /// names another kind of file, which is how other apps will open it.
+    case typeMismatch(fileExtension: String)
+
+    /// Extensions whose files install, run or configure something when opened on
+    /// iOS, or on a Mac, PC or Android device the file is passed on to.
+    static let riskyExtensions: Set<String> = [
+        // iOS and iPadOS
+        "mobileconfig", "mobileprovision", "shortcut", "ipa",
+        // Web content that runs script where it's opened
+        "htm", "html", "xhtml", "shtml", "mht", "mhtml", "webarchive", "svg", "svgz", "js", "hta",
+        // macOS
+        "app", "pkg", "mpkg", "dmg", "command", "tool", "terminal", "workflow", "action", "scpt", "scptd",
+        "applescript", "prefpane", "kext", "plugin", "osax", "appex", "dylib", "webloc", "inetloc", "fileloc",
+        // Scripts
+        "sh", "bash", "zsh", "csh", "ksh", "fish", "py", "pl", "rb", "php", "jar",
+        // Windows
+        "exe", "msi", "msix", "appx", "bat", "cmd", "com", "scr", "pif", "cpl", "msc", "dll", "lnk", "url",
+        "reg", "ps1", "psm1", "vbs", "vbe", "jse", "wsf", "wsh", "iso", "img", "vhd", "vhdx",
+        // Android and Linux
+        "apk", "apks", "aab", "xapk", "deb", "rpm", "appimage", "run", "desktop",
+        // Office documents that can carry macros
+        "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam",
+    ]
+
+    init?(fileURL: URL, declaredMediaType: String?) {
+        let fileExtension = fileURL.pathExtension.lowercased()
+        guard !fileExtension.isEmpty else { return nil }
+        if Self.riskyExtensions.contains(fileExtension) {
+            self = .riskyType(fileExtension: fileExtension)
+            return
+        }
+        guard let declaredMediaType, let family = Self.family(ofDeclared: declaredMediaType),
+              let opensAs = UTType(filenameExtension: fileExtension), opensAs.isDeclared,
+              !opensAs.conforms(to: family)
+        else { return nil }
+        self = .typeMismatch(fileExtension: fileExtension)
+    }
+
+    /// The kind of file a declared type promises, for the types the app presents
+    /// as something specific. Other declared types promise nothing to compare.
+    private static func family(ofDeclared mediaType: String) -> UTType? {
+        let canonical = MediaAttachmentPolicy.canonicalMediaType(mediaType)
+        if canonical.hasPrefix("image/") { return .image }
+        // An audio/mp4 voice note may carry a movie extension, so audio and video
+        // are one family.
+        if canonical.hasPrefix("video/") || canonical.hasPrefix("audio/") { return .audiovisualContent }
+        if canonical.hasPrefix("text/") { return .text }
+        if canonical == "application/pdf" { return .pdf }
+        return nil
+    }
 }

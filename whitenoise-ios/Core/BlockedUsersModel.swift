@@ -21,6 +21,9 @@ final class BlockedUsersModel {
     @ObservationIgnored private var lifetime = UUID()
     @ObservationIgnored private var revision: UInt64?
     @ObservationIgnored private var ownerAccount: String?
+    /// The account `users` was last read for. A paused or failed
+    /// subscription keeps it; only an account change clears it.
+    private var snapshotAccount: String?
     /// The reference `targetId` was resolved from. A re-subscription for the
     /// same account and the same person keeps the snapshot on screen; anything
     /// else has a different subject and must reload before it claims one.
@@ -31,6 +34,15 @@ final class BlockedUsersModel {
     /// resolver can never read as "not blocked".
     var blockedAccountIds: Set<String> {
         Set(users.map { $0.publicKey.lowercased() })
+    }
+
+    /// `accountRef`'s blocked ids from its latest snapshot, or nil before one
+    /// arrives, so a caller that must not touch a blocked person can wait
+    /// instead of reading an empty list as "nobody". A paused subscription
+    /// keeps the last snapshot, or blocked people would show again meanwhile.
+    func blockedAccountIds(for accountRef: String?) -> Set<String>? {
+        guard let accountRef, snapshotAccount == accountRef else { return nil }
+        return blockedAccountIds
     }
 
     func isConfirmedBlocked(_ userId: String, accountRef: String?) -> Bool {
@@ -76,6 +88,7 @@ final class BlockedUsersModel {
         }
         if ownerAccount != account {
             users = []
+            snapshotAccount = nil
             uncertainIntent = nil
             error = nil
             ownerAccount = account
@@ -114,6 +127,7 @@ final class BlockedUsersModel {
         guard revision == nil || snapshot.revision > revision! else { return }
         revision = snapshot.revision
         users = snapshot.users
+        snapshotAccount = ownerAccount
         isLoaded = true
         if uncertainIntent == nil { error = nil }
     }

@@ -244,6 +244,7 @@ struct DeviceSettingsFlowTests {
         appState.deviceLinks.observe(.deviceUnlinked(accountIdHex: hex("aa"), accountLabel: "alice"), using: appState)
         appState.startupDiagnosticsEnabled = true
         #expect(defaults.object(forKey: StartupDiagnosticsPreference.key) != nil)
+        appState.pendingInviteAvatarReveals.reveal(account: "alice", groupIdHex: hex("11"))
 
         // Cancel and clear the demo setup and reset preferences before wiping
         // persistent defaults, mirroring `eraseAppData()`, then wipe in-memory state.
@@ -257,6 +258,7 @@ struct DeviceSettingsFlowTests {
         #expect(!appState.appReviewDemo.hasSavedSetup)
         #expect(appState.appReviewDemo.status == .idle)
         #expect(appState.deviceLinks.unlinkedNotice == nil)
+        #expect(!appState.pendingInviteAvatarReveals.isRevealed(account: "alice", groupIdHex: hex("11")))
         var unlinked = accountSummary("alice", byte: "aa", signedOut: true)
         unlinked.unlinked = true
         appState.deviceLinks.remindUnlinkedProfiles([unlinked])

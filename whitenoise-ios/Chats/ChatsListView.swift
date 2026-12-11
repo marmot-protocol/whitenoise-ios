@@ -277,10 +277,13 @@ struct ChatsListView: View {
             await blockedUsers.run(using: appState, target: nil)
         }
         .task(id: BlockedAuthorsToken(
-            accountIdHexes: blockedUsers.blockedAccountIds,
+            account: appState.activeAccountRef,
+            accountIdHexes: blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
             isViewModelReady: viewModel != nil
         )) {
-            viewModel?.applyBlockedAccounts(blockedUsers.blockedAccountIds)
+            viewModel?.applyBlockedAccounts(
+                blockedUsers.blockedAccountIds(for: appState.activeAccountRef), account: appState.activeAccountRef
+            )
         }
         .task(id: subscriptionScope) {
             // Own both creation and binding here so bind() can't be skipped
@@ -2128,7 +2131,9 @@ struct ChatDestination: View {
             ChatDestinationConversation(
                 chat: item.projectedGroup,
                 title: item.title,
-                avatarAsset: item.row.pendingConfirmation ? nil : item.avatarAsset,
+                avatarAsset: appState.pendingInviteAvatarReveals.showsAvatars(
+                    pendingInvite: item.row.pendingConfirmation, account: appState.activeAccountRef, groupIdHex: item.id
+                ) ? item.avatarAsset : nil,
                 avatarSeed: item.selectedAvatar != nil ? item.avatarSeed : nil,
                 otherMember: item.directPeerAccountIdHex,
                 memberCount: item.isDirectMessage == true ? 2 : nil,
