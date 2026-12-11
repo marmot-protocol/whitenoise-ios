@@ -1437,6 +1437,182 @@ struct AppStateBootstrapTests {
         }
     }
 
+    @Test func refreshAccountsSweepsUnlinkedAccountBeforeRethrowingTransientReadinessFailure() async throws {
+        try await withTestClient { client in
+            try await client.startRuntime()
+            let created = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: client.relayUrls,
+                bootstrapRelays: client.relayUrls
+            ).account
+            let unlinkedId = created.accountIdHex
+            let unlinkedLabel = created.label
+            let removedDelivered = Mutex<[String]>([])
+            let swept = TestLatch()
+            let notifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: {
+                    [
+                        DeliveredNotificationDescriptor(
+                            identifier: "unlinked-transient-err",
+                            route: LocalNotificationRoute(
+                                accountRef: unlinkedLabel,
+                                groupIdHex: hex("50"),
+                                notificationKey: "k-erin",
+                                messageIdHex: nil
+                            ),
+                            isMessageNotification: true,
+                            isActionFailure: false,
+                            accountIdHex: unlinkedId
+                        ),
+                    ]
+                },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                    swept.signal()
+                }
+            )
+
+            let unlinkedSummary = AccountSummaryFfi(
+                label: unlinkedLabel,
+                accountIdHex: unlinkedId,
+                localSigning: created.localSigning,
+                externalSigning: created.externalSigning,
+                signedOut: true,
+                running: false,
+                unlinked: true
+            )
+            let reads = AccountRefreshReads(
+                listAccounts: { _ in [unlinkedSummary] },
+                onboardingSnapshot: { _, _ in
+                    throw MarmotKitError.StorageBusy(details: "transient startup lock")
+                }
+            )
+
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: reads
+            )
+
+            do {
+                try await appState.refreshAccounts(refreshUnreadSummaries: false)
+                Issue.record("Expected transient startup readiness error to be rethrown")
+            } catch let error as MarmotKitError {
+                guard case .StorageBusy = error else {
+                    Issue.record("Unexpected MarmotKitError: \(error)")
+                    return
+                }
+            }
+
+            // Account/setup routing remains uncommitted, while the observed unlinked
+            // account is marked and swept so exhausted retries cannot leave stale alerts.
+            #expect(appState.accounts.isEmpty)
+            #expect(appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: unlinkedLabel))
+            try await swept.wait()
+            #expect(removedDelivered.withLock { $0 } == ["unlinked-transient-err"])
+        }
+    }
+
+    @Test func refreshAccountsSkipsUnlinkedSweepOnTransientReadinessFailureWhenSuperseded() async throws {
+        try await withTestClient { client in
+            try await client.startRuntime()
+            let created = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: client.relayUrls,
+                bootstrapRelays: client.relayUrls
+            ).account
+            let unlinkedId = created.accountIdHex
+            let unlinkedLabel = created.label
+            let removedDelivered = Mutex<[String]>([])
+            let snapshotEntered = TestLatch()
+            let snapshotRelease = TestLatch()
+            defer { snapshotRelease.signal() }
+
+            let notifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: {
+                    [
+                        DeliveredNotificationDescriptor(
+                            identifier: "unlinked-superseded-err",
+                            route: LocalNotificationRoute(
+                                accountRef: unlinkedLabel,
+                                groupIdHex: hex("51"),
+                                notificationKey: "k-frank",
+                                messageIdHex: nil
+                            ),
+                            isMessageNotification: true,
+                            isActionFailure: false,
+                            accountIdHex: unlinkedId
+                        ),
+                    ]
+                },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                }
+            )
+
+            let unlinkedSummary = AccountSummaryFfi(
+                label: unlinkedLabel,
+                accountIdHex: unlinkedId,
+                localSigning: created.localSigning,
+                externalSigning: created.externalSigning,
+                signedOut: true,
+                running: false,
+                unlinked: true
+            )
+            let reads = AccountRefreshReads(
+                listAccounts: { _ in [unlinkedSummary] },
+                onboardingSnapshot: { _, _ in
+                    snapshotEntered.signal()
+                    await snapshotRelease.hold()
+                    throw MarmotKitError.StorageBusy(details: "transient startup lock")
+                }
+            )
+
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: reads
+            )
+
+            let refreshTask = Task { @MainActor in
+                try await appState.refreshAccounts(refreshUnreadSummaries: false)
+            }
+            try await snapshotEntered.wait()
+
+            // A new sign-in begins while the older refresh is awaiting storage.
+            appState.pendingAccountSetup = AccountSetupModel(
+                snapshot: OnboardingSnapshotFfi(
+                    accountIdHex: unlinkedId,
+                    recoveryEpoch: nil,
+                    revision: 1,
+                    ready: false,
+                    steps: [],
+                    proposal: nil,
+                    singleDeviceNotice: nil,
+                    cancellationPending: false
+                )
+            )
+            snapshotRelease.signal()
+
+            do {
+                try await refreshTask.value
+                Issue.record("Expected transient startup readiness error to be rethrown")
+            } catch let error as MarmotKitError {
+                guard case .StorageBusy = error else {
+                    Issue.record("Unexpected MarmotKitError: \(error)")
+                    return
+                }
+            }
+
+            #expect(!appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: unlinkedLabel))
+            #expect(removedDelivered.withLock { $0 }.isEmpty)
+        }
+    }
+
     @Test func interruptedImportStaysGatedWithoutRestoringSetup() async throws {
         let appState = try testAppState()
         appState.setAppSceneActive(true)

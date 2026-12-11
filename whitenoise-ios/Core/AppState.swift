@@ -1932,35 +1932,47 @@ final class AppState {
         let attemptRevision = signInAttempts.revision
         let client = try runtimeClient()
         let localAccounts = try await accountRefreshReads.listAccounts(client)
-        try await restoreSignUpIfNeeded(accounts: localAccounts, client: client)
         var readyAccounts: [AccountSummaryFfi] = []
         var unfinished: [OnboardingSnapshotFfi] = []
         var recoveryAccounts: [AccountSummaryFfi] = []
         var currentSetupSnapshot: OnboardingSnapshotFfi?
-        for account in localAccounts {
-            try Task.checkCancellation()
-            let snapshot: OnboardingSnapshotFfi?
-            do {
-                if try await client.onboardingRecoveryRequired(accountRef: account.accountIdHex) {
-                    recoveryAccounts.append(account)
+        do {
+            try await restoreSignUpIfNeeded(accounts: localAccounts, client: client)
+            for account in localAccounts {
+                try Task.checkCancellation()
+                let snapshot: OnboardingSnapshotFfi?
+                do {
+                    if try await client.onboardingRecoveryRequired(accountRef: account.accountIdHex) {
+                        recoveryAccounts.append(account)
+                        continue
+                    }
+                    snapshot = try await accountRefreshReads.onboardingSnapshot(client, account.accountIdHex)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as MarmotKitError where error.isTransientStartupReadinessFailure {
+                    throw error
+                } catch {
+                    // An unreadable checkpoint gates its identity, not other local accounts.
+                    Self.accountRefreshLog.error("onboarding_snapshot_read_failed")
                     continue
                 }
-                snapshot = try await accountRefreshReads.onboardingSnapshot(client, account.accountIdHex)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as MarmotKitError where error.isTransientStartupReadinessFailure {
-                throw error
-            } catch {
-                // An unreadable checkpoint gates its identity, not other local accounts.
-                Self.accountRefreshLog.error("onboarding_snapshot_read_failed")
-                continue
+                if snapshot?.accountIdHex == setupAtReadStart?.accountID { currentSetupSnapshot = snapshot }
+                if let snapshot, !snapshot.ready || snapshot.cancellationPending || signInAttempts.accountIDs.contains(account.accountIdHex) {
+                    unfinished.append(snapshot)
+                } else {
+                    readyAccounts.append(account)
+                }
             }
-            if snapshot?.accountIdHex == setupAtReadStart?.accountID { currentSetupSnapshot = snapshot }
-            if let snapshot, !snapshot.ready || snapshot.cancellationPending || signInAttempts.accountIDs.contains(account.accountIdHex) {
-                unfinished.append(snapshot)
-            } else {
-                readyAccounts.append(account)
+        } catch let error as MarmotKitError where error.isTransientStartupReadinessFailure {
+            // Even when retries later exhaust, sweep already-observed unlinked accounts
+            // only if this refresh is still current, while leaving account/setup routing untouched.
+            if !Task.isCancelled,
+               self.client === client,
+               pendingAccountSetup === setupAtReadStart,
+               signInAttempts.revision == attemptRevision {
+                sweepUnlinkedNotifications(in: localAccounts)
             }
+            throw error
         }
         try Task.checkCancellation()
         guard self.client === client else { throw CancellationError() }
@@ -1974,12 +1986,7 @@ final class AppState {
         }
         accountSetupSnapshots = unfinished
         onboardingRecoveryAccounts = recoveryAccounts
-        for account in localAccounts where account.unlinked {
-            markAccountUnlinkedAndSweepNotifications(
-                accountIdHex: account.accountIdHex,
-                accountRef: account.label
-            )
-        }
+        sweepUnlinkedNotifications(in: localAccounts)
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
         }
@@ -2545,6 +2552,15 @@ final class AppState {
         }
         unlinkedNotificationSweepTasks[accountIdHex] = sweepTask
         return sweepTask
+    }
+
+    private func sweepUnlinkedNotifications(in accounts: [AccountSummaryFfi]) {
+        for account in accounts where account.unlinked {
+            markAccountUnlinkedAndSweepNotifications(
+                accountIdHex: account.accountIdHex,
+                accountRef: account.label
+            )
+        }
     }
 
     func clearUnlinkedNotificationSuppression(forAccountIdHex accountIdHex: String) {
