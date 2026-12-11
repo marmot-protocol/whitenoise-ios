@@ -69,6 +69,8 @@ struct ChatsListView: View {
     @State private var identifierQuery = RecipientQueryModel()
     @State private var scope: ChatScope = .active
     @State private var listViewport = ChatListViewport()
+    @State private var isJumpToTopVisible = false
+    @State private var isJumpingToTop = false
     @State private var selectedChatIds = Set<String>()
     @State private var chatListEditMode: EditMode = .inactive
     @State private var showBulkDeleteConfirmation = false
@@ -791,57 +793,103 @@ struct ChatsListView: View {
             let canReorderPinnedRows = selectionMode && groupsPinnedRows
             let pinnedRows = groupsPinnedRows ? rows.filter(\.isPinned) : []
             let otherRows = groupsPinnedRows ? rows.filter { !$0.isPinned } : []
+            let displayedRowIDs = groupsPinnedRows
+                ? pinnedRows.map(\.id) + otherRows.map(\.id)
+                : rows.map(\.id)
+            let hasMoreBefore = viewModel.windowSnapshot?.hasMoreBefore == true
 
-            List {
-                if viewModel.windowSnapshot?.hasMoreBefore == true {
-                    windowPageButton(.backward, viewModel: viewModel)
-                    Button("Return to newest chats") {
+            ScrollViewReader { proxy in
+                List {
+                    if hasMoreBefore {
+                        windowPageButton(.backward, viewModel: viewModel)
+                        Button("Return to newest chats") {
+                            listViewport.requestTop()
+                            Task { await viewModel.returnWindowToTop() }
+                        }
+                    }
+                    if groupsPinnedRows {
+                        ForEach(pinnedRows) { item in
+                            chatListRow(item)
+                                .moveDisabled(!canReorderPinnedRows)
+                        }
+                        .onMove { source, destination in
+                            guard canReorderPinnedRows else { return }
+                            movePinnedRows(pinnedRows, from: source, to: destination)
+                        }
+
+                        ForEach(otherRows) { item in
+                            chatListRow(item)
+                        }
+                    } else {
+                        ForEach(rows) { item in
+                            chatListRow(item)
+                        }
+                    }
+                    if viewModel.windowSnapshot?.hasMoreAfter == true {
+                        windowPageButton(.forward, viewModel: viewModel)
+                    }
+                    if let error = viewModel.pageError {
+                        Text(error).foregroundStyle(.secondary)
+                    }
+                }
+                .onScrollGeometryChange(for: Int.self) { geometry in
+                    Int((geometry.contentOffset.y / 24).rounded())
+                } action: { _, _ in
+                    guard !isJumpingToTop else { return }
+                    updateJumpToTopVisibility(displayedRowIDs: displayedRowIDs, hasMoreBefore: hasMoreBefore)
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .idle || phase == .interacting {
+                        isJumpingToTop = false
+                    }
+                    if phase == .idle, let id = listViewport.visibleAnchor() {
+                        viewModel.setVisibleWindowAnchor(id)
+                    }
+                    if phase == .idle {
+                        updateJumpToTopVisibility(displayedRowIDs: displayedRowIDs, hasMoreBefore: hasMoreBefore)
+                    }
+                }
+                .environment(\.editMode, $chatListEditMode)
+                .listStyle(.plain)
+                .compatibleBottomScrollEdgeEffect()
+                .overlay {
+                    if rows.isEmpty { emptyState }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if isJumpToTopVisible, !selectionMode, !displayedRowIDs.isEmpty {
+                        WNIconButton(title: "Scroll to top", systemImage: "arrow.up") {
+                            Haptics.tap()
+                            jumpToTop(proxy: proxy, viewModel: viewModel, firstRowID: displayedRowIDs.first)
+                        }
+                        .accessibilityLabel(L10n.string("Scroll to top"))
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 12)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+                    }
+                }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: isJumpToTopVisible)
+                .onChange(of: subscriptionScope) { _, _ in
+                    resetJumpToTop()
+                }
+                .onChange(of: search.query) { _, _ in
+                    resetJumpToTop()
+                }
+                .onChange(of: selectionMode) { _, active in
+                    if active { resetJumpToTop() }
+                }
+                .onChange(of: hasMoreBefore) { _, _ in
+                    updateJumpToTopVisibility(displayedRowIDs: displayedRowIDs, hasMoreBefore: hasMoreBefore)
+                }
+                .onChange(of: displayedRowIDs.isEmpty) { _, isEmpty in
+                    if isEmpty { resetJumpToTop() }
+                }
+                .refreshable {
+                    if case .window = viewModel.listMode {
                         listViewport.requestTop()
-                        Task { await viewModel.returnWindowToTop() }
+                        await viewModel.returnWindowToTop()
+                    } else {
+                        await viewModel.refreshRows()
                     }
-                }
-                if groupsPinnedRows {
-                    ForEach(pinnedRows) { item in
-                        chatListRow(item)
-                            .moveDisabled(!canReorderPinnedRows)
-                    }
-                    .onMove { source, destination in
-                        guard canReorderPinnedRows else { return }
-                        movePinnedRows(pinnedRows, from: source, to: destination)
-                    }
-
-                    ForEach(otherRows) { item in
-                        chatListRow(item)
-                    }
-                } else {
-                    ForEach(rows) { item in
-                        chatListRow(item)
-                    }
-                }
-                if viewModel.windowSnapshot?.hasMoreAfter == true {
-                    windowPageButton(.forward, viewModel: viewModel)
-                }
-                if let error = viewModel.pageError {
-                    Text(error).foregroundStyle(.secondary)
-                }
-            }
-            .onScrollPhaseChange { _, phase in
-                if phase == .idle, let id = listViewport.visibleAnchor() {
-                    viewModel.setVisibleWindowAnchor(id)
-                }
-            }
-            .environment(\.editMode, $chatListEditMode)
-            .listStyle(.plain)
-            .compatibleBottomScrollEdgeEffect()
-            .overlay {
-                if rows.isEmpty { emptyState }
-            }
-            .refreshable {
-                if case .window = viewModel.listMode {
-                    listViewport.requestTop()
-                    await viewModel.returnWindowToTop()
-                } else {
-                    await viewModel.refreshRows()
                 }
             }
         }
@@ -868,6 +916,40 @@ struct ChatsListView: View {
     private func requestWindowPage(_ direction: ChatListPageDirectionFfi, viewModel: ChatsListViewModel) {
         if let id = listViewport.visibleAnchor() { viewModel.setVisibleWindowAnchor(id) }
         Task { await viewModel.pageWindow(direction) }
+    }
+
+    private func resetJumpToTop() {
+        isJumpToTopVisible = false
+        isJumpingToTop = false
+    }
+
+    private func updateJumpToTopVisibility(displayedRowIDs: [String], hasMoreBefore: Bool) {
+        let firstVisibleIndex = listViewport.visibleAnchor().flatMap { displayedRowIDs.firstIndex(of: $0) }
+        let nextVisible = ChatListJumpToTopPresentation.isVisible(
+            previous: isJumpToTopVisible,
+            firstVisibleIndex: firstVisibleIndex,
+            hasMoreBefore: hasMoreBefore,
+            selectionActive: selectionMode,
+            rowCount: displayedRowIDs.count
+        )
+        if nextVisible != isJumpToTopVisible {
+            isJumpToTopVisible = nextVisible
+        }
+    }
+
+    private func jumpToTop(proxy: ScrollViewProxy, viewModel: ChatsListViewModel, firstRowID: String?) {
+        isJumpToTopVisible = false
+        if case .window = viewModel.listMode {
+            isJumpingToTop = false
+            listViewport.requestTop()
+            Task { await viewModel.returnWindowToTop() }
+        } else if let firstRowID {
+            // Search results: no window replacement can interrupt this.
+            isJumpingToTop = !reduceMotion
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
+                proxy.scrollTo(firstRowID, anchor: .top)
+            }
+        }
     }
 
     private func chatListRow(_ item: ChatsListViewModel.Item) -> some View {
@@ -906,9 +988,11 @@ struct ChatsListView: View {
             }
         }
         .background {
-            if let sequence = viewModel?.windowSnapshot?.sequence {
-                ChatListRowAnchor(groupId: item.id, sequence: sequence, viewport: listViewport)
-            }
+            ChatListRowAnchor(
+                groupId: item.id,
+                sequence: viewModel?.windowSnapshot?.sequence ?? 0,
+                viewport: listViewport
+            )
         }
         .contentShape(.rect)
         // Matches the Settings sidebar's selection grey; see splitSidebar.
