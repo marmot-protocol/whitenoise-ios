@@ -10,7 +10,9 @@ struct AttachmentShareSheet: View {
     @State private var confirmed = false
 
     var body: some View {
-        Group {
+        // A ZStack, not a Group: a Group's modifiers apply to each child, so the
+        // warning leaving for the share sheet would release the file mid-share.
+        ZStack {
             if let warning = file.warning, !confirmed {
                 warningView(warning)
                     .presentationDetents([.medium, .large])
