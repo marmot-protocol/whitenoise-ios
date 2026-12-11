@@ -877,10 +877,7 @@ final class ConversationViewModel {
     var avatarsHeld: Bool {
         if group.selfMembership != .member || !blockListLoaded { return true }
         guard let selected = conversationWindow?.header.selected else { return true }
-        guard selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback,
-              let peer = selected.peerId
-        else { return false }
-        return timelineStore.isBlockedAuthor(peer)
+        return SelectedChatPresentation.avatarPeer(for: selected).map(timelineStore.isBlockedAuthor) ?? false
     }
 
     /// Whether host image fetches may run: a held chat's pictures come only from MDK's store.

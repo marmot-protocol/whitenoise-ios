@@ -110,9 +110,9 @@ final class ChatsListViewModel {
         let actions: ChatListRowActionsFfi?
         let searchHaystack: String
         let leaveRequestPending: Bool
-        /// MDK holds the avatars of an ended membership or a blocked peer's
-        /// chat until asked; the row shows only what MDK already stored, and
-        /// so does every row until the block list says who is blocked.
+        /// MDK holds the avatars of an ended membership, or a blocked person's
+        /// picture, until asked; the row shows only what MDK already stored,
+        /// and so does every row until the block list says who is blocked.
         let avatarsHeld: Bool
 
         init(
@@ -128,7 +128,7 @@ final class ChatsListViewModel {
             inviterAccountIdHex: String? = nil,
             isMuted: Bool = false,
             leaveRequestPending: Bool = false,
-            blockListLoaded: Bool = true,
+            avatarsHeld: Bool = false,
             isBlockedDirectPeer: Bool = false,
             draftSummary: MessageDraftSummaryFfi? = nil,
             prepared: PresentedChatRowFfi? = nil,
@@ -157,7 +157,7 @@ final class ChatsListViewModel {
             self.inviterAccountIdHex = inviterAccountIdHex
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
-            self.avatarsHeld = row.selfMembership != .member || !blockListLoaded || isBlockedDirectPeer
+            self.avatarsHeld = avatarsHeld || row.selfMembership != .member || isBlockedDirectPeer
             self.previewText = previewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil
@@ -1142,15 +1142,17 @@ final class ChatsListViewModel {
     /// Direct peers this account blocks, from the live block-list
     /// subscription the inbox owns. Held only while the list is on screen.
     private(set) var blockedAccountIds: Set<String> = []
-    /// False until the block list loads; rows hold their avatars until then.
-    private var blockListLoaded = false
+    /// The account `blockedAccountIds` was loaded for. Rows of any other
+    /// account, including one just switched to, hold their avatars.
+    private var blockListAccount: String?
 
-    /// `nil` while the block list hasn't loaded.
-    func applyBlockedAccounts(_ accountIdHexes: Set<String>?) {
+    /// `accountIdHexes` is `account`'s loaded block list, `nil` before it loads.
+    func applyBlockedAccounts(_ accountIdHexes: Set<String>?, account: String?) {
         let normalized = Set((accountIdHexes ?? []).map { $0.lowercased() })
-        guard blockedAccountIds != normalized || blockListLoaded != (accountIdHexes != nil) else { return }
+        let loadedFor = accountIdHexes == nil ? nil : account
+        guard blockedAccountIds != normalized || blockListAccount != loadedFor else { return }
         blockedAccountIds = normalized
-        blockListLoaded = accountIdHexes != nil
+        blockListAccount = loadedFor
         refreshDisplayProjections()
     }
 
@@ -1218,7 +1220,10 @@ final class ChatsListViewModel {
                 ChatMuteStore.isMuted(accountIdHex: $0, groupIdHex: row.groupIdHex, in: muteLookup.mutedChatKeys)
             } ?? false,
             leaveRequestPending: row.leaveRequestPending,
-            blockListLoaded: blockListLoaded,
+            avatarsHeld: blockListAccount == nil || blockListAccount != currentAccount
+                || selected.flatMap(SelectedChatPresentation.avatarPeer).map {
+                    blockedAccountIds.contains($0.lowercased())
+                } == true,
             isBlockedDirectPeer: BlockedUsersPresentation.showsBlockedPeerPreview(
                 isDirectMessage: display.isDirectMessage,
                 directPeerAccountIdHex: display.directPeerAccountIdHex

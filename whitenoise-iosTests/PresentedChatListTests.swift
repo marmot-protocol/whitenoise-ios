@@ -383,17 +383,20 @@ struct PresentedChatListTests {
 
     /// A chat this account left, or a direct chat with a blocked peer, shows
     /// only avatars MDK already stored: MDK holds them, and a request from
-    /// the row would end the hold. Every row waits for the block list.
+    /// the row would end the hold. So does a group whose picture is a blocked
+    /// person's, and every row waits for its own account's block list.
     @Test func endedChatsAndBlockedDirectPeersHoldTheirAvatars() async throws {
         let appState = AppState.test()
         let peer = hex("22")
-        func presented(_ row: ChatListRowFfi, peerId: String? = nil) -> PresentedChatRowFfi {
+        func presented(
+            _ row: ChatListRowFfi, peerId: String? = nil, avatarSource: PresentationSourceFfi = .groupFallback
+        ) -> PresentedChatRowFfi {
             PresentedChatRowFfi(
                 row: row,
                 presentation: ConversationPresentationFfi(
                     title: .literal(text: row.title),
-                    avatar: .placeholder(stableSeed: row.groupIdHex, source: .groupFallback),
-                    titleSource: .group, avatarSource: .groupFallback, peerId: peerId, resolution: .lastKnown
+                    avatar: .placeholder(stableSeed: row.groupIdHex, source: avatarSource),
+                    titleSource: .group, avatarSource: avatarSource, peerId: peerId, resolution: .lastKnown
                 ),
                 avatarAsset: nil
             )
@@ -403,7 +406,8 @@ struct PresentedChatListTests {
             rows: [
                 presented(chatListRow(groupIdHex: "active", title: "Active")),
                 presented(chatListRow(groupIdHex: "ended", title: "Ended", selfMembership: .left)),
-                presented(chatListRow(groupIdHex: "direct", title: "Direct", conversationKind: .direct), peerId: peer)
+                presented(chatListRow(groupIdHex: "direct", title: "Direct", conversationKind: .direct), peerId: peer),
+                presented(chatListRow(groupIdHex: "pictured", title: "Pictured"), peerId: peer, avatarSource: .peerProfile)
             ],
             hasMoreBefore: false, hasMoreAfter: false, anchor: .top
         ))
@@ -416,13 +420,20 @@ struct PresentedChatListTests {
 
         // Before the block list loads, no row can tell whether its peer is blocked.
         #expect(model.item(groupIdHex: "active")?.avatarsHeld == true)
-        model.applyBlockedAccounts([])
+        model.applyBlockedAccounts([], account: "owner")
         #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
         #expect(model.item(groupIdHex: "ended")?.avatarsHeld == true)
         #expect(model.item(groupIdHex: "direct")?.avatarsHeld == false)
-        model.applyBlockedAccounts([peer])
+        #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == false)
+        model.applyBlockedAccounts([peer], account: "owner")
         #expect(model.item(groupIdHex: "direct")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == true)
         #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
+
+        // Another profile's rows wait for that profile's own list.
+        await model.bind(accountRef: "second", mode: .window(.chats))
+        try await eventually { model.currentAccount == "second" && model.item(groupIdHex: "active") != nil }
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == true)
         await model.bind(accountRef: nil)
     }
 
@@ -451,7 +462,7 @@ struct PresentedChatListTests {
         var calls = 0
         projection.setManuallyUnread = { _, groupIdHex, _ in
             calls += 1
-            model.applyBlockedAccounts([peer])
+            model.applyBlockedAccounts([peer], account: "owner")
             return chatListRow(groupIdHex: groupIdHex, title: "Reminded", conversationKind: .direct)
         }
         appState.setAppSceneActive(true)

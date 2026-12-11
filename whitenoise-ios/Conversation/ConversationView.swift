@@ -1880,10 +1880,11 @@ struct ConversationView: View {
                 await blockedUsers.run(using: appState, target: blockedPeerTarget)
             }
             .task(id: BlockedAuthorsToken(
-                accountIdHexes: blockedUsers.loadedBlockedAccountIds,
+                account: appState.activeAccountRef,
+                accountIdHexes: blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
                 isViewModelReady: viewModel != nil
             )) {
-                viewModel?.applyBlockedAuthors(blockedUsers.loadedBlockedAccountIds)
+                viewModel?.applyBlockedAuthors(blockedUsers.blockedAccountIds(for: appState.activeAccountRef))
             }
             .task(id: appState.groupRecoveryUpdate) {
                 guard let update = appState.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
