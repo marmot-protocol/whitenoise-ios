@@ -427,4 +427,35 @@ struct PollPresentationTests {
             activeSessionID: nil
         ))
     }
+
+    @MainActor @Test func composerContinuesInFlightSendWithoutRetainingDismissedController() async throws {
+        enum SendFailure: Error { case offline }
+        let started = TestLatch()
+        let release = TestLatch()
+        let finished = TestLatch()
+        var wasCancelled = false
+
+        weak var weakController: PollComposerController?
+        do {
+            let controller = PollComposerController(now: { Date(timeIntervalSince1970: 20_000) })
+            weakController = controller
+            controller.draft.question = "Continue after dismiss?"
+            controller.draft.options = ["Yes", "No"]
+            controller.submit { _ in
+                started.signal()
+                try await release.wait()
+                wasCancelled = Task.isCancelled
+                finished.signal()
+                throw SendFailure.offline
+            }
+            try await started.wait()
+        }
+
+        // Releasing the dismissed sheet's controller must deallocate it immediately
+        // without cancelling the in-flight send, so late failures cannot emit stale UI feedback.
+        #expect(weakController == nil)
+        release.signal()
+        try await finished.wait()
+        #expect(!wasCancelled)
+    }
 }

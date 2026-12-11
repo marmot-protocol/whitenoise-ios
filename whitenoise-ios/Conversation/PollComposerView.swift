@@ -61,11 +61,12 @@ final class PollComposerController {
             issue = nil
             sendError = nil
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                defer { self.isSending = false }
                 do {
                     try await onSend(submission)
+                    self?.isSending = false
                 } catch {
+                    guard let self else { return }
+                    self.isSending = false
                     Haptics.error()
                     self.sendError = L10n.string("Couldn’t send the poll. Try again.")
                 }
