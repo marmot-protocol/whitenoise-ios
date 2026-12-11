@@ -64,20 +64,34 @@ struct ConversationInviteActionTests {
             })
         )
 
+        // Everything else would allow the pictures: the block list is loaded
+        // and the window names the group's own image. Only the invite holds them.
+        viewModel.applyBlockedAuthors([])
+        func window(_ avatar: SelectedAvatarFfi, isPending: Bool) -> ConversationWindowSnapshotFfi {
+            var window = conversationWindowSnapshot(groupIdHex: pending.groupIdHex)
+            window.header.selected.avatar = avatar
+            window.header.selected.avatarSource = .group
+            window.pendingConfirmation = isPending
+            return window
+        }
+        let remote = SelectedAvatarFfi.remoteImage(url: avatarUrl, cacheKey: "group")
+        let encrypted = SelectedAvatarFfi.encryptedGroupImage(
+            image: ChatListAvatarFfi(imageHashHex: imageHash, imageKeyHex: hex("dd"), imageNonceHex: hex("ee"),
+                                     imageUploadKeyHex: hex("ff"), mediaType: "image/png"),
+            cacheKey: "group"
+        )
+
+        viewModel.installConversationWindow(window(remote, isPending: true))
         #expect(viewModel.hasPendingInvite)
         #expect(viewModel.selectedAvatarURL == nil)
+        viewModel.installConversationWindow(window(encrypted, isPending: true))
         #expect(viewModel.selectedImageHash == nil)
 
         _ = await viewModel.acceptInvite()
+        viewModel.installConversationWindow(window(encrypted, isPending: false))
         #expect(!viewModel.hasPendingInvite)
-
-        // Once accepted, the picture loads when the block list and the
-        // window's header say whose it is.
-        viewModel.applyBlockedAuthors([])
-        var window = conversationWindowSnapshot(groupIdHex: pending.groupIdHex)
-        window.header.selected.avatar = .remoteImage(url: avatarUrl, cacheKey: "group")
-        window.header.selected.avatarSource = .group
-        viewModel.installConversationWindow(window)
+        #expect(viewModel.selectedImageHash == imageHash)
+        viewModel.installConversationWindow(window(remote, isPending: false))
         #expect(viewModel.selectedAvatarURL == URL(string: avatarUrl))
     }
 
@@ -121,6 +135,23 @@ struct ConversationInviteActionTests {
             })
         )
 
+        // Everything else would allow the picture: the block list is loaded
+        // and the window carries the member's identity. Only the invite holds it.
+        viewModel.applyBlockedAuthors([])
+        func window(isPending: Bool) -> ConversationWindowSnapshotFfi {
+            var window = conversationWindowSnapshot(
+                groupIdHex: pending.groupIdHex,
+                identities: [ConversationIdentityFfi(
+                    accountIdHex: memberHex, displayName: "Inviter",
+                    avatar: .remoteImage(url: memberAvatarURL, cacheKey: "member"),
+                    hasCachedProfile: true, avatarAsset: nil
+                )]
+            )
+            window.pendingConfirmation = isPending
+            return window
+        }
+        viewModel.installConversationWindow(window(isPending: true))
+
         #expect(viewModel.hasPendingInvite)
         #expect(viewModel.windowAvatarURL(for: memberHex) == nil)
         #expect(
@@ -132,16 +163,8 @@ struct ConversationInviteActionTests {
         )
 
         _ = await viewModel.acceptInvite()
+        viewModel.installConversationWindow(window(isPending: false))
         #expect(!viewModel.hasPendingInvite)
-        viewModel.applyBlockedAuthors([])
-        viewModel.installConversationWindow(conversationWindowSnapshot(
-            groupIdHex: pending.groupIdHex,
-            identities: [ConversationIdentityFfi(
-                accountIdHex: memberHex, displayName: "Inviter",
-                avatar: .remoteImage(url: memberAvatarURL, cacheKey: "member"),
-                hasCachedProfile: true, avatarAsset: nil
-            )]
-        ))
         #expect(viewModel.windowAvatarURL(for: memberHex) == URL(string: memberAvatarURL))
         #expect(
             GroupMemberDetailsPresentation.avatarURL(
