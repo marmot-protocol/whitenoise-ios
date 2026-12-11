@@ -110,6 +110,9 @@ final class ChatsListViewModel {
         let actions: ChatListRowActionsFfi?
         let searchHaystack: String
         let leaveRequestPending: Bool
+        /// MDK holds the avatars of an ended membership or a blocked peer's
+        /// chat until asked; the row shows only what MDK already stored.
+        let avatarsHeld: Bool
 
         init(
             row: ChatListRowFfi,
@@ -152,6 +155,7 @@ final class ChatsListViewModel {
             self.inviterAccountIdHex = inviterAccountIdHex
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
+            self.avatarsHeld = row.selfMembership != .member || isBlockedDirectPeer
             self.previewText = previewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil

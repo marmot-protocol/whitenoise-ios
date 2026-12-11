@@ -163,8 +163,12 @@ struct ProfileContentView: View {
         .listRowInsets(EdgeInsets())
     }
 
+    /// A blocked person's picture is never fetched, so wait for the block list to say.
     private var profilePictureURL: URL? {
-        ContentSanitizer.imageURL(effectiveProfile?.picture)
+        guard model.hex != nil,
+              !isBlockablePeer || (blockedUsers.isLoaded && !blockedUsers.targetIsBlocked)
+        else { return nil }
+        return ContentSanitizer.imageURL(effectiveProfile?.picture)
     }
 
     private var profileAvatar: some View {

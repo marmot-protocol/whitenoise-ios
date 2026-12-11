@@ -28,6 +28,7 @@ struct ChatRow: View {
                 nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
             )
+            .environment(\.requestsAvatars, !item.avatarsHeld)
             .frame(width: metrics.chatRowAvatarSize, height: metrics.chatRowAvatarSize)
             .overlay(alignment: .bottomTrailing) {
                 if item.isPinned { PinnedChatAvatarBadge() }
@@ -145,8 +146,12 @@ struct ChatRow: View {
         )
     }
 
+    /// Host image fetches (the rows MDK hasn't prepared) run only where MDK
+    /// would fetch the avatar itself.
+    private var fetchesAvatars: Bool { showsAvatars && !item.avatarsHeld }
+
     private var encryptedImageHashHex: String? {
-        guard showsAvatars else { return nil }
+        guard fetchesAvatars else { return nil }
         if let selected = item.selectedAvatar {
             if case .encryptedGroupImage(let image, _) = selected { return image.imageHashHex }
             return nil
@@ -158,7 +163,7 @@ struct ChatRow: View {
         if encryptedImageHashHex != nil, item.selectedAvatar != nil || ContentSanitizer.imageURL(item.row.avatarUrl) == nil {
             return nil
         }
-        return showsAvatars ? item.avatarURL : nil
+        return fetchesAvatars ? item.avatarURL : nil
     }
 
     private var preview: ChatRowPreviewPresentation {

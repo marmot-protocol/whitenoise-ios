@@ -381,6 +381,47 @@ struct PresentedChatListTests {
         withExtendedLifetime(appState) {}
     }
 
+    /// A chat this account left, or a direct chat with a blocked peer, shows
+    /// only avatars MDK already stored: MDK holds them, and a request from
+    /// the row would end the hold.
+    @Test func endedChatsAndBlockedDirectPeersHoldTheirAvatars() async throws {
+        let appState = AppState.test()
+        let peer = hex("22")
+        func presented(_ row: ChatListRowFfi, peerId: String? = nil) -> PresentedChatRowFfi {
+            PresentedChatRowFfi(
+                row: row,
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: row.title),
+                    avatar: .placeholder(stableSeed: row.groupIdHex, source: .groupFallback),
+                    titleSource: .group, avatarSource: .groupFallback, peerId: peerId, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            )
+        }
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: [
+                presented(chatListRow(groupIdHex: "active", title: "Active")),
+                presented(chatListRow(groupIdHex: "ended", title: "Ended", selfMembership: .left)),
+                presented(chatListRow(groupIdHex: "direct", title: "Direct", conversationKind: .direct), peerId: peer)
+            ],
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "direct") != nil }
+
+        #expect(model.item(groupIdHex: "ended")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "direct")?.avatarsHeld == false)
+        model.applyBlockedAccounts([peer])
+        #expect(model.item(groupIdHex: "direct")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
+        await model.bind(accountRef: nil)
+    }
+
     @Test func aLocalRebuildDuringTheClearKeepsTheClearedRowForTheRetainedChat() async throws {
         let appState = AppState.test()
         let peer = hex("22")

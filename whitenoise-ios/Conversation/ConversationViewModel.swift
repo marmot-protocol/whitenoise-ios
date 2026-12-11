@@ -867,12 +867,33 @@ final class ConversationViewModel {
             || windowIdentities.values.contains { $0.avatarAsset != nil })
     }
 
+    /// MDK holds the avatars of a chat this account left or was removed from,
+    /// or whose picture is a blocked peer's, until the host asks for them. The
+    /// app never asks: those chats show only pictures MDK already stored.
+    var avatarsHeld: Bool {
+        if group.selfMembership != .member { return true }
+        guard let selected = conversationWindow?.header.selected,
+              selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback,
+              let peer = selected.peerId
+        else { return false }
+        return timelineStore.isBlockedAuthor(peer)
+    }
+
+    /// Whether host image fetches may run: a held chat's pictures come only from MDK's store.
+    var fetchesAvatars: Bool { showsAvatars && !avatarsHeld }
+
+    /// Whether the host may fetch `accountId`'s picture here; never a blocked person's.
+    func fetchesAvatar(for accountId: String?) -> Bool {
+        fetchesAvatars && !(accountId.map(timelineStore.isBlockedAuthor) ?? false)
+    }
+
     func revealAvatars() {
         appState?.pendingInviteAvatarReveals.reveal(account: appState?.activeAccountRef, groupIdHex: group.groupIdHex)
     }
 
     func identityAvatarAsset(for accountId: String) -> AvatarAssetFfi? {
-        showsAvatars ? windowIdentities[accountId]?.avatarAsset : nil
+        guard showsAvatars, !timelineStore.isBlockedAuthor(accountId) else { return nil }
+        return windowIdentities[accountId]?.avatarAsset
     }
 
     var inviterAccountIdHex: String? {
@@ -951,7 +972,7 @@ final class ConversationViewModel {
     }
 
     func windowAvatarURL(for accountId: String) -> URL? {
-        guard showsAvatars else { return nil }
+        guard fetchesAvatar(for: accountId) else { return nil }
         guard conversationWindow != nil else { return appState?.avatarURL(forAccountIdHex: accountId) }
         if case .remoteImage(let url, _) = windowIdentities[accountId]?.avatar { return ContentSanitizer.imageURL(url) }
         return nil
@@ -965,14 +986,14 @@ final class ConversationViewModel {
     }
 
     var selectedAvatarURL: URL? {
-        guard showsAvatars else { return nil }
+        guard fetchesAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return appState.flatMap { GroupDisplay.avatarURL(for: groupDisplay, appState: $0) } }
         if case .remoteImage(let url, _) = avatar { return ContentSanitizer.imageURL(url) }
         return nil
     }
 
     var selectedImageHash: String? {
-        guard showsAvatars else { return nil }
+        guard fetchesAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return group.imageHashHex }
         if case .encryptedGroupImage(let image, _) = avatar { return image.imageHashHex }
         return nil

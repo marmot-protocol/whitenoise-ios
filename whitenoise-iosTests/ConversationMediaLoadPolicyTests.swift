@@ -63,6 +63,45 @@ struct ConversationMediaLoadPolicyTests {
         #expect(pending.selectedImageHash == nil)
     }
 
+    /// MDK holds the avatars of a chat this account left or was removed from,
+    /// and a blocked peer's picture, until the host asks for them. The app
+    /// never asks: those chats fetch nothing, and a blocked person reads as
+    /// initials wherever they appear.
+    @Test func endedChatsAndBlockedPeersFetchNoAvatars() {
+        let appState = AppState.test()
+        let peer = hex("ee")
+        let member = hex("ef")
+        let stored = AvatarAssetFfi(target: "target", reference: "ref", availability: .ready,
+                                    acquisition: nil, contentRevision: 1, byteCount: 1)
+        func identity(_ account: String) -> ConversationIdentityFfi {
+            ConversationIdentityFfi(accountIdHex: account, displayName: "Someone",
+                                    avatar: .placeholder(stableSeed: account, source: .peerProfile),
+                                    hasCachedProfile: true, avatarAsset: stored)
+        }
+        var window = conversationWindowSnapshot(identities: [identity(peer), identity(member)])
+        window.header.selected = ConversationPresentationFfi(
+            title: .literal(text: "Peer"), avatar: .remoteImage(url: "https://example.com/a.png", cacheKey: "key"),
+            titleSource: .peerProfile, avatarSource: .peerProfile, peerId: peer, resolution: .lastKnown
+        )
+        let direct = ConversationViewModel(appState: appState, group: group(name: "direct"))
+        direct.installConversationWindow(window)
+        #expect(!direct.avatarsHeld)
+        #expect(direct.selectedAvatarURL != nil)
+
+        direct.applyBlockedAuthors([peer])
+        #expect(direct.avatarsHeld)
+        #expect(direct.selectedAvatarURL == nil)
+        #expect(direct.identityAvatarAsset(for: peer) == nil)
+        #expect(direct.identityAvatarAsset(for: member) == stored)
+
+        var left = group(name: "left", id: hex("cc"), selfMembership: .removed)
+        left.imageHashHex = hex("ab")
+        let removed = ConversationViewModel(appState: appState, group: left)
+        #expect(removed.avatarsHeld)
+        #expect(removed.showsAvatars && !removed.offersAvatarReveal)
+        #expect(removed.selectedImageHash == nil)
+    }
+
     private func photo(demand: AttachmentDemand, localData: Data? = nil) -> MessageMediaAttachment {
         var media = MessageMediaAttachment(
             id: "photo", reference: encryptedMediaReference(sourceEpoch: 1), fileName: "a.jpg",

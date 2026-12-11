@@ -1607,6 +1607,7 @@ struct ConversationView: View {
                     )
                     .environment(\.customEmojiStore, viewModel.customEmojiStore)
                     .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
+                    .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     .appAppearance()
                 }
             }
@@ -1618,6 +1619,7 @@ struct ConversationView: View {
                         viewModel: viewModel,
                         blockedAccountIds: blockedUsers.blockedAccountIds
                     )
+                    .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     .appAppearance()
                 }
             }
@@ -2347,6 +2349,7 @@ struct ConversationView: View {
                     ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
             usesNativeAsset: viewModel.conversationWindow != nil || initialAvatarSeed != nil
         )
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
         .frame(width: 40, height: 40)
     }
 
@@ -3321,6 +3324,7 @@ struct ConversationView: View {
         .environment(\.stickerLibrary, viewModel.stickerLibrary)
         .environment(\.mediaUploadProgress, viewModel.composer.uploadProgress)
         .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
     }
 
     private var timelineBottomSentinel: some View {

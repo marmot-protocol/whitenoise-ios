@@ -125,6 +125,7 @@ struct GroupDetailsView: View {
                 Section {
                     NavigationLink {
                         GroupModerationView(conversation: viewModel)
+                            .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     } label: {
                         Label("Moderation", systemImage: "flag")
                     }
@@ -202,6 +203,7 @@ struct GroupDetailsView: View {
                 showAddContactToGroup = false
             }
         }
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
         .navigationDestination(isPresented: $showNotifications) {
             ChatNotificationsView(model: model)
         }
@@ -980,7 +982,7 @@ struct GroupDetailsView: View {
                     GroupMemberRow(
                         member: member,
                         isAdmin: viewModel.isAdmin(member),
-                        allowsRemoteAvatars: viewModel.showsAvatars
+                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.account)
                     )
                 }
             } else if filtered.isEmpty {
@@ -993,7 +995,7 @@ struct GroupDetailsView: View {
                         // the destructive section and Settings.
                         GroupMemberDetailsRow(
                             member: member,
-                            allowsRemoteAvatars: viewModel.showsAvatars
+                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.account)
                         )
                     } else {
                         Button {
@@ -1001,7 +1003,7 @@ struct GroupDetailsView: View {
                         } label: {
                             GroupMemberDetailsRow(
                                 member: member,
-                                allowsRemoteAvatars: viewModel.showsAvatars
+                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.account)
                             )
                                 .contentShape(Rectangle())
                         }
