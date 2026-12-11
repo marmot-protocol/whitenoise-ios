@@ -89,8 +89,9 @@ nonisolated enum RemoteImageFetch {
     /// memory. Larger than `maximumImageBytes` because a search payload can
     /// legitimately exceed a single thumbnail's size.
     static let maximumResponseBytes = 8 * 1024 * 1024
+    /// Only formats `RemoteImageDecoder` accepts (APNG decodes as PNG), so a
+    /// server never negotiates one the app then refuses.
     static let remoteImageAcceptHeader = [
-        "image/avif",
         "image/webp",
         "image/apng",
         "image/png",
