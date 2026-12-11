@@ -171,7 +171,8 @@ struct GroupDetailsView: View {
         }
         .navigationDestination(isPresented: $showContactProfile) {
             if let contactNpub {
-                ProfileContentView(npub: contactNpub, showsMessageAction: false)
+                ProfileContentView(npub: contactNpub, showsMessageAction: false,
+                                   allowsRemoteAvatars: viewModel.showsAvatars)
                     .toolbarRole(.editor)
             }
         }
@@ -1309,7 +1310,7 @@ struct GroupDetailsView: View {
     // MARK: - Member actions
 
     private func profileDestination(npub: String, moderation: ProfileModerationContext?) -> some View {
-        ProfileContentView(npub: npub, moderation: moderation)
+        ProfileContentView(npub: npub, moderation: moderation, allowsRemoteAvatars: viewModel.showsAvatars)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
     }

@@ -1487,7 +1487,7 @@ struct ConversationView: View {
                 }
             }
             .navigationDestination(item: $senderProfileTarget) { target in
-                ProfileContentView(npub: target.npub)
+                ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbarRole(.editor)
             }
