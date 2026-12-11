@@ -21,8 +21,11 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let authorizationStatusProvider: (() async -> UNAuthorizationStatus)?
     private let remoteNotificationRegistrar: (() -> Void)?
     private let applicationBadgeCountSetter: ((Int) async throws -> Void)?
+    private let pendingNotificationDescriptorsProvider:
+        (() async -> [DeliveredNotificationDescriptor])?
     private let deliveredNotificationDescriptorsProvider:
         (() async -> [DeliveredNotificationDescriptor])?
+    private let localNotificationsEnabledProvider: ((String) async -> Bool)?
     private let pendingNotificationRequestsRemover: @Sendable ([String]) -> Void
     private let deliveredNotificationIdentifiersRemover: @Sendable ([String]) -> Void
     /// Notification Center mutations make a synchronous XPC round trip, so they
@@ -57,8 +60,11 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         authorizationStatusProvider: (() async -> UNAuthorizationStatus)? = nil,
         remoteNotificationRegistrar: (() -> Void)? = nil,
         applicationBadgeCountSetter: ((Int) async throws -> Void)? = nil,
+        pendingNotificationDescriptorsProvider:
+            (() async -> [DeliveredNotificationDescriptor])? = nil,
         deliveredNotificationDescriptorsProvider:
             (() async -> [DeliveredNotificationDescriptor])? = nil,
+        localNotificationsEnabledProvider: ((String) async -> Bool)? = nil,
         pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
@@ -73,7 +79,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.authorizationStatusProvider = authorizationStatusProvider
         self.remoteNotificationRegistrar = remoteNotificationRegistrar
         self.applicationBadgeCountSetter = applicationBadgeCountSetter
+        self.pendingNotificationDescriptorsProvider = pendingNotificationDescriptorsProvider
         self.deliveredNotificationDescriptorsProvider = deliveredNotificationDescriptorsProvider
+        self.localNotificationsEnabledProvider = localNotificationsEnabledProvider
         let centerReference = self.centerReference
         self.pendingNotificationRequestsRemover = pendingNotificationRequestsRemover ?? { identifiers in
             centerReference.value.removePendingNotificationRequests(withIdentifiers: identifiers)
@@ -273,6 +281,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// `knownNames` names the accounts the preview mentions; the caller reads
     /// them before its last eligibility check.
     func present(update: NotificationUpdateFfi, knownNames: [String: String] = [:]) async {
+        guard !(appState?.isAccountUnlinked(
+            accountIdHex: update.accountIdHex,
+            accountRef: update.accountRef
+        ) ?? false) else { return }
         // A private contact nickname (App-Group-backed, owner→contact keyed)
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
@@ -312,7 +324,19 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
         do {
             try await addNotificationRequest(request)
+            if appState?.isAccountUnlinked(
+                accountIdHex: update.accountIdHex,
+                accountRef: update.accountRef
+            ) ?? false {
+                removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                await drainNotificationCenterMutations()
+            }
         } catch {
+            guard !(appState?.isAccountUnlinked(
+                accountIdHex: update.accountIdHex,
+                accountRef: update.accountRef
+            ) ?? false) else { return }
             appState?.present(.error(
                 L10n.string("Notification failed"),
                 message: L10n.string("We'll keep trying in the background.")
@@ -324,24 +348,41 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let userInfo = notification.request.content.userInfo
+        await presentationOptions(for: notification.request.content.userInfo)
+    }
+
+    func presentationOptions(
+        for userInfo: [AnyHashable: Any]
+    ) async -> UNNotificationPresentationOptions {
+        let accountIdHex = LocalNotificationProjection.accountIdHex(from: userInfo)
+        let route = LocalNotificationProjection.route(from: userInfo)
+        let accountRef = userInfo[LocalNotificationProjection.accountRefKey] as? String
+        if appState?.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef) ?? false {
+            return []
+        }
         if LocalNotificationProjection.isActionFailure(from: userInfo) {
             return [.banner, .list, .sound]
         }
         if LocalNotificationProjection.isQuietOrFallback(from: userInfo) {
             return []
         }
-        if let route = LocalNotificationProjection.route(from: userInfo) {
-            let localNotificationsEnabled = await appState?.client?
-                .localNotificationsEnabledForPresentation(accountRef: route.accountRef) ?? true
+        if let route {
+            let localNotificationsEnabled: Bool
+            if let localNotificationsEnabledProvider {
+                localNotificationsEnabled = await localNotificationsEnabledProvider(route.accountRef)
+            } else {
+                localNotificationsEnabled = await appState?.client?
+                    .localNotificationsEnabledForPresentation(accountRef: route.accountRef) ?? true
+            }
             let isArchived = await routeIsArchived(route)
+            if appState?.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef) ?? false {
+                return []
+            }
             guard NotificationPresentationPolicy.shouldPresent(
                 localNotificationsEnabled: localNotificationsEnabled,
                 isArchived: isArchived,
                 notifyMode: routeNotifyMode(route, userInfo: userInfo),
-                isMention: LocalNotificationProjection.isMention(
-                    from: notification.request.content.userInfo
-                ),
+                isMention: LocalNotificationProjection.isMention(from: userInfo),
                 mentionsBreakThroughMute: LocalNotificationSuppressionPolicy.storedNotificationBreaksThroughMute(
                     userInfo: userInfo,
                     preference: MutedChatMentionsStore.mentionsBreakThroughMute()
@@ -513,6 +554,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         body: String,
         route: LocalNotificationRoute
     ) async {
+        guard !(appState?.isAccountUnlinked(
+            accountIdHex: nil,
+            accountRef: route.accountRef
+        ) ?? false) else { return }
         // Only present an in-app toast when a UI scene has actually reported
         // `.active`; a cold UI-less launch keeps the optimistic `isAppSceneActive`
         // default with no window to show a toast.
@@ -542,13 +587,51 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
         do {
             try await addNotificationRequest(request)
+            if appState?.isAccountUnlinked(
+                accountIdHex: nil,
+                accountRef: route.accountRef
+            ) ?? false {
+                removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                await drainNotificationCenterMutations()
+            }
         } catch {
+            guard !(appState?.isAccountUnlinked(
+                accountIdHex: nil,
+                accountRef: route.accountRef
+            ) ?? false) else { return }
             appState?.present(.error(title, message: body))
         }
     }
 
     func cancelForegroundBatches(accountRef: String? = nil) {
         removePendingNotificationRequests(withIdentifiers: foregroundBatches.cancel(account: accountRef))
+    }
+
+    /// Withdraws pending and delivered notifications belonging to any of the
+    /// given accounts.
+    func removeNotifications(
+        forAccountIdHexes accountIdHexes: Set<String>,
+        accountRefs: Set<String> = []
+    ) async {
+        for accountRef in accountRefs {
+            cancelForegroundBatches(accountRef: accountRef)
+        }
+        // Read pending before delivered so a request transitioning between the
+        // two reads is still caught by the second read.
+        let pending = await pendingNotificationDescriptors()
+        let delivered = await deliveredNotificationDescriptors()
+        guard !Task.isCancelled else { return }
+        let identifiers = AccountNotificationCleanupPolicy.identifiersToRemove(
+            from: pending + delivered,
+            matchingAccountIdHexes: accountIdHexes,
+            accountRefs: accountRefs
+        )
+        if !identifiers.isEmpty {
+            removePendingNotificationRequests(withIdentifiers: identifiers)
+            removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+        await drainNotificationCenterMutations()
     }
 
     /// App-data erasure: drops every pending and delivered notification.
@@ -659,35 +742,113 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
     }
 
+    private func pendingNotificationDescriptors() async -> [DeliveredNotificationDescriptor] {
+        if let pendingNotificationDescriptorsProvider {
+            return await pendingNotificationDescriptorsProvider()
+        }
+        return await withCheckedContinuation { continuation in
+            center.getPendingNotificationRequests { requests in
+                continuation.resume(returning: requests.map(DeliveredNotificationDescriptor.init(request:)))
+            }
+        }
+    }
+
     private func deliveredNotificationDescriptors() async -> [DeliveredNotificationDescriptor] {
         if let deliveredNotificationDescriptorsProvider {
             return await deliveredNotificationDescriptorsProvider()
         }
-        let delivered = await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { continuation in
             center.getDeliveredNotifications { notifications in
-                continuation.resume(returning: notifications)
-            }
-        }
-        return delivered.map { notification in
-            let content = notification.request.content
-            return DeliveredNotificationDescriptor(
-                identifier: notification.request.identifier,
-                route: LocalNotificationProjection.route(from: content.userInfo),
-                isMessageNotification: content.categoryIdentifier
-                    == NotificationActionCategory.message,
-                isActionFailure: LocalNotificationProjection.isActionFailure(
-                    from: content.userInfo
+                continuation.resume(
+                    returning: notifications.map { DeliveredNotificationDescriptor(request: $0.request) }
                 )
-            )
+            }
         }
     }
 }
 
-nonisolated struct DeliveredNotificationDescriptor: Equatable {
+/// Snapshot of a pending or delivered notification's routing metadata used by
+/// read reconciliation and unlinked-account cleanup.
+nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
     let identifier: String
     let route: LocalNotificationRoute?
     let isMessageNotification: Bool
     let isActionFailure: Bool
+    let accountIdHex: String?
+    let accountRef: String?
+
+    init(
+        identifier: String,
+        route: LocalNotificationRoute?,
+        isMessageNotification: Bool,
+        isActionFailure: Bool,
+        accountIdHex: String? = nil,
+        accountRef: String? = nil
+    ) {
+        self.identifier = identifier
+        self.route = route
+        self.isMessageNotification = isMessageNotification
+        self.isActionFailure = isActionFailure
+        self.accountIdHex = accountIdHex
+        self.accountRef = accountRef ?? route?.accountRef
+    }
+
+    init(request: UNNotificationRequest) {
+        let content = request.content
+        let route = LocalNotificationProjection.route(from: content.userInfo)
+        self.init(
+            identifier: request.identifier,
+            route: route,
+            isMessageNotification: content.categoryIdentifier == NotificationActionCategory.message,
+            isActionFailure: LocalNotificationProjection.isActionFailure(from: content.userInfo),
+            accountIdHex: LocalNotificationProjection.accountIdHex(from: content.userInfo),
+            accountRef: content.userInfo[LocalNotificationProjection.accountRefKey] as? String
+        )
+    }
+}
+
+/// Matches pending and delivered notifications belonging to one or more
+/// accounts so device unlinking withdraws every alert for the unlinked account
+/// without touching other accounts or account-agnostic fallback alerts.
+nonisolated enum AccountNotificationCleanupPolicy {
+    /// True when a notification with the given metadata belongs to any target
+    /// account id or ref. When an explicit `accountIdHex` is present, matching
+    /// uses `accountIdHex` alone (even when `accountIdHexes` is empty) so label
+    /// reuse can never cross accounts.
+    static func matchesAccount(
+        accountIdHex: String?,
+        accountRef: String?,
+        accountIdHexes: Set<String>,
+        accountRefs: Set<String>
+    ) -> Bool {
+        if let accountIdHex, !accountIdHex.isEmpty {
+            return accountIdHexes.contains(accountIdHex)
+        }
+        if let accountRef, !accountRef.isEmpty, accountRefs.contains(accountRef) {
+            return true
+        }
+        return false
+    }
+
+    static func identifiersToRemove(
+        from notifications: [DeliveredNotificationDescriptor],
+        matchingAccountIdHexes accountIdHexes: Set<String>,
+        accountRefs: Set<String> = []
+    ) -> [String] {
+        var seen = Set<String>()
+        return notifications.compactMap { notification -> String? in
+            guard matchesAccount(
+                accountIdHex: notification.accountIdHex,
+                accountRef: notification.accountRef,
+                accountIdHexes: accountIdHexes,
+                accountRefs: accountRefs
+            ) else { return nil }
+            guard !notification.identifier.isEmpty, seen.insert(notification.identifier).inserted else {
+                return nil
+            }
+            return notification.identifier
+        }
+    }
 }
 
 nonisolated enum DeliveredNotificationReadCleanupPolicy {

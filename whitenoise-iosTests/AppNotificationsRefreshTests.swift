@@ -262,12 +262,386 @@ struct AppNotificationsRefreshTests {
         #expect(notifications.apnsTokenHex == nil)
     }
 
-    private static func messageUpdate(_ messageIdHex: String) -> NotificationUpdateFfi {
+    @Test func unlinkPolicyMatchesOnlyTargetAccountAndDeduplicates() {
+        let unlinkedId = hex("aa")
+        let healthyId = hex("bb")
+        let notifications = [
+            Self.descriptor(
+                identifier: "unlinked-msg",
+                accountRef: "alice",
+                groupIdHex: hex("10"),
+                messageIdHex: "k1",
+                accountIdHex: unlinkedId
+            ),
+            Self.descriptor(
+                identifier: "unlinked-msg",
+                accountRef: "alice",
+                groupIdHex: hex("10"),
+                messageIdHex: "k1",
+                accountIdHex: unlinkedId
+            ),
+            Self.descriptor(
+                identifier: "unlinked-legacy-ref",
+                accountRef: "alice",
+                groupIdHex: hex("11"),
+                messageIdHex: "k2"
+            ),
+            Self.descriptor(
+                identifier: "reused-label-healthy",
+                accountRef: "alice",
+                groupIdHex: hex("12"),
+                messageIdHex: "k3",
+                accountIdHex: healthyId
+            ),
+            Self.descriptor(
+                identifier: "healthy-msg",
+                accountRef: "bob",
+                groupIdHex: hex("20"),
+                messageIdHex: "k4",
+                accountIdHex: healthyId
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "generic-fallback",
+                route: nil,
+                isMessageNotification: false,
+                isActionFailure: false
+            ),
+        ]
+
+        let removed = AccountNotificationCleanupPolicy.identifiersToRemove(
+            from: notifications,
+            matchingAccountIdHexes: [unlinkedId],
+            accountRefs: ["alice"]
+        )
+        #expect(removed == ["unlinked-msg", "unlinked-legacy-ref"])
+
+        // When target IDs are empty, notifications carrying an explicit accountIdHex
+        // must not fall back to accountRef matching.
+        let refOnlyRemoved = AccountNotificationCleanupPolicy.identifiersToRemove(
+            from: notifications,
+            matchingAccountIdHexes: [],
+            accountRefs: ["alice"]
+        )
+        #expect(refOnlyRemoved == ["unlinked-legacy-ref"])
+    }
+
+    @Test func markAccountUnlinkedSweepsOnceAndSkipsSubsequentRefreshes() async {
+        let unlinkedId = hex("aa")
+        let healthyId = hex("bb")
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        var pendingQueryCount = 0
+        var deliveredQueryCount = 0
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: {
+                pendingQueryCount += 1
+                return [
+                    Self.descriptor(
+                        identifier: "pending-unlinked",
+                        accountRef: "alice",
+                        groupIdHex: hex("10"),
+                        messageIdHex: "kp",
+                        accountIdHex: unlinkedId
+                    ),
+                ]
+            },
+            deliveredNotificationDescriptorsProvider: {
+                deliveredQueryCount += 1
+                return [
+                    Self.descriptor(
+                        identifier: "delivered-unlinked",
+                        accountRef: "alice",
+                        groupIdHex: hex("10"),
+                        messageIdHex: "kd1",
+                        accountIdHex: unlinkedId
+                    ),
+                    Self.descriptor(
+                        identifier: "delivered-healthy",
+                        accountRef: "bob",
+                        groupIdHex: hex("20"),
+                        messageIdHex: "kd2",
+                        accountIdHex: healthyId
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
+        )
+
+        let appState = AppState.test(notifications: notifications)
+        let firstSweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: unlinkedId,
+            accountRef: "alice"
+        )
+        #expect(firstSweep != nil)
+        if let firstSweep {
+            await firstSweep.value
+        }
+
+        // A second mark for the same unlinked account does not re-query Notification Center.
+        let secondSweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: unlinkedId,
+            accountRef: "alice"
+        )
+        #expect(secondSweep == nil)
+        #expect(pendingQueryCount == 1)
+        #expect(deliveredQueryCount == 1)
+        #expect(Set(removedPending.withLock { $0 }) == ["pending-unlinked", "delivered-unlinked"])
+        #expect(Set(removedDelivered.withLock { $0 }) == ["pending-unlinked", "delivered-unlinked"])
+        #expect(appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: "alice"))
+        #expect(!appState.isAccountUnlinked(accountIdHex: healthyId, accountRef: "bob"))
+
+        // Erasure clears unlinked marks.
+        appState.resetInMemoryStateForErasure()
+        #expect(!appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: "alice"))
+    }
+
+    @Test func presentSkipsAlreadyUnlinkedAndWithdrawsRequestWhenUnlinkedMidAdd() async {
+        let unlinkedId = hex("aa")
+        let addPaused = AsyncTestCheckpoint()
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        var addedIdentifiers: [String] = []
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } },
+            notificationRequestScheduler: { request in
+                addedIdentifiers.append(request.identifier)
+                await addPaused.pause()
+            }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        let update = Self.messageUpdate(hex("01"), accountRef: "alice", accountIdHex: unlinkedId)
+
+        // Start presenting while linked; unlink arrives while addNotificationRequest is suspended.
+        let presentTask = Task { @MainActor in
+            await notifications.present(update: update)
+        }
+        await addPaused.waitUntilPaused()
+        let sweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: unlinkedId,
+            accountRef: "alice"
+        )
+        await addPaused.release()
+        await presentTask.value
+        if let sweep {
+            await sweep.value
+        }
+
+        #expect(addedIdentifiers.count == 1)
+        let postedId = addedIdentifiers[0]
+        #expect(removedPending.withLock { $0 }.contains(postedId))
+        #expect(removedDelivered.withLock { $0 }.contains(postedId))
+
+        // Once marked unlinked, subsequent present calls do not schedule a request at all.
+        await notifications.present(update: Self.messageUpdate(hex("02"), accountRef: "alice", accountIdHex: unlinkedId))
+        #expect(addedIdentifiers.count == 1)
+    }
+
+    @Test func willPresentSuppressesBannerWhenUnlinkedDuringAsyncSettingsRead() async {
+        let unlinkedId = hex("aa")
+        let readPaused = AsyncTestCheckpoint()
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            localNotificationsEnabledProvider: { _ in
+                await readPaused.pause()
+                return true
+            },
+            pendingNotificationRequestsRemover: { _ in },
+            deliveredNotificationIdentifiersRemover: { _ in }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        let userInfo: [AnyHashable: Any] = [
+            LocalNotificationProjection.accountIdHexKey: unlinkedId,
+            LocalNotificationProjection.accountRefKey: "alice",
+            LocalNotificationProjection.groupIdHexKey: hex("10"),
+            LocalNotificationProjection.notificationKeyKey: "k-mid-read",
+        ]
+
+        // Start evaluating foreground presentation while linked; unlink arrives mid-read.
+        let evalTask = Task { @MainActor in
+            await notifications.presentationOptions(for: userInfo)
+        }
+        await readPaused.waitUntilPaused()
+        let sweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: unlinkedId,
+            accountRef: "alice"
+        )
+        await readPaused.release()
+        let options = await evalTask.value
+        if let sweep {
+            await sweep.value
+        }
+
+        #expect(options.isEmpty)
+
+        // Action-failure alerts for an unlinked account are suppressed too.
+        let actionFailureInfo: [AnyHashable: Any] = [
+            LocalNotificationProjection.accountRefKey: "alice",
+            LocalNotificationProjection.groupIdHexKey: hex("10"),
+            LocalNotificationProjection.notificationKeyKey: "k-action-fail",
+            LocalNotificationProjection.deliveryDispositionKey:
+                LocalNotificationProjection.actionFailureDisposition,
+        ]
+        #expect(await notifications.presentationOptions(for: actionFailureInfo).isEmpty)
+    }
+
+    @Test func staleUnlinkSweepDoesNotRemoveNotificationsAfterFreshActivation() async {
+        let accountId = hex("aa")
+        let sweepPaused = AsyncTestCheckpoint()
+        let pauseOnNextRead = Mutex(true)
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: {
+                if pauseOnNextRead.withLock({ value in
+                    let shouldPause = value
+                    value = false
+                    return shouldPause
+                }) {
+                    await sweepPaused.pause()
+                }
+                return [
+                    Self.descriptor(
+                        identifier: "fresh-activation-note",
+                        accountRef: "alice",
+                        groupIdHex: hex("10"),
+                        messageIdHex: "m-fresh",
+                        accountIdHex: accountId
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+
+        let staleSweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: accountId,
+            accountRef: "alice"
+        )
+        await sweepPaused.waitUntilPaused()
+
+        // Fresh activation clears suppression and cancels the in-flight sweep before it commits.
+        appState.clearUnlinkedNotificationSuppression(forAccountIdHex: accountId)
+        await sweepPaused.release()
+        await staleSweep?.value
+
+        #expect(!appState.isAccountUnlinked(accountIdHex: accountId, accountRef: "alice"))
+        #expect(removedPending.withLock { $0 }.isEmpty)
+        #expect(removedDelivered.withLock { $0 }.isEmpty)
+
+        // A later unlink starts a new sweep that removes the notification normally.
+        let freshSweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: accountId,
+            accountRef: "alice"
+        )
+        await freshSweep?.value
+        #expect(removedPending.withLock { $0 } == ["fresh-activation-note"])
+        #expect(removedDelivered.withLock { $0 } == ["fresh-activation-note"])
+    }
+
+    @Test func presentNotificationActionFailureSkipsAlreadyUnlinkedAndWithdrawsMidAdd() async {
+        let unlinkedId = hex("aa")
+        let addPaused = AsyncTestCheckpoint()
+        let shouldPauseNextAdd = Mutex(false)
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        var addedIdentifiers: [String] = []
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } },
+            notificationRequestScheduler: { request in
+                addedIdentifiers.append(request.identifier)
+                if shouldPauseNextAdd.withLock({ $0 }) {
+                    await addPaused.pause()
+                }
+            }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+
+        let linkedRoute = LocalNotificationRoute(
+            accountRef: "bob",
+            groupIdHex: hex("20"),
+            notificationKey: "k-linked",
+            messageIdHex: "m-linked"
+        )
+        await notifications.presentNotificationActionFailure(
+            title: "Reply failed",
+            body: "Open the chat to try again.",
+            route: linkedRoute
+        )
+        #expect(addedIdentifiers == ["action-failure:k-linked"])
+        #expect(removedDelivered.withLock { $0 }.isEmpty)
+
+        // Unlink arriving while addNotificationRequest is suspended withdraws the failure alert.
+        shouldPauseNextAdd.withLock { $0 = true }
+        let unlinkedRoute = LocalNotificationRoute(
+            accountRef: "alice",
+            groupIdHex: hex("10"),
+            notificationKey: "k-mid-add",
+            messageIdHex: "m-mid-add"
+        )
+        let failureTask = Task { @MainActor in
+            await notifications.presentNotificationActionFailure(
+                title: "Reply failed",
+                body: "Open the chat to try again.",
+                route: unlinkedRoute
+            )
+        }
+        await addPaused.waitUntilPaused()
+        let sweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: unlinkedId,
+            accountRef: "alice"
+        )
+        await addPaused.release()
+        await failureTask.value
+        await sweep?.value
+
+        #expect(addedIdentifiers == ["action-failure:k-linked", "action-failure:k-mid-add"])
+        #expect(removedPending.withLock { $0 }.contains("action-failure:k-mid-add"))
+        #expect(removedDelivered.withLock { $0 }.contains("action-failure:k-mid-add"))
+
+        // Once unlinked, subsequent action-failure alerts do not schedule at all.
+        shouldPauseNextAdd.withLock { $0 = false }
+        let afterUnlinkRoute = LocalNotificationRoute(
+            accountRef: "alice",
+            groupIdHex: hex("10"),
+            notificationKey: "k-after",
+            messageIdHex: "m-after"
+        )
+        await notifications.presentNotificationActionFailure(
+            title: "Reply failed",
+            body: "Open the chat to try again.",
+            route: afterUnlinkRoute
+        )
+        #expect(addedIdentifiers == ["action-failure:k-linked", "action-failure:k-mid-add"])
+    }
+
+    private static func messageUpdate(
+        _ messageIdHex: String,
+        accountRef: String = "account-a",
+        accountIdHex: String = "owner"
+    ) -> NotificationUpdateFfi {
         NotificationUpdateFfi(notificationKey: messageIdHex, conversationKey: "chat", trigger: .newMessage,
-            accountRef: "account-a", accountIdHex: "owner", groupIdHex: "group-a", groupName: "Group", isDm: false,
+            accountRef: accountRef, accountIdHex: accountIdHex, groupIdHex: "group-a", groupName: "Group", isDm: false,
             isMention: false, messageIdHex: messageIdHex,
             sender: NotificationUserFfi(accountIdHex: "sender", displayName: "Alice", pictureUrl: nil),
-            receiver: NotificationUserFfi(accountIdHex: "owner", displayName: "Me", pictureUrl: nil),
+            receiver: NotificationUserFfi(accountIdHex: accountIdHex, displayName: "Me", pictureUrl: nil),
             previewText: "Hi", reactionEmoji: nil, reactedToPreview: nil, timestampMs: 1, isFromSelf: false)
     }
 
@@ -297,7 +671,8 @@ struct AppNotificationsRefreshTests {
         accountRef: String = "account-a",
         groupIdHex: String = "group-a",
         messageIdHex: String,
-        isActionFailure: Bool = false
+        isActionFailure: Bool = false,
+        accountIdHex: String? = nil
     ) -> DeliveredNotificationDescriptor {
         DeliveredNotificationDescriptor(
             identifier: identifier,
@@ -308,7 +683,8 @@ struct AppNotificationsRefreshTests {
                 messageIdHex: messageIdHex
             ),
             isMessageNotification: true,
-            isActionFailure: isActionFailure
+            isActionFailure: isActionFailure,
+            accountIdHex: accountIdHex
         )
     }
 }
