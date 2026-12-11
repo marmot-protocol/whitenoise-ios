@@ -66,7 +66,7 @@ struct MessageInfoSheet: View {
             AvatarBubble(
                 seed: record.sender,
                 title: senderName,
-                pictureURL: appState.avatarURL(forAccountIdHex: record.sender)
+                pictureURL: conversation?.showsAvatars == false ? nil : appState.avatarURL(forAccountIdHex: record.sender)
             )
             .frame(width: 48, height: 48)
 
