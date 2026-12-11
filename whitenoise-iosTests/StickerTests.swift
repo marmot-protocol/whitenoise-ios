@@ -7,10 +7,21 @@ import MarmotKit
 
 struct StickerPresentationTests {
     @Test func receivedStickersLoadByThemselvesOnlyFromInstalledPacksWhenPhotosMay() {
-        #expect(StickerLoadPolicy.loadsAutomatically(isFromMe: true, packInstalled: false, autoDownloadImages: false))
-        #expect(StickerLoadPolicy.loadsAutomatically(isFromMe: false, packInstalled: true, autoDownloadImages: true))
-        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: false, packInstalled: true, autoDownloadImages: false))
-        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: false, packInstalled: false, autoDownloadImages: true))
+        func loads(isFromMe: Bool, packInstalled: Bool, autoDownloadImages: Bool, inPendingInvite: Bool = false) -> Bool {
+            StickerLoadPolicy.loadsAutomatically(isFromMe: isFromMe, packInstalled: packInstalled,
+                                                 autoDownloadImages: autoDownloadImages, inPendingInvite: inPendingInvite)
+        }
+        #expect(loads(isFromMe: true, packInstalled: false, autoDownloadImages: false))
+        #expect(loads(isFromMe: false, packInstalled: true, autoDownloadImages: true))
+        #expect(!loads(isFromMe: false, packInstalled: true, autoDownloadImages: false))
+        #expect(!loads(isFromMe: false, packInstalled: false, autoDownloadImages: true))
+    }
+
+    /// An unaccepted invite loads no sticker by itself, not even one this
+    /// account sent: loading contacts the pack author's server.
+    @Test func noStickerLoadsByItselfInAPendingInvite() {
+        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: true, packInstalled: true, autoDownloadImages: true,
+                                                      inPendingInvite: true))
     }
 
     @Test func aStickerStandsAloneOnlyWhenItsMessageCarriesNothingElse() {

@@ -12,13 +12,14 @@ struct ConversationMediaLoadPolicyTests {
     @Test func pendingInviteRefusesAutomaticMediaLoadsButNotTaps() async throws {
         let pending = ConversationViewModel(appState: AppState.test(), group: group(name: "invited", pendingConfirmation: true))
         let accepted = ConversationViewModel(appState: AppState.test(), group: group(name: "joined"))
-        let automatic = photo(demand: .automatic)
+        let bytes = Data("photo".utf8)
+        let automatic = photo(demand: .automatic, localData: bytes)
 
         #expect(!pending.allowsAutomaticMediaLoads)
         #expect(await readError(pending, automatic) == .unavailable)
-        #expect(await pending.admitAutomaticAttachment(for: automatic) == nil)
-        #expect(await readError(pending, photo(demand: .explicit)) != .unavailable)
-        #expect(await readError(accepted, automatic) != .unavailable)
+        #expect(await pending.admitAutomaticAttachment(for: photo(demand: .automatic)) == nil)
+        #expect(try await pending.data(for: photo(demand: .explicit, localData: bytes)) == bytes)
+        #expect(try await accepted.data(for: automatic) == bytes)
         let store = MediaAutoDownloadStore.shared
         #expect(store.attachmentPolicyRevision(allowingAutomaticLoads: false)
             != store.attachmentPolicyRevision(allowingAutomaticLoads: true))

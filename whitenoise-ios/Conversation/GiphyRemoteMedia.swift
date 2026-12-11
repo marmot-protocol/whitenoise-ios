@@ -537,7 +537,7 @@ struct RemoteGiphyMediaView: View {
     }
 
     private var loadsAutomatically: Bool {
-        mayLoadAutomatically || (allowsAutomaticMediaLoads && loadingStore.automaticallyLoads)
+        allowsAutomaticMediaLoads && (mayLoadAutomatically || loadingStore.automaticallyLoads)
     }
 
     private var shouldLoad: Bool {

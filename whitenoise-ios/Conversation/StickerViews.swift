@@ -150,7 +150,8 @@ struct StickerMessageContent: View {
             loadsAutomatically: StickerLoadPolicy.loadsAutomatically(
                 isFromMe: isFromMe,
                 packInstalled: library?.isInstalled(sticker.packCoordinate) ?? false,
-                autoDownloadImages: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.image)
+                autoDownloadImages: MediaAutoDownloadStore.shared.shouldAutoDownload(.image),
+                inPendingInvite: !allowsAutomaticMediaLoads
             ),
             messageIsFromMe: isFromMe
         )
