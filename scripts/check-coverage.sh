@@ -18,7 +18,7 @@ WARNINGS_FILE=""
 # Only first-party app source counts; the generated bindings and test bundle are
 # separate targets and drop out on the target/path filters below. Defined once
 # here and reused by the jq filter and the find safety net so they never drift.
-SOURCE_ROOTS=(whitenoise-ios Shared NotificationServiceExtension)
+SOURCE_ROOTS=(whitenoise-ios Shared NotificationServiceExtension ShareExtension)
 ROOTS_ALT="$(IFS='|'; printf '%s' "${SOURCE_ROOTS[*]}")"
 IGNORE_MARKER="// coverage:ignore-file"
 

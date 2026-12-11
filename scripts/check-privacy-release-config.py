@@ -78,7 +78,7 @@ def verify(app, repo):
                 raise ValueError(f"Missing or stale built translation: {locale}/{key}")
         if "CFBundleDisplayName" in localized:
             raise ValueError(f"Localized display name overrides the build flavor: {locale}")
-    for bundle in (app, app / "PlugIns/NotificationServiceExtension.appex"):
+    for bundle in (app, app / "PlugIns/NotificationServiceExtension.appex", app / "PlugIns/ShareExtension.appex"):
         bundle_info = read_plist(bundle / "Info.plist")
         for key in ("CFBundleShortVersionString", "CFBundleVersion"):
             if not info.get(key) or bundle_info.get(key) != info[key]:

@@ -68,6 +68,12 @@ final class NavigationState {
     }
 
     @MainActor
+    func clearIncomingFiles() {
+        incomingFileShare = nil
+        routedIncomingFiles = [:]
+    }
+
+    @MainActor
     func presentProfile(npub: String) {
         pendingProfile = AppProfileLink(npub: npub)
     }

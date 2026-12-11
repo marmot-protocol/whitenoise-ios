@@ -395,6 +395,20 @@ class StringsCatalogTests(FixtureCase):
         ])
 
 
+class ExtensionCatalogTests(unittest.TestCase):
+    def errors(self, strings):
+        return CHECK.check_extension_catalog(catalog(strings), locales=LOCALES)
+
+    def test_complete_catalog_passes(self):
+        self.assertEqual(self.errors({"OK": {"localizations": {"de": unit("OK"), "ru": unit("ОК")}}}), [])
+
+    def test_missing_or_untranslated_locale_fails(self):
+        self.assertEqual(self.errors({"OK": {"localizations": {"de": unit("OK", state="new")}}}), [
+            "de: 'OK' is not translated (state: new)",
+            "ru: missing localization for 'OK'",
+        ])
+
+
 class InfoPlistCatalogTests(FixtureCase):
     def errors(self, strings):
         return CHECK.check_infoplist_catalog(catalog(strings), locales=LOCALES)

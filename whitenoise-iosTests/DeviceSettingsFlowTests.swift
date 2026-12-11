@@ -217,6 +217,29 @@ struct DeviceSettingsFlowTests {
         }
     }
 
+    @Test func clearContainerFilesToleratesAChildRemovedAfterListing() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ClearContainerFilesTests-\(UUID().uuidString)", isDirectory: true)
+        let appGroup = sandbox.appendingPathComponent("AppGroup", isDirectory: true)
+        let shares = IncomingShareHandoff.directory(inContainer: appGroup)
+        try FileManager.default.createDirectory(at: shares, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let share = shares.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: share, withIntermediateDirectories: true)
+
+        let stub = ContainerCleanupStubFileManager(
+            caches: sandbox.appendingPathComponent("App/Library/Caches", isDirectory: true),
+            applicationSupport: sandbox.appendingPathComponent("App/Library/Application Support", isDirectory: true),
+            documents: sandbox.appendingPathComponent("App/Documents", isDirectory: true),
+            temp: sandbox.appendingPathComponent("App/tmp", isDirectory: true),
+            sharedContainer: appGroup,
+            vanishedChild: UUID().uuidString
+        )
+        try AppDataErasure.clearContainerFiles(fileManager: stub)
+
+        #expect(!FileManager.default.fileExists(atPath: share.path))
+    }
+
     @Test func erasureInMemoryResetClearsRetainedStateWithoutRewritingUserDefaults() async throws {
         let suiteName = "ErasureInMemoryReset.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -275,6 +298,7 @@ private final class ContainerCleanupStubFileManager: FileManager {
     private let temp: URL
     private let sharedContainer: URL?
     private let contentsError: Error?
+    private let vanishedChild: String?
 
     init(
         caches: URL,
@@ -282,7 +306,8 @@ private final class ContainerCleanupStubFileManager: FileManager {
         documents: URL,
         temp: URL,
         sharedContainer: URL?,
-        contentsError: Error? = nil
+        contentsError: Error? = nil,
+        vanishedChild: String? = nil
     ) {
         self.caches = caches
         self.applicationSupport = applicationSupport
@@ -290,6 +315,7 @@ private final class ContainerCleanupStubFileManager: FileManager {
         self.temp = temp
         self.sharedContainer = sharedContainer
         self.contentsError = contentsError
+        self.vanishedChild = vanishedChild
         super.init()
     }
 
@@ -317,6 +343,7 @@ private final class ContainerCleanupStubFileManager: FileManager {
         options mask: FileManager.DirectoryEnumerationOptions = []
     ) throws -> [URL] {
         if let contentsError { throw contentsError }
-        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        let contents = try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        return contents + [vanishedChild.map { url.appendingPathComponent($0) }].compactMap { $0 }
     }
 }
