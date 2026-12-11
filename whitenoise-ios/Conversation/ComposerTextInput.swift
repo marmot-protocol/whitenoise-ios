@@ -98,6 +98,7 @@ struct ComposerTextInput: UIViewRepresentable {
     let fontSize: CGFloat
     let focusRequest: Int
     let onPasteImage: (UIImage) -> Void
+    var onPasteFiles: (([ComposerPastedFileItem]) -> Void)? = nil
     var onBeginEditing: () -> Void = {}
     var onSelectionChange: (NSRange) -> Void = { _ in }
     var selectionOverride: (id: Int, location: Int)? = nil
@@ -119,6 +120,7 @@ struct ComposerTextInput: UIViewRepresentable {
         textView.maximumComposerHeight = maximumHeight
         textView.delegate = context.coordinator
         textView.onPasteImage = onPasteImage
+        textView.onPasteFiles = onPasteFiles
         textView.onHardwareKey = onHardwareKey
         textView.backgroundColor = .clear
         textView.font = .systemFont(ofSize: fontSize)
@@ -146,6 +148,7 @@ struct ComposerTextInput: UIViewRepresentable {
         let uiView = container.textView
         context.coordinator.parent = self
         uiView.onPasteImage = onPasteImage
+        uiView.onPasteFiles = onPasteFiles
         uiView.onHardwareKey = onHardwareKey
         context.coordinator.updateDictationAvailability()
         if uiView.text != text {
@@ -372,6 +375,7 @@ struct ComposerTextInput: UIViewRepresentable {
 
 final class ImagePasteTextView: UITextView {
     var onPasteImage: ((UIImage) -> Void)?
+    var onPasteFiles: (([ComposerPastedFileItem]) -> Void)?
     var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
@@ -466,14 +470,43 @@ final class ImagePasteTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)), UIPasteboard.general.hasImages {
+        if action == #selector(paste(_:)),
+           UIPasteboard.general.hasImages
+           || UIPasteboard.general.contains(pasteboardTypes: ComposerPasteFilePolicy.pasteboardCheckTypes) {
             return true
         }
         return super.canPerformAction(action, withSender: sender)
     }
 
     override func paste(_ sender: Any?) {
-        let pasteboard = UIPasteboard.general
+        performPaste(from: UIPasteboard.general) {
+            super.paste(sender)
+        }
+    }
+
+    func performPaste(from pasteboard: UIPasteboard, fallback: () -> Void) {
+        if let onPasteFiles {
+            let providers = pasteboard.itemProviders
+            let descriptors = providers.map(ComposerPasteItemDescriptor.init)
+            if case .fileAttachments(let fileIndices, let captionIndices) = ComposerPasteFilePolicy.route(
+                descriptors: descriptors
+            ) {
+                let items: [ComposerPastedFileItem] = fileIndices.map { index in
+                    let provider = providers[index]
+                    return ComposerPastedFileItem(
+                        provider: provider,
+                        classification: ComposerPasteFilePolicy.classify(descriptors[index]),
+                        suggestedName: provider.suggestedName
+                    )
+                }
+                let caption = Self.captionText(from: pasteboard, itemIndices: captionIndices)
+                onPasteFiles(items)
+                if let caption {
+                    insertText(caption)
+                }
+                return
+            }
+        }
         if let image = pasteboard.image {
             onPasteImage?(image)
             if let text = ComposerImagePasteText.text(string: pasteboard.string, url: pasteboard.url) {
@@ -490,13 +523,37 @@ final class ImagePasteTextView: UITextView {
                 maxImageBytes: MediaDraftProcessor.maxImageSourceBytes
               )
         else {
-            super.paste(sender)
+            fallback()
             return
         }
         content.images.forEach { onPasteImage?($0) }
         if let text = content.text {
             insertText(text)
         }
+    }
+
+    private static func captionText(from pasteboard: UIPasteboard, itemIndices: [Int]) -> String? {
+        guard !itemIndices.isEmpty else { return nil }
+        let indexSet = IndexSet(itemIndices)
+        let types = [UTType.utf8PlainText.identifier, UTType.plainText.identifier]
+        for type in types {
+            guard let values = pasteboard.values(forPasteboardType: type, inItemSet: indexSet) else {
+                continue
+            }
+            let parts = values.compactMap { value -> String? in
+                if let text = value as? String {
+                    return ComposerImagePasteText.text(string: text, url: nil)
+                }
+                if let data = value as? Data, let text = String(data: data, encoding: .utf8) {
+                    return ComposerImagePasteText.text(string: text, url: nil)
+                }
+                return nil
+            }
+            if !parts.isEmpty {
+                return parts.joined(separator: "\n")
+            }
+        }
+        return nil
     }
 }
 

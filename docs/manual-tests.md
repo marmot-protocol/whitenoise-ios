@@ -2266,3 +2266,23 @@ Run on an iPad (13-inch) and on a 1/2 Split View width. Each step is one check.
       width: no conversation content is visible in any column.
 - [ ] Every confirmation dialog (delete chat, leave, mute, block) shows as a
       popover anchored to its control, not at an arbitrary point on iPad.
+
+## Pasting file attachments into the composer
+
+Run on a physical iPhone/iPad (and Mac for Universal Clipboard) so real `UIPasteboard`
+providers and paste permission prompts are exercised.
+
+- [ ] Copy a PDF, CSV, MP3, or MP4 in Files, tap Paste in a conversation composer,
+      confirm the attachment stages with its filename and sends cleanly.
+- [ ] Copy a rich-text selection in Pages, Keynote, or Word (or a cell range in
+      Numbers/Excel) and paste into the composer: the plain text pastes inline
+      and is NOT turned into an `attachment.pdf` or error toast.
+- [ ] Copy a PDF or text file on a Mac signed into the same Apple Account and paste
+      into White Noise on iOS over Universal Clipboard; confirm slow imports complete
+      after brief background/foreground switches and cancel cleanly if you navigate
+      out of the chat.
+- [ ] Copy an unsupported file (e.g., `.dmg` or `.svg`) alongside a supported PDF
+      and paste: the unsupported file reports an error toast without consuming a
+      slot from the supported PDF.
+- [ ] Confirm focusing the composer never triggers an iOS "Paste from …" permission
+      banner ahead of an explicit Paste tap.

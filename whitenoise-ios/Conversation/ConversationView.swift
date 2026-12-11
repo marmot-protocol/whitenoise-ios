@@ -730,6 +730,7 @@ final class ConversationComposerState {
     @ObservationIgnored let voiceRecorder = VoiceMessageRecorder()
     @ObservationIgnored var voiceBaseline: ComposerHoldSnapshot?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
+    @ObservationIgnored var pasteFileTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var fileProductTicket: ProductAnalyticsRecorder.Ticket?
     @ObservationIgnored var isInputFocused = false
     @ObservationIgnored var focusSuspendedForActions = false
@@ -757,6 +758,7 @@ private struct ConversationComposerInputView: View {
     let onShareContact: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
+    let onPasteFiles: ([ComposerPastedFileItem]) -> Void
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelVoiceRecording: () -> Void
@@ -858,6 +860,7 @@ private struct ConversationComposerInputView: View {
                 onShareContact: onShareContact,
                 onSearchGIFs: onSearchGIFs,
                 onPasteImage: onPasteImage,
+                onPasteFiles: onPasteFiles,
                 onRemoveAudioDraft: onRemoveMediaDraft,
                 onRemovePreparedAttachment: onRemoveMediaDraft,
                 onPreviewPreparedMedia: onPreviewPreparedMedia,
@@ -1987,6 +1990,10 @@ struct ConversationView: View {
                 composer.dictation.cancel()
                 composer.dictationInstallWatch?.cancel()
                 composer.dictationInstallWatch = nil
+                for task in composer.pasteFileTasks.values {
+                    task.cancel()
+                }
+                composer.pasteFileTasks.removeAll()
                 viewModel?.search.end()
                 cancelPendingTimelineFollowUpWork()
                 actionsTarget = nil
@@ -2142,6 +2149,7 @@ struct ConversationView: View {
                 onShareContact: openContactPicker,
                 onSearchGIFs: openGiphySearch,
                 onPasteImage: pasteImage,
+                onPasteFiles: pasteFiles,
                 onRemoveMediaDraft: removeMediaDraft,
                 onPreviewPreparedMedia: previewPreparedMedia,
                 onCancelVoiceRecording: cancelVoiceRecording,
@@ -4444,6 +4452,52 @@ struct ConversationView: View {
         guard composer.editSession == nil else { return }
         guard canBeginMediaSelection() else { return }
         addCameraImage(image)
+    }
+
+    private func pasteFiles(_ items: [ComposerPastedFileItem]) {
+        guard !items.isEmpty, composer.editSession == nil else { return }
+        guard canBeginMediaSelection() else { return }
+        let maxSlots = remainingMediaDraftSlots
+        let taskID = UUID()
+        let finishPreparing = beginAttachmentPreparation()
+        let task = Task { @MainActor in
+            defer {
+                finishPreparing()
+                composer.pasteFileTasks.removeValue(forKey: taskID)
+            }
+            let staging = await ComposerPasteFileImporter.stageFiles(items, maxFiles: maxSlots)
+            defer {
+                if let stagingDirectory = staging.stagingDirectory {
+                    ComposerPasteFileImporter.removeStagingDirectory(stagingDirectory)
+                }
+            }
+            guard !Task.isCancelled, composerTakesIncomingFiles else { return }
+            if let firstFailure = staging.firstFailure {
+                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: firstFailure))
+            }
+            if staging.hadOverflow, remainingMediaDraftSlots >= staging.stagedURLs.count {
+                presentMaxAttachmentWarning()
+            }
+            guard !staging.stagedURLs.isEmpty else { return }
+            let beforeCount = composer.mediaDrafts.count
+            let adding = addFileAttachments(staging.stagedURLs, onlyWhileTakingIncomingFiles: true)
+            if let adding {
+                _ = await withTaskCancellationHandler {
+                    await adding.value
+                } onCancel: {
+                    adding.cancel()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let addedCount = composer.mediaDrafts.count - beforeCount
+            if addedCount > 0 {
+                UIAccessibility.post(
+                    notification: .announcement,
+                    argument: L10n.plural("%lld attachments added", Int64(addedCount))
+                )
+            }
+        }
+        composer.pasteFileTasks[taskID] = task
     }
 
     private func sendSharedLocation(latitude: Double, longitude: Double) {
