@@ -74,6 +74,7 @@ final class ConversationReadMarker {
     /// drops the monotonic floor.
     private let orderKey: (String) -> TimelineHistoryOrderKey?
     private let onChatListRowUpdated: ((ChatListRowFfi) -> Void)?
+    private let onReadBoundaryChanged: (() -> Void)?
     private let sleep: @Sendable (Duration) async throws -> Void
     private let markRead: MarkReadHandler
 
@@ -81,6 +82,7 @@ final class ConversationReadMarker {
     private var inFlightFlush: (taskID: UUID, watermark: Watermark)?
     private var pendingAccountRef: String?
     private var flushedWatermark: Watermark?
+    private var lastNotifiedReadBoundary: ReadBoundary = .none
     /// A persisted watermark reported by MDK whose message sits outside the
     /// loaded timeline window (for example after another linked device read
     /// ahead, or when opening directly into an older historical page). Retained
@@ -123,6 +125,7 @@ final class ConversationReadMarker {
         appState: AppState?,
         orderKey: @escaping (String) -> TimelineHistoryOrderKey?,
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)?,
+        onReadBoundaryChanged: (() -> Void)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         markRead: @escaping MarkReadHandler = ConversationReadMarker.defaultMarkRead
     ) {
@@ -130,11 +133,13 @@ final class ConversationReadMarker {
         self.appState = appState
         self.orderKey = orderKey
         self.onChatListRowUpdated = onChatListRowUpdated
+        self.onReadBoundaryChanged = onReadBoundaryChanged
         self.sleep = sleep
         self.markRead = markRead
     }
 
     func advanceWatermark(to record: AppMessageRecordFfi, isDeleted: Bool) {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         promoteUnplacedSavedMarkerIfPossible()
         guard let appState,
               let accountRef = appState.activeAccountRef
@@ -174,6 +179,7 @@ final class ConversationReadMarker {
         firstUnreadMessageIdHex: String? = nil,
         hasMoreAfter: Bool = false
     ) {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         promoteUnplacedSavedMarkerIfPossible()
         guard let messageIdHex, !messageIdHex.isEmpty else { return }
         let previousUnplaced = unplacedSavedMarker
@@ -212,6 +218,7 @@ final class ConversationReadMarker {
     /// Resumes flushing a parked pending watermark when foreground runtime
     /// availability returns, without polling while suspended.
     func flushIfNeeded() {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         guard pendingWatermark != nil,
               let appState,
               appState.canUseRuntimeForForegroundWork,
@@ -317,6 +324,13 @@ final class ConversationReadMarker {
             newest = (record, key)
         }
         return newest?.record
+    }
+
+    private func notifyReadBoundaryChangedIfNeeded() {
+        let current = readBoundary
+        guard current != lastNotifiedReadBoundary else { return }
+        lastNotifiedReadBoundary = current
+        onReadBoundaryChanged?()
     }
 
     private func dropPendingWatermark() {
@@ -453,6 +467,7 @@ final class ConversationReadMarker {
     }
 
     private func flushPendingReadMarks(accountRef: String, taskID: UUID) async -> Bool {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         guard readMarkTaskID == taskID, !Task.isCancelled else { return false }
         // Re-check against both any off-window saved marker and the durable
         // flushed floor before calling MDK so a stale pending entry is dropped
@@ -492,6 +507,7 @@ final class ConversationReadMarker {
             if inFlightFlush?.taskID == taskID {
                 inFlightFlush = nil
             }
+            notifyReadBoundaryChangedIfNeeded()
         }
 
         let signpost = Self.performanceSignposter.beginInterval("ConversationReadMarker.flushPendingReadMarks")
@@ -517,6 +533,7 @@ final class ConversationReadMarker {
                     latestRow: latestRow,
                     savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait
                 )
+                notifyReadBoundaryChangedIfNeeded()
                 await appState.notifications.reconcileDeliveredNotificationsAfterRead(
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
@@ -652,6 +669,7 @@ final class ConversationReadMarker {
     /// Cancels any scheduled flush task without dropping the parked watermark,
     /// so a foreground resume can flush it through `flushIfNeeded()`.
     func suspendPendingReadMarks() {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         if let interrupted = inFlightFlush?.watermark {
             let liveInterrupted = Watermark(
                 messageIdHex: interrupted.messageIdHex,
@@ -679,6 +697,7 @@ final class ConversationReadMarker {
     }
 
     func cancelPendingReadMarks() {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         inFlightFlush = nil
         readMarkTask?.cancel()
         readMarkTask = nil

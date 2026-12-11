@@ -365,4 +365,89 @@ struct UnreadMentionProjectionTests {
         _ = cache.update(for: item, resolver: { _ in "Me" })
         #expect(cache.mentionedAccountIds(for: item) == [Self.meHex])
     }
+
+    @Test func resolvesFirstUnreadOrderKeyEvenWhenFirstUnreadRowIsHiddenFromVisibleCandidates() throws {
+        let m1 = Self.candidate(id: "m1", timelineAt: 100, mentionedAccountIds: [Self.meHex])
+        let hiddenFirstUnreadKey = Self.orderKey(timelineAt: 200, id: "hidden-first-unread")
+        let m3 = Self.candidate(id: "m3", timelineAt: 300, mentionedAccountIds: [Self.meHex])
+        let unplaced = ConversationReadMarker.UnplacedSavedMarker(
+            messageIdHex: "off-window-read",
+            unreadCount: 2,
+            firstUnreadMessageIdHex: "hidden-first-unread",
+            hasMoreAfter: true
+        )
+
+        // Even though "hidden-first-unread" is excluded from visible candidates
+        // (e.g. blocked author or hidden subagent reply) and hasMoreAfter is true,
+        // its canonical order key still separates read m1 from unread m3.
+        let result = UnreadMentionProjection.unreadMentionMessageIDs(
+            in: [m1, m3],
+            myAccountIdHex: Self.meHex,
+            readBoundary: ConversationReadMarker.ReadBoundary(
+                highestReadWatermark: nil,
+                unplacedSavedMarker: unplaced
+            ),
+            readAnchorMessageIdHex: "off-window-read",
+            firstUnreadMessageIdHex: "hidden-first-unread",
+            unplacedFirstUnreadOrderKey: hiddenFirstUnreadKey,
+            firstUnreadOrderKey: hiddenFirstUnreadKey,
+            hasMoreAfter: true,
+            hasKnownUnreadMessages: true,
+            visitedMessageIDs: []
+        )
+        #expect(result == ["m3"])
+    }
+
+    @Test func readMarkerNotifiesOnBoundaryTransitionsIncludingOffWindowSeed() throws {
+        let m1 = Self.candidate(id: "m1", timelineAt: 100)
+        let keysByID: [String: TimelineHistoryOrderKey] = ["m1": try #require(m1.orderKey)]
+        var notifications = 0
+        let readMarker = ConversationReadMarker(
+            groupIdHex: Self.thirdHex,
+            appState: nil,
+            orderKey: { keysByID[$0] },
+            onChatListRowUpdated: nil,
+            onReadBoundaryChanged: { notifications += 1 }
+        )
+
+        readMarker.seedFlushedWatermark(messageIdHex: "m1", unreadCount: 1, firstUnreadMessageIdHex: "m2", hasMoreAfter: false)
+        #expect(notifications == 1)
+
+        // Identical boundary does not spam notifications.
+        readMarker.seedFlushedWatermark(messageIdHex: "m1", unreadCount: 1, firstUnreadMessageIdHex: "m2", hasMoreAfter: false)
+        #expect(notifications == 1)
+
+        // Off-window marker changes readBoundary even though highestReadWatermark stayed at m1.
+        readMarker.seedFlushedWatermark(messageIdHex: "m50", unreadCount: 0, firstUnreadMessageIdHex: nil, hasMoreAfter: true)
+        #expect(notifications == 2)
+    }
+
+    @Test func trailingMentionBeyondMarkdownRenderBudgetIsStillExtractedFromContentTokens() throws {
+        let meNpub = try Self.npub(for: Self.meHex)
+        var inlines: [MarkdownInlineFfi] = (0..<2_050).map { .text(content: "w\($0) ") }
+        inlines.append(.nostrMention(entity: MarkdownNostrEntityFfi(hrp: .npub, bech32: meNpub)))
+        let doc = MarkdownDocumentFfi(blocks: [.paragraph(inlines: inlines)], truncated: false)
+        let record = AppMessageRecordFfi(
+            messageIdHex: "long-mention",
+            direction: "received",
+            groupIdHex: Self.thirdHex,
+            sender: Self.otherHex,
+            plaintext: "long",
+            contentTokens: doc,
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            sticker: nil,
+            sourceEpoch: nil,
+            retentionSeconds: nil,
+            retentionExpiresAt: nil,
+            recordedAt: 300,
+            receivedAt: 300,
+            invalidated: false
+        )
+        let item = TimelineItem(id: "msg:long-mention", kind: .message(record: record, status: .received), timestamp: 300)
+        let cache = ConversationMarkdownProjectionCache()
+        _ = cache.update(for: item, resolver: { _ in "Me" })
+        #expect(cache.isTruncated(for: item))
+        #expect(UnreadMentionProjection.mentionedAccountIds(in: doc) == [Self.meHex])
+    }
 }

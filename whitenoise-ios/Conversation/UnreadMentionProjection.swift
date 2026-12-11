@@ -46,6 +46,8 @@ nonisolated enum UnreadMentionProjection {
         readBoundary: ConversationReadMarker.ReadBoundary = .none,
         readAnchorMessageIdHex: String?,
         firstUnreadMessageIdHex: String?,
+        unplacedFirstUnreadOrderKey: TimelineHistoryOrderKey? = nil,
+        firstUnreadOrderKey: TimelineHistoryOrderKey? = nil,
         hasMoreAfter: Bool = false,
         hasKnownUnreadMessages: Bool,
         visitedMessageIDs: Set<String>
@@ -75,12 +77,12 @@ nonisolated enum UnreadMentionProjection {
         let anchors = ResolvedAnchors(
             readBoundary: readBoundary,
             watermarkIndex: watermarkIndex,
-            unplacedFirstUnreadKey: unplacedFirstUnreadIndex.flatMap { candidates[$0].orderKey },
+            unplacedFirstUnreadKey: unplacedFirstUnreadOrderKey ?? unplacedFirstUnreadIndex.flatMap { candidates[$0].orderKey },
             unplacedFirstUnreadIndex: unplacedFirstUnreadIndex,
             readAnchorMessageIdHex: normalizedReadAnchor,
             readAnchorIndex: readAnchorIndex,
             firstUnreadMessageIdHex: normalizedFirstUnread,
-            firstUnreadKey: firstUnreadIndex.flatMap { candidates[$0].orderKey },
+            firstUnreadKey: firstUnreadOrderKey ?? firstUnreadIndex.flatMap { candidates[$0].orderKey },
             firstUnreadIndex: firstUnreadIndex,
             hasMoreAfter: hasMoreAfter,
             hasKnownUnreadMessages: hasKnownUnreadMessages
@@ -166,6 +168,12 @@ nonisolated enum UnreadMentionProjection {
         }
 
         // 4. Never-read conversation with no saved read anchor.
+        if let firstUnreadKey = anchors.firstUnreadKey,
+           !firstUnreadKey.isUnresolvedOptimistic,
+           let candidateKey = candidate.orderKey,
+           !candidateKey.isUnresolvedOptimistic {
+            return candidateKey >= firstUnreadKey
+        }
         if let firstUnreadIndex = anchors.firstUnreadIndex {
             return index >= firstUnreadIndex
         }

@@ -457,6 +457,9 @@ final class ConversationViewModel {
             timelineStore?.historyOrderKey(forMessageIdHex: messageIdHex)
         },
         onChatListRowUpdated: onChatListRowUpdated,
+        onReadBoundaryChanged: { [weak self] in
+            self?.readAnchorGeneration &+= 1
+        },
         sleep: readMarkerSleep,
         markRead: readMarkerMarkRead
     )
@@ -1430,11 +1433,7 @@ final class ConversationViewModel {
                 timelineStore?.historyOrderKey(forMessageIdHex: messageIdHex)
             }
         ) else { return }
-        let previousBoundary = readMarker.readBoundary
         readMarker.advanceWatermark(to: newest, isDeleted: false)
-        if readMarker.readBoundary != previousBoundary {
-            readAnchorGeneration &+= 1
-        }
     }
 
     /// Advances the watermark to the newest eligible row in the loaded window,
@@ -1443,11 +1442,7 @@ final class ConversationViewModel {
     /// conversation read, with no dependency on a row visibility edge.
     func markConversationReadThroughTail() {
         guard let record = newestTailWatermarkCandidate() else { return }
-        let previousBoundary = readMarker.readBoundary
         readMarker.advanceWatermark(to: record, isDeleted: false)
-        if readMarker.readBoundary != previousBoundary {
-            readAnchorGeneration &+= 1
-        }
     }
 
     /// Unread messages in the loaded timeline that mention the active user,
@@ -1457,10 +1452,12 @@ final class ConversationViewModel {
         _ = readAnchorGeneration
         let readBoundary = readMarker.readBoundary
         let readState = conversationWindow?.readState
+        let firstUnreadMessageIdHex = readState?.firstUnreadMessageIdHex ?? initialWindowUnreadMessageId
         let candidates = timelineStore.timeline.compactMap { item -> UnreadMentionProjection.Candidate? in
             guard case .message(let record, _) = item.kind else { return nil }
-            let mentionedIds = timelineStore.markdownProjections.mentionedAccountIds(for: item)
-                ?? UnreadMentionProjection.mentionedAccountIds(in: record.contentTokens)
+            let mentionedIds = (!timelineStore.markdownProjections.isTruncated(for: item)
+                ? timelineStore.markdownProjections.mentionedAccountIds(for: item)
+                : nil) ?? UnreadMentionProjection.mentionedAccountIds(in: record.contentTokens)
             return UnreadMentionProjection.Candidate(
                 messageIdHex: record.messageIdHex,
                 isFromMe: MessageOwnership.isMine(direction: record.direction, sender: record.sender, myAccountId: myAccountId),
@@ -1475,7 +1472,11 @@ final class ConversationViewModel {
             myAccountIdHex: myAccountId,
             readBoundary: readBoundary,
             readAnchorMessageIdHex: readState?.lastReadMessageIdHex,
-            firstUnreadMessageIdHex: readState?.firstUnreadMessageIdHex ?? initialWindowUnreadMessageId,
+            firstUnreadMessageIdHex: firstUnreadMessageIdHex,
+            unplacedFirstUnreadOrderKey: readBoundary.unplacedSavedMarker?.firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
+            firstUnreadOrderKey: firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
             hasMoreAfter: conversationWindow?.hasMoreAfter ?? false,
             hasKnownUnreadMessages: (readState?.unreadCount ?? 0) > 0 || (readState?.unreadMentionCount ?? 0) > 0,
             visitedMessageIDs: visitedMessageIDs
@@ -2083,16 +2084,12 @@ final class ConversationViewModel {
         for messageId in autoExpandedIds {
             expandedBodies.insert(rowID: timelineStore.displayID(for: messageId), messageID: messageId)
         }
-        let previousBoundary = readMarker.readBoundary
         readMarker.seedFlushedWatermark(
             messageIdHex: snapshot.readState.lastReadMessageIdHex,
             unreadCount: snapshot.readState.unreadCount,
             firstUnreadMessageIdHex: snapshot.readState.firstUnreadMessageIdHex,
             hasMoreAfter: snapshot.hasMoreAfter
         )
-        if readMarker.readBoundary != previousBoundary {
-            readAnchorGeneration &+= 1
-        }
         if !changedNames.isEmpty {
             let affected = Set(snapshot.messages.compactMap { message -> String? in
                 let references = message.references

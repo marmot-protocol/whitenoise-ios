@@ -3441,7 +3441,10 @@ struct ConversationView: View {
 
     private func jumpToNextUnreadMention(_ messageIdHex: String, viewModel: ConversationViewModel) {
         visitedUnreadMentionIDs.insert(messageIdHex)
-        navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
+        navigateToTimelineMessage(messageIdHex, viewModel: viewModel, onUnavailable: {
+            visitedUnreadMentionIDs.remove(messageIdHex)
+            clearMentionHighlight()
+        })
         highlightMentionRow(viewModel.displayID(for: messageIdHex))
     }
 
