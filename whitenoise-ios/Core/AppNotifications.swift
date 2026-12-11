@@ -554,6 +554,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         body: String,
         route: LocalNotificationRoute
     ) async {
+        guard !(appState?.isAccountUnlinked(
+            accountIdHex: nil,
+            accountRef: route.accountRef
+        ) ?? false) else { return }
         // Only present an in-app toast when a UI scene has actually reported
         // `.active`; a cold UI-less launch keeps the optimistic `isAppSceneActive`
         // default with no window to show a toast.
@@ -583,7 +587,19 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
         do {
             try await addNotificationRequest(request)
+            if appState?.isAccountUnlinked(
+                accountIdHex: nil,
+                accountRef: route.accountRef
+            ) ?? false {
+                removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                await drainNotificationCenterMutations()
+            }
         } catch {
+            guard !(appState?.isAccountUnlinked(
+                accountIdHex: nil,
+                accountRef: route.accountRef
+            ) ?? false) else { return }
             appState?.present(.error(title, message: body))
         }
     }
@@ -605,6 +621,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // two reads is still caught by the second read.
         let pending = await pendingNotificationDescriptors()
         let delivered = await deliveredNotificationDescriptors()
+        guard !Task.isCancelled else { return }
         let identifiers = AccountNotificationCleanupPolicy.identifiersToRemove(
             from: pending + delivered,
             matchingAccountIdHexes: accountIdHexes,

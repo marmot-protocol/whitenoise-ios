@@ -1372,6 +1372,71 @@ struct AppStateBootstrapTests {
         }
     }
 
+    @Test func refreshAccountsSweepsUnlinkedNotificationsDuringPendingErasureRecovery() async throws {
+        let unlinkedId = hex("dd")
+        let removedDelivered = Mutex<[String]>([])
+        let swept = TestLatch()
+        let notifications = AppNotifications(
+            authorizationStatusProvider: { .authorized },
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: {
+                [
+                    DeliveredNotificationDescriptor(
+                        identifier: "unlinked-erasure-recovery",
+                        route: LocalNotificationRoute(
+                            accountRef: "dave",
+                            groupIdHex: hex("40"),
+                            notificationKey: "k-dave",
+                            messageIdHex: nil
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        accountIdHex: unlinkedId
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { _ in },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+                swept.signal()
+            }
+        )
+
+        let unlinkedSummary = AccountSummaryFfi(
+            label: "dave",
+            accountIdHex: unlinkedId,
+            localSigning: true,
+            externalSigning: false,
+            signedOut: true,
+            running: false,
+            unlinked: true
+        )
+        let reads = AccountRefreshReads(
+            listAccounts: { _ in [unlinkedSummary] },
+            onboardingSnapshot: { _, _ in nil }
+        )
+
+        try await withTestClient { client in
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: reads
+            )
+            appState.erasureState.begin()
+            appState.erasureState.failed()
+            #expect(appState.blocksAccountWork)
+
+            try await appState.refreshAccounts(refreshUnreadSummaries: false)
+
+            // Unlinked notifications are still swept during pending erasure recovery,
+            // while the Device Unlinked reminder remains suppressed until erasure finishes.
+            #expect(appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: "dave"))
+            #expect(appState.deviceLinks.unlinkedNotice == nil)
+            try await swept.wait()
+            #expect(removedDelivered.withLock { $0 } == ["unlinked-erasure-recovery"])
+        }
+    }
+
     @Test func interruptedImportStaysGatedWithoutRestoringSetup() async throws {
         let appState = try testAppState()
         appState.setAppSceneActive(true)

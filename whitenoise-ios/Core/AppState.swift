@@ -588,6 +588,7 @@ final class AppState {
     let deviceLinks = DeviceLinkStore()
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
+    @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
@@ -1536,6 +1537,10 @@ final class AppState {
 
     func resetInMemoryStateForErasure() {
         deviceLinks.resetForErasure()
+        for task in unlinkedNotificationSweepTasks.values {
+            task.cancel()
+        }
+        unlinkedNotificationSweepTasks.removeAll()
         unlinkedNotificationAccountIds.removeAll()
         unlinkedNotificationAccountRefsById.removeAll()
         historyNotices.clear()
@@ -1966,14 +1971,14 @@ final class AppState {
         }
         accountSetupSnapshots = unfinished
         onboardingRecoveryAccounts = recoveryAccounts
+        for account in localAccounts where account.unlinked {
+            markAccountUnlinkedAndSweepNotifications(
+                accountIdHex: account.accountIdHex,
+                accountRef: account.label
+            )
+        }
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
-            for account in localAccounts where account.unlinked {
-                markAccountUnlinkedAndSweepNotifications(
-                    accountIdHex: account.accountIdHex,
-                    accountRef: account.label
-                )
-            }
         }
         if let current = pendingAccountSetup {
             if let currentSetupSnapshot {
@@ -2525,20 +2530,31 @@ final class AppState {
             unlinkedNotificationAccountRefsById[accountIdHex] = refs
         }
         guard unlinkedNotificationAccountIds.insert(accountIdHex).inserted else { return nil }
-        return Task { @MainActor [notifications] in
+        unlinkedNotificationSweepTasks[accountIdHex]?.cancel()
+        let sweepTask = Task { @MainActor [weak self, notifications] in
             await notifications.removeNotifications(
                 forAccountIdHexes: [accountIdHex],
                 accountRefs: refs
             )
+            if !Task.isCancelled {
+                self?.unlinkedNotificationSweepTasks.removeValue(forKey: accountIdHex)
+            }
         }
+        unlinkedNotificationSweepTasks[accountIdHex] = sweepTask
+        return sweepTask
+    }
+
+    func clearUnlinkedNotificationSuppression(forAccountIdHex accountIdHex: String) {
+        unlinkedNotificationAccountIds.remove(accountIdHex)
+        unlinkedNotificationAccountRefsById.removeValue(forKey: accountIdHex)
+        unlinkedNotificationSweepTasks.removeValue(forKey: accountIdHex)?.cancel()
     }
 
     @MainActor
     private func activateNewIdentity(_ summary: AccountSummaryFfi) async {
         guard !blocksAccountWork else { return }
         if !summary.unlinked {
-            unlinkedNotificationAccountIds.remove(summary.accountIdHex)
-            unlinkedNotificationAccountRefsById.removeValue(forKey: summary.accountIdHex)
+            clearUnlinkedNotificationSuppression(forAccountIdHex: summary.accountIdHex)
         }
         cacheActivatedAccountSummaryIfNeeded(summary)
         activeAccountRef = summary.label

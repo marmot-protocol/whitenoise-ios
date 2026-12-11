@@ -493,6 +493,145 @@ struct AppNotificationsRefreshTests {
         #expect(await notifications.presentationOptions(for: actionFailureInfo).isEmpty)
     }
 
+    @Test func staleUnlinkSweepDoesNotRemoveNotificationsAfterFreshActivation() async {
+        let accountId = hex("aa")
+        let sweepPaused = AsyncTestCheckpoint()
+        let pauseOnNextRead = Mutex(true)
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: {
+                if pauseOnNextRead.withLock({ value in
+                    let shouldPause = value
+                    value = false
+                    return shouldPause
+                }) {
+                    await sweepPaused.pause()
+                }
+                return [
+                    Self.descriptor(
+                        identifier: "fresh-activation-note",
+                        accountRef: "alice",
+                        groupIdHex: hex("10"),
+                        messageIdHex: "m-fresh",
+                        accountIdHex: accountId
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+
+        let staleSweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: accountId,
+            accountRef: "alice"
+        )
+        await sweepPaused.waitUntilPaused()
+
+        // Fresh activation clears suppression and cancels the in-flight sweep before it commits.
+        appState.clearUnlinkedNotificationSuppression(forAccountIdHex: accountId)
+        await sweepPaused.release()
+        await staleSweep?.value
+
+        #expect(!appState.isAccountUnlinked(accountIdHex: accountId, accountRef: "alice"))
+        #expect(removedPending.withLock { $0 }.isEmpty)
+        #expect(removedDelivered.withLock { $0 }.isEmpty)
+
+        // A later unlink starts a new sweep that removes the notification normally.
+        let freshSweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: accountId,
+            accountRef: "alice"
+        )
+        await freshSweep?.value
+        #expect(removedPending.withLock { $0 } == ["fresh-activation-note"])
+        #expect(removedDelivered.withLock { $0 } == ["fresh-activation-note"])
+    }
+
+    @Test func presentNotificationActionFailureSkipsAlreadyUnlinkedAndWithdrawsMidAdd() async {
+        let unlinkedId = hex("aa")
+        let addPaused = AsyncTestCheckpoint()
+        let shouldPauseNextAdd = Mutex(false)
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        var addedIdentifiers: [String] = []
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } },
+            notificationRequestScheduler: { request in
+                addedIdentifiers.append(request.identifier)
+                if shouldPauseNextAdd.withLock({ $0 }) {
+                    await addPaused.pause()
+                }
+            }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+
+        let linkedRoute = LocalNotificationRoute(
+            accountRef: "bob",
+            groupIdHex: hex("20"),
+            notificationKey: "k-linked",
+            messageIdHex: "m-linked"
+        )
+        await notifications.presentNotificationActionFailure(
+            title: "Reply failed",
+            body: "Open the chat to try again.",
+            route: linkedRoute
+        )
+        #expect(addedIdentifiers == ["action-failure:k-linked"])
+        #expect(removedDelivered.withLock { $0 }.isEmpty)
+
+        // Unlink arriving while addNotificationRequest is suspended withdraws the failure alert.
+        shouldPauseNextAdd.withLock { $0 = true }
+        let unlinkedRoute = LocalNotificationRoute(
+            accountRef: "alice",
+            groupIdHex: hex("10"),
+            notificationKey: "k-mid-add",
+            messageIdHex: "m-mid-add"
+        )
+        let failureTask = Task { @MainActor in
+            await notifications.presentNotificationActionFailure(
+                title: "Reply failed",
+                body: "Open the chat to try again.",
+                route: unlinkedRoute
+            )
+        }
+        await addPaused.waitUntilPaused()
+        let sweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: unlinkedId,
+            accountRef: "alice"
+        )
+        await addPaused.release()
+        await failureTask.value
+        await sweep?.value
+
+        #expect(addedIdentifiers == ["action-failure:k-linked", "action-failure:k-mid-add"])
+        #expect(removedPending.withLock { $0 }.contains("action-failure:k-mid-add"))
+        #expect(removedDelivered.withLock { $0 }.contains("action-failure:k-mid-add"))
+
+        // Once unlinked, subsequent action-failure alerts do not schedule at all.
+        shouldPauseNextAdd.withLock { $0 = false }
+        let afterUnlinkRoute = LocalNotificationRoute(
+            accountRef: "alice",
+            groupIdHex: hex("10"),
+            notificationKey: "k-after",
+            messageIdHex: "m-after"
+        )
+        await notifications.presentNotificationActionFailure(
+            title: "Reply failed",
+            body: "Open the chat to try again.",
+            route: afterUnlinkRoute
+        )
+        #expect(addedIdentifiers == ["action-failure:k-linked", "action-failure:k-mid-add"])
+    }
+
     private static func messageUpdate(
         _ messageIdHex: String,
         accountRef: String = "account-a",
