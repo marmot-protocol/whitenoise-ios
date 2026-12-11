@@ -46,6 +46,9 @@ final class GroupDetailsMarmotDouble {
         return []
     }
 
+    /// Optional full preview override when a test needs pagination or link-count metadata.
+    var sharedMediaPreview: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> GroupSharedMediaPreview)?
+
     var setGroupArchived: @MainActor (
         _ accountRef: String, _ groupIdHex: String, _ archived: Bool
     ) async throws -> AppGroupRecordFfi = { _, _, _ in
@@ -116,7 +119,15 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
             try await marmot.updateMessageRetention(accountRef, groupIdHex, disappearingMessageSecs)
         },
         sharedMedia: { _, accountRef, groupIdHex in
-            (GroupSharedMediaPresentation.items(from: try await marmot.sharedMedia(accountRef, groupIdHex)), nil)
+            if let override = marmot.sharedMediaPreview {
+                return try await override(accountRef, groupIdHex)
+            }
+            return GroupSharedMediaPreview(
+                items: GroupSharedMediaPresentation.items(from: try await marmot.sharedMedia(accountRef, groupIdHex)),
+                version: nil,
+                hasMoreAttachments: false,
+                authoritativeLinkCount: 0
+            )
         },
         setGroupArchived: { _, accountRef, groupIdHex, archived in
             try await marmot.setGroupArchived(accountRef, groupIdHex, archived)

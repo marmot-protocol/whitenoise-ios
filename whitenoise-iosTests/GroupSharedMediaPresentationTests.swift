@@ -156,4 +156,222 @@ extension GroupSharedMediaPresentationTests {
         #expect(!GroupSharedMediaPresentation.shouldReadPastFilteredPage(galleryEntryCount: 0, hasMore: false))
         #expect(!GroupSharedMediaPresentation.shouldReadPastFilteredPage(galleryEntryCount: 1, hasMore: true))
     }
+
+    @Test func sectionContentCoversSingleTypeMixedVisualAndAuthoritativeEmptyMatrix() {
+        let photo = GroupSharedMediaPresentation.items(from: [
+            mediaRecord(messageID: "photo", index: 0, mediaType: "image/jpeg", fileName: "photo.jpg", timestamp: 40)
+        ])
+        let video = GroupSharedMediaPresentation.items(from: [
+            mediaRecord(messageID: "video", index: 0, mediaType: "video/mp4", fileName: "clip.mp4", timestamp: 30)
+        ])
+        let voiceItems = GroupSharedMediaPresentation.items(from: [
+            mediaRecord(messageID: "voice-1", index: 0, mediaType: "audio/ogg", fileName: "note1.ogg", timestamp: 20),
+            mediaRecord(messageID: "voice-2", index: 0, mediaType: "audio/m4a", fileName: "note2.m4a", timestamp: 19),
+            mediaRecord(messageID: "voice-3", index: 0, mediaType: "audio/mp4", fileName: "note3.m4a", timestamp: 18)
+        ])
+        let fileItems = GroupSharedMediaPresentation.items(from: [
+            mediaRecord(messageID: "doc-1", index: 0, mediaType: "application/pdf", fileName: "spec.pdf", timestamp: 15),
+            mediaRecord(messageID: "doc-2", index: 0, mediaType: "text/plain", fileName: "notes.txt", timestamp: 14)
+        ])
+
+        // Single non-visual type with complete history and zero links.
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: voiceItems,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 0
+        ) == .fallback(.voice(count: 3)))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: fileItems,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 0
+        ) == .fallback(.files(count: 2)))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: [],
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 5
+        ) == .fallback(.links(count: 5)))
+
+        // Visual media (photos or videos-only) keeps the preview strip + generic row.
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: video,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 0
+        ) == .previewStrip(video))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: photo + voiceItems,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 0
+        ) == .previewStrip(photo))
+
+        // Mixed non-visual types keep the generic row.
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: voiceItems + fileItems,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 0
+        ) == .fallback(.generic))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: voiceItems,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 2
+        ) == .fallback(.generic))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: fileItems,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 1
+        ) == .fallback(.generic))
+
+        // Authoritatively empty hides the section.
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: [],
+            hasMoreAttachments: false,
+            authoritativeLinkCount: 0
+        ) == .hidden)
+
+        // Partial attachment pages or truncated/failed link scans never miscount or hide.
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: [],
+            hasMoreAttachments: true,
+            authoritativeLinkCount: 0
+        ) == .fallback(.generic))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: voiceItems,
+            hasMoreAttachments: true,
+            authoritativeLinkCount: 0
+        ) == .fallback(.generic))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: [],
+            hasMoreAttachments: false,
+            authoritativeLinkCount: nil
+        ) == .fallback(.generic))
+        #expect(GroupSharedMediaPresentation.sectionContent(
+            items: voiceItems,
+            hasMoreAttachments: false,
+            authoritativeLinkCount: nil
+        ) == .fallback(.generic))
+    }
+
+    @Test func needsLinkScanSkipsVisualPartialAndAlreadyMixedHistory() {
+        let photo = GroupSharedMediaPresentation.items(from: [
+            mediaRecord(messageID: "photo", index: 0, mediaType: "image/jpeg", fileName: "photo.jpg", timestamp: 20)
+        ])
+        let voice = GroupSharedMediaPresentation.items(from: [
+            mediaRecord(messageID: "voice", index: 0, mediaType: "audio/m4a", fileName: "note.m4a", timestamp: 15)
+        ])
+        let file = GroupSharedMediaPresentation.items(from: [
+            mediaRecord(messageID: "file", index: 0, mediaType: "application/pdf", fileName: "doc.pdf", timestamp: 10)
+        ])
+
+        #expect(GroupSharedMediaPresentation.needsLinkScan(items: [], hasMoreAttachments: false))
+        #expect(GroupSharedMediaPresentation.needsLinkScan(items: voice, hasMoreAttachments: false))
+        #expect(GroupSharedMediaPresentation.needsLinkScan(items: file, hasMoreAttachments: false))
+        #expect(!GroupSharedMediaPresentation.needsLinkScan(items: [], hasMoreAttachments: true))
+        #expect(!GroupSharedMediaPresentation.needsLinkScan(items: photo, hasMoreAttachments: false))
+        #expect(!GroupSharedMediaPresentation.needsLinkScan(items: voice + file, hasMoreAttachments: false))
+    }
+
+    @Test @MainActor func fallbackRowTargetsMatchingCategoryAndLocalizedPlural() {
+        let voice = GroupSharedMediaPresentation.FallbackRow.voice(count: 1)
+        let voices = GroupSharedMediaPresentation.FallbackRow.voice(count: 3)
+        let file = GroupSharedMediaPresentation.FallbackRow.files(count: 1)
+        let files = GroupSharedMediaPresentation.FallbackRow.files(count: 4)
+        let link = GroupSharedMediaPresentation.FallbackRow.links(count: 1)
+        let links = GroupSharedMediaPresentation.FallbackRow.links(count: 5)
+        let generic = GroupSharedMediaPresentation.FallbackRow.generic
+
+        #expect(voice.category == .voice)
+        #expect(file.category == .files)
+        #expect(link.category == .links)
+        #expect(generic.category == .media)
+
+        #expect(!voice.title.isEmpty && voice.title != voices.title)
+        #expect(!file.title.isEmpty && file.title != files.title)
+        #expect(!link.title.isEmpty && link.title != links.title)
+        #expect(!generic.title.isEmpty)
+    }
+
+    @Test func projectionUpdateInvalidatesLinkSummaryOnlyForRelevantAccountGroupAndContentChanges() {
+        let accountID = String(repeating: "aa", count: 32)
+        let otherAccountID = String(repeating: "bb", count: 32)
+        let groupID = String(repeating: "ab", count: 32)
+        let otherGroupID = String(repeating: "cd", count: 32)
+
+        func makeUpdate(
+            accountIdHex: String = accountID,
+            groupIdHex: String = groupID,
+            changes: [TimelineMessageChangeFfi]
+        ) -> RuntimeProjectionUpdateFfi {
+            RuntimeProjectionUpdateFfi(
+                accountIdHex: accountIdHex,
+                accountLabel: "account-1",
+                update: TimelineProjectionUpdateFfi(
+                    groupIdHex: groupIdHex,
+                    messages: [],
+                    changes: changes,
+                    chatListRow: nil,
+                    chatListTrigger: .newLastMessage
+                )
+            )
+        }
+
+        let linkMessage = timelineRecord(
+            messageIdHex: "m-link", groupIdHex: groupID, plaintext: "See https://example.com", timelineAt: 100
+        )
+        let plainMessage = timelineRecord(
+            messageIdHex: "m-plain", groupIdHex: groupID, plaintext: "No links here", timelineAt: 101
+        )
+        let deletedMessage = timelineRecord(
+            messageIdHex: "m-del", groupIdHex: groupID, plaintext: "", timelineAt: 102, deleted: true
+        )
+
+        // New link message invalidates; plain non-link new message does not.
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .newMessage, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .newMessage, message: plainMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+
+        // Edits, deletions, and removals/prunes invalidate because they can remove existing links.
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .messageEditedOrReprojected, message: plainMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .messageDeleted, message: deletedMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.remove(messageIdHex: "m-link", reason: .pruned)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+
+        // Reactions, delivery/receipts, other groups, and other accounts are ignored.
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .reactionAdded, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .receiptChanged, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(groupIdHex: otherGroupID, changes: [.upsert(trigger: .newMessage, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+        #expect(!GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(accountIdHex: otherAccountID, changes: [.upsert(trigger: .newMessage, message: linkMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
+    }
 }

@@ -4,7 +4,10 @@ import MarmotKit
 /// Pure projection rules for the shared-media library: category split,
 /// month grouping, and link extraction from message history.
 nonisolated enum SharedMediaLibraryPresentation {
-    enum Category: String, CaseIterable, Identifiable {
+    static let linkScanMessageLimit = 2000
+    static let linkScanPageLimit: UInt32 = 200
+
+    enum Category: String, CaseIterable, Identifiable, Hashable, Sendable {
         case media
         case voice
         case files
@@ -69,11 +72,33 @@ nonisolated enum SharedMediaLibraryPresentation {
 
     /// Minimal shape of a history record for link scanning, so the extraction
     /// rules stay testable without constructing full FFI records.
-    struct LinkScanRecord: Equatable {
+    struct LinkScanRecord: Equatable, Sendable {
         let messageIdHex: String
         let kind: UInt64
         let content: String
         let timelineAt: UInt64
+        let isLinkEligible: Bool
+
+        init(
+            messageIdHex: String,
+            kind: UInt64,
+            content: String,
+            timelineAt: UInt64,
+            isLinkEligible: Bool? = nil
+        ) {
+            self.messageIdHex = messageIdHex
+            self.kind = kind
+            self.content = content
+            self.timelineAt = timelineAt
+            self.isLinkEligible = isLinkEligible ?? (kind == SharedMediaLibraryPresentation.chatMessageKind)
+        }
+    }
+
+    /// True for regular kind-9 chat messages and NIP-22 kind-1111 thread replies
+    /// that have a parent (which White Noise renders inline as chat activity).
+    static func isLinkEligibleMessage(kind: UInt64, tags: [MessageTagFfi]) -> Bool {
+        kind == MessageSemantics.kindChat
+            || (kind == MessageSemantics.kindComment && MessageSemantics.isChatActivity(kind: kind, tags: tags))
     }
 
     struct LinkItem: Identifiable, Equatable {
@@ -84,6 +109,70 @@ nonisolated enum SharedMediaLibraryPresentation {
         let timelineAt: UInt64
         /// True for `xn--` (IDN) hosts so the view can flag lookalike domains.
         let hasInternationalizedHost: Bool
+    }
+
+    struct LinkScanPage: Equatable, Sendable {
+        let messages: [LinkScanRecord]
+        let hasMoreBefore: Bool
+    }
+
+    struct LinkScanResult: Equatable, Sendable {
+        let links: [LinkItem]
+        let isTruncated: Bool
+    }
+
+    /// Walks ascending timeline pages backwards off the MainActor using each
+    /// page's oldest (`.first`) row as the exclusive `before` cursor per MDK's
+    /// pagination contract. Reverses each ascending page so extracted links
+    /// preserve newest-first order. When `stopAfterFirstLink` is true (e.g.
+    /// when voice or files are already present so a single link makes the row
+    /// generic), stops immediately upon finding one link. Any other early stop
+    /// while `hasMoreBefore` is true marks `isTruncated = true`.
+    @concurrent
+    static func scanLinks(
+        messageLimit: Int = linkScanMessageLimit,
+        stopAfterFirstLink: Bool = false,
+        fetchPage: @Sendable (_ before: UInt64?, _ beforeMessageId: String?) async throws -> LinkScanPage?
+    ) async throws -> LinkScanResult? {
+        var links: [LinkItem] = []
+        var seen: Set<String> = []
+        var scannedCount = 0
+        var before: UInt64?
+        var beforeMessageId: String?
+        var truncated = false
+        while true {
+            try Task.checkCancellation()
+            guard let page = try await fetchPage(before, beforeMessageId) else { return nil }
+            scannedCount += page.messages.count
+            for record in page.messages.reversed() {
+                appendLinks(from: record, into: &links, seen: &seen)
+                if stopAfterFirstLink, !links.isEmpty {
+                    return LinkScanResult(links: [links[0]], isTruncated: false)
+                }
+            }
+            guard page.hasMoreBefore else { break }
+            if scannedCount >= messageLimit {
+                truncated = true
+                break
+            }
+            guard let oldest = page.messages.first else {
+                truncated = true
+                break
+            }
+            let nextBefore = oldest.timelineAt
+            let nextBeforeMessageId = oldest.messageIdHex
+            if before == nextBefore, beforeMessageId == nextBeforeMessageId {
+                truncated = true
+                break
+            }
+            before = nextBefore
+            beforeMessageId = nextBeforeMessageId
+        }
+        try Task.checkCancellation()
+        return LinkScanResult(
+            links: links,
+            isTruncated: truncated
+        )
     }
 
     static let chatMessageKind: UInt64 = 9
@@ -97,24 +186,33 @@ nonisolated enum SharedMediaLibraryPresentation {
     static func linkItems(from records: [LinkScanRecord]) -> [LinkItem] {
         var results: [LinkItem] = []
         var seen: Set<String> = []
-        for record in records where record.kind == chatMessageKind {
-            for token in record.content.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
-                guard let urlString = normalizedLink(String(token)) else { continue }
-                let dedupeKey = "\(record.messageIdHex)#\(urlString.lowercased())"
-                guard seen.insert(dedupeKey).inserted else { continue }
-                let display = ContentSanitizer.compactSingleLine(urlString, maxLength: 120) ?? urlString
-                let host = URL(string: urlString)?.host?.lowercased() ?? ""
-                results.append(LinkItem(
-                    id: dedupeKey,
-                    messageIdHex: record.messageIdHex,
-                    urlString: urlString,
-                    display: display,
-                    timelineAt: record.timelineAt,
-                    hasInternationalizedHost: host.contains("xn--")
-                ))
-            }
+        for record in records {
+            appendLinks(from: record, into: &results, seen: &seen)
         }
         return results
+    }
+
+    private static func appendLinks(
+        from record: LinkScanRecord,
+        into results: inout [LinkItem],
+        seen: inout Set<String>
+    ) {
+        guard record.isLinkEligible, record.content.contains("://") else { return }
+        for token in record.content.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
+            guard token.contains("://"), let urlString = normalizedLink(String(token)) else { continue }
+            let dedupeKey = "\(record.messageIdHex)#\(urlString.lowercased())"
+            guard seen.insert(dedupeKey).inserted else { continue }
+            let display = ContentSanitizer.compactSingleLine(urlString, maxLength: 120) ?? urlString
+            let host = URL(string: urlString)?.host?.lowercased() ?? ""
+            results.append(LinkItem(
+                id: dedupeKey,
+                messageIdHex: record.messageIdHex,
+                urlString: urlString,
+                display: display,
+                timelineAt: record.timelineAt,
+                hasInternationalizedHost: host.contains("xn--")
+            ))
+        }
     }
 
     /// Trims wrapping punctuation and validates shape: http(s), a host, and a
@@ -124,7 +222,7 @@ nonisolated enum SharedMediaLibraryPresentation {
     /// rejected, not sliced down to its harmless-looking tail. Returns the
     /// cleaned URL string or nil.
     static func normalizedLink(_ raw: String) -> String? {
-        guard raw.count <= maxLinkLength else { return nil }
+        guard raw.count <= maxLinkLength, raw.contains("://") else { return nil }
         var value = raw.trimmingCharacters(in: leadingTrim)
         if !startsWithWebScheme(value), let destination = value.range(of: "](") {
             value = String(value[destination.upperBound...])
