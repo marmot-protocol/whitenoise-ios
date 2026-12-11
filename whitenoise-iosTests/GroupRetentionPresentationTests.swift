@@ -66,6 +66,8 @@ struct GroupRetentionPresentationTests {
         #expect(GroupRetentionPresentation.customSeconds(value: "3", unit: .days) == 259_200)
         #expect(GroupRetentionPresentation.customSeconds(value: "2", unit: .weeks) == 1_209_600)
         #expect(GroupRetentionPresentation.customSeconds(value: " 45 ", unit: .seconds) == 45)
+        #expect(GroupRetentionPresentation.customSeconds(value: " ٤٥ ", unit: .seconds) == 45)
+        #expect(GroupRetentionPresentation.customSeconds(value: "۵", unit: .minutes) == 300)
     }
 
     @Test func customSecondsRejectsInvalidInput() {

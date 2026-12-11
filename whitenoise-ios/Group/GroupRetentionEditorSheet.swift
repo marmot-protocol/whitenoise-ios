@@ -57,8 +57,7 @@ struct GroupRetentionEditorSheet: View {
 
     private var isCustomDraftInvalid: Bool {
         selection == .custom
-            && !customValueDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && draftSeconds == nil
+            && GroupRetentionPresentation.isCustomDraftInvalid(value: customValueDraft, unit: customUnit)
     }
 
     var body: some View {
