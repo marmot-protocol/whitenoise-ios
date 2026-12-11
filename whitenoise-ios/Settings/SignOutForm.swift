@@ -127,7 +127,7 @@ struct SignOutForm<ProfileSummary: View>: View {
         Form {
             Section {
                 profileSummary()
-                Toggle("Wipe Local Data", isOn: $shouldWipeData)
+                WNToggle("Wipe Local Data", isOn: $shouldWipeData)
                     .disabled(isBusy)
                     .accessibilityIdentifier("sign-out.wipe-data-toggle")
             } footer: {
