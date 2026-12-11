@@ -83,6 +83,22 @@ final class ConversationReadMarker {
     private var readMarkTaskID: UUID?
     private var failedFlushAttempts = 0
 
+    /// The highest canonical watermark already read in this conversation
+    /// (flushed, in flight, or pending flush).
+    var highestReadWatermark: Watermark? {
+        let candidates = [
+            flushedWatermark,
+            inFlightFlush?.watermark,
+            pendingWatermark,
+        ].compactMap { watermark -> Watermark? in
+            guard let watermark else { return nil }
+            let liveKey = resolvedOrderKey(for: watermark)
+            guard !liveKey.isUnresolvedOptimistic else { return nil }
+            return Watermark(messageIdHex: watermark.messageIdHex, orderKey: liveKey)
+        }
+        return candidates.max { $0.orderKey < $1.orderKey }
+    }
+
     init(
         groupIdHex: String,
         appState: AppState?,

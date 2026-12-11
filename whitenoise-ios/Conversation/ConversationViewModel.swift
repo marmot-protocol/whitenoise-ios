@@ -281,6 +281,8 @@ final class ConversationViewModel {
     var suppressesInitialUnreadDivider = false
     var visibleUnreadDividerID: String? { suppressesInitialUnreadDivider ? nil : initialWindowUnreadMessageId }
     private(set) var initialWindowUnreadMessageId: String?
+    /// Observed token bumped when the conversation's read anchor advances.
+    private(set) var readAnchorGeneration = 0
     enum WindowRuntime: Equatable { case ready(Int), failed(Int) }
     private(set) var windowRuntime: WindowRuntime?
     private(set) var conversationWindow: ConversationWindowSnapshotFfi?
@@ -1428,7 +1430,11 @@ final class ConversationViewModel {
                 timelineStore?.historyOrderKey(forMessageIdHex: messageIdHex)
             }
         ) else { return }
+        let previousWatermark = readMarker.highestReadWatermark
         readMarker.advanceWatermark(to: newest, isDeleted: false)
+        if readMarker.highestReadWatermark != previousWatermark {
+            readAnchorGeneration &+= 1
+        }
     }
 
     /// Advances the watermark to the newest eligible row in the loaded window,
@@ -1437,7 +1443,44 @@ final class ConversationViewModel {
     /// conversation read, with no dependency on a row visibility edge.
     func markConversationReadThroughTail() {
         guard let record = newestTailWatermarkCandidate() else { return }
+        let previousWatermark = readMarker.highestReadWatermark
         readMarker.advanceWatermark(to: record, isDeleted: false)
+        if readMarker.highestReadWatermark != previousWatermark {
+            readAnchorGeneration &+= 1
+        }
+    }
+
+    /// Unread messages in the loaded timeline that mention the active user,
+    /// ordered oldest-first past the current read anchor.
+    func unreadMentionMessageIDs(excluding visitedMessageIDs: Set<String>) -> [String] {
+        _ = timelineProjectionGeneration
+        _ = readAnchorGeneration
+        let watermark = readMarker.highestReadWatermark
+        let readState = conversationWindow?.readState
+        let candidates = timelineStore.timeline.compactMap { item -> UnreadMentionProjection.Candidate? in
+            guard case .message(let record, _) = item.kind else { return nil }
+            let mentionedIds = timelineStore.markdownProjections.mentionedAccountIds(for: item)
+                ?? UnreadMentionProjection.mentionedAccountIds(in: record.contentTokens)
+            return UnreadMentionProjection.Candidate(
+                messageIdHex: record.messageIdHex,
+                isFromMe: MessageOwnership.isMine(direction: record.direction, sender: record.sender, myAccountId: myAccountId),
+                isDeleted: isDeleted(record.messageIdHex),
+                isReadableMessage: ConversationReadMarker.canAdvanceWatermark(kind: record.kind, tags: record.tags),
+                mentionedAccountIds: mentionedIds,
+                orderKey: timelineStore.historyOrderKey(forMessageIdHex: record.messageIdHex),
+                timelineAt: item.timestamp
+            )
+        }
+        return UnreadMentionProjection.unreadMentionMessageIDs(
+            in: candidates,
+            myAccountIdHex: myAccountId,
+            readAnchorMessageIdHex: watermark?.messageIdHex ?? readState?.lastReadMessageIdHex,
+            readAnchorOrderKey: watermark?.orderKey,
+            readAnchorTimelineAt: readState?.lastReadTimelineAt,
+            firstUnreadMessageIdHex: readState?.firstUnreadMessageIdHex ?? initialWindowUnreadMessageId,
+            hasKnownUnreadMessages: (readState?.unreadCount ?? 0) > 0 || (readState?.unreadMentionCount ?? 0) > 0,
+            visitedMessageIDs: visitedMessageIDs
+        )
     }
 
     func flushPendingReadMarksIfNeeded() {
@@ -2041,12 +2084,16 @@ final class ConversationViewModel {
         for messageId in autoExpandedIds {
             expandedBodies.insert(rowID: timelineStore.displayID(for: messageId), messageID: messageId)
         }
+        let previousWatermark = readMarker.highestReadWatermark
         readMarker.seedFlushedWatermark(
             messageIdHex: snapshot.readState.lastReadMessageIdHex,
             unreadCount: snapshot.readState.unreadCount,
             firstUnreadMessageIdHex: snapshot.readState.firstUnreadMessageIdHex,
             hasMoreAfter: snapshot.hasMoreAfter
         )
+        if readMarker.highestReadWatermark != previousWatermark {
+            readAnchorGeneration &+= 1
+        }
         if !changedNames.isEmpty {
             let affected = Set(snapshot.messages.compactMap { message -> String? in
                 let references = message.references
