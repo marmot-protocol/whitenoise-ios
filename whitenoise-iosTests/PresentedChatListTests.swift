@@ -730,4 +730,98 @@ struct PresentedChatListTests {
         #expect(display.title == L10n.string("Conversation unavailable"))
         #expect(display.avatarSeed == "peer")
     }
+
+    @Test func inviteAcceptanceEnablesAvatarAndUpdatesAcrossRevisionsAndRemoval() throws {
+        let state = AppState.test()
+        let model = ChatsListViewModel(appState: state)
+        let peer = hex("aa")
+        let pendingRow = chatListRow(
+            groupIdHex: "invite-avatar",
+            pendingConfirmation: true,
+            title: "Alice",
+            conversationKind: .direct
+        )
+        let selected = ConversationPresentationFfi(
+            title: .literal(text: "Alice"),
+            avatar: .remoteImage(url: "https://example.com/alice.png", cacheKey: "alice-v1"),
+            titleSource: .peerProfile,
+            avatarSource: .peerProfile,
+            peerId: peer,
+            resolution: .lastKnown
+        )
+        let pendingAsset = AvatarAssetFfi(
+            target: "peer-target",
+            reference: nil,
+            availability: .missing,
+            acquisition: nil,
+            contentRevision: 0,
+            byteCount: 0
+        )
+        let version = PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: pendingRow, presentation: selected, avatarAsset: pendingAsset)],
+            presentationVersion: version
+        ))
+        let inviteItem = try #require(model.items.first)
+        #expect(inviteItem.row.pendingConfirmation)
+        #expect(!state.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: inviteItem.row.pendingConfirmation,
+            account: state.activeAccountRef,
+            groupIdHex: inviteItem.id
+        ))
+
+        // Accepting the invite makes the delivered avatar asset eligible and
+        // subsequent content-revision updates and deliberate removals converge cleanly.
+        var acceptedRow = pendingRow
+        acceptedRow.pendingConfirmation = false
+        let rev1 = AvatarAssetFfi(
+            target: "peer-target",
+            reference: "ref-alice",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 1,
+            byteCount: 80
+        )
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: acceptedRow, presentation: selected, avatarAsset: rev1)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 2)
+        ))
+        let accepted = try #require(model.items.first)
+        #expect(!accepted.row.pendingConfirmation)
+        #expect(accepted.avatarAsset?.contentRevision == 1)
+        #expect(state.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: accepted.row.pendingConfirmation,
+            account: state.activeAccountRef,
+            groupIdHex: accepted.id
+        ))
+
+        let rev2 = AvatarAssetFfi(
+            target: "peer-target",
+            reference: "ref-alice",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 2,
+            byteCount: 95
+        )
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: acceptedRow, presentation: selected, avatarAsset: rev2)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 3)
+        ))
+        #expect(model.items.first?.avatarAsset?.contentRevision == 2)
+
+        let removedPresentation = ConversationPresentationFfi(
+            title: .literal(text: "Alice"),
+            avatar: .placeholder(stableSeed: peer, source: .peerFallback),
+            titleSource: .peerProfile,
+            avatarSource: .peerFallback,
+            peerId: peer,
+            resolution: .lastKnown
+        )
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: acceptedRow, presentation: removedPresentation, avatarAsset: nil)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 4)
+        ))
+        #expect(model.items.first?.avatarAsset == nil)
+        #expect(model.items.first?.avatarURL == nil)
+    }
 }
