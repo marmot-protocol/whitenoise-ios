@@ -108,6 +108,8 @@ final class ChatsListViewModel {
         let pendingSendPreview: String?
         let selectedPreview: SelectedChatPreviewFfi?
         let actions: ChatListRowActionsFfi?
+        let chatSearchHaystack: String
+        let messageSearchHaystack: String
         let searchHaystack: String
         let leaveRequestPending: Bool
         /// MDK holds the avatars of an ended membership, or a blocked person's
@@ -131,6 +133,7 @@ final class ChatsListViewModel {
             avatarsHeld: Bool = false,
             isBlockedDirectPeer: Bool = false,
             draftSummary: MessageDraftSummaryFfi? = nil,
+            groupDescription: String? = nil,
             prepared: PresentedChatRowFfi? = nil,
             pendingSend: PendingDraftSendHandoff? = nil,
             mentionDisplayName: MarkdownMentionResolver? = nil,
@@ -185,11 +188,19 @@ final class ChatsListViewModel {
                 self.draftPreview = ConversationDraftPreview.text(from: draftSummary, mentionDisplayName: mentionDisplayName)
             }
             self.pendingSendPreview = pendingSendPreview
-            self.searchHaystack = Self.makeSearchHaystack(
-                title: title,
-                previewText: previewText,
-                draftPreview: self.draftPreview ?? pendingSendPreview
-            )
+            let effectiveDraftPreview = self.draftPreview ?? pendingSendPreview
+            self.chatSearchHaystack = Self.makeSearchHaystack([
+                title,
+                groupDescription
+            ])
+            self.messageSearchHaystack = Self.makeSearchHaystack([
+                previewText,
+                effectiveDraftPreview
+            ])
+            self.searchHaystack = Self.makeSearchHaystack([
+                self.chatSearchHaystack.isEmpty ? nil : self.chatSearchHaystack,
+                self.messageSearchHaystack.isEmpty ? nil : self.messageSearchHaystack
+            ])
         }
 
         var id: String { row.groupIdHex }
@@ -288,12 +299,8 @@ final class ChatsListViewModel {
             }
         }
 
-        private static func makeSearchHaystack(
-            title: String,
-            previewText: String?,
-            draftPreview: String?
-        ) -> String {
-            [title, previewText, draftPreview]
+        private static func makeSearchHaystack(_ parts: [String?]) -> String {
+            parts
                 .compactMap { $0 }
                 .joined(separator: " ")
                 .localizedLowercase
@@ -345,6 +352,10 @@ final class ChatsListViewModel {
     private var presentedCursor = PresentedChatListCursor()
     private var deferredPresentedSnapshot: PresentedChatListSnapshotFfi?
     private var avatarURLByGroupId: [String: String] = [:]
+    private var groupDescriptionByGroupId: [String: String] = [:]
+    private var locallyMutatedGroupDescriptionIds: Set<String> = []
+    private var groupDescriptionsLoadedForAccount: String?
+    @ObservationIgnored private var groupDescriptionLoadTask: Task<Void, Never>?
     private var directPeerAccountIdByGroupId: [String: String] = [:]
     private var inviterAccountIdByGroupId: [String: String] = [:]
     private var inviterLookupCompletedGroupIds: Set<String> = []
@@ -387,6 +398,7 @@ final class ChatsListViewModel {
         windowCommandTask?.cancel()
         avatarEnrichmentTask.cancel()
         pendingChatListUpdateTask?.cancel()
+        groupDescriptionLoadTask?.cancel()
     }
 
     /// Begin (or rebind, when `accountRef` changes) the projected chat-list
@@ -456,6 +468,11 @@ final class ChatsListViewModel {
             }
             pendingChatListRowsByGroupId = [:]
             avatarURLByGroupId = [:]
+            groupDescriptionByGroupId = [:]
+            locallyMutatedGroupDescriptionIds = []
+            groupDescriptionsLoadedForAccount = nil
+            groupDescriptionLoadTask?.cancel()
+            groupDescriptionLoadTask = nil
             directPeerAccountIdByGroupId = accountRef.map {
                 retainedDirectPeerCache.restore(accountRef: $0)
             } ?? [:]
@@ -1023,6 +1040,8 @@ final class ChatsListViewModel {
         rowByGroupId[groupIdHex] = nil
         itemByGroupId[groupIdHex] = nil
         avatarURLByGroupId[groupIdHex] = nil
+        groupDescriptionByGroupId[groupIdHex] = nil
+        locallyMutatedGroupDescriptionIds.insert(groupIdHex)
         directPeerAccountIdByGroupId[groupIdHex] = nil
         inviterAccountIdByGroupId[groupIdHex] = nil
         inviterLookupCompletedGroupIds.remove(groupIdHex)
@@ -1080,6 +1099,11 @@ final class ChatsListViewModel {
             row.title = name
         }
         avatarURLByGroupId[record.groupIdHex] = record.avatarUrl
+        locallyMutatedGroupDescriptionIds.insert(record.groupIdHex)
+        groupDescriptionByGroupId[record.groupIdHex] = ContentSanitizer.singleLine(
+            record.description,
+            maxLength: ContentSanitizer.maxGroupDescriptionLength
+        )
         if storeRow(row) {
             publishItems()
         }
@@ -1156,6 +1180,69 @@ final class ChatsListViewModel {
         refreshDisplayProjections()
     }
 
+    /// Merges a one-shot group-description snapshot without clobbering live
+    /// local edits or resurrecting chats removed while the load was in flight.
+    nonisolated static func mergeLoadedGroupDescriptions(
+        existing: [String: String],
+        loaded: [String: String],
+        knownGroupIds: Set<String>,
+        locallyMutatedIds: Set<String>
+    ) -> [String: String] {
+        var merged = existing
+        for (groupId, description) in loaded {
+            guard !locallyMutatedIds.contains(groupId) else { continue }
+            if !knownGroupIds.isEmpty, !knownGroupIds.contains(groupId) { continue }
+            merged[groupId] = description
+        }
+        return merged
+    }
+
+    /// Populates sanitized group descriptions off-MainActor once per account so
+    /// chat-list search matches group descriptions synchronously as the user types.
+    func loadGroupDescriptionsIfNeeded() {
+        guard let accountRef = currentAccount,
+              let appState,
+              appState.canUseLiveRuntimeWork,
+              groupDescriptionsLoadedForAccount != accountRef,
+              groupDescriptionLoadTask == nil
+        else { return }
+        let generation = appState.runtimeGeneration
+        groupDescriptionLoadTask = Task { @MainActor [weak self, weak appState] in
+            defer { self?.groupDescriptionLoadTask = nil }
+            guard let appState, appState.canUseLiveRuntimeWork,
+                  let client = try? appState.currentMarmotClient(),
+                  let subscription = try? await client.subscribeChats(
+                      accountRef: accountRef,
+                      includeArchived: true
+                  )
+            else { return }
+            let groups = await client.chatsSubscriptionSnapshot(subscription)
+            guard let self, !Task.isCancelled,
+                  self.currentAccount == accountRef,
+                  appState.runtimeGeneration == generation
+            else { return }
+            var loaded: [String: String] = [:]
+            for group in groups {
+                if let sanitized = ContentSanitizer.singleLine(
+                    group.description,
+                    maxLength: ContentSanitizer.maxGroupDescriptionLength
+                ) {
+                    loaded[group.groupIdHex] = sanitized
+                }
+            }
+            let merged = Self.mergeLoadedGroupDescriptions(
+                existing: self.groupDescriptionByGroupId,
+                loaded: loaded,
+                knownGroupIds: Set(self.rowByGroupId.keys),
+                locallyMutatedIds: self.locallyMutatedGroupDescriptionIds
+            )
+            self.groupDescriptionsLoadedForAccount = accountRef
+            guard merged != self.groupDescriptionByGroupId else { return }
+            self.groupDescriptionByGroupId = merged
+            self.refreshDisplayProjections()
+        }
+    }
+
     func refreshDisplayProjections() {
         guard !rowByGroupId.isEmpty else {
             scheduleMuteExpiry()
@@ -1230,6 +1317,7 @@ final class ChatsListViewModel {
                     ?? directPeerAccountIdByGroupId[row.groupIdHex],
                 blockedAccountIds: blockedAccountIds
             ),
+            groupDescription: groupDescriptionByGroupId[row.groupIdHex],
             prepared: prepared ?? preparedRowsByGroupId[row.groupIdHex],
             pendingSend: currentAccount.flatMap {
                 draftStore.pendingSendHandoff(accountRef: $0, groupIdHex: row.groupIdHex)

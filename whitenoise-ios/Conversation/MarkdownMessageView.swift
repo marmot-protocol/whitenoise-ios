@@ -2,6 +2,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var timelineSearchQuery: String?
+    @Entry var timelineSearchHighlightColor: Color = .cyan
     @Entry var messageTextIsOutgoing = false
 }
 
@@ -65,7 +66,10 @@ enum TimelineTextMark: TextAttribute {
 
 struct TimelineTextRenderer: TextRenderer {
     static let mentionHorizontalOutset: CGFloat = 2
+    /// Warm highlighter-pen yellow with high contrast for black text in light and dark modes.
+    static let chatListSearchJumpColor = Color(red: 1.0, green: 0.90, blue: 0.30)
     var mentionColor: Color = .clear
+    var searchColor: Color = .cyan
 
     var displayPadding: EdgeInsets {
         EdgeInsets(top: 0, leading: Self.mentionHorizontalOutset, bottom: 0, trailing: Self.mentionHorizontalOutset)
@@ -77,7 +81,7 @@ struct TimelineTextRenderer: TextRenderer {
                 if let mark = run[TimelineTextMark.self] {
                     let bounds = run.typographicBounds.rect.insetBy(dx: mark == .mention ? -Self.mentionHorizontalOutset : 0, dy: 0)
                     context.fill(Path(roundedRect: bounds, cornerRadius: 4, style: .continuous),
-                                 with: .color(mark == .search ? .cyan : mentionColor))
+                                 with: .color(mark == .search ? searchColor : mentionColor))
                 }
                 context.draw(run)
             }
@@ -88,6 +92,7 @@ struct TimelineTextRenderer: TextRenderer {
 /// Filenames, authors, and card labels share the marked text used in message bodies.
 struct TimelineSearchText: View {
     @Environment(\.timelineSearchQuery) private var query
+    @Environment(\.timelineSearchHighlightColor) private var searchHighlightColor
     let value: String
 
     var keepsMatchVisible = false
@@ -114,7 +119,7 @@ struct TimelineSearchText: View {
 
     private func marked(_ text: String, query: String) -> some View {
         TimelineTextMark.text(AttributedString(text).highlightingTimelineMatches(query))
-            .textRenderer(TimelineTextRenderer())
+            .textRenderer(TimelineTextRenderer(searchColor: searchHighlightColor))
     }
 }
 
@@ -127,6 +132,7 @@ struct TimelineSearchText: View {
 /// to the timeline's full width.
 struct MarkdownMessageView: View {
     @Environment(\.timelineSearchQuery) private var searchQuery
+    @Environment(\.timelineSearchHighlightColor) private var searchHighlightColor
     @Environment(\.messageTextIsOutgoing) private var isOutgoing
     @Environment(\.customEmojiInline) private var customEmoji
     let blocks: [MarkdownDisplayBlock]
@@ -167,7 +173,7 @@ struct MarkdownMessageView: View {
                         .opacity(0.7)
                 }
                 TimelineTextMark.text(code.highlightingTimelineMatches(searchQuery), emoji: customEmoji)
-                    .textRenderer(TimelineTextRenderer())
+                    .textRenderer(TimelineTextRenderer(searchColor: searchHighlightColor))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(6)

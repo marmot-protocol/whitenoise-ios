@@ -135,6 +135,16 @@ enum TimelineBottomScrollReason: Equatable {
 }
 
 enum TimelineInitialTargetScrollPolicy {
+    /// Explicit message-jump opens (such as chat-list search matches) center the
+    /// target row, while first-unread opens keep the unread divider at the top.
+    static func initialItemAnchor(
+        anchorKind: ConversationAnchorKindFfi,
+        openingMessageId: String?
+    ) -> TimelineInitialPositionAnchor {
+        if openingMessageId != nil { return .center }
+        return anchorKind == .firstUnread ? .top : .center
+    }
+
     static func isPositioning(hasPositionIntent: Bool, didFinishPositioning: Bool) -> Bool {
         hasPositionIntent && !didFinishPositioning
     }
@@ -1086,6 +1096,41 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
     }
 }
 
+/// Resolves which search query and highlight color apply to a timeline row.
+/// Active in-conversation search takes precedence (cyan); otherwise a message
+/// opened from chat-list search highlights the searched text with a warm
+/// highlighter-pen yellow.
+nonisolated enum ConversationSearchHighlightPolicy {
+    struct Selection: Equatable {
+        let query: String?
+        let isChatListJump: Bool
+    }
+
+    static func selection(
+        rowItemID: String,
+        rowMessageIdHex: String,
+        inConversationSearchActive: Bool,
+        inConversationSearchQuery: String?,
+        inConversationMatchingIDs: Set<String>,
+        jumpTargetMessageIdHex: String?,
+        jumpSearchQuery: String?
+    ) -> Selection {
+        if inConversationSearchActive {
+            let query = inConversationMatchingIDs.contains(rowItemID)
+                ? ConversationSearchEngine.normalizedQuery(inConversationSearchQuery ?? "")
+                : nil
+            return Selection(query: query, isChatListJump: false)
+        }
+        if let jumpTargetMessageIdHex,
+           !jumpTargetMessageIdHex.isEmpty,
+           rowMessageIdHex == jumpTargetMessageIdHex,
+           let query = ConversationSearchEngine.normalizedQuery(jumpSearchQuery ?? "") {
+            return Selection(query: query, isChatListJump: true)
+        }
+        return Selection(query: nil, isChatListJump: false)
+    }
+}
+
 struct ConversationView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
@@ -1102,6 +1147,7 @@ struct ConversationView: View {
     let initialLeaveRequestPending: Bool
     let initialTargetMessageIdHex: String?
     let initialUnreadMessageIdHex: String?
+    let initialSearchHighlightQuery: String?
     let forwardDestinationProvider: (() async throws -> [MessageForwardDestination])?
     let onChatListRowUpdated: ((ChatListRowFfi) -> Void)?
     let onGroupChanged: ((AppGroupRecordFfi) -> Void)?
@@ -1348,6 +1394,7 @@ struct ConversationView: View {
         initialLeaveRequestPending: Bool = false,
         initialTargetMessageIdHex: String? = nil,
         initialUnreadMessageIdHex: String? = nil,
+        initialSearchHighlightQuery: String? = nil,
         initialAppState: AppState? = nil,
         openPerformance: ConversationOpenPerformance? = nil,
         forwardDestinationProvider: (() async throws -> [MessageForwardDestination])? = nil,
@@ -1378,6 +1425,7 @@ struct ConversationView: View {
         self.initialTargetMessageIdHex = targetMessageId?.isEmpty == false ? targetMessageId : nil
         let unreadMessageId = initialUnreadMessageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.initialUnreadMessageIdHex = unreadMessageId?.isEmpty == false ? unreadMessageId : nil
+        self.initialSearchHighlightQuery = ConversationSearchEngine.normalizedQuery(initialSearchHighlightQuery ?? "")
         _viewModel = State(
             initialValue: initialAppState.map {
                 let model = ConversationViewModel(
@@ -3227,6 +3275,15 @@ struct ConversationView: View {
         let mediaScope = MessageBubble.MediaOpenScope(viewModel, appState: appState)
         let mediaItems = viewModel.mediaItems(for: item)
         let canReact = viewModel.canSendMessages && !isSelectingMessages && !viewModel.search.isActive && !record.messageIdHex.isEmpty
+        let rowHighlight = ConversationSearchHighlightPolicy.selection(
+            rowItemID: item.id,
+            rowMessageIdHex: record.messageIdHex,
+            inConversationSearchActive: viewModel.search.isActive,
+            inConversationSearchQuery: viewModel.search.query,
+            inConversationMatchingIDs: viewModel.search.matchingItemIDs,
+            jumpTargetMessageIdHex: initialTargetMessageIdHex,
+            jumpSearchQuery: initialSearchHighlightQuery
+        )
         return MessageBubble(
             record: record,
             status: status,
@@ -3318,8 +3375,11 @@ struct ConversationView: View {
         )
         .refreshingAttachments(on: AttachmentPresentationState.shared.revision)
         .padding(.leading, usesSelectionLayout ? selectionInset : 0)
-        .environment(\.timelineSearchQuery, viewModel.search.isActive && viewModel.search.matchingItemIDs.contains(item.id)
-            ? ConversationSearchEngine.normalizedQuery(viewModel.search.query) : nil)
+        .environment(\.timelineSearchQuery, rowHighlight.query)
+        .environment(
+            \.timelineSearchHighlightColor,
+            rowHighlight.isChatListJump ? TimelineTextRenderer.chatListSearchJumpColor : .cyan
+        )
         .environment(\.customEmojiStore, viewModel.customEmojiStore)
         .environment(\.stickerAssets, viewModel.stickerAssets)
         .environment(\.stickerLibrary, viewModel.stickerLibrary)
@@ -3614,7 +3674,11 @@ struct ConversationView: View {
         if let id = viewModel.windowAnchorMessageId,
            let itemId = timelineItemId(forMessageIdHex: id, viewModel: viewModel),
            snapshot.anchor.kind == .firstUnread || viewModel.openingMessageId != nil {
-            requestInitialTimelinePosition(.item(id: itemId, anchor: .top), viewModel: viewModel)
+            let anchor = TimelineInitialTargetScrollPolicy.initialItemAnchor(
+                anchorKind: snapshot.anchor.kind,
+                openingMessageId: viewModel.openingMessageId
+            )
+            requestInitialTimelinePosition(.item(id: itemId, anchor: anchor), viewModel: viewModel)
         } else {
             requestInitialTimelinePosition(.latest(id: Self.timelineBottomID), viewModel: viewModel)
         }

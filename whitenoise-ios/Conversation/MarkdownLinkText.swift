@@ -5,6 +5,7 @@ struct MarkdownLinkText: View {
     @Environment(\.customEmojiInline) private var customEmoji
 
     @Environment(\.messageTextIsOutgoing) private var outgoing
+    @Environment(\.timelineSearchHighlightColor) private var searchHighlightColor
 
     let text: AttributedString
     private let segments: [MessageLinkSegment]
@@ -37,7 +38,10 @@ struct MarkdownLinkText: View {
     }
 
     private var renderer: TimelineTextRenderer {
-        TimelineTextRenderer(mentionColor: MessageBubblePalette.foreground(isFromMe: outgoing).opacity(outgoing ? 0.2 : 0.1))
+        TimelineTextRenderer(
+            mentionColor: MessageBubblePalette.foreground(isFromMe: outgoing).opacity(outgoing ? 0.2 : 0.1),
+            searchColor: searchHighlightColor
+        )
     }
 
     private static func composedText(_ segments: [MessageLinkSegment], customEmoji: CustomEmojiInlineContext) -> Text {
