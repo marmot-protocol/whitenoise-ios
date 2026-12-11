@@ -152,38 +152,58 @@ nonisolated enum RemoteImageFetch {
 }
 
 nonisolated enum RemoteImageDecoder {
+    /// The formats a peer's image may decode as. ImageIO reads many more (TIFF,
+    /// RAW, PSD, OpenEXR, JPEG 2000, ICNS and others); keeping sender bytes away
+    /// from those codecs narrows what an image shown without a tap can reach.
+    private static let allowedRemoteImageTypes: Set<String> = Set(
+        [UTType.jpeg, .png, .heic, .heif, .gif, .webP].map(\.identifier)
+    )
+
+    /// The largest first frame a peer's image may declare, read from its header
+    /// before ImageIO decodes any pixels. Leaves room for camera originals and
+    /// panoramas while refusing decompression bombs.
+    static let maxRemoteImagePixels = 100_000_000
+
     static func isAllowedRemoteImageType(_ typeIdentifier: CFString?) -> Bool {
-        guard let typeIdentifier,
-              let type = UTType(typeIdentifier as String)
-        else { return false }
-        return type.conforms(to: .image) && !type.conforms(to: UTType.svg)
+        guard let typeIdentifier else { return false }
+        return allowedRemoteImageTypes.contains(typeIdentifier as String)
     }
 
-    static func decodedDownsampledImage(
-        from data: Data,
+    /// Whether a peer's image may be thumbnailed: an allowed format whose
+    /// header declares a size within the pixel budget.
+    static func isAllowedRemoteImage(_ source: CGImageSource, type: CFString?) -> Bool {
+        guard isAllowedRemoteImageType(type),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0
+        else { return false }
+        return width <= maxRemoteImagePixels / height
+    }
+
+    static func decodedDownsampledImage(from data: Data, maxPixelSize: Int, scale: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              isAllowedRemoteImage(source, type: CGImageSourceGetType(source))
+        else { return nil }
+        return downsampledImage(of: source, maxPixelSize: maxPixelSize, scale: scale)
+    }
+
+    static func downsampledImage(
+        of source: CGImageSource,
         maxPixelSize: Int,
         scale: CGFloat,
         shouldCacheImmediately: Bool = true
     ) -> UIImage? {
-        let targetPixelSize = max(maxPixelSize, 1)
-        let imageScale = max(scale, 1)
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
-            return nil
-        }
-        guard Self.isAllowedRemoteImageType(CGImageSourceGetType(source)) else {
-            return nil
-        }
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: shouldCacheImmediately,
-            kCGImageSourceThumbnailMaxPixelSize: targetPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: max(maxPixelSize, 1),
         ] as CFDictionary
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
             return nil
         }
-        return UIImage(cgImage: cgImage, scale: imageScale, orientation: .up)
+        return UIImage(cgImage: cgImage, scale: max(scale, 1), orientation: .up)
     }
 
     static func downsampledImage(from data: Data, maxPixelSize: Int, scale: CGFloat) async -> UIImage? {

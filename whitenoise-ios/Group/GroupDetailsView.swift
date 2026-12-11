@@ -207,6 +207,7 @@ struct GroupDetailsView: View {
         }
         .navigationDestination(isPresented: $showMediaLibrary) {
             SharedMediaLibraryView(conversation: viewModel)
+                .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
         }
         .navigationDestination(isPresented: $showRelays) {
             GroupRelaysView(relays: viewModel.group.relays)
@@ -803,6 +804,7 @@ struct GroupDetailsView: View {
             },
             onSeeAll: { showMediaLibrary = true }
         )
+        .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
     }
 
     // MARK: - Settings

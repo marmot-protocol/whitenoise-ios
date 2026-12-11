@@ -3045,19 +3045,32 @@ final class ConversationViewModel {
         }
     }
 
+    /// An invite the user hasn't accepted never loads media on its own: the
+    /// sender picked the host, so a fetch would reveal the user's address and
+    /// hand the sender's bytes to the decoders before they agreed to the chat.
+    var allowsAutomaticMediaLoads: Bool { !hasPendingInvite }
+
     func data(for media: MessageMediaAttachment) async throws -> Data {
-        try await mediaDownloader.data(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard media.demand.isUserInitiated || allowsAutomaticMediaLoads else { throw AttachmentReadError.unavailable }
+        var media = media
+        // An image read without a tap stops at the size the composer decodes, so
+        // a sender can't push an oversized file into memory and the decoder.
+        if media.demand == .automatic, media.isImage, media.previewByteLimit == nil {
+            media.previewByteLimit = MediaDraftProcessor.maxImageSourceBytes
+        }
+        return try await mediaDownloader.data(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     func admitAutomaticAttachment(for media: MessageMediaAttachment) async -> Int? {
-        await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard allowsAutomaticMediaLoads else { return nil }
+        return await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     /// Requests the images in rows just beyond the viewport under the same
     /// automatic policy a visible row uses, so they are held by the time the
     /// reader reaches them.
     func prefetchMedia(nearVisibleRowKeys visibleRowKeys: Set<String>) {
-        guard MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else {
+        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else {
             mediaPrefetcher.update(candidates: [])
             return
         }
@@ -3093,7 +3106,8 @@ final class ConversationViewModel {
     }
 
     func playbackFileURL(for media: MessageMediaAttachment) async throws -> URL {
-        try await mediaDownloader.playbackFileURL(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard media.demand.isUserInitiated || allowsAutomaticMediaLoads else { throw AttachmentReadError.unavailable }
+        return try await mediaDownloader.playbackFileURL(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     /// The account, runtime and chat custom emoji images belong to; nil once

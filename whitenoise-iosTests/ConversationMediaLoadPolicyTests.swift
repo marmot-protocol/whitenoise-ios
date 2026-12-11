@@ -1,0 +1,57 @@
+import Foundation
+import Testing
+@testable import whitenoise_ios
+@testable import MarmotKit
+
+/// What a conversation lets a media load do when the user didn't tap it.
+@MainActor
+struct ConversationMediaLoadPolicyTests {
+    /// A pending invite's media never loads on its own, whatever the settings:
+    /// the inviter picked the host. A tap still loads, and acceptance re-keys
+    /// the held loads so they run.
+    @Test func pendingInviteRefusesAutomaticMediaLoadsButNotTaps() async throws {
+        let pending = ConversationViewModel(appState: AppState.test(), group: group(name: "invited", pendingConfirmation: true))
+        let accepted = ConversationViewModel(appState: AppState.test(), group: group(name: "joined"))
+        let automatic = photo(demand: .automatic)
+
+        #expect(!pending.allowsAutomaticMediaLoads)
+        #expect(await readError(pending, automatic) == .unavailable)
+        #expect(await pending.admitAutomaticAttachment(for: automatic) == nil)
+        #expect(await readError(pending, photo(demand: .explicit)) != .unavailable)
+        #expect(await readError(accepted, automatic) != .unavailable)
+        let store = MediaAutoDownloadStore.shared
+        #expect(store.attachmentPolicyRevision(allowingAutomaticLoads: false)
+            != store.attachmentPolicyRevision(allowingAutomaticLoads: true))
+    }
+
+    /// An image read without a tap stops at the composer's decode limit; a tap
+    /// reads the whole file.
+    @Test func automaticImageReadsStopAtTheDecodeLimit() async throws {
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "joined"))
+        let oversized = Data(count: MediaDraftProcessor.maxImageSourceBytes + 1)
+
+        #expect(await readError(viewModel, photo(demand: .automatic, localData: oversized))
+            == .previewLimitExceeded(byteCount: oversized.count))
+        let tapped = try await viewModel.data(for: photo(demand: .explicit, localData: oversized))
+        #expect(tapped.count == oversized.count)
+    }
+
+    private func photo(demand: AttachmentDemand, localData: Data? = nil) -> MessageMediaAttachment {
+        var media = MessageMediaAttachment(
+            id: "photo", reference: encryptedMediaReference(sourceEpoch: 1), fileName: "a.jpg",
+            mediaType: "image/jpeg", dim: nil, localData: localData,
+            localTarget: AttachmentLocalTargetFfi(messageIdHex: hex("01"), sourceMessageIdHex: hex("01"), attachmentIndex: 0)
+        )
+        media.demand = demand
+        return media
+    }
+
+    private func readError(_ viewModel: ConversationViewModel, _ media: MessageMediaAttachment) async -> AttachmentReadError? {
+        do {
+            _ = try await viewModel.data(for: media)
+            return nil
+        } catch {
+            return error as? AttachmentReadError
+        }
+    }
+}

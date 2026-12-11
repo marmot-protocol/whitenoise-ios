@@ -1606,6 +1606,7 @@ struct ConversationView: View {
                         }
                     )
                     .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
                     .appAppearance()
                 }
             }
@@ -3297,6 +3298,7 @@ struct ConversationView: View {
         .environment(\.stickerAssets, viewModel.stickerAssets)
         .environment(\.stickerLibrary, viewModel.stickerLibrary)
         .environment(\.mediaUploadProgress, viewModel.composer.uploadProgress)
+        .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
     }
 
     private var timelineBottomSentinel: some View {
@@ -5431,6 +5433,7 @@ struct ConversationView: View {
                     if canInteract {
                         menu.reactionRow
                             .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                            .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
                             .frame(width: surfaceWidth, alignment: outgoing ? .trailing : .leading)
                             .position(x: surfaceCenterX, y: layout.groupTop + MessageActionsPresentation.reactionHeight / 2)
                             .allowsHitTesting(presented)
