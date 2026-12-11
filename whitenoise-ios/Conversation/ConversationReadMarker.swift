@@ -16,11 +16,21 @@ final class ConversationReadMarker {
         let orderKey: TimelineHistoryOrderKey
     }
 
-    private struct UnplacedSavedMarker: Equatable {
+    struct UnplacedSavedMarker: Equatable, Sendable {
         let messageIdHex: String
         let unreadCount: UInt64?
         let firstUnreadMessageIdHex: String?
         let hasMoreAfter: Bool
+    }
+
+    struct ReadBoundary: Equatable, Sendable {
+        let highestReadWatermark: Watermark?
+        let unplacedSavedMarker: UnplacedSavedMarker?
+
+        nonisolated static let none = ReadBoundary(
+            highestReadWatermark: nil,
+            unplacedSavedMarker: nil
+        )
     }
 
     enum PendingFlushDecision: Equatable {
@@ -82,6 +92,15 @@ final class ConversationReadMarker {
     private var readMarkTask: Task<Void, Never>?
     private var readMarkTaskID: UUID?
     private var failedFlushAttempts = 0
+
+    /// Current read-anchor state (highest local canonical watermark plus any
+    /// newer off-window saved read marker reported by MDK).
+    var readBoundary: ReadBoundary {
+        ReadBoundary(
+            highestReadWatermark: highestReadWatermark,
+            unplacedSavedMarker: unplacedSavedMarker
+        )
+    }
 
     /// The highest canonical watermark already read in this conversation
     /// (flushed, in flight, or pending flush).
@@ -333,21 +352,20 @@ final class ConversationReadMarker {
         }
     }
 
-    private func allowsCandidateAgainstUnplacedSavedMarker(
-        _ candidateKey: TimelineHistoryOrderKey
+    /// Canonical off-window read-boundary policy shared by read-marker
+    /// advancement and unread-mention projection. Never compares timestamps
+    /// across epochs: uses the in-window `firstUnreadKey` when loaded, permits
+    /// live-tail rows when an earlier `firstUnreadMessageIdHex` has positive
+    /// unread count, and otherwise fails closed.
+    nonisolated static func allowsCandidateAgainstUnplacedSavedMarker(
+        _ candidateKey: TimelineHistoryOrderKey,
+        marker: UnplacedSavedMarker,
+        firstUnreadKey: TimelineHistoryOrderKey?
     ) -> Bool {
-        promoteUnplacedSavedMarkerIfPossible()
-        guard let marker = unplacedSavedMarker else { return true }
-        if marker.messageIdHex == flushedWatermark?.messageIdHex {
-            unplacedSavedMarker = nil
-            return true
-        }
         // When MDK's authoritative first-unread row is in the loaded window,
         // canonical comparison against it cleanly separates read and unread
         // rows without comparing timestamps across epochs.
-        if let firstUnreadID = marker.firstUnreadMessageIdHex,
-           let firstUnreadKey = orderKey(firstUnreadID),
-           !firstUnreadKey.isUnresolvedOptimistic {
+        if let firstUnreadKey, !firstUnreadKey.isUnresolvedOptimistic {
             return candidateKey >= firstUnreadKey
         }
         // At the live tail (`!hasMoreAfter`) with an authoritative positive
@@ -362,6 +380,22 @@ final class ConversationReadMarker {
         // Otherwise (historical page, zero unread, or unknown off-window marker
         // placement) fail closed rather than regressing a newer saved marker.
         return false
+    }
+
+    private func allowsCandidateAgainstUnplacedSavedMarker(
+        _ candidateKey: TimelineHistoryOrderKey
+    ) -> Bool {
+        promoteUnplacedSavedMarkerIfPossible()
+        guard let marker = unplacedSavedMarker else { return true }
+        if marker.messageIdHex == flushedWatermark?.messageIdHex {
+            unplacedSavedMarker = nil
+            return true
+        }
+        return Self.allowsCandidateAgainstUnplacedSavedMarker(
+            candidateKey,
+            marker: marker,
+            firstUnreadKey: marker.firstUnreadMessageIdHex.flatMap(orderKey)
+        )
     }
 
     private func pruneSupersededPendingWatermark() {

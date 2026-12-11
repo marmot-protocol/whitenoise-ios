@@ -14,7 +14,20 @@ nonisolated enum UnreadMentionProjection {
         let isReadableMessage: Bool
         let mentionedAccountIds: Set<String>
         let orderKey: TimelineHistoryOrderKey?
-        let timelineAt: UInt64
+    }
+
+    private struct ResolvedAnchors {
+        let readBoundary: ConversationReadMarker.ReadBoundary
+        let watermarkIndex: Int?
+        let unplacedFirstUnreadKey: TimelineHistoryOrderKey?
+        let unplacedFirstUnreadIndex: Int?
+        let readAnchorMessageIdHex: String?
+        let readAnchorIndex: Int?
+        let firstUnreadMessageIdHex: String?
+        let firstUnreadKey: TimelineHistoryOrderKey?
+        let firstUnreadIndex: Int?
+        let hasMoreAfter: Bool
+        let hasKnownUnreadMessages: Bool
     }
 
     /// Extracts canonical lowercase pubkey hexes for profile mentions embedded
@@ -30,10 +43,10 @@ nonisolated enum UnreadMentionProjection {
     static func unreadMentionMessageIDs(
         in candidates: [Candidate],
         myAccountIdHex: String?,
+        readBoundary: ConversationReadMarker.ReadBoundary = .none,
         readAnchorMessageIdHex: String?,
-        readAnchorOrderKey: TimelineHistoryOrderKey?,
-        readAnchorTimelineAt: UInt64?,
         firstUnreadMessageIdHex: String?,
+        hasMoreAfter: Bool = false,
         hasKnownUnreadMessages: Bool,
         visitedMessageIDs: Set<String>
     ) -> [String] {
@@ -44,20 +57,34 @@ nonisolated enum UnreadMentionProjection {
               !candidates.isEmpty
         else { return [] }
 
-        let anchorIndex = readAnchorMessageIdHex
-            .flatMap { $0.isEmpty ? nil : $0 }
-            .flatMap { id in candidates.firstIndex { $0.messageIdHex == id } }
-        let firstUnreadIndex = firstUnreadMessageIdHex
-            .flatMap { $0.isEmpty ? nil : $0 }
-            .flatMap { id in candidates.firstIndex { $0.messageIdHex == id } }
-
-        let hasAnyAnchor = readAnchorOrderKey != nil
-            || anchorIndex != nil
-            || firstUnreadIndex != nil
-            || readAnchorTimelineAt != nil
-        if !hasAnyAnchor && !hasKnownUnreadMessages {
-            return []
+        let normalizedReadAnchor = normalizedNonEmpty(readAnchorMessageIdHex)
+        let normalizedFirstUnread = normalizedNonEmpty(firstUnreadMessageIdHex)
+        let watermarkIndex = readBoundary.highestReadWatermark.flatMap { watermark in
+            candidates.firstIndex { $0.messageIdHex == watermark.messageIdHex }
         }
+        let unplacedFirstUnreadIndex = readBoundary.unplacedSavedMarker?.firstUnreadMessageIdHex
+            .flatMap(normalizedNonEmpty)
+            .flatMap { id in candidates.firstIndex { $0.messageIdHex == id } }
+        let readAnchorIndex = normalizedReadAnchor.flatMap { id in
+            candidates.firstIndex { $0.messageIdHex == id }
+        }
+        let firstUnreadIndex = normalizedFirstUnread.flatMap { id in
+            candidates.firstIndex { $0.messageIdHex == id }
+        }
+
+        let anchors = ResolvedAnchors(
+            readBoundary: readBoundary,
+            watermarkIndex: watermarkIndex,
+            unplacedFirstUnreadKey: unplacedFirstUnreadIndex.flatMap { candidates[$0].orderKey },
+            unplacedFirstUnreadIndex: unplacedFirstUnreadIndex,
+            readAnchorMessageIdHex: normalizedReadAnchor,
+            readAnchorIndex: readAnchorIndex,
+            firstUnreadMessageIdHex: normalizedFirstUnread,
+            firstUnreadKey: firstUnreadIndex.flatMap { candidates[$0].orderKey },
+            firstUnreadIndex: firstUnreadIndex,
+            hasMoreAfter: hasMoreAfter,
+            hasKnownUnreadMessages: hasKnownUnreadMessages
+        )
 
         var result: [String] = []
         for (index, candidate) in candidates.enumerated() {
@@ -65,14 +92,7 @@ nonisolated enum UnreadMentionProjection {
                   !candidate.isFromMe,
                   !candidate.isDeleted,
                   candidate.isReadableMessage,
-                  isPastReadAnchor(
-                      candidate: candidate,
-                      index: index,
-                      anchorIndex: anchorIndex,
-                      firstUnreadIndex: firstUnreadIndex,
-                      readAnchorOrderKey: readAnchorOrderKey,
-                      readAnchorTimelineAt: readAnchorTimelineAt
-                  ),
+                  isPastReadAnchor(candidate: candidate, index: index, anchors: anchors),
                   candidate.mentionedAccountIds.contains(where: { $0.lowercased() == myAccountIdHex })
             else { continue }
             result.append(candidate.messageIdHex)
@@ -80,29 +100,113 @@ nonisolated enum UnreadMentionProjection {
         return result
     }
 
+    private static func normalizedNonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
+
     private static func isPastReadAnchor(
         candidate: Candidate,
         index: Int,
-        anchorIndex: Int?,
-        firstUnreadIndex: Int?,
-        readAnchorOrderKey: TimelineHistoryOrderKey?,
-        readAnchorTimelineAt: UInt64?
+        anchors: ResolvedAnchors
     ) -> Bool {
-        if let readAnchorOrderKey, !readAnchorOrderKey.isUnresolvedOptimistic {
-            if let candidateKey = candidate.orderKey, !candidateKey.isUnresolvedOptimistic {
-                return candidateKey > readAnchorOrderKey
+        // 1. Honor any newer off-window saved read marker reported by MDK
+        //    (e.g. when another linked device read ahead) before consulting an
+        //    older local watermark, sharing ConversationReadMarker's exact
+        //    fail-closed policy without cross-epoch timestamp comparisons.
+        if let unplaced = anchors.readBoundary.unplacedSavedMarker {
+            guard allowsCandidate(
+                candidate,
+                index: index,
+                against: unplaced,
+                firstUnreadKey: anchors.unplacedFirstUnreadKey,
+                firstUnreadIndex: anchors.unplacedFirstUnreadIndex
+            ) else {
+                return false
             }
+            if let watermark = anchors.readBoundary.highestReadWatermark {
+                return isStrictlyAfter(
+                    candidate: candidate,
+                    index: index,
+                    watermark: watermark,
+                    watermarkIndex: anchors.watermarkIndex
+                )
+            }
+            return true
         }
-        if let anchorIndex {
-            return index > anchorIndex
+
+        // 2. Otherwise use the highest locally resolved canonical watermark.
+        if let watermark = anchors.readBoundary.highestReadWatermark {
+            return isStrictlyAfter(
+                candidate: candidate,
+                index: index,
+                watermark: watermark,
+                watermarkIndex: anchors.watermarkIndex
+            )
+        }
+
+        // 3. No local watermark yet, but snapshot reported a saved read anchor.
+        if let anchorID = anchors.readAnchorMessageIdHex {
+            if let anchorIndex = anchors.readAnchorIndex {
+                return index > anchorIndex
+            }
+            let syntheticUnplaced = ConversationReadMarker.UnplacedSavedMarker(
+                messageIdHex: anchorID,
+                unreadCount: anchors.hasKnownUnreadMessages ? 1 : 0,
+                firstUnreadMessageIdHex: anchors.firstUnreadMessageIdHex,
+                hasMoreAfter: anchors.hasMoreAfter
+            )
+            return allowsCandidate(
+                candidate,
+                index: index,
+                against: syntheticUnplaced,
+                firstUnreadKey: anchors.firstUnreadKey,
+                firstUnreadIndex: anchors.firstUnreadIndex
+            )
+        }
+
+        // 4. Never-read conversation with no saved read anchor.
+        if let firstUnreadIndex = anchors.firstUnreadIndex {
+            return index >= firstUnreadIndex
+        }
+        return anchors.hasKnownUnreadMessages
+    }
+
+    private static func allowsCandidate(
+        _ candidate: Candidate,
+        index: Int,
+        against marker: ConversationReadMarker.UnplacedSavedMarker,
+        firstUnreadKey: TimelineHistoryOrderKey?,
+        firstUnreadIndex: Int?
+    ) -> Bool {
+        if let candidateKey = candidate.orderKey, !candidateKey.isUnresolvedOptimistic {
+            return ConversationReadMarker.allowsCandidateAgainstUnplacedSavedMarker(
+                candidateKey,
+                marker: marker,
+                firstUnreadKey: firstUnreadKey
+            )
         }
         if let firstUnreadIndex {
             return index >= firstUnreadIndex
         }
-        if let readAnchorTimelineAt {
-            return candidate.timelineAt > readAnchorTimelineAt
+        return false
+    }
+
+    private static func isStrictlyAfter(
+        candidate: Candidate,
+        index: Int,
+        watermark: ConversationReadMarker.Watermark,
+        watermarkIndex: Int?
+    ) -> Bool {
+        if !watermark.orderKey.isUnresolvedOptimistic,
+           let candidateKey = candidate.orderKey,
+           !candidateKey.isUnresolvedOptimistic {
+            return candidateKey > watermark.orderKey
         }
-        return true
+        if let watermarkIndex {
+            return index > watermarkIndex
+        }
+        return false
     }
 
     private static func collectMentions(in blocks: [MarkdownBlockFfi], into ids: inout Set<String>) {

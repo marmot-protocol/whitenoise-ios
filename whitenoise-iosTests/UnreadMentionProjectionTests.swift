@@ -25,6 +25,7 @@ struct UnreadMentionProjectionTests {
 
     private static func candidate(
         id: String,
+        epoch: UInt64 = 1,
         timelineAt: UInt64,
         isFromMe: Bool = false,
         isDeleted: Bool = false,
@@ -37,8 +38,19 @@ struct UnreadMentionProjectionTests {
             isDeleted: isDeleted,
             isReadableMessage: isReadableMessage,
             mentionedAccountIds: mentionedAccountIds,
-            orderKey: orderKey(timelineAt: timelineAt, id: id),
-            timelineAt: timelineAt
+            orderKey: orderKey(epoch: epoch, timelineAt: timelineAt, id: id)
+        )
+    }
+
+    private static func boundary(
+        watermark candidate: UnreadMentionProjection.Candidate? = nil,
+        unplaced: ConversationReadMarker.UnplacedSavedMarker? = nil
+    ) -> ConversationReadMarker.ReadBoundary {
+        ConversationReadMarker.ReadBoundary(
+            highestReadWatermark: candidate.flatMap { c in
+                c.orderKey.map { ConversationReadMarker.Watermark(messageIdHex: c.messageIdHex, orderKey: $0) }
+            },
+            unplacedSavedMarker: unplaced
         )
     }
 
@@ -92,9 +104,8 @@ struct UnreadMentionProjectionTests {
         let result = UnreadMentionProjection.unreadMentionMessageIDs(
             in: [m1, m2, m3, m4, m5],
             myAccountIdHex: Self.meHex,
+            readBoundary: Self.boundary(watermark: m2),
             readAnchorMessageIdHex: "m2",
-            readAnchorOrderKey: m2.orderKey,
-            readAnchorTimelineAt: 200,
             firstUnreadMessageIdHex: "m3",
             hasKnownUnreadMessages: true,
             visitedMessageIDs: []
@@ -114,9 +125,8 @@ struct UnreadMentionProjectionTests {
         let result = UnreadMentionProjection.unreadMentionMessageIDs(
             in: [anchor, ownMention, deletedMention, systemMention, otherMention, validMention],
             myAccountIdHex: Self.meHex,
+            readBoundary: Self.boundary(watermark: anchor),
             readAnchorMessageIdHex: "anchor",
-            readAnchorOrderKey: anchor.orderKey,
-            readAnchorTimelineAt: 100,
             firstUnreadMessageIdHex: nil,
             hasKnownUnreadMessages: true,
             visitedMessageIDs: []
@@ -134,9 +144,8 @@ struct UnreadMentionProjectionTests {
         let initial = UnreadMentionProjection.unreadMentionMessageIDs(
             in: candidates,
             myAccountIdHex: Self.meHex,
+            readBoundary: Self.boundary(watermark: anchor),
             readAnchorMessageIdHex: "anchor",
-            readAnchorOrderKey: anchor.orderKey,
-            readAnchorTimelineAt: 100,
             firstUnreadMessageIdHex: nil,
             hasKnownUnreadMessages: true,
             visitedMessageIDs: []
@@ -146,9 +155,8 @@ struct UnreadMentionProjectionTests {
         let afterFirst = UnreadMentionProjection.unreadMentionMessageIDs(
             in: candidates,
             myAccountIdHex: Self.meHex,
+            readBoundary: Self.boundary(watermark: anchor),
             readAnchorMessageIdHex: "anchor",
-            readAnchorOrderKey: anchor.orderKey,
-            readAnchorTimelineAt: 100,
             firstUnreadMessageIdHex: nil,
             hasKnownUnreadMessages: true,
             visitedMessageIDs: ["first"]
@@ -158,9 +166,8 @@ struct UnreadMentionProjectionTests {
         let afterAll = UnreadMentionProjection.unreadMentionMessageIDs(
             in: candidates,
             myAccountIdHex: Self.meHex,
+            readBoundary: Self.boundary(watermark: anchor),
             readAnchorMessageIdHex: "anchor",
-            readAnchorOrderKey: anchor.orderKey,
-            readAnchorTimelineAt: 100,
             firstUnreadMessageIdHex: nil,
             hasKnownUnreadMessages: true,
             visitedMessageIDs: ["first", "second"]
@@ -168,7 +175,7 @@ struct UnreadMentionProjectionTests {
         #expect(afterAll.isEmpty)
     }
 
-    @Test func fallsBackToFirstUnreadOrNeverReadUnreadFlagWhenReadAnchorEvicted() {
+    @Test func fallsBackToFirstUnreadOrNeverReadUnreadFlagWhenNoSavedReadAnchorExists() {
         let m1 = Self.candidate(id: "m1", timelineAt: 100, mentionedAccountIds: [Self.meHex])
         let m2 = Self.candidate(id: "m2", timelineAt: 200, mentionedAccountIds: [Self.meHex])
 
@@ -176,9 +183,8 @@ struct UnreadMentionProjectionTests {
         #expect(UnreadMentionProjection.unreadMentionMessageIDs(
             in: [m1, m2],
             myAccountIdHex: Self.meHex,
+            readBoundary: .none,
             readAnchorMessageIdHex: nil,
-            readAnchorOrderKey: nil,
-            readAnchorTimelineAt: nil,
             firstUnreadMessageIdHex: nil,
             hasKnownUnreadMessages: false,
             visitedMessageIDs: []
@@ -188,9 +194,8 @@ struct UnreadMentionProjectionTests {
         #expect(UnreadMentionProjection.unreadMentionMessageIDs(
             in: [m1, m2],
             myAccountIdHex: Self.meHex,
+            readBoundary: .none,
             readAnchorMessageIdHex: nil,
-            readAnchorOrderKey: nil,
-            readAnchorTimelineAt: nil,
             firstUnreadMessageIdHex: "m2",
             hasKnownUnreadMessages: true,
             visitedMessageIDs: []
@@ -200,13 +205,128 @@ struct UnreadMentionProjectionTests {
         #expect(UnreadMentionProjection.unreadMentionMessageIDs(
             in: [m1, m2],
             myAccountIdHex: Self.meHex,
+            readBoundary: .none,
             readAnchorMessageIdHex: nil,
-            readAnchorOrderKey: nil,
-            readAnchorTimelineAt: nil,
             firstUnreadMessageIdHex: nil,
             hasKnownUnreadMessages: true,
             visitedMessageIDs: []
         ) == ["m1", "m2"])
+    }
+
+    @Test func honorsNewerOffWindowSavedReadMarkerOverOlderResolvedWatermark() throws {
+        let m1 = Self.candidate(id: "m1", timelineAt: 100)
+        let m2 = Self.candidate(id: "m2", timelineAt: 200, mentionedAccountIds: [Self.meHex])
+        let m3 = Self.candidate(id: "m3", timelineAt: 300, mentionedAccountIds: [Self.meHex])
+        let m4 = Self.candidate(id: "m4", timelineAt: 400, mentionedAccountIds: [Self.meHex])
+        let keysByID: [String: TimelineHistoryOrderKey] = [
+            "m1": try #require(m1.orderKey),
+            "m2": try #require(m2.orderKey),
+            "m3": try #require(m3.orderKey),
+            "m4": try #require(m4.orderKey),
+        ]
+
+        // Seed an in-window watermark at m1, then advance via another linked device
+        // to an off-window marker m50 with zero unread messages.
+        let readMarker = ConversationReadMarker(
+            groupIdHex: Self.thirdHex,
+            appState: nil,
+            orderKey: { keysByID[$0] },
+            onChatListRowUpdated: nil
+        )
+        readMarker.seedFlushedWatermark(messageIdHex: "m1", unreadCount: 3, firstUnreadMessageIdHex: "m2", hasMoreAfter: true)
+        #expect(readMarker.readBoundary.highestReadWatermark?.messageIdHex == "m1")
+        #expect(readMarker.readBoundary.unplacedSavedMarker == nil)
+
+        readMarker.seedFlushedWatermark(messageIdHex: "m50", unreadCount: 0, firstUnreadMessageIdHex: nil, hasMoreAfter: true)
+        #expect(readMarker.readBoundary.highestReadWatermark?.messageIdHex == "m1")
+        #expect(readMarker.readBoundary.unplacedSavedMarker?.messageIdHex == "m50")
+
+        // Already-read mentions m2..m4 must not remain in the chip despite m1 being earlier.
+        #expect(UnreadMentionProjection.unreadMentionMessageIDs(
+            in: [m1, m2, m3, m4],
+            myAccountIdHex: Self.meHex,
+            readBoundary: readMarker.readBoundary,
+            readAnchorMessageIdHex: "m50",
+            firstUnreadMessageIdHex: nil,
+            hasMoreAfter: true,
+            hasKnownUnreadMessages: false,
+            visitedMessageIDs: []
+        ).isEmpty)
+
+        // When the off-window marker still has an in-window firstUnread at m3,
+        // m2 (already read by the linked device) stays excluded while m3 and m4 appear.
+        readMarker.seedFlushedWatermark(messageIdHex: "m2_5", unreadCount: 2, firstUnreadMessageIdHex: "m3", hasMoreAfter: false)
+        #expect(UnreadMentionProjection.unreadMentionMessageIDs(
+            in: [m1, m2, m3, m4],
+            myAccountIdHex: Self.meHex,
+            readBoundary: readMarker.readBoundary,
+            readAnchorMessageIdHex: "m2_5",
+            firstUnreadMessageIdHex: "m3",
+            hasMoreAfter: false,
+            hasKnownUnreadMessages: true,
+            visitedMessageIDs: []
+        ) == ["m3", "m4"])
+    }
+
+    @Test func offWindowReadAnchorUsesCanonicalBoundariesInsteadOfCrossEpochTimestamps() {
+        // Epoch-1 mention has a LATER wall-clock timestamp (300) than an off-window
+        // epoch-2 read marker (e.g. time 200), yet epoch 1 precedes epoch 2 canonically.
+        let epoch1Mention = Self.candidate(id: "e1", epoch: 1, timelineAt: 300, mentionedAccountIds: [Self.meHex])
+        // Epoch-2 unread mention has an EARLIER wall-clock timestamp (150), yet epoch 2
+        // follows epoch 1 canonically.
+        let epoch2Mention = Self.candidate(id: "e2", epoch: 2, timelineAt: 150, mentionedAccountIds: [Self.meHex])
+
+        // Off-window read anchor with zero unread messages must fail closed and never
+        // surface epoch1Mention based on timestamp comparison.
+        #expect(UnreadMentionProjection.unreadMentionMessageIDs(
+            in: [epoch1Mention],
+            myAccountIdHex: Self.meHex,
+            readBoundary: .none,
+            readAnchorMessageIdHex: "off-window-epoch2-read",
+            firstUnreadMessageIdHex: nil,
+            hasMoreAfter: true,
+            hasKnownUnreadMessages: false,
+            visitedMessageIDs: []
+        ).isEmpty)
+
+        // Off-window read anchor on a historical page (hasMoreAfter = true) without
+        // firstUnread in the loaded window fails closed conservatively.
+        #expect(UnreadMentionProjection.unreadMentionMessageIDs(
+            in: [epoch1Mention],
+            myAccountIdHex: Self.meHex,
+            readBoundary: .none,
+            readAnchorMessageIdHex: "off-window-epoch2-read",
+            firstUnreadMessageIdHex: "off-window-first-unread",
+            hasMoreAfter: true,
+            hasKnownUnreadMessages: true,
+            visitedMessageIDs: []
+        ).isEmpty)
+
+        // When firstUnreadMessageIdHex is in-window at epoch2Mention, canonical orderKey
+        // includes epoch2Mention and excludes epoch1Mention even though 150 < 300.
+        #expect(UnreadMentionProjection.unreadMentionMessageIDs(
+            in: [epoch1Mention, epoch2Mention],
+            myAccountIdHex: Self.meHex,
+            readBoundary: .none,
+            readAnchorMessageIdHex: "off-window-anchor",
+            firstUnreadMessageIdHex: "e2",
+            hasMoreAfter: false,
+            hasKnownUnreadMessages: true,
+            visitedMessageIDs: []
+        ) == ["e2"])
+
+        // At the live tail (!hasMoreAfter) with positive unread count and an earlier
+        // off-window firstUnread, epoch2Mention is included regardless of wall-clock skew.
+        #expect(UnreadMentionProjection.unreadMentionMessageIDs(
+            in: [epoch2Mention],
+            myAccountIdHex: Self.meHex,
+            readBoundary: .none,
+            readAnchorMessageIdHex: "off-window-epoch1-read",
+            firstUnreadMessageIdHex: "off-window-epoch1-first-unread",
+            hasMoreAfter: false,
+            hasKnownUnreadMessages: true,
+            visitedMessageIDs: []
+        ) == ["e2"])
     }
 
     @Test func markdownProjectionCacheReusesMentionedAccountIdsPerMessage() throws {
