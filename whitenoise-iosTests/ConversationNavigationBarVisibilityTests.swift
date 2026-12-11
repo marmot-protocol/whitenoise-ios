@@ -4,7 +4,6 @@ import UIKit
 @testable import whitenoise_ios
 
 @MainActor
-@Suite
 struct ConversationNavigationBarVisibilityTests {
     @Test func conversationHidesTheBarAndRestoresItForDetailsAndBack() async throws {
         let root = UIViewController()
@@ -50,7 +49,7 @@ struct ConversationNavigationBarVisibilityTests {
             #expect(navigation.navigationBar.isHidden)
 
             navigation.popViewController(animated: false)
-            try await settleLayout(window) { navigation.navigationBar.isHidden }
+            try await settleLayout(window) { !navigation.navigationBar.isHidden }
             #expect(!navigation.navigationBar.isHidden)
         }
     }
@@ -78,6 +77,27 @@ struct ConversationNavigationBarVisibilityTests {
             outgoing.endAppearanceTransition()
             window.layoutIfNeeded()
             #expect(navigation.navigationBar.isHidden)
+        }
+    }
+
+    @Test func conversationKeepsTheBarHiddenWhenOutgoingLeavesBeforeIncomingAppears() async throws {
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        try await withHostedWindow(navigation) { window in
+            let (outgoingScreen, outgoing) = ManualAppearanceScreen.make()
+            navigation.pushViewController(outgoingScreen, animated: false)
+            outgoing.beginAppearanceTransition(true, animated: false)
+            outgoing.endAppearanceTransition()
+            window.layoutIfNeeded()
+            #expect(navigation.isNavigationBarHidden)
+
+            // Incoming conversation is already on top, but its own viewWillAppear has not run yet.
+            let (incomingScreen, _) = ManualAppearanceScreen.make()
+            navigation.pushViewController(incomingScreen, animated: false)
+            outgoing.beginAppearanceTransition(false, animated: false)
+            outgoing.endAppearanceTransition()
+            window.layoutIfNeeded()
+
+            #expect(navigation.isNavigationBarHidden)
         }
     }
 

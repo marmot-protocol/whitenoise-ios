@@ -54,6 +54,9 @@ struct ChatsListView: View {
     @State private var showChatSyncInfo = false
     @State private var showAddProfile = false
     @State private var dismissAddProfileAfterSettingsRemoval = false
+    @State private var pendingChatCoordinator = PendingChatNavigationCoordinator()
+    @State private var pendingChatTask: Task<Void, Never>?
+    @State private var pendingChatTaskID = UUID()
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// The selected chat's identifiers, restored into the split detail column. No message content.
     @SceneStorage("chats.selectedGroupIdHex") private var storedSelectedGroupIdHex: String?
@@ -244,6 +247,12 @@ struct ChatsListView: View {
             if !isOpen {
                 showDevices = false
                 showShareInDetail = false
+                reconcilePendingChatNavigation(unwindCommitted: true)
+            }
+        }
+        .onChange(of: showDevices) { _, isOpen in
+            if !isOpen {
+                reconcilePendingChatNavigation(unwindCommitted: true)
             }
         }
         // The stored chat's row may arrive after the first bind; retry as rows change.
@@ -253,6 +262,7 @@ struct ChatsListView: View {
         .sheet(isPresented: $showAddProfile, onDismiss: {
             secondarySheetVisible = false
             dismissAddProfileAfterSettingsRemoval = false
+            reconcilePendingChatNavigation()
         }) {
             AddProfileSheet(onCompletion: completeAddedProfile)
         }
@@ -533,16 +543,24 @@ struct ChatsListView: View {
                 Text(LinkThisDeviceCopy.offer)
             }
         let presentedColumn = observedColumn
-            .sheet(isPresented: $showDiagnosticsPrompt) {
+            .sheet(isPresented: $showDiagnosticsPrompt, onDismiss: {
+                reconcilePendingChatNavigation()
+            }) {
                 DiagnosticsConsentSheet()
                     .appAppearance()
             }
-            .sheet(isPresented: $showNewChat, onDismiss: { secondarySheetVisible = false }) {
+            .sheet(isPresented: $showNewChat, onDismiss: {
+                secondarySheetVisible = false
+                reconcilePendingChatNavigation()
+            }) {
                 NewChatFlowView()
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()
             }
-            .sheet(isPresented: $showChatSyncInfo, onDismiss: { secondarySheetVisible = false }) {
+            .sheet(isPresented: $showChatSyncInfo, onDismiss: {
+                secondarySheetVisible = false
+                reconcilePendingChatNavigation()
+            }) {
                 let closedInfo = appState.deviceLinks.infoSheetClosedChats
                 LinkedDevicesChatSyncInfoSheet(
                     closedChats: closedInfo.count,
@@ -551,7 +569,10 @@ struct ChatsListView: View {
                     .onAppear { secondarySheetVisible = true }
                     .appAppearance()
             }
-            .sheet(item: incomingFileShareBinding, onDismiss: { secondarySheetVisible = false }) { _ in
+            .sheet(item: incomingFileShareBinding, onDismiss: {
+                secondarySheetVisible = false
+                reconcilePendingChatNavigation()
+            }) { _ in
                 IncomingFileChatPicker(
                     readiness: "\(viewModel?.currentAccount ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)",
                     loadDestinations: { try await viewModel?.incomingFileDestinations() },
@@ -590,6 +611,7 @@ struct ChatsListView: View {
                 }
                 if oldCount > 0 && count == 0 {
                     viewModel?.refreshDisplayProjections()
+                    reconcilePendingChatNavigation(unwindCommitted: true)
                 }
             }
             .onChange(of: path) { _, newPath in
@@ -632,18 +654,22 @@ struct ChatsListView: View {
     }
 
     /// Navigate into a chat requested via `AppState.pendingChatId`, closing any
-    /// presenting sheets (composer, account switcher and its nested QR/profile
-    /// sheets) so the pushed conversation lands on top.
+    /// presenting navigation sheets so the pushed conversation lands cleanly.
     ///
-    /// Two-phase on purpose: replacing the path in one shot while a deep
-    /// stack (details → profile → flow sheet) is tearing down makes
-    /// NavigationStack silently restore the old path. Popping to root always
-    /// sticks; the clean push follows once the unwind has settled. The
-    /// pending id stays set until the final phase so deeper views' unwind
-    /// observers are guaranteed to see it.
+    /// Waits on SwiftUI's sheet `onDismiss` and navigation-unwind callbacks via
+    /// `PendingChatNavigationCoordinator` instead of pushing mid-dismissal
+    /// (#1309). Leaves `showDiagnosticsPrompt` open for the user to finish, and
+    /// bounds every wait with a terminal cancellation fallback so requests never
+    /// stay stranded in `AppState.pendingChatId`.
     private func consumePendingChat() {
-        guard let newId = appState.pendingChatId else { return }
+        guard let request = currentPendingChatRequest else { return }
         let performance = appState.navigation.pendingChatPerformance
+        let hadNonEmptyStack = !path.isEmpty || showSettings || showDevices
+
+        pendingChatTask?.cancel()
+        pendingChatTask = nil
+        pendingChatTaskID = UUID()
+
         showNewChat = false
         showAddProfile = false
         showSettings = false
@@ -652,31 +678,143 @@ struct ChatsListView: View {
         exitSearch()
         scope = .active
         path = []
-        Task { @MainActor in
-            // Cascaded dismissals (flow sheet → profile → details) each take
-            // an animation beat, and a push landing mid-cascade gets
-            // reverted. No fixed delay wins that race, so push, observe
-            // whether the stack kept it, and retry until it sticks.
-            for attempt in 0..<8 {
-                try? await Task.sleep(nanoseconds: attempt == 0 ? 350_000_000 : 450_000_000)
-                guard appState.pendingChatId == newId,
-                      appState.navigation.pendingChatPerformance === performance else { return }
-                // Re-read the anchor so a newer jump for the same chat wins.
+
+        let action = pendingChatCoordinator.begin(
+            request,
+            blockers: pendingChatBlockers,
+            hadNonEmptyStack: hadNonEmptyStack
+        )
+        handlePendingChatAction(action, performance: performance)
+    }
+
+    private var currentPendingChatRequest: PendingChatNavigationRequest? {
+        guard let groupIdHex = appState.pendingChatId else { return nil }
+        return PendingChatNavigationRequest(
+            groupIdHex: groupIdHex,
+            performanceID: appState.navigation.pendingChatPerformance?.id
+        )
+    }
+
+    private var pendingChatBlockers: PendingChatNavigationBlockers {
+        PendingChatNavigationBlockers(
+            hasDismissingSheet: showNewChat
+                || showAddProfile
+                || showChatSyncInfo
+                || secondarySheetVisible
+                || appState.navigation.incomingFileShare != nil,
+            hasDiagnosticsPrompt: showDiagnosticsPrompt,
+            hasUnwindingNavigation: !path.isEmpty || showSettings || showDevices
+        )
+    }
+
+    private func reconcilePendingChatNavigation(unwindCommitted: Bool = false) {
+        let performance = appState.navigation.pendingChatPerformance
+        let action = pendingChatCoordinator.blockersChanged(
+            pendingChatBlockers,
+            currentRequest: currentPendingChatRequest,
+            unwindCommitted: unwindCommitted
+        )
+        handlePendingChatAction(action, performance: performance)
+    }
+
+    private func handlePendingChatAction(
+        _ action: PendingChatNavigationAction,
+        performance: ConversationOpenPerformance?
+    ) {
+        switch action {
+        case .idle:
+            return
+        case .wait:
+            guard pendingChatTask == nil,
+                  let activeRequest = pendingChatCoordinator.activeRequest
+            else { return }
+            let token = UUID()
+            pendingChatTaskID = token
+            pendingChatTask?.cancel()
+            pendingChatTask = Task { @MainActor in
+                defer {
+                    if pendingChatTaskID == token {
+                        pendingChatTask = nil
+                    }
+                }
+                do {
+                    try await Task.sleep(for: PendingChatNavigationCoordinator.defaultTimeout)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, pendingChatTaskID == token else { return }
+                let timeoutAction = pendingChatCoordinator.timeoutExpired(
+                    for: activeRequest,
+                    currentRequest: currentPendingChatRequest
+                )
+                handlePendingChatAction(timeoutAction, performance: performance)
+            }
+        case .push(let request, let confirmStickiness):
+            pendingChatTask?.cancel()
+            pendingChatTask = nil
+            guard currentPendingChatRequest == request,
+                  appState.navigation.pendingChatPerformance === performance
+            else { return }
+            if !confirmStickiness {
                 let target = ChatNavigationTarget(
-                    groupIdHex: newId,
+                    groupIdHex: request.groupIdHex,
                     messageIdHex: appState.pendingChatMessageIdHex,
                     performance: performance
                 )
                 path = [target]
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                guard appState.pendingChatId == newId,
-                      appState.navigation.pendingChatPerformance === performance else { return }
-                if path == [target] {
-                    appState.clearPendingChat()
-                    return
-                }
-                path = []
+                appState.clearPendingChat()
+                return
             }
+            let token = UUID()
+            pendingChatTaskID = token
+            pendingChatTask = Task { @MainActor in
+                defer {
+                    if pendingChatTaskID == token {
+                        pendingChatTask = nil
+                    }
+                }
+                let deadline = ContinuousClock.now.advanced(
+                    by: PendingChatNavigationCoordinator.defaultTimeout
+                )
+                while !Task.isCancelled,
+                      pendingChatTaskID == token,
+                      currentPendingChatRequest == request,
+                      appState.navigation.pendingChatPerformance === performance {
+                    // Re-read the anchor so a newer jump for the same chat wins.
+                    let target = ChatNavigationTarget(
+                        groupIdHex: request.groupIdHex,
+                        messageIdHex: appState.pendingChatMessageIdHex,
+                        performance: performance
+                    )
+                    path = [target]
+                    do {
+                        try await Task.sleep(for: PendingChatNavigationCoordinator.postUnwindConfirmationDelay)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled,
+                          pendingChatTaskID == token,
+                          currentPendingChatRequest == request,
+                          appState.navigation.pendingChatPerformance === performance
+                    else { return }
+                    if path == [target] {
+                        appState.clearPendingChat()
+                        return
+                    }
+                    path = []
+                    if ContinuousClock.now >= deadline {
+                        performance?.finish(.cancelled, recorder: appState.productAnalytics)
+                        appState.clearPendingChat()
+                        return
+                    }
+                }
+            }
+        case .expire(let request):
+            pendingChatTask?.cancel()
+            pendingChatTask = nil
+            guard currentPendingChatRequest == request,
+                  appState.navigation.pendingChatPerformance === performance
+            else { return }
             performance?.finish(.cancelled, recorder: appState.productAnalytics)
             appState.clearPendingChat()
         }
