@@ -383,7 +383,7 @@ struct PresentedChatListTests {
 
     /// A chat this account left, or a direct chat with a blocked peer, shows
     /// only avatars MDK already stored: MDK holds them, and a request from
-    /// the row would end the hold.
+    /// the row would end the hold. Every row waits for the block list.
     @Test func endedChatsAndBlockedDirectPeersHoldTheirAvatars() async throws {
         let appState = AppState.test()
         let peer = hex("22")
@@ -414,6 +414,10 @@ struct PresentedChatListTests {
         await model.bind(accountRef: "owner", mode: .window(.chats))
         try await eventually { model.item(groupIdHex: "direct") != nil }
 
+        // Before the block list loads, no row can tell whether its peer is blocked.
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == true)
+        model.applyBlockedAccounts([])
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
         #expect(model.item(groupIdHex: "ended")?.avatarsHeld == true)
         #expect(model.item(groupIdHex: "direct")?.avatarsHeld == false)
         model.applyBlockedAccounts([peer])

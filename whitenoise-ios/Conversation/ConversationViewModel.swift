@@ -232,6 +232,8 @@ final class ConversationViewModel {
     let recovery = GroupRecoveryModel()
 
     private(set) var group: AppGroupRecordFfi
+    /// Whether the live block list has loaded (`applyBlockedAuthors`).
+    private var blockListLoaded = false
     private(set) var leaveRequestPending: Bool
     private(set) var members: [AppGroupMemberRecordFfi] = []
     private(set) var groupMemberDetails: [GroupMemberDetailsFfi] = []
@@ -870,10 +872,12 @@ final class ConversationViewModel {
     /// MDK holds the avatars of a chat this account left or was removed from,
     /// or whose picture is a blocked peer's, until the host asks for them. The
     /// app never asks: those chats show only pictures MDK already stored.
+    /// Until the block list and the window's header say whose picture this
+    /// is, it waits too.
     var avatarsHeld: Bool {
-        if group.selfMembership != .member { return true }
-        guard let selected = conversationWindow?.header.selected,
-              selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback,
+        if group.selfMembership != .member || !blockListLoaded { return true }
+        guard let selected = conversationWindow?.header.selected else { return true }
+        guard selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback,
               let peer = selected.peerId
         else { return false }
         return timelineStore.isBlockedAuthor(peer)
@@ -882,9 +886,10 @@ final class ConversationViewModel {
     /// Whether host image fetches may run: a held chat's pictures come only from MDK's store.
     var fetchesAvatars: Bool { showsAvatars && !avatarsHeld }
 
-    /// Whether the host may fetch `accountId`'s picture here; never a blocked person's.
-    func fetchesAvatar(for accountId: String?) -> Bool {
-        fetchesAvatars && !(accountId.map(timelineStore.isBlockedAuthor) ?? false)
+    /// Whether the host may fetch the picture of `accountId` (a pubkey hex,
+    /// such as `memberIdHex`) here; never a blocked person's.
+    func fetchesAvatar(for accountId: String) -> Bool {
+        fetchesAvatars && !timelineStore.isBlockedAuthor(accountId)
     }
 
     func revealAvatars() {
@@ -1029,8 +1034,11 @@ final class ConversationViewModel {
     /// Withhold rows authored by people this account blocks. Driven by the
     /// live block-list subscription the conversation screen owns, so the
     /// timeline reacts to a block or unblock without a stored copy of the list.
-    func applyBlockedAuthors(_ accountIdHexes: Set<String>) {
-        timelineStore.setBlockedAuthorIds(accountIdHexes)
+    /// `nil` while the block list hasn't loaded: nothing is hidden yet, but
+    /// avatars wait (`avatarsHeld`).
+    func applyBlockedAuthors(_ accountIdHexes: Set<String>?) {
+        if blockListLoaded != (accountIdHexes != nil) { blockListLoaded = accountIdHexes != nil }
+        timelineStore.setBlockedAuthorIds(accountIdHexes ?? [])
     }
 
     func record(for messageIdHex: String) -> AppMessageRecordFfi? {

@@ -33,6 +33,11 @@ final class BlockedUsersModel {
         Set(users.map { $0.publicKey.lowercased() })
     }
 
+    /// The blocked ids once this account's list has loaded, nil before: a
+    /// caller that must not touch a blocked person can wait instead of
+    /// reading an empty list as "nobody".
+    var loadedBlockedAccountIds: Set<String>? { isLoaded ? blockedAccountIds : nil }
+
     func isConfirmedBlocked(_ userId: String, accountRef: String?) -> Bool {
         isLoaded && ownerAccount == accountRef && blockedAccountIds.contains(userId.lowercased())
     }

@@ -50,23 +50,22 @@ struct ConversationMediaLoadPolicyTests {
         let other = ConversationViewModel(appState: appState, group: otherInvite)
         let accepted = ConversationViewModel(appState: appState, group: group(name: "joined", id: hex("cc")))
 
-        #expect(pending.selectedImageHash == nil)
-        #expect(pending.offersAvatarReveal)
+        #expect(!pending.showsAvatars && pending.offersAvatarReveal)
         #expect(accepted.showsAvatars && !accepted.offersAvatarReveal)
 
         pending.revealAvatars()
-        #expect(pending.selectedImageHash == hex("ab"))
-        #expect(!pending.offersAvatarReveal)
-        #expect(other.selectedImageHash == nil)
+        #expect(pending.showsAvatars && !pending.offersAvatarReveal)
+        #expect(!other.showsAvatars)
 
         appState.activeAccountRef = "second"
-        #expect(pending.selectedImageHash == nil)
+        #expect(!pending.showsAvatars)
     }
 
     /// MDK holds the avatars of a chat this account left or was removed from,
     /// and a blocked peer's picture, until the host asks for them. The app
     /// never asks: those chats fetch nothing, and a blocked person reads as
-    /// initials wherever they appear.
+    /// initials wherever they appear. Until the block list and the header
+    /// say whose picture it is, nothing is fetched either.
     @Test func endedChatsAndBlockedPeersFetchNoAvatars() {
         let appState = AppState.test()
         let peer = hex("ee")
@@ -84,7 +83,14 @@ struct ConversationMediaLoadPolicyTests {
             titleSource: .peerProfile, avatarSource: .peerProfile, peerId: peer, resolution: .lastKnown
         )
         let direct = ConversationViewModel(appState: appState, group: group(name: "direct"))
+        direct.applyBlockedAuthors([])
+        #expect(direct.avatarsHeld)
+        direct.applyBlockedAuthors(nil)
         direct.installConversationWindow(window)
+        #expect(direct.avatarsHeld)
+        #expect(direct.selectedAvatarURL == nil)
+
+        direct.applyBlockedAuthors([])
         #expect(!direct.avatarsHeld)
         #expect(direct.selectedAvatarURL != nil)
 
@@ -94,9 +100,17 @@ struct ConversationMediaLoadPolicyTests {
         #expect(direct.identityAvatarAsset(for: peer) == nil)
         #expect(direct.identityAvatarAsset(for: member) == stored)
 
+        let shared = ConversationViewModel(appState: appState, group: group(name: "shared", id: hex("cd")))
+        shared.installConversationWindow(conversationWindowSnapshot(groupIdHex: hex("cd")))
+        shared.applyBlockedAuthors([peer])
+        #expect(!shared.avatarsHeld)
+        #expect(!shared.fetchesAvatar(for: peer) && shared.fetchesAvatar(for: member))
+
         var left = group(name: "left", id: hex("cc"), selfMembership: .removed)
         left.imageHashHex = hex("ab")
         let removed = ConversationViewModel(appState: appState, group: left)
+        removed.installConversationWindow(conversationWindowSnapshot(groupIdHex: left.groupIdHex))
+        removed.applyBlockedAuthors([])
         #expect(removed.avatarsHeld)
         #expect(removed.showsAvatars && !removed.offersAvatarReveal)
         #expect(removed.selectedImageHash == nil)

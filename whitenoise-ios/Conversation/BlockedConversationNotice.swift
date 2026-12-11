@@ -51,6 +51,6 @@ struct BlockedConversationNotice: View {
 /// Re-applies the timeline's author filter when the live block list changes or
 /// when the view model finishes loading, whichever lands second.
 struct BlockedAuthorsToken: Equatable {
-    let accountIdHexes: Set<String>
+    let accountIdHexes: Set<String>?
     let isViewModelReady: Bool
 }

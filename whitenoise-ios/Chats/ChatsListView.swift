@@ -277,10 +277,10 @@ struct ChatsListView: View {
             await blockedUsers.run(using: appState, target: nil)
         }
         .task(id: BlockedAuthorsToken(
-            accountIdHexes: blockedUsers.blockedAccountIds,
+            accountIdHexes: blockedUsers.loadedBlockedAccountIds,
             isViewModelReady: viewModel != nil
         )) {
-            viewModel?.applyBlockedAccounts(blockedUsers.blockedAccountIds)
+            viewModel?.applyBlockedAccounts(blockedUsers.loadedBlockedAccountIds)
         }
         .task(id: subscriptionScope) {
             // Own both creation and binding here so bind() can't be skipped

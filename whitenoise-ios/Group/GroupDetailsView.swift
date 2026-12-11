@@ -982,7 +982,7 @@ struct GroupDetailsView: View {
                     GroupMemberRow(
                         member: member,
                         isAdmin: viewModel.isAdmin(member),
-                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.account)
+                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
                     )
                 }
             } else if filtered.isEmpty {
@@ -995,7 +995,7 @@ struct GroupDetailsView: View {
                         // the destructive section and Settings.
                         GroupMemberDetailsRow(
                             member: member,
-                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.account)
+                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
                         )
                     } else {
                         Button {
@@ -1003,7 +1003,7 @@ struct GroupDetailsView: View {
                         } label: {
                             GroupMemberDetailsRow(
                                 member: member,
-                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.account)
+                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
                             )
                                 .contentShape(Rectangle())
                         }

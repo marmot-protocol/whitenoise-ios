@@ -111,7 +111,8 @@ final class ChatsListViewModel {
         let searchHaystack: String
         let leaveRequestPending: Bool
         /// MDK holds the avatars of an ended membership or a blocked peer's
-        /// chat until asked; the row shows only what MDK already stored.
+        /// chat until asked; the row shows only what MDK already stored, and
+        /// so does every row until the block list says who is blocked.
         let avatarsHeld: Bool
 
         init(
@@ -127,6 +128,7 @@ final class ChatsListViewModel {
             inviterAccountIdHex: String? = nil,
             isMuted: Bool = false,
             leaveRequestPending: Bool = false,
+            blockListLoaded: Bool = true,
             isBlockedDirectPeer: Bool = false,
             draftSummary: MessageDraftSummaryFfi? = nil,
             prepared: PresentedChatRowFfi? = nil,
@@ -155,7 +157,7 @@ final class ChatsListViewModel {
             self.inviterAccountIdHex = inviterAccountIdHex
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
-            self.avatarsHeld = row.selfMembership != .member || isBlockedDirectPeer
+            self.avatarsHeld = row.selfMembership != .member || !blockListLoaded || isBlockedDirectPeer
             self.previewText = previewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil
@@ -1140,11 +1142,15 @@ final class ChatsListViewModel {
     /// Direct peers this account blocks, from the live block-list
     /// subscription the inbox owns. Held only while the list is on screen.
     private(set) var blockedAccountIds: Set<String> = []
+    /// False until the block list loads; rows hold their avatars until then.
+    private var blockListLoaded = false
 
-    func applyBlockedAccounts(_ accountIdHexes: Set<String>) {
-        let normalized = Set(accountIdHexes.map { $0.lowercased() })
-        guard blockedAccountIds != normalized else { return }
+    /// `nil` while the block list hasn't loaded.
+    func applyBlockedAccounts(_ accountIdHexes: Set<String>?) {
+        let normalized = Set((accountIdHexes ?? []).map { $0.lowercased() })
+        guard blockedAccountIds != normalized || blockListLoaded != (accountIdHexes != nil) else { return }
         blockedAccountIds = normalized
+        blockListLoaded = accountIdHexes != nil
         refreshDisplayProjections()
     }
 
@@ -1212,6 +1218,7 @@ final class ChatsListViewModel {
                 ChatMuteStore.isMuted(accountIdHex: $0, groupIdHex: row.groupIdHex, in: muteLookup.mutedChatKeys)
             } ?? false,
             leaveRequestPending: row.leaveRequestPending,
+            blockListLoaded: blockListLoaded,
             isBlockedDirectPeer: BlockedUsersPresentation.showsBlockedPeerPreview(
                 isDirectMessage: display.isDirectMessage,
                 directPeerAccountIdHex: display.directPeerAccountIdHex
