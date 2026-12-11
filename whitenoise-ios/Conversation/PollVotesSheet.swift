@@ -103,7 +103,7 @@ struct PollVotesSheet: View {
     @ViewBuilder
     private func avatar(for voter: PollVotesPresentation.Voter, name: String) -> some View {
         switch PollVotesPresentation.avatarSource(
-            for: voter, identity: viewModel.windowIdentities[voter.accountIdHex]
+            for: voter, identity: viewModel.showsAvatars ? viewModel.windowIdentities[voter.accountIdHex] : nil
         ) {
         case .native(let asset):
             NativeAvatarBubble(seed: voter.accountIdHex, title: name, asset: asset)

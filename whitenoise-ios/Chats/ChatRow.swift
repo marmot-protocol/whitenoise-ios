@@ -25,7 +25,7 @@ struct ChatRow: View {
                 title: title,
                 pictureURL: avatarURLForDisplay,
                 loadPriority: .chatList,
-                nativeAsset: item.row.pendingConfirmation ? nil : item.avatarAsset,
+                nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
             )
             .frame(width: metrics.chatRowAvatarSize, height: metrics.chatRowAvatarSize)
@@ -138,8 +138,15 @@ struct ChatRow: View {
         item.title
     }
 
+    /// An unaccepted invite keeps initials until the user taps to load its pictures in the chat.
+    private var showsAvatars: Bool {
+        appState.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: item.row.pendingConfirmation, account: appState.activeAccountRef, groupIdHex: item.id
+        )
+    }
+
     private var encryptedImageHashHex: String? {
-        guard !item.row.pendingConfirmation else { return nil }
+        guard showsAvatars else { return nil }
         if let selected = item.selectedAvatar {
             if case .encryptedGroupImage(let image, _) = selected { return image.imageHashHex }
             return nil
@@ -151,10 +158,7 @@ struct ChatRow: View {
         if encryptedImageHashHex != nil, item.selectedAvatar != nil || ContentSanitizer.imageURL(item.row.avatarUrl) == nil {
             return nil
         }
-        return Self.automaticAvatarURL(
-            item.avatarURL,
-            pendingConfirmation: item.row.pendingConfirmation
-        )
+        return showsAvatars ? item.avatarURL : nil
     }
 
     private var preview: ChatRowPreviewPresentation {
@@ -285,10 +289,6 @@ struct ChatRow: View {
     private static func normalizedAccountId(_ accountIdHex: String?) -> String? {
         let value = accountIdHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         return value.isEmpty ? nil : value
-    }
-
-    static func automaticAvatarURL(_ url: URL?, pendingConfirmation: Bool) -> URL? {
-        pendingConfirmation ? nil : url
     }
 
     private var timestamp: String? {

@@ -446,7 +446,12 @@ struct GroupDetailsView: View {
         return Section {
             VStack(spacing: 10) {
                 Group {
-                    if hasGroupImage {
+                    if viewModel.offersAvatarReveal {
+                        avatarRevealButton {
+                            groupAvatar(groupDisplay: groupDisplay, displayTitle: displayTitle)
+                                .frame(width: 104, height: 104)
+                        }
+                    } else if hasGroupImage {
                         Button {
                             showsAvatarViewer = true
                         } label: {
@@ -520,7 +525,7 @@ struct GroupDetailsView: View {
             seed: viewModel.selectedAvatarSeed,
             title: displayTitle,
             pictureURL: viewModel.selectedAvatarURL,
-            nativeAsset: viewModel.hasPendingInvite ? nil : viewModel.conversationWindow?.header.avatarAsset,
+            nativeAsset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
             usesNativeAsset: viewModel.conversationWindow != nil,
             nativeMaxPixelSize: nativeMaxPixelSize
         )
@@ -530,9 +535,21 @@ struct GroupDetailsView: View {
         NativeAvatarBubble(
             seed: contactAccountIdHex ?? viewModel.group.groupIdHex,
             title: contactTitle,
-            asset: viewModel.hasPendingInvite ? nil : viewModel.conversationWindow?.header.avatarAsset,
+            asset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
             maxPixelSize: maxPixelSize
         )
+    }
+
+    /// In an unaccepted invite, a tap loads the chat's pictures instead of opening one.
+    private func avatarRevealButton(@ViewBuilder avatar: () -> some View) -> some View {
+        Button {
+            viewModel.revealAvatars()
+        } label: {
+            avatar().overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.string("Profile and Group Pictures"))
+        .accessibilityHint(L10n.string("Tap to load"))
     }
 
     private func viewerPixelSize(for size: CGFloat) -> Int {
@@ -540,7 +557,7 @@ struct GroupDetailsView: View {
     }
 
     private var hasContactImage: Bool {
-        guard !viewModel.hasPendingInvite,
+        guard viewModel.showsAvatars,
               let asset = viewModel.conversationWindow?.header.avatarAsset
         else { return false }
         return asset.availability == .ready || asset.availability == .stale
@@ -556,14 +573,20 @@ struct GroupDetailsView: View {
                     nostrAddress: contactNip05,
                     isAddressVerified: contactIdentity.verifiedNip05 == contactNip05
                 ) { size in
-                    Button {
-                        showsAvatarViewer = true
-                    } label: {
-                        contactAvatar().frame(width: size, height: size)
+                    if viewModel.offersAvatarReveal {
+                        avatarRevealButton {
+                            contactAvatar().frame(width: size, height: size)
+                        }
+                    } else {
+                        Button {
+                            showsAvatarViewer = true
+                        } label: {
+                            contactAvatar().frame(width: size, height: size)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.string("Photo"))
+                        .disabled(!hasContactImage)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.string("Photo"))
-                    .disabled(!hasContactImage)
                 }
                 .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
                     contactAvatar(maxPixelSize: viewerPixelSize(for: size)).frame(width: size, height: size)
@@ -634,16 +657,19 @@ struct GroupDetailsView: View {
         Section("Shared in Chat") {
             NavigationLink {
                 SharedMediaLibraryView(conversation: viewModel, initialCategory: .media)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
             } label: {
                 Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
             }
             NavigationLink {
                 SharedMediaLibraryView(conversation: viewModel, initialCategory: .links)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
             } label: {
                 Label("Links", systemImage: "link")
             }
             NavigationLink {
                 SharedMediaLibraryView(conversation: viewModel, initialCategory: .files)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
             } label: {
                 Label("Documents", systemImage: "doc")
             }
@@ -954,7 +980,7 @@ struct GroupDetailsView: View {
                     GroupMemberRow(
                         member: member,
                         isAdmin: viewModel.isAdmin(member),
-                        allowsRemoteAvatars: !viewModel.hasPendingInvite
+                        allowsRemoteAvatars: viewModel.showsAvatars
                     )
                 }
             } else if filtered.isEmpty {
@@ -967,7 +993,7 @@ struct GroupDetailsView: View {
                         // the destructive section and Settings.
                         GroupMemberDetailsRow(
                             member: member,
-                            allowsRemoteAvatars: !viewModel.hasPendingInvite
+                            allowsRemoteAvatars: viewModel.showsAvatars
                         )
                     } else {
                         Button {
@@ -975,7 +1001,7 @@ struct GroupDetailsView: View {
                         } label: {
                             GroupMemberDetailsRow(
                                 member: member,
-                                allowsRemoteAvatars: !viewModel.hasPendingInvite
+                                allowsRemoteAvatars: viewModel.showsAvatars
                             )
                                 .contentShape(Rectangle())
                         }
@@ -1241,7 +1267,7 @@ struct GroupDetailsView: View {
     }
 
     private var hasGroupImage: Bool {
-        guard !viewModel.hasPendingInvite else { return false }
+        guard viewModel.showsAvatars else { return false }
         if let window = viewModel.conversationWindow {
             let availability = window.header.avatarAsset?.availability
             return availability == .ready || availability == .stale

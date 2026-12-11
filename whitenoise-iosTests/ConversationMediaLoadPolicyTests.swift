@@ -37,6 +37,32 @@ struct ConversationMediaLoadPolicyTests {
         #expect(tapped.count == oversized.count)
     }
 
+    /// An invite's avatars and group image stay as initials until the user
+    /// taps to load them. The tap covers that chat on that account only.
+    @Test func pendingInviteHoldsAvatarsUntilTheUserTapsToLoad() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "first"
+        var invited = group(name: "invited", pendingConfirmation: true)
+        invited.imageHashHex = hex("ab")
+        var otherInvite = group(name: "other", id: hex("bb"), pendingConfirmation: true)
+        otherInvite.imageHashHex = hex("cd")
+        let pending = ConversationViewModel(appState: appState, group: invited)
+        let other = ConversationViewModel(appState: appState, group: otherInvite)
+        let accepted = ConversationViewModel(appState: appState, group: group(name: "joined", id: hex("cc")))
+
+        #expect(pending.selectedImageHash == nil)
+        #expect(pending.offersAvatarReveal)
+        #expect(accepted.showsAvatars && !accepted.offersAvatarReveal)
+
+        pending.revealAvatars()
+        #expect(pending.selectedImageHash == hex("ab"))
+        #expect(!pending.offersAvatarReveal)
+        #expect(other.selectedImageHash == nil)
+
+        appState.activeAccountRef = "second"
+        #expect(pending.selectedImageHash == nil)
+    }
+
     private func photo(demand: AttachmentDemand, localData: Data? = nil) -> MessageMediaAttachment {
         var media = MessageMediaAttachment(
             id: "photo", reference: encryptedMediaReference(sourceEpoch: 1), fileName: "a.jpg",

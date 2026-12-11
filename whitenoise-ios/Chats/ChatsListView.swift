@@ -2128,7 +2128,9 @@ struct ChatDestination: View {
             ChatDestinationConversation(
                 chat: item.projectedGroup,
                 title: item.title,
-                avatarAsset: item.row.pendingConfirmation ? nil : item.avatarAsset,
+                avatarAsset: appState.pendingInviteAvatarReveals.showsAvatars(
+                    pendingInvite: item.row.pendingConfirmation, account: appState.activeAccountRef, groupIdHex: item.id
+                ) ? item.avatarAsset : nil,
                 avatarSeed: item.selectedAvatar != nil ? item.avatarSeed : nil,
                 otherMember: item.directPeerAccountIdHex,
                 memberCount: item.isDirectMessage == true ? 2 : nil,

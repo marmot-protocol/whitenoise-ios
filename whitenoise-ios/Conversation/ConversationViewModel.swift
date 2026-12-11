@@ -852,6 +852,29 @@ final class ConversationViewModel {
         conversationWindow?.pendingConfirmation ?? group.pendingConfirmation
     }
 
+    /// An unaccepted invite shows initials until the user taps to load its
+    /// avatars and group image, for the same reason media waits.
+    var showsAvatars: Bool {
+        appState?.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: hasPendingInvite, account: appState?.activeAccountRef, groupIdHex: group.groupIdHex
+        ) ?? !hasPendingInvite
+    }
+
+    /// Whether the header offers a tap to load: avatars are held and the chat
+    /// or someone in it has a picture.
+    var offersAvatarReveal: Bool {
+        !showsAvatars && (conversationWindow?.header.avatarAsset != nil || group.imageHashHex != nil
+            || windowIdentities.values.contains { $0.avatarAsset != nil })
+    }
+
+    func revealAvatars() {
+        appState?.pendingInviteAvatarReveals.reveal(account: appState?.activeAccountRef, groupIdHex: group.groupIdHex)
+    }
+
+    func identityAvatarAsset(for accountId: String) -> AvatarAssetFfi? {
+        showsAvatars ? windowIdentities[accountId]?.avatarAsset : nil
+    }
+
     var inviterAccountIdHex: String? {
         ConversationInvitePresentation.normalizedInviterAccountId(group.welcomerAccountIdHex)
     }
@@ -928,7 +951,7 @@ final class ConversationViewModel {
     }
 
     func windowAvatarURL(for accountId: String) -> URL? {
-        guard !hasPendingInvite else { return nil }
+        guard showsAvatars else { return nil }
         guard conversationWindow != nil else { return appState?.avatarURL(forAccountIdHex: accountId) }
         if case .remoteImage(let url, _) = windowIdentities[accountId]?.avatar { return ContentSanitizer.imageURL(url) }
         return nil
@@ -942,14 +965,14 @@ final class ConversationViewModel {
     }
 
     var selectedAvatarURL: URL? {
-        guard !hasPendingInvite else { return nil }
+        guard showsAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return appState.flatMap { GroupDisplay.avatarURL(for: groupDisplay, appState: $0) } }
         if case .remoteImage(let url, _) = avatar { return ContentSanitizer.imageURL(url) }
         return nil
     }
 
     var selectedImageHash: String? {
-        guard !hasPendingInvite else { return nil }
+        guard showsAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return group.imageHashHex }
         if case .encryptedGroupImage(let image, _) = avatar { return image.imageHashHex }
         return nil

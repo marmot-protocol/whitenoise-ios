@@ -404,7 +404,7 @@ struct ReactionDetailsSheet: View {
 
         return HStack(spacing: 12) {
             NativeAvatarBubble(seed: user.sender, title: name,
-                               asset: viewModel.windowIdentities[user.sender]?.avatarAsset)
+                               asset: viewModel.identityAvatarAsset(for: user.sender))
                 .frame(width: 44, height: 44)
 
             VStack(alignment: .leading, spacing: 2) {

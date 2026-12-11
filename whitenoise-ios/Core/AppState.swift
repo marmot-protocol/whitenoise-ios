@@ -586,6 +586,7 @@ final class AppState {
     let historyNotices = HistoryNoticeStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
+    let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
     @ObservationIgnored private var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
