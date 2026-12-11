@@ -1150,13 +1150,14 @@ struct ConversationView: View {
     private static let selectionIndicatorSize: CGFloat = 44
     // With the 16 pt timeline margin, received bubbles begin at 56 pt in selection.
     private static let receivedSelectionInset: CGFloat = 40
-    @State private var isSelectingMessages = false
+    @State private var messageSelection = MessageSelectionState()
+    private var isSelectingMessages: Bool { messageSelection.isSelecting }
+    private var selectedMessageIds: Set<String> { messageSelection.selectedMessageIds }
     @State private var actionsPhase: MessageActionsMenu.Phase = .source
     @State private var actionsCrossfadeExcerpt = false
     @State private var actionsReturnGeometry: (row: CGRect, body: CGSize?, documents: [String: LiftedDocumentDetails])?
     @State private var mediaOpenIntent = MediaOpenIntent()
     @State private var transcriptMedia: TranscriptMediaSession?
-    @State private var selectedMessageIds = Set<String>()
     @State private var showBatchDeleteConfirmation = false
     @State private var showStepDownDeclineConfirmation = false
     /// Cancelled when the invite bar goes away, so a late advisory can't wait
@@ -2204,7 +2205,7 @@ struct ConversationView: View {
             WNIconButton(title: "Copy selected messages", systemImage: "doc.on.doc") {
                 SensitiveClipboard.copyLocalOnly(MessageSelectionPolicy.combinedCopyText(bodies))
                 Haptics.tap()
-                exitMessageSelection()
+                exitMessageSelection(restoringComposerFocus: true)
             }
             .disabled(!canCopy)
 
@@ -2304,13 +2305,17 @@ struct ConversationView: View {
     /// both direct messages and groups.
     private var conversationHeaderBar: some View {
         let hasAgentSession = viewModel.map { !$0.latestAgentSessions.isEmpty } ?? false
+        let allowsSelection = viewModel.map { !$0.hasPendingInvite } ?? false
         return ConversationHeaderBar(
             isSelectingMessages: isSelectingMessages,
             onBack: navigateBack,
-            onClose: { exitMessageSelection() },
+            onClose: { exitMessageSelection(restoringComposerFocus: true) },
             onAgentControls: hasAgentSession ? {
                 dismissKeyboard()
                 agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: nil)
+            } : nil,
+            onSelectMessages: allowsSelection ? {
+                beginMessageSelection()
             } : nil
         ) {
             conversationTitle
@@ -3083,6 +3088,7 @@ struct ConversationView: View {
         .animation(fadesSource ? MessageActionsPresentation.returnAnimation(reduceMotion: reduceTranscriptMotion) : nil) {
             $0.opacity(hidesSource ? 0 : 1)
         }
+        .accessibilityHidden(isSelectingMessages)
         .overlay {
             if isSelectingMessages {
                 let selected = selectedMessageIds.contains(record.messageIdHex)
@@ -3102,11 +3108,10 @@ struct ConversationView: View {
                 .onTapGesture { toggleMessageSelection(record.messageIdHex) }
                 .accessibilityElement()
                 .accessibilityLabel(
-                    selected
-                        ? L10n.string("Deselect message")
-                        : L10n.string("Select message")
+                    ContentSanitizer.compactSingleLine(viewModel.displayBody(of: record), maxLength: 120)
+                        ?? L10n.string("Message")
                 )
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
         }
         .animation(reduceTranscriptMotion ? nil : .easeInOut(duration: 0.2), value: isSelectingMessages)
@@ -5193,31 +5198,38 @@ struct ConversationView: View {
         }
     }
 
-    private func beginMessageSelection(with record: AppMessageRecordFfi) {
-        guard !record.messageIdHex.isEmpty else { return }
+    private func beginMessageSelection() {
+        guard let viewModel, !viewModel.hasPendingInvite else { return }
+        let wasFocused = composer.isInputFocused
         cancelEdit()
-        viewModel?.replyingTo = nil
+        viewModel.replyingTo = nil
         dismissKeyboard()
-        isSelectingMessages = true
-        selectedMessageIds = [record.messageIdHex]
+        // Reset the focus counter before selection unmounts ComposerBar so a
+        // previously consumed focus request cannot replay when ComposerBar
+        // re-mounts with a fresh Coordinator on an unfocused exit.
+        composer.focusRequest = 0
+        messageSelection.begin(composerWasFocused: wasFocused)
         Haptics.tap()
     }
 
     private func toggleMessageSelection(_ messageIdHex: String) {
-        guard isSelectingMessages, !messageIdHex.isEmpty else { return }
-        if selectedMessageIds.contains(messageIdHex) {
-            selectedMessageIds.remove(messageIdHex)
-        } else {
-            selectedMessageIds.insert(messageIdHex)
-        }
+        guard let count = messageSelection.toggle(messageIdHex) else { return }
         Haptics.tap()
+        UIAccessibility.post(
+            notification: .announcement,
+            argument: L10n.plural("%lld selected", Int64(count))
+        )
     }
 
-    private func exitMessageSelection() {
+    private func exitMessageSelection(restoringComposerFocus: Bool = false) {
         batchDeleteOperationID = nil
-        isSelectingMessages = false
-        selectedMessageIds.removeAll()
+        let shouldRestoreFocus = messageSelection.exit(restoreComposerFocus: restoringComposerFocus)
         showBatchDeleteConfirmation = false
+        if shouldRestoreFocus,
+           viewModel?.search.isActive != true,
+           viewModel?.canSendMessages == true {
+            requestComposerFocus()
+        }
     }
 
     private func pruneMessageSelection(viewModel: ConversationViewModel) {
@@ -5226,7 +5238,7 @@ struct ConversationView: View {
             guard case .message(let record, _) = item.kind else { return nil }
             return record.messageIdHex
         })
-        selectedMessageIds.formIntersection(availableIds)
+        messageSelection.prune(keeping: availableIds)
     }
 
     private func deleteSelectedMessages() {
@@ -5937,10 +5949,6 @@ struct ConversationView: View {
                 let target = ActionsTarget(record: record, status: status)
                 dismissActions()
                 messageInfoTarget = target
-            },
-            onSelect: {
-                dismissActions()
-                beginMessageSelection(with: record)
             },
             onDelete: {
                 let target = ActionsTarget(record: record, status: status)

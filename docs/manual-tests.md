@@ -1944,6 +1944,20 @@ Marmot root. Automated simulator checks do not replace these device checks.
       Repeat with media, failed sends, backgrounding, and two editing sessions.
       A conflict preserves local text; both “Keep my draft” and “Use saved draft”
       resolve explicitly. Missing attachment bytes show a load error.
+- [ ] Conversation overflow menu & Select Messages: in a direct chat, group
+      chat, archived chat, read-only/left chat, and an AI-agent conversation,
+      verify the trailing three-dot (`ellipsis`) menu appears in the header
+      without colliding with the centered title (check iPhone compact, iPad
+      regular, Dynamic Type up to AX5, Light/Dark, and RTL). Choose **Select
+      Messages**: selection mode opens with `0 selected` (Delete, Copy, Forward
+      disabled), tapping rows toggles selection, and tapping **Close** restores
+      the ordinary header, composer, gestures, and prior keyboard focus. Verify
+      long-pressing a message no longer lists **Select** while keeping Reaction,
+      Reply, Copy, Forward, Edit, Info, Report, and Delete intact. Verify Search
+      mode hides the header cleanly and coexists with selection without overlap.
+      With VoiceOver and keyboard/Voice Control, verify the menu and **Select
+      Messages** expose localized labels and hints, and toggling rows announces
+      selected state and count once without duplicate speech.
 - [ ] Receive a message longer than 1,000 characters with paragraphs, indented
       code, a Markdown link and emoji. Copy it from the message menu and from
       the accessibility Copy action, then paste into a plain-text editor. The

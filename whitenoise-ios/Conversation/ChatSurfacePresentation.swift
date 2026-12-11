@@ -62,6 +62,46 @@ nonisolated enum MessageSelectionPolicy {
     }
 }
 
+/// Pure state transitions for conversation-wide message selection.
+nonisolated struct MessageSelectionState: Equatable {
+    private(set) var isSelecting = false
+    private(set) var selectedMessageIds: Set<String> = []
+    private(set) var shouldRestoreComposerFocusOnExit = false
+
+    /// Enters selection mode with no implicit initial selection.
+    mutating func begin(composerWasFocused: Bool = false) {
+        isSelecting = true
+        selectedMessageIds.removeAll()
+        shouldRestoreComposerFocusOnExit = composerWasFocused
+    }
+
+    /// Toggles `messageIdHex` and returns the updated selected count when a
+    /// change occurred, or `nil` when ignored.
+    @discardableResult
+    mutating func toggle(_ messageIdHex: String) -> Int? {
+        guard isSelecting, !messageIdHex.isEmpty else { return nil }
+        if selectedMessageIds.remove(messageIdHex) == nil {
+            selectedMessageIds.insert(messageIdHex)
+        }
+        return selectedMessageIds.count
+    }
+
+    mutating func prune(keeping availableIds: Set<String>) {
+        guard isSelecting else { return }
+        selectedMessageIds.formIntersection(availableIds)
+    }
+
+    /// Exits selection mode and returns whether composer focus should be restored.
+    @discardableResult
+    mutating func exit(restoreComposerFocus: Bool = true) -> Bool {
+        let shouldRestore = isSelecting && restoreComposerFocus && shouldRestoreComposerFocusOnExit
+        isSelecting = false
+        selectedMessageIds.removeAll()
+        shouldRestoreComposerFocusOnExit = false
+        return shouldRestore
+    }
+}
+
 nonisolated enum ChatBubbleMetrics {
     static let dimmedSearchOpacity = 0.28
     static let timelineMargin: CGFloat = 16
