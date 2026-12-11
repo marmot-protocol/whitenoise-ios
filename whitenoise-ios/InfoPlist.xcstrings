@@ -85,6 +85,9 @@
         }
       }
     },
+    "Markdown" : {
+
+    },
     "NSCameraUsageDescription" : {
       "extractionState" : "manual",
       "localizations" : {

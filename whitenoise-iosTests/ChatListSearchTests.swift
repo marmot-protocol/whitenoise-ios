@@ -293,32 +293,32 @@ struct ChatListSearchTests {
         #expect(ChatListMessageSearchProjection.match(in: location, query: "maps") == nil)
     }
 
-    @Test func snippetBoundsLongTextAndHighlightsMatchedRange() {
+    @Test func snippetBoundsLongTextAndHighlightsMatchedRange() throws {
         let prefix = String(repeating: "alpha ", count: 30)
         let suffix = String(repeating: "omega ", count: 30)
         let body = "\(prefix)\u{202E}Élodie\u{202C} \(suffix)"
 
-        let snippet = ChatListMessageSnippet.make(
+        let snippet = try #require(ChatListMessageSnippet.make(
             from: body,
-            query: "elodie",
+            query: "élodie",
             leadingContext: 16,
             trailingContext: 24,
             maxLength: 80
-        )
-        #expect(snippet != nil)
-        guard let snippet else { return }
+        ))
         #expect(snippet.text.count <= 80)
         #expect(snippet.text.hasPrefix("…"))
         #expect(snippet.text.hasSuffix("…"))
         #expect(!snippet.text.contains("\u{202E}"))
-        #expect(snippet.highlightRange != nil)
-        if let range = snippet.highlightRange {
-            let start = snippet.text.index(snippet.text.startIndex, offsetBy: range.lowerBound)
-            let end = snippet.text.index(snippet.text.startIndex, offsetBy: range.upperBound)
-            #expect(String(snippet.text[start..<end]) == "Élodie")
-        }
+        let range = try #require(snippet.highlightRange)
+        let start = snippet.text.index(snippet.text.startIndex, offsetBy: range.lowerBound)
+        let end = snippet.text.index(snippet.text.startIndex, offsetBy: range.upperBound)
+        #expect(String(snippet.text[start..<end]) == "Élodie")
         let attributed = snippet.attributedString()
         #expect(String(attributed.characters) == snippet.text)
+
+        // Body search aligns with MDK's case-insensitive literal filter (no diacritic folding).
+        #expect(ChatListMessageSnippet.make(from: "Meet at the Café", query: "cafe") == nil)
+        #expect(ChatListMessageSnippet.make(from: "Meet at the Café", query: "CAFÉ") != nil)
     }
 
     @Test func snippetPreservesHighlightForLongAndOverlongQueries() {
@@ -358,22 +358,45 @@ struct ChatListSearchTests {
         let keptGroup = hex("a1")
         let editedGroup = hex("a2")
         let removedGroup = hex("a3")
+        let outsideInitialWindowGroup = hex("a4")
 
         let merged = ChatsListViewModel.mergeLoadedGroupDescriptions(
             existing: [editedGroup: "Fresh live edit"],
             loaded: [
                 keptGroup: "Snapshot description",
                 editedGroup: "Stale snapshot",
-                removedGroup: "Deleted chat description"
+                removedGroup: "Deleted chat description",
+                outsideInitialWindowGroup: "Archived or paged description"
             ],
-            knownGroupIds: [keptGroup, editedGroup],
             locallyMutatedIds: [editedGroup, removedGroup]
         )
 
         #expect(merged == [
             keptGroup: "Snapshot description",
-            editedGroup: "Fresh live edit"
+            editedGroup: "Fresh live edit",
+            outsideInitialWindowGroup: "Archived or paged description"
         ])
+    }
+
+    @Test func blockedDirectPeerStatusTextExcludedFromMessageSearch() {
+        let row = chatListRow(
+            groupIdHex: hex("a9"),
+            title: "Mallory",
+            lastMessage: chatListPreview(messageIdHex: hex("b9"), plaintext: "Earlier text"),
+            conversationKind: .direct
+        )
+        let item = ChatsListViewModel.Item(
+            row: row,
+            avatarURL: nil,
+            title: "Mallory",
+            isDirectMessage: true,
+            isBlockedDirectPeer: true
+        )
+        #expect(item.isBlockedDirectPeer)
+        #expect(item.previewText == L10n.string("You blocked this user"))
+        #expect(!ChatListSearch.matches(query: "blocked", in: item.messageSearchHaystack))
+        #expect(!ChatListSearch.matches(query: "blocked", in: item.searchHaystack))
+        #expect(ChatListSearch.matches(query: "mallory", in: item.chatSearchHaystack))
     }
 
     @Test func bodyOnlyMatchUsesMatchedMessageTimestampNotChatLatestTimestamp() {
@@ -397,7 +420,7 @@ struct ChatListSearchTests {
         #expect(ChatRow.timestampDate(for: item, bodyMatch: match) == Date(timeIntervalSince1970: 1_234))
     }
 
-    @Test func sectionsSeparateChatsAndMessagesWhilePreservingFastSyncResults() {
+    @Test func sectionsSeparateChatsAndMessagesWhilePreservingFastSyncResults() throws {
         let directChatRow = chatListRow(
             groupIdHex: hex("01"),
             title: "Alpha Alice",
@@ -444,7 +467,7 @@ struct ChatListSearchTests {
             bodyMatchesByGroupId: [:]
         )
         #expect(pending.chats.map(\.id) == [hex("01"), hex("02")])
-        #expect(pending.messages.map(\.item.id) == [hex("03")])
+        try #require(pending.messages.map(\.item.id) == [hex("03")])
         #expect(pending.messages[0].bodyMatch == nil)
 
         // Once async search finishes, Chats holds direct & group title/description hits,
@@ -474,8 +497,8 @@ struct ChatListSearchTests {
             textMatchedGroupIds: [hex("05")],
             bodyMatchesByGroupId: [hex("02"): groupBodyMatch, hex("04"): directOlderBodyMatch]
         )
-        #expect(completed.chats.map(\.id) == [hex("01"), hex("02"), hex("05")])
-        #expect(completed.messages.map(\.item.id) == [hex("02"), hex("03"), hex("04")])
+        try #require(completed.chats.map(\.id) == [hex("01"), hex("02"), hex("05")])
+        try #require(completed.messages.map(\.item.id) == [hex("02"), hex("03"), hex("04")])
         #expect(completed.messages[0].bodyMatch == groupBodyMatch)
         #expect(completed.messages[1].bodyMatch == nil)
         #expect(completed.messages[2].bodyMatch == directOlderBodyMatch)
@@ -492,7 +515,7 @@ struct ChatListSearchTests {
 
     // MARK: - Pagination & fallback
 
-    @Test func pagingWalksBackwardsPastIneligibleMatchesUntilOlderEligibleHit() async {
+    @Test func pagingWalksBackwardsPastIneligibleMatchesUntilOlderEligibleHit() async throws {
         let groupId = hex("aa")
         let client = ChatListMessageSearchClientDouble()
         let newestIneligible = timelineRecord(
@@ -513,7 +536,7 @@ struct ChatListSearchTests {
             TimelinePageFfi(messages: [olderEligible], hasMoreBefore: false, hasMoreAfter: true)
         ], forGroup: groupId)
 
-        let match = await ChatListMessageSearchEngine.searchGroup(
+        let outcome = await ChatListMessageSearchEngine.searchGroup(
             accountRef: "owner",
             groupIdHex: groupId,
             query: "roadmap",
@@ -523,12 +546,17 @@ struct ChatListSearchTests {
             maxPagesPerGroup: 4
         )
 
-        #expect(match?.messageIdHex == olderEligible.messageIdHex)
-        #expect(match?.timelineAt == 200)
-        #expect(client.timelineCalls.count == 2)
-        #expect(client.timelineCalls[0].query.before == nil)
-        #expect(client.timelineCalls[1].query.before == newestIneligible.timelineAt)
-        #expect(client.timelineCalls[1].query.beforeMessageId == newestIneligible.messageIdHex)
+        guard case .matched(let match) = outcome else {
+            Issue.record("Expected matched outcome, got \(outcome)")
+            return
+        }
+        #expect(match.messageIdHex == olderEligible.messageIdHex)
+        #expect(match.timelineAt == 200)
+        let calls = client.timelineCalls
+        try #require(calls.count == 2)
+        #expect(calls[0].query.before == nil)
+        #expect(calls[1].query.before == newestIneligible.timelineAt)
+        #expect(calls[1].query.beforeMessageId == newestIneligible.messageIdHex)
     }
 
     @Test func searchFallsBackToCandidateGroupsWhenPrefilterIsNotReadyAndRespectsScope() async {
@@ -693,23 +721,262 @@ struct ChatListSearchTests {
             view: .chats
         )
 
-        controller.update(
+        let firstTask = controller.update(
             request: .init(context: context, query: "first", candidateGroupIds: [groupId], blockedAccountIds: []),
             clientProvider: { client }
         )
         try await firstStarted.wait()
 
         // Supersede while first is still blocked in flight.
-        controller.update(
+        let secondTask = controller.update(
             request: .init(context: context, query: "second", candidateGroupIds: [groupId], blockedAccountIds: []),
             clientProvider: { client }
         )
-        try await eventually { !controller.isSearching && controller.bodyMatchesByGroupId[groupId]?.messageIdHex == hex("72") }
-
-        // Release the older query and verify it never overwrites the newer result.
-        releaseFirst.signal()
-        await Task.yield()
+        await secondTask?.value
+        #expect(!controller.isSearching)
         #expect(controller.bodyMatchesByGroupId[groupId]?.messageIdHex == hex("72"))
+
+        // Release the older query, wait for its task to finish, and verify it never overwrites the newer result.
+        releaseFirst.signal()
+        await firstTask?.value
+        #expect(controller.bodyMatchesByGroupId[groupId]?.messageIdHex == hex("72"))
+    }
+
+    @Test @MainActor func controllerDropsExpiredSnippetsAndRefreshesWithOlderMatch() async throws {
+        final class Clock: Sendable {
+            private let current = Mutex(Date(timeIntervalSince1970: 1_000))
+            var now: Date { current.withLock { $0 } }
+            func set(_ date: Date) { current.withLock { $0 = date } }
+        }
+
+        let clock = Clock()
+        let sleeper = ControlledSleeper()
+        let groupId = hex("d2")
+        let client = ChatListMessageSearchClientDouble()
+        var expiring = timelineRecord(
+            messageIdHex: hex("82"),
+            groupIdHex: groupId,
+            plaintext: "expiring roadmap note",
+            timelineAt: 950
+        )
+        expiring.retentionSeconds = 60
+        expiring.retentionExpiresAt = 1_010
+        let olderPermanent = timelineRecord(
+            messageIdHex: hex("83"),
+            groupIdHex: groupId,
+            plaintext: "permanent roadmap note",
+            timelineAt: 800
+        )
+        client.setTimelineHandler { _, _ in
+            TimelinePageFfi(
+                messages: [olderPermanent, expiring],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            )
+        }
+
+        let controller = ChatListMessageSearchController(
+            debounceDuration: .zero,
+            sleep: { try await sleeper.sleep($0) },
+            now: { clock.now }
+        )
+        let context = ChatListMessageSearchController.ScopeContext(
+            accountRef: "owner",
+            runtimeGeneration: 1,
+            erasureGeneration: 0,
+            view: .chats
+        )
+        let initialTask = controller.update(
+            request: .init(context: context, query: "roadmap", candidateGroupIds: [groupId], blockedAccountIds: []),
+            clientProvider: { client }
+        )
+        await initialTask?.value
+        #expect(controller.bodyMatchesByGroupId[groupId]?.messageIdHex == expiring.messageIdHex)
+        #expect(controller.bodyMatchesByGroupId[groupId]?.retentionExpiresAt == Date(timeIntervalSince1970: 1_010))
+
+        // Wait for the expiry timer to park, then advance the clock past expiry and release it.
+        try await eventually { sleeper.sleepingCount == 1 }
+        clock.set(Date(timeIntervalSince1970: 1_010))
+        sleeper.releaseAll()
+        try await eventually {
+            controller.bodyMatchesByGroupId[groupId]?.messageIdHex == olderPermanent.messageIdHex
+        }
+        #expect(controller.bodyMatchesByGroupId[groupId]?.retentionExpiresAt == nil)
+    }
+
+    @Test @MainActor func failedTimelineReadRetainsOtherGroupsAndAllowsRetry() async throws {
+        enum SampleError: Error { case transient }
+        let failingGroup = hex("d3")
+        let healthyGroup = hex("d4")
+        let shouldFail = Mutex(true)
+        let client = ChatListMessageSearchClientDouble()
+        client.setTimelineHandler { _, query in
+            if query.groupIdHex == failingGroup {
+                if shouldFail.withLock({ $0 }) {
+                    throw SampleError.transient
+                }
+                return TimelinePageFfi(
+                    messages: [
+                        timelineRecord(
+                            messageIdHex: hex("84"),
+                            groupIdHex: failingGroup,
+                            plaintext: "recovered invoice",
+                            timelineAt: 600
+                        )
+                    ],
+                    hasMoreBefore: false,
+                    hasMoreAfter: false
+                )
+            }
+            return TimelinePageFfi(
+                messages: [
+                    timelineRecord(
+                        messageIdHex: hex("85"),
+                        groupIdHex: healthyGroup,
+                        plaintext: "healthy invoice",
+                        timelineAt: 500
+                    )
+                ],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            )
+        }
+
+        let controller = ChatListMessageSearchController(debounceDuration: .zero)
+        let request = ChatListMessageSearchController.Request(
+            context: .init(accountRef: "owner", runtimeGeneration: 1, erasureGeneration: 0, view: .chats),
+            query: "invoice",
+            candidateGroupIds: [failingGroup, healthyGroup],
+            blockedAccountIds: []
+        )
+
+        let firstTask = controller.update(request: request, clientProvider: { client })
+        await firstTask?.value
+        #expect(controller.hadIncompleteResults)
+        #expect(controller.bodyMatchesByGroupId[healthyGroup]?.messageIdHex == hex("85"))
+        #expect(controller.bodyMatchesByGroupId[failingGroup] == nil)
+
+        // Retrying the exact same request must re-run because the previous read was incomplete.
+        shouldFail.withLock { $0 = false }
+        let retryTask = controller.update(request: request, clientProvider: { client })
+        await retryTask?.value
+        #expect(!controller.hadIncompleteResults)
+        #expect(controller.bodyMatchesByGroupId[failingGroup]?.messageIdHex == hex("84"))
+        #expect(controller.bodyMatchesByGroupId[healthyGroup]?.messageIdHex == hex("85"))
+    }
+
+    @Test @MainActor func blockingSenderDropsRetainedSnippetImmediately() async throws {
+        let groupId = hex("d5")
+        let blockedSender = hex("ab")
+        let sleeper = ControlledSleeper()
+        let client = ChatListMessageSearchClientDouble()
+        client.setTimelineHandler { _, _ in
+            TimelinePageFfi(
+                messages: [
+                    timelineRecord(
+                        messageIdHex: hex("86"),
+                        groupIdHex: groupId,
+                        sender: blockedSender,
+                        plaintext: "blocked sender note",
+                        timelineAt: 700
+                    )
+                ],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            )
+        }
+
+        let controller = ChatListMessageSearchController(
+            debounceDuration: .milliseconds(200),
+            sleep: { try await sleeper.sleep($0) }
+        )
+        let context = ChatListMessageSearchController.ScopeContext(
+            accountRef: "owner",
+            runtimeGeneration: 1,
+            erasureGeneration: 0,
+            view: .chats
+        )
+        let firstTask = controller.update(
+            request: .init(context: context, query: "note", candidateGroupIds: [groupId], blockedAccountIds: []),
+            clientProvider: { client }
+        )
+        try await eventually { sleeper.sleepingCount == 1 }
+        sleeper.releaseAll()
+        await firstTask?.value
+        #expect(controller.bodyMatchesByGroupId[groupId]?.sender == blockedSender)
+
+        // Blocking the sender while the search stays open drops their snippet before debounce finishes.
+        let blockedTask = controller.update(
+            request: .init(
+                context: context,
+                query: "note",
+                candidateGroupIds: [groupId],
+                blockedAccountIds: [blockedSender.uppercased()]
+            ),
+            clientProvider: { client }
+        )
+        #expect(controller.bodyMatchesByGroupId[groupId] == nil)
+        try await eventually { sleeper.sleepingCount == 1 }
+        sleeper.releaseAll()
+        await blockedTask?.value
+        #expect(controller.bodyMatchesByGroupId[groupId] == nil)
+    }
+
+    @Test @MainActor func inFlightSearchDoesNotRestoreGroupRemovedMidScan() async throws {
+        let removedGroup = hex("d6")
+        let keptGroup = hex("d7")
+        let started = TestLatch()
+        let release = TestLatch()
+        let client = ChatListMessageSearchClientDouble()
+        client.setTimelineHandler { _, query in
+            if query.groupIdHex == removedGroup {
+                started.signal()
+                await release.hold()
+                return TimelinePageFfi(
+                    messages: [
+                        timelineRecord(
+                            messageIdHex: hex("87"),
+                            groupIdHex: removedGroup,
+                            plaintext: "deleted group match",
+                            timelineAt: 400
+                        )
+                    ],
+                    hasMoreBefore: false,
+                    hasMoreAfter: false
+                )
+            }
+            return TimelinePageFfi(
+                messages: [
+                    timelineRecord(
+                        messageIdHex: hex("88"),
+                        groupIdHex: keptGroup,
+                        plaintext: "kept group match",
+                        timelineAt: 500
+                    )
+                ],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            )
+        }
+
+        let controller = ChatListMessageSearchController(debounceDuration: .zero)
+        let task = controller.update(
+            request: .init(
+                context: .init(accountRef: "owner", runtimeGeneration: 1, erasureGeneration: 0, view: .chats),
+                query: "match",
+                candidateGroupIds: [removedGroup, keptGroup],
+                blockedAccountIds: []
+            ),
+            clientProvider: { client }
+        )
+        try await started.wait()
+
+        controller.removeGroup(removedGroup)
+        release.signal()
+        await task?.value
+
+        #expect(controller.bodyMatchesByGroupId[removedGroup] == nil)
+        #expect(controller.bodyMatchesByGroupId[keptGroup]?.messageIdHex == hex("88"))
     }
 
     @Test @MainActor func invalidatesOnScopeAccountRemovalAndDestructiveWipe() async throws {
@@ -880,7 +1147,7 @@ struct ChatListSearchTests {
         for query in ["Th", "chike", "The name of my mum is chike"] {
             let highlighted = body.highlightingTimelineMatches(query)
             let markedText = highlighted.runs
-                .filter { $0.foregroundColor == .black }
+                .filter { $0[TimelineMatchAttribute.self] == true }
                 .map { String(highlighted[$0.range].characters) }
                 .joined()
             #expect(markedText.localizedCaseInsensitiveCompare(query) == .orderedSame)
@@ -920,10 +1187,91 @@ struct ChatListSearchTests {
         )
         #expect(ChatDestinationIdentity.viewId(for: ordinaryNav) == hex("e1"))
 
+        // Preserving navigationId keeps a jump's view identity stable across reader restoration.
+        let restoredJump = ChatsListView.ChatNavigationTarget(
+            groupIdHex: jumpNav1.groupIdHex,
+            messageIdHex: hex("f9"),
+            unreadMessageIdHex: jumpNav1.unreadMessageIdHex,
+            navigationId: jumpNav1.navigationId
+        )
+        #expect(ChatDestinationIdentity.viewId(for: restoredJump) == ChatDestinationIdentity.viewId(for: jumpNav1))
+
         // NavigationState.presentChat forwards the exact target message ID.
         let nav = NavigationState()
         _ = nav.presentChat(groupIdHex: hex("e1"), messageIdHex: "  \(hex("f1"))  ")
         #expect(nav.pendingChatId == hex("e1"))
         #expect(nav.pendingChatMessageIdHex == hex("f1"))
+    }
+}
+
+@MainActor
+@Suite(.serialized, .marmotRuntimeConcurrencyLimit)
+struct ChatListMessageSearchBindingTests {
+    @Test func olderMessageBodyFoundEndToEndThroughMarmotStorage() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "ChatListMessageSearchTests.\(UUID())"))
+            let store = ConversationDraftStore(
+                legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            )
+            let state = AppState.test(
+                client: client,
+                conversationDraftStore: store,
+                accountDefaults: defaults,
+                erasureDefaults: defaults
+            )
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Chat-list search binding did not complete", breaking: client)
+            defer { watchdog.cancel() }
+
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let group = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "General",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated()
+
+            func send(_ text: String) async throws {
+                let revision = try await store.prepareSend(
+                    ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: []),
+                    accountRef: account.label,
+                    groupIdHex: group.groupIdHex
+                )
+                _ = try await client.sendDraftWithClientToken(
+                    accountRef: account.label,
+                    revision: revision,
+                    attachments: [],
+                    clientToken: UUID().uuidString
+                )
+                await store.finishSend(accountRef: account.label, groupIdHex: group.groupIdHex, accepted: true)
+            }
+
+            try await send("Quarterly audit checklist for September")
+            try await send("Thanks, see you tomorrow")
+
+            let row = try #require(try await client.presentedChatListRow(
+                accountRef: account.label,
+                groupIdHex: group.groupIdHex
+            ))
+            let latestMessageId = try #require(row.row.lastMessage?.messageIdHex)
+
+            let output = await ChatListMessageSearchEngine.search(
+                accountRef: account.label,
+                view: .chats,
+                query: "AUDIT",
+                candidateGroupIds: [group.groupIdHex],
+                blockedAccountIds: [],
+                client: client
+            )
+
+            #expect(!output.hadIncompleteReads)
+            let match = try #require(output.bodyMatchesByGroupId[group.groupIdHex])
+            #expect(match.messageIdHex != latestMessageId)
+            #expect(match.snippet.text.localizedCaseInsensitiveContains("audit"))
+        }
     }
 }

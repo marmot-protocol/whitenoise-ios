@@ -26,7 +26,7 @@ nonisolated struct ChatListMessageSnippet: Equatable, Sendable {
               let sanitized = ContentSanitizer.messagePreviewLine(body, maxLength: ContentSanitizer.maxMessageLength),
               let matchRange = sanitized.range(
                   of: trimmedQuery,
-                  options: [.caseInsensitive, .diacriticInsensitive],
+                  options: [.caseInsensitive],
                   locale: locale
               )
         else { return nil }
@@ -80,7 +80,7 @@ nonisolated struct ChatListMessageSnippet: Equatable, Sendable {
         let highlight: Range<Int>?
         if let range = displayText.range(
             of: trimmedQuery,
-            options: [.caseInsensitive, .diacriticInsensitive],
+            options: [.caseInsensitive],
             locale: locale
         ) {
             let lower = displayText.distance(from: displayText.startIndex, to: range.lowerBound)
@@ -122,8 +122,32 @@ nonisolated struct ChatListMessageMatch: Equatable, Sendable {
     let messageIdHex: String
     let sender: String
     let timelineAt: UInt64
+    let retentionExpiresAt: Date?
     let query: String
     let snippet: ChatListMessageSnippet
+
+    init(
+        groupIdHex: String,
+        messageIdHex: String,
+        sender: String,
+        timelineAt: UInt64,
+        retentionExpiresAt: Date? = nil,
+        query: String,
+        snippet: ChatListMessageSnippet
+    ) {
+        self.groupIdHex = groupIdHex
+        self.messageIdHex = messageIdHex
+        self.sender = sender
+        self.timelineAt = timelineAt
+        self.retentionExpiresAt = retentionExpiresAt
+        self.query = query
+        self.snippet = snippet
+    }
+
+    func isExpired(at now: Date) -> Bool {
+        guard let retentionExpiresAt else { return false }
+        return retentionExpiresAt <= now
+    }
 }
 
 /// Pure eligibility, edit-resolution, and snippet-projection logic for chat-list
@@ -154,11 +178,28 @@ nonisolated enum ChatListMessageSearchProjection {
         }
     }
 
-    static func isExpired(_ record: TimelineMessageRecordFfi, at now: Date) -> Bool {
+    static func expiryDate(for record: TimelineMessageRecordFfi) -> Date? {
         guard let duration = record.retentionSeconds, duration > 0,
               let expiresAt = record.retentionExpiresAt
-        else { return false }
-        return Date(timeIntervalSince1970: TimeInterval(expiresAt)) <= now
+        else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(expiresAt))
+    }
+
+    static func isExpired(_ record: TimelineMessageRecordFfi, at now: Date) -> Bool {
+        guard let expiresAt = expiryDate(for: record) else { return false }
+        return expiresAt <= now
+    }
+
+    /// Uses case-insensitive substring matching to stay aligned with MDK's
+    /// `.messageText` and `timelineMessages(search:)` storage filters.
+    static func bodyMatches(
+        query: String,
+        in text: String,
+        locale: Locale = .current
+    ) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return text.range(of: trimmed, options: [.caseInsensitive], locale: locale) != nil
     }
 
     /// Extracts the searchable display plaintext for an eligible record.
@@ -196,13 +237,13 @@ nonisolated enum ChatListMessageSearchProjection {
             // MarkdownPlainText caps flattening at 1,000 characters; fall back
             // to the full projected plaintext when a longer message matches later.
             if let query,
-               !ChatListSearch.matches(query: query, in: flattened, locale: locale),
+               !bodyMatches(query: query, in: flattened, locale: locale),
                record.plaintext.count > 1000 {
                 let fullPlaintext = projectedPlaintext(
                     record.plaintext,
                     mentionDisplayName: mentionDisplayName
                 )
-                if ChatListSearch.matches(query: query, in: fullPlaintext, locale: locale) {
+                if bodyMatches(query: query, in: fullPlaintext, locale: locale) {
                     return ContentSanitizer.messagePreviewLine(
                         fullPlaintext,
                         maxLength: ContentSanitizer.maxMessageLength
@@ -244,6 +285,7 @@ nonisolated enum ChatListMessageSearchProjection {
             messageIdHex: record.messageIdHex,
             sender: record.sender,
             timelineAt: record.timelineAt,
+            retentionExpiresAt: expiryDate(for: record),
             query: trimmedQuery,
             snippet: snippet
         )
@@ -397,9 +439,26 @@ nonisolated enum ChatListMessageSearchEngine {
         let messageIdHex: String
     }
 
+    enum GroupSearchOutcome: Equatable, Sendable {
+        case matched(ChatListMessageMatch)
+        case noMatch
+        case failed
+    }
+
     struct Output: Equatable, Sendable {
         let bodyMatchesByGroupId: [String: ChatListMessageMatch]
         let textMatchedGroupIds: Set<String>
+        let hadIncompleteReads: Bool
+
+        init(
+            bodyMatchesByGroupId: [String: ChatListMessageMatch],
+            textMatchedGroupIds: Set<String>,
+            hadIncompleteReads: Bool = false
+        ) {
+            self.bodyMatchesByGroupId = bodyMatchesByGroupId
+            self.textMatchedGroupIds = textMatchedGroupIds
+            self.hadIncompleteReads = hadIncompleteReads
+        }
     }
 
     /// Searches candidate groups in `view` for `query`. Always runs off-MainActor.
@@ -421,14 +480,23 @@ nonisolated enum ChatListMessageSearchEngine {
             return Output(bodyMatchesByGroupId: [:], textMatchedGroupIds: [])
         }
 
+        var hadIncompleteReads = false
+
         let textMatches: Set<String>
-        if let mdTextMatches = try? await client.textMatchedGroupIds(
-            accountRef: accountRef,
-            view: view,
-            query: trimmed
-        ) {
-            textMatches = mdTextMatches.intersection(candidateGroupIds)
-        } else {
+        do {
+            if let mdTextMatches = try await client.textMatchedGroupIds(
+                accountRef: accountRef,
+                view: view,
+                query: trimmed
+            ) {
+                textMatches = mdTextMatches.intersection(candidateGroupIds)
+            } else {
+                textMatches = []
+            }
+        } catch is CancellationError {
+            return Output(bodyMatchesByGroupId: [:], textMatchedGroupIds: [])
+        } catch {
+            hadIncompleteReads = true
             textMatches = []
         }
 
@@ -437,25 +505,36 @@ nonisolated enum ChatListMessageSearchEngine {
         }
 
         let groupsToScan: [String]
-        if let prefiltered = try? await client.messageSearchCandidateGroupIds(
-            accountRef: accountRef,
-            view: view,
-            query: trimmed
-        ) {
-            let prefilteredSet = Set(prefiltered)
-            groupsToScan = candidateGroupIds.filter { prefilteredSet.contains($0) }
-        } else {
+        do {
+            if let prefiltered = try await client.messageSearchCandidateGroupIds(
+                accountRef: accountRef,
+                view: view,
+                query: trimmed
+            ) {
+                let prefilteredSet = Set(prefiltered)
+                groupsToScan = candidateGroupIds.filter { prefilteredSet.contains($0) }
+            } else {
+                groupsToScan = candidateGroupIds
+            }
+        } catch is CancellationError {
+            return Output(bodyMatchesByGroupId: [:], textMatchedGroupIds: [])
+        } catch {
+            hadIncompleteReads = true
             groupsToScan = candidateGroupIds
         }
 
         guard !groupsToScan.isEmpty, !Task.isCancelled else {
-            return Output(bodyMatchesByGroupId: [:], textMatchedGroupIds: textMatches)
+            return Output(
+                bodyMatchesByGroupId: [:],
+                textMatchedGroupIds: textMatches,
+                hadIncompleteReads: hadIncompleteReads
+            )
         }
 
         let concurrencyLimit = max(1, maxConcurrentGroups)
         var matches: [String: ChatListMessageMatch] = [:]
 
-        await withTaskGroup(of: ChatListMessageMatch?.self) { group in
+        await withTaskGroup(of: GroupSearchOutcome.self) { group in
             var nextIndex = 0
             let initialBatch = min(concurrencyLimit, groupsToScan.count)
             while nextIndex < initialBatch {
@@ -477,8 +556,13 @@ nonisolated enum ChatListMessageSearchEngine {
             }
 
             while let result = await group.next() {
-                if let match = result {
+                switch result {
+                case .matched(let match):
                     matches[match.groupIdHex] = match
+                case .noMatch:
+                    break
+                case .failed:
+                    hadIncompleteReads = true
                 }
                 guard !Task.isCancelled else {
                     group.cancelAll()
@@ -507,7 +591,11 @@ nonisolated enum ChatListMessageSearchEngine {
         guard !Task.isCancelled else {
             return Output(bodyMatchesByGroupId: [:], textMatchedGroupIds: [])
         }
-        return Output(bodyMatchesByGroupId: matches, textMatchedGroupIds: textMatches)
+        return Output(
+            bodyMatchesByGroupId: matches,
+            textMatchedGroupIds: textMatches,
+            hadIncompleteReads: hadIncompleteReads
+        )
     }
 
     /// Paginates backwards through `timelineMessages` for a single chat until
@@ -522,13 +610,13 @@ nonisolated enum ChatListMessageSearchEngine {
         maxPagesPerGroup: Int = defaultMaxPagesPerGroup,
         now: Date = .now,
         locale: Locale = .current
-    ) async -> ChatListMessageMatch? {
+    ) async -> GroupSearchOutcome {
         let limit = UInt32(max(1, min(pageSize, 200)))
         var cursor: Cursor?
         var pagesRead = 0
 
         while pagesRead < max(1, maxPagesPerGroup) {
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled else { return .noMatch }
             let timelineQuery = TimelineMessageQueryFfi(
                 groupIdHex: groupIdHex,
                 search: query,
@@ -547,10 +635,12 @@ nonisolated enum ChatListMessageSearchEngine {
             let page: TimelinePageFfi
             do {
                 page = try await client.timelineMessages(accountRef: accountRef, query: timelineQuery)
+            } catch is CancellationError {
+                return .noMatch
             } catch {
-                return nil
+                return .failed
             }
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled else { return .noMatch }
             pagesRead += 1
 
             if let match = ChatListMessageSearchProjection.newestMatch(
@@ -560,17 +650,17 @@ nonisolated enum ChatListMessageSearchEngine {
                 now: now,
                 locale: locale
             ) {
-                return match
+                return .matched(match)
             }
 
             guard page.hasMoreBefore, let oldest = page.messages.first else {
-                return nil
+                return .noMatch
             }
             let nextCursor = Cursor(timelineAt: oldest.timelineAt, messageIdHex: oldest.messageIdHex)
-            guard nextCursor != cursor else { return nil }
+            guard nextCursor != cursor else { return .noMatch }
             cursor = nextCursor
         }
-        return nil
+        return .noMatch
     }
 }
 
@@ -720,10 +810,14 @@ final class ChatListMessageSearchController {
     private(set) var bodyMatchesByGroupId: [String: ChatListMessageMatch] = [:]
     private(set) var textMatchedGroupIds: Set<String> = []
     private(set) var isSearching = false
+    private(set) var hadIncompleteResults = false
     private(set) var activeQuery = ""
 
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    @ObservationIgnored private var activeClient: (any ChatListMessageSearchClient)?
+    @ObservationIgnored private var removedGroupIds: Set<String> = []
     @ObservationIgnored private var lastContext: ScopeContext?
     @ObservationIgnored private var lastRequest: Request?
     @ObservationIgnored private let debounceDuration: Duration
@@ -746,10 +840,11 @@ final class ChatListMessageSearchController {
         self.maxPagesPerGroup = maxPagesPerGroup
     }
 
+    @discardableResult
     func update(
         request: Request,
         clientProvider: () throws -> any ChatListMessageSearchClient
-    ) {
+    ) -> Task<Void, Never>? {
         let trimmed = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let accountRef = request.context.accountRef,
@@ -757,17 +852,20 @@ final class ChatListMessageSearchController {
               !request.candidateGroupIds.isEmpty
         else {
             invalidate()
-            return
+            return nil
         }
 
+        let currentNow = now()
+        let normalizedBlocked = Set(request.blockedAccountIds.map { $0.lowercased() })
         let normalizedRequest = Request(
             context: request.context,
             query: trimmed,
             candidateGroupIds: request.candidateGroupIds,
-            blockedAccountIds: request.blockedAccountIds
+            blockedAccountIds: normalizedBlocked
         )
-        if normalizedRequest == lastRequest, searchTask != nil || !isSearching {
-            return
+        let hasExpiredMatches = bodyMatchesByGroupId.values.contains { $0.isExpired(at: currentNow) }
+        if normalizedRequest == lastRequest, !hadIncompleteResults, !hasExpiredMatches, searchTask != nil || !isSearching {
+            return searchTask
         }
 
         if lastContext != normalizedRequest.context || activeQuery != normalizedRequest.query {
@@ -775,7 +873,11 @@ final class ChatListMessageSearchController {
             textMatchedGroupIds = []
         } else {
             let allowed = Set(normalizedRequest.candidateGroupIds)
-            bodyMatchesByGroupId = bodyMatchesByGroupId.filter { allowed.contains($0.key) }
+            bodyMatchesByGroupId = bodyMatchesByGroupId.filter { groupId, match in
+                allowed.contains(groupId)
+                    && !normalizedBlocked.contains(match.sender.lowercased())
+                    && !match.isExpired(at: currentNow)
+            }
             textMatchedGroupIds = textMatchedGroupIds.intersection(allowed)
         }
         lastContext = normalizedRequest.context
@@ -783,12 +885,17 @@ final class ChatListMessageSearchController {
 
         guard let client = try? clientProvider() else {
             invalidate()
-            return
+            return nil
         }
 
         generation &+= 1
         let currentGeneration = generation
         searchTask?.cancel()
+        expiryTask?.cancel()
+        expiryTask = nil
+        activeClient = client
+        removedGroupIds = []
+        hadIncompleteResults = false
         isSearching = true
         activeQuery = trimmed
 
@@ -801,7 +908,7 @@ final class ChatListMessageSearchController {
         let candidates = normalizedRequest.candidateGroupIds
         let blocked = normalizedRequest.blockedAccountIds
 
-        searchTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             do {
                 if debounce > .zero {
                     try await sleeper(debounce)
@@ -831,14 +938,30 @@ final class ChatListMessageSearchController {
             }
 
             guard !Task.isCancelled, self.generation == currentGeneration else { return }
-            self.bodyMatchesByGroupId = output.bodyMatchesByGroupId
-            self.textMatchedGroupIds = output.textMatchedGroupIds
+            let commitNow = nowProvider()
+            let allowed = Set(self.lastRequest?.candidateGroupIds ?? candidates)
+            let currentBlocked = self.lastRequest?.blockedAccountIds ?? blocked
+            let removed = self.removedGroupIds
+            self.bodyMatchesByGroupId = output.bodyMatchesByGroupId.filter { groupId, match in
+                allowed.contains(groupId)
+                    && !removed.contains(groupId)
+                    && !currentBlocked.contains(match.sender.lowercased())
+                    && !match.isExpired(at: commitNow)
+            }
+            self.textMatchedGroupIds = output.textMatchedGroupIds.filter {
+                allowed.contains($0) && !removed.contains($0)
+            }
+            self.hadIncompleteResults = output.hadIncompleteReads
             self.isSearching = false
             self.searchTask = nil
+            self.scheduleExpiryRefresh(generation: currentGeneration)
         }
+        searchTask = task
+        return task
     }
 
     func removeGroup(_ groupIdHex: String) {
+        removedGroupIds.insert(groupIdHex)
         bodyMatchesByGroupId.removeValue(forKey: groupIdHex)
         textMatchedGroupIds.remove(groupIdHex)
         if let last = lastRequest {
@@ -850,17 +973,118 @@ final class ChatListMessageSearchController {
                 blockedAccountIds: last.blockedAccountIds
             )
         }
+        if searchTask == nil {
+            scheduleExpiryRefresh(generation: generation)
+        }
     }
 
     func invalidate() {
         generation &+= 1
         searchTask?.cancel()
         searchTask = nil
+        expiryTask?.cancel()
+        expiryTask = nil
+        activeClient = nil
+        removedGroupIds = []
         lastContext = nil
         lastRequest = nil
         bodyMatchesByGroupId = [:]
         textMatchedGroupIds = []
+        hadIncompleteResults = false
         isSearching = false
         activeQuery = ""
+    }
+
+    private func scheduleExpiryRefresh(generation targetGeneration: UInt64) {
+        expiryTask?.cancel()
+        expiryTask = nil
+        guard generation == targetGeneration,
+              let earliest = bodyMatchesByGroupId.values.compactMap(\.retentionExpiresAt).min()
+        else { return }
+        let delay = earliest.timeIntervalSince(now())
+        let sleeper = sleep
+        expiryTask = Task { @MainActor [weak self] in
+            if delay > 0 {
+                do {
+                    try await sleeper(.seconds(delay))
+                } catch {
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.generation == targetGeneration else { return }
+            await self.refreshExpiredMatches(generation: targetGeneration)
+        }
+    }
+
+    private func refreshExpiredMatches(generation targetGeneration: UInt64) async {
+        let currentNow = now()
+        let expiredGroupIds = bodyMatchesByGroupId.compactMap { groupId, match in
+            match.isExpired(at: currentNow) ? groupId : nil
+        }
+        guard !expiredGroupIds.isEmpty else {
+            scheduleExpiryRefresh(generation: targetGeneration)
+            return
+        }
+        for groupId in expiredGroupIds {
+            bodyMatchesByGroupId.removeValue(forKey: groupId)
+        }
+
+        guard searchTask == nil,
+              let request = lastRequest,
+              let accountRef = request.context.accountRef,
+              let client = activeClient
+        else {
+            scheduleExpiryRefresh(generation: targetGeneration)
+            return
+        }
+
+        let allowed = Set(request.candidateGroupIds)
+        let groupsToRefresh = expiredGroupIds.filter { allowed.contains($0) && !removedGroupIds.contains($0) }
+        guard !groupsToRefresh.isEmpty else {
+            scheduleExpiryRefresh(generation: targetGeneration)
+            return
+        }
+
+        let query = request.query
+        let view = request.context.view
+        let blocked = request.blockedAccountIds
+        let pageSize = pageSize
+        let maxPagesPerGroup = maxPagesPerGroup
+        let nowProvider = now
+
+        let detached = Task.detached(priority: .utility) {
+            await ChatListMessageSearchEngine.search(
+                accountRef: accountRef,
+                view: view,
+                query: query,
+                candidateGroupIds: groupsToRefresh,
+                blockedAccountIds: blocked,
+                client: client,
+                pageSize: pageSize,
+                maxPagesPerGroup: maxPagesPerGroup,
+                now: nowProvider()
+            )
+        }
+        let output = await withTaskCancellationHandler {
+            await detached.value
+        } onCancel: {
+            detached.cancel()
+        }
+
+        guard !Task.isCancelled, generation == targetGeneration else { return }
+        let commitNow = nowProvider()
+        let currentAllowed = Set(lastRequest?.candidateGroupIds ?? [])
+        let currentBlocked = lastRequest?.blockedAccountIds ?? blocked
+        for (groupId, match) in output.bodyMatchesByGroupId
+            where currentAllowed.contains(groupId)
+            && !removedGroupIds.contains(groupId)
+            && !currentBlocked.contains(match.sender.lowercased())
+            && !match.isExpired(at: commitNow) {
+            bodyMatchesByGroupId[groupId] = match
+        }
+        if output.hadIncompleteReads {
+            hadIncompleteResults = true
+        }
+        scheduleExpiryRefresh(generation: targetGeneration)
     }
 }

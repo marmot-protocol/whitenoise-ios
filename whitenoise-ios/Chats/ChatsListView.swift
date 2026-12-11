@@ -168,7 +168,7 @@ struct ChatsListView: View {
 
     struct ChatNavigationTarget: Hashable {
         /// Identifies one selected navigation, so a fresh open never inherits a reader place.
-        let navigationId = UUID()
+        let navigationId: UUID
         let groupIdHex: String
         let messageIdHex: String?
         let unreadMessageIdHex: String?
@@ -180,8 +180,10 @@ struct ChatsListView: View {
             messageIdHex: String? = nil,
             unreadMessageIdHex: String? = nil,
             searchHighlightQuery: String? = nil,
-            performance: ConversationOpenPerformance? = nil
+            performance: ConversationOpenPerformance? = nil,
+            navigationId: UUID = UUID()
         ) {
+            self.navigationId = navigationId
             self.performance = performance
             self.groupIdHex = groupIdHex
             let messageId = messageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1453,6 +1455,7 @@ struct ChatsListView: View {
         let fallbackQuery: String?
         if isMessageSearchResult,
            bodyMatch == nil,
+           !item.isBlockedDirectPeer,
            let previewText = item.previewText,
            let latestMessageId = item.lastMessage?.messageIdHex,
            ChatListSearch.matches(query: search.trimmedQuery, in: previewText) {
@@ -1490,6 +1493,7 @@ struct ChatsListView: View {
             let layout = ChatSplitSelection.layout(for: sizeClass)
             ChatDestination(
                 target: readerRestoredTarget(for: target, layout: layout),
+                destinationViewId: ChatDestinationIdentity.viewId(for: target),
                 viewModel: viewModel,
                 appState: appState,
                 onGroupLeft: { groupIdHex in
@@ -1525,7 +1529,8 @@ struct ChatsListView: View {
             groupIdHex: target.groupIdHex,
             messageIdHex: readerPlace.messageIdHex,
             unreadMessageIdHex: target.unreadMessageIdHex,
-            performance: target.performance
+            performance: target.performance,
+            navigationId: target.navigationId
         )
     }
 
@@ -2271,6 +2276,7 @@ struct ChatsListView: View {
 /// after the local timeline snapshot can render.
 struct ChatDestination: View {
     let target: ChatsListView.ChatNavigationTarget
+    var destinationViewId: String? = nil
     let viewModel: ChatsListViewModel
     let appState: AppState
     let onGroupLeft: (String) -> Void
@@ -2280,6 +2286,7 @@ struct ChatDestination: View {
     @State private var retryPerformance: ConversationOpenPerformance?
 
     private var performance: ConversationOpenPerformance? { retryPerformance ?? target.performance }
+    private var resolvedViewId: String { destinationViewId ?? ChatDestinationIdentity.viewId(for: target) }
 
     private var item: ChatsListViewModel.Item? {
         viewModel.item(groupIdHex: target.groupIdHex)
@@ -2307,6 +2314,7 @@ struct ChatDestination: View {
                 memberCount: item.isDirectMessage == true ? 2 : nil,
                 leaveRequestPending: item.leaveRequestPending,
                 target: target,
+                viewId: resolvedViewId,
                 performance: performance,
                 viewModel: viewModel,
                 appState: appState,
@@ -2358,6 +2366,7 @@ private struct ChatDestinationConversation: View, Equatable {
     let memberCount: Int?
     let leaveRequestPending: Bool
     let target: ChatsListView.ChatNavigationTarget
+    let viewId: String
     let performance: ConversationOpenPerformance?
     let viewModel: ChatsListViewModel
     let appState: AppState
@@ -2397,7 +2406,7 @@ private struct ChatDestinationConversation: View, Equatable {
             onDraftChanged: { viewModel.refreshDisplayProjections() },
             onReaderPlaceChanged: onReaderPlaceChanged
         )
-        .id(ChatDestinationIdentity.viewId(for: target))
+        .id(viewId)
         .onAppear {
             HostActionPerformance.conversationBecameVisible(groupIdHex: target.groupIdHex)
         }
@@ -2455,7 +2464,7 @@ nonisolated struct ChatDestinationConversationInputs: Equatable {
 
 private extension ChatDestinationConversationInputs {
     @MainActor init(_ view: ChatDestinationConversation) {
-        self.init(viewId: ChatDestinationIdentity.viewId(for: view.target), chat: view.chat, title: view.title,
+        self.init(viewId: view.viewId, chat: view.chat, title: view.title,
                   avatarAsset: view.avatarAsset, avatarSeed: view.avatarSeed,
                   otherMember: view.otherMember, memberCount: view.memberCount,
                   leaveRequestPending: view.leaveRequestPending, groupIdHex: view.target.groupIdHex,

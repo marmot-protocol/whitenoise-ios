@@ -116,6 +116,7 @@ final class ChatsListViewModel {
         /// picture, until asked; the row shows only what MDK already stored,
         /// and so does every row until the block list says who is blocked.
         let avatarsHeld: Bool
+        let isBlockedDirectPeer: Bool
 
         init(
             row: ChatListRowFfi,
@@ -161,6 +162,7 @@ final class ChatsListViewModel {
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
             self.avatarsHeld = avatarsHeld || row.selfMembership != .member || isBlockedDirectPeer
+            self.isBlockedDirectPeer = isBlockedDirectPeer
             self.previewText = previewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil
@@ -194,7 +196,7 @@ final class ChatsListViewModel {
                 groupDescription
             ])
             self.messageSearchHaystack = Self.makeSearchHaystack([
-                previewText,
+                isBlockedDirectPeer ? nil : previewText,
                 effectiveDraftPreview
             ])
             self.searchHaystack = Self.makeSearchHaystack([
@@ -356,6 +358,7 @@ final class ChatsListViewModel {
     private var locallyMutatedGroupDescriptionIds: Set<String> = []
     private var groupDescriptionsLoadedForAccount: String?
     @ObservationIgnored private var groupDescriptionLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var groupDescriptionLoadTaskID: UUID?
     private var directPeerAccountIdByGroupId: [String: String] = [:]
     private var inviterAccountIdByGroupId: [String: String] = [:]
     private var inviterLookupCompletedGroupIds: Set<String> = []
@@ -473,6 +476,7 @@ final class ChatsListViewModel {
             groupDescriptionsLoadedForAccount = nil
             groupDescriptionLoadTask?.cancel()
             groupDescriptionLoadTask = nil
+            groupDescriptionLoadTaskID = nil
             directPeerAccountIdByGroupId = accountRef.map {
                 retainedDirectPeerCache.restore(accountRef: $0)
             } ?? [:]
@@ -1182,16 +1186,15 @@ final class ChatsListViewModel {
 
     /// Merges a one-shot group-description snapshot without clobbering live
     /// local edits or resurrecting chats removed while the load was in flight.
+    /// Keeps descriptions for chats outside the current inbox window so archived
+    /// or paginated rows inherit them as soon as they appear.
     nonisolated static func mergeLoadedGroupDescriptions(
         existing: [String: String],
         loaded: [String: String],
-        knownGroupIds: Set<String>,
         locallyMutatedIds: Set<String>
     ) -> [String: String] {
         var merged = existing
-        for (groupId, description) in loaded {
-            guard !locallyMutatedIds.contains(groupId) else { continue }
-            if !knownGroupIds.isEmpty, !knownGroupIds.contains(groupId) { continue }
+        for (groupId, description) in loaded where !locallyMutatedIds.contains(groupId) {
             merged[groupId] = description
         }
         return merged
@@ -1207,8 +1210,15 @@ final class ChatsListViewModel {
               groupDescriptionLoadTask == nil
         else { return }
         let generation = appState.runtimeGeneration
+        let loadID = UUID()
+        groupDescriptionLoadTaskID = loadID
         groupDescriptionLoadTask = Task { @MainActor [weak self, weak appState] in
-            defer { self?.groupDescriptionLoadTask = nil }
+            defer {
+                if self?.groupDescriptionLoadTaskID == loadID {
+                    self?.groupDescriptionLoadTask = nil
+                    self?.groupDescriptionLoadTaskID = nil
+                }
+            }
             guard let appState, appState.canUseLiveRuntimeWork,
                   let client = try? appState.currentMarmotClient(),
                   let subscription = try? await client.subscribeChats(
@@ -1218,6 +1228,7 @@ final class ChatsListViewModel {
             else { return }
             let groups = await client.chatsSubscriptionSnapshot(subscription)
             guard let self, !Task.isCancelled,
+                  self.groupDescriptionLoadTaskID == loadID,
                   self.currentAccount == accountRef,
                   appState.runtimeGeneration == generation
             else { return }
@@ -1233,7 +1244,6 @@ final class ChatsListViewModel {
             let merged = Self.mergeLoadedGroupDescriptions(
                 existing: self.groupDescriptionByGroupId,
                 loaded: loaded,
-                knownGroupIds: Set(self.rowByGroupId.keys),
                 locallyMutatedIds: self.locallyMutatedGroupDescriptionIds
             )
             self.groupDescriptionsLoadedForAccount = accountRef

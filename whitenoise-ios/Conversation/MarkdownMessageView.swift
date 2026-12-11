@@ -23,7 +23,7 @@ extension AttributedString {
     }
 }
 
-private enum TimelineMatchAttribute: AttributedStringKey {
+enum TimelineMatchAttribute: AttributedStringKey {
     typealias Value = Bool
     static let name = "WhiteNoise.timelineSearchMatch"
 }
