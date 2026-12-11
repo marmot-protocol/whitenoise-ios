@@ -297,8 +297,7 @@ struct MessageDocumentPreviewSheet: View {
                 if shareFailed { Text("Attachment couldn’t be read").font(.footnote).padding() }
             }
             .sheet(item: $share.file) { file in
-                ActivityShareSheet(items: [file.url], onComplete: file.finish)
-                    .onDisappear(perform: file.finish)
+                AttachmentShareSheet(file: file)
             }
         }
         .onChange(of: DocumentRuntimeScope(appState)) { _, _ in share.close() }

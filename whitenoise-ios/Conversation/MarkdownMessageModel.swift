@@ -387,6 +387,24 @@ enum MarkdownMessageBuilder {
         return "\(clean.prefix(8))…\(clean.suffix(4))"
     }
 
+    /// MDK's classification of a link destination is advice the renderer must
+    /// enforce, ahead of the scheme allowlist. Dangerous (javascript:, data:,
+    /// file:…), sensitive (nsec, ncryptsec) and relative destinations never
+    /// become links. An unknown one does only for the app's own deep-link
+    /// schemes MDK doesn't list (marmot-staging). Returns nil (no link,
+    /// children render as plain text) for anything refused or unparseable.
+    static func allowedLinkURL(_ raw: String, classification: MarkdownLinkDestinationKindFfi) -> URL? {
+        guard let url = allowedLinkURL(raw) else { return nil }
+        switch classification {
+        case .web, .contact, .app, .nostr:
+            return url
+        case .unknown:
+            return DeepLink.isKnownInteropScheme(url.scheme) ? url : nil
+        case .relative, .dangerous, .sensitive:
+            return nil
+        }
+    }
+
     /// Render-side scheme gate for link destinations. Returns nil (no link,
     /// children render as plain text) for disallowed or unparseable URLs.
     static func allowedLinkURL(_ raw: String) -> URL? {
@@ -708,18 +726,20 @@ enum MarkdownMessageBuilder {
                 nested.strikethrough = true
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted
 
-            case .link(let dest, _, let children, _):
+            case .link(let dest, _, let children, let classification):
                 var nested = context
-                if context.link == nil, let url = allowedLinkURL(dest) {
+                if context.link == nil, let url = allowedLinkURL(dest, classification: classification) {
                     nested.link = url
                 }
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted
 
-            case .image(let dest, _, let alt, _):
-                emitted = appendImage(dest: dest, alt: alt, to: &out, context: context, budget: &budget, depth: depth) || emitted
+            case .image(let dest, _, let alt, let classification):
+                emitted = appendImage(dest: dest, classification: classification, alt: alt, to: &out, context: context,
+                                      budget: &budget, depth: depth) || emitted
 
-            case .autolink(let url, let kind, _):
-                emitted = appendAutolink(url, kind: kind, to: &out, context: context, budget: &budget) || emitted
+            case .autolink(let url, let kind, let classification):
+                emitted = appendAutolink(url, kind: kind, classification: classification, to: &out, context: context,
+                                         budget: &budget) || emitted
 
             case .nostrMention(let entity):
                 emitted = appendNostrEntity(entity, prefix: "@", to: &out, context: context, budget: &budget) || emitted
@@ -740,6 +760,7 @@ enum MarkdownMessageBuilder {
     @discardableResult
     private static func appendImage(
         dest: String,
+        classification: MarkdownLinkDestinationKindFfi,
         alt: [MarkdownInlineFfi],
         to out: inout AttributedString,
         context: InlineContext,
@@ -747,7 +768,7 @@ enum MarkdownMessageBuilder {
         depth: Int
     ) -> Bool {
         var nested = context
-        if context.link == nil, let url = allowedLinkURL(dest) {
+        if context.link == nil, let url = allowedLinkURL(dest, classification: classification) {
             nested.link = url
             nested.isImageLink = true
         }
@@ -762,6 +783,7 @@ enum MarkdownMessageBuilder {
     private static func appendAutolink(
         _ url: String,
         kind: MarkdownAutolinkKindFfi,
+        classification: MarkdownLinkDestinationKindFfi,
         to out: inout AttributedString,
         context: InlineContext,
         budget: inout Budget
@@ -777,7 +799,7 @@ enum MarkdownMessageBuilder {
             case .www:
                 dest = "https://\(url)"
             }
-            nested.link = allowedLinkURL(dest)
+            nested.link = allowedLinkURL(dest, classification: classification)
         }
         return append(url, to: &out, context: nested, budget: &budget)
     }

@@ -2381,6 +2381,23 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    /// Tapping to load a pending invite's pictures is consent for that
+    /// profile's session: signing out ends it, so signing back in asks again.
+    @Test func signOutForgetsThatProfilesPendingInviteAvatarReveals() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities()
+        let appState = seeded.appState
+        let active = try #require(appState.activeAccountRef)
+        let reveals = appState.pendingInviteAvatarReveals
+        reveals.reveal(account: active, groupIdHex: hex("11"))
+        reveals.reveal(account: "another-profile", groupIdHex: hex("11"))
+
+        #expect(await appState.signOut())
+
+        #expect(!reveals.isRevealed(account: active, groupIdHex: hex("11")))
+        #expect(reveals.isRevealed(account: "another-profile", groupIdHex: hex("11")))
+        await stopReadyRuntime(appState)
+    }
+
     @Test func foregroundCatchUpFailureDoesNotFailOrReblockReadyRuntime() async throws {
         let catchUp = NotificationCatchUpStub()
         let seeded = try await readyAppStateWithCreatedIdentities(catchUp: catchUp)

@@ -1263,13 +1263,18 @@ nonisolated enum MediaDraftProcessor {
 
     /// Decodes an image bounded directly to `maxPixelSize` via ImageIO so a
     /// high-megapixel photo never allocates a full-resolution raster bitmap
-    /// before downscaling and metadata stripping.
+    /// before downscaling and metadata stripping. The user picked these bytes,
+    /// so any raster format ImageIO reads is accepted, unlike a peer's image.
     static func decodedBoundedImage(
         from data: Data,
         maxPixelSize: CGFloat
     ) -> UIImage? {
-        RemoteImageDecoder.decodedDownsampledImage(
-            from: data,
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }),
+              type.conforms(to: .image), !type.conforms(to: .svg)
+        else { return nil }
+        return RemoteImageDecoder.downsampledImage(
+            of: source,
             maxPixelSize: max(1, Int(maxPixelSize.rounded(.up))),
             scale: 1,
             shouldCacheImmediately: false
