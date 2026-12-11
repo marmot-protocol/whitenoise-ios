@@ -1487,7 +1487,7 @@ struct ConversationView: View {
                 }
             }
             .navigationDestination(item: $senderProfileTarget) { target in
-                ProfileContentView(npub: target.npub)
+                ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbarRole(.editor)
             }
@@ -1606,6 +1606,8 @@ struct ConversationView: View {
                         }
                     )
                     .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
+                    .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     .appAppearance()
                 }
             }
@@ -1617,6 +1619,7 @@ struct ConversationView: View {
                         viewModel: viewModel,
                         blockedAccountIds: blockedUsers.blockedAccountIds
                     )
+                    .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     .appAppearance()
                 }
             }
@@ -1877,10 +1880,11 @@ struct ConversationView: View {
                 await blockedUsers.run(using: appState, target: blockedPeerTarget)
             }
             .task(id: BlockedAuthorsToken(
-                accountIdHexes: blockedUsers.blockedAccountIds,
+                account: appState.activeAccountRef,
+                accountIdHexes: blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
                 isViewModelReady: viewModel != nil
             )) {
-                viewModel?.applyBlockedAuthors(blockedUsers.blockedAccountIds)
+                viewModel?.applyBlockedAuthors(blockedUsers.blockedAccountIds(for: appState.activeAccountRef))
             }
             .task(id: appState.groupRecoveryUpdate) {
                 guard let update = appState.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
@@ -2316,6 +2320,41 @@ struct ConversationView: View {
     @ViewBuilder
     private var conversationTitle: some View {
         let chrome = conversationChrome
+        let revealsAvatars = viewModel?.offersAvatarReveal == true && !isSelectingMessages
+        HStack(spacing: 10) {
+            if revealsAvatars, let viewModel {
+                Button {
+                    viewModel.revealAvatars()
+                } label: {
+                    headerAvatar(viewModel: viewModel, title: chrome.title)
+                        .overlay(alignment: .bottomTrailing) { AvatarRevealBadge() }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.string("Profile and Group Pictures"))
+                .accessibilityHint(L10n.string("Tap to load"))
+            }
+            conversationTitleButton(chrome: chrome, showsAvatar: !revealsAvatars)
+        }
+    }
+
+    private func headerAvatar(viewModel: ConversationViewModel, title: String) -> some View {
+        GroupAvatarBubble(
+            groupIdHex: viewModel.group.groupIdHex,
+            imageHashHex: viewModel.selectedImageHash,
+            seed: viewModel.conversationWindow != nil ? viewModel.selectedAvatarSeed
+                : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
+            title: title,
+            pictureURL: viewModel.selectedAvatarURL,
+            nativeAsset: !viewModel.showsAvatars ? nil
+                : (viewModel.conversationWindow != nil
+                    ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
+            usesNativeAsset: viewModel.conversationWindow != nil || initialAvatarSeed != nil
+        )
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
+        .frame(width: 40, height: 40)
+    }
+
+    private func conversationTitleButton(chrome: ConversationChromePresentation, showsAvatar: Bool) -> some View {
         Button {
             // The destination renders only once the model exists; a tap in
             // the load window would push an empty page. Selection mode keeps
@@ -2327,20 +2366,8 @@ struct ConversationView: View {
             showDetails = true
         } label: {
             HStack(spacing: 10) {
-                if let viewModel {
-                    GroupAvatarBubble(
-                        groupIdHex: viewModel.group.groupIdHex,
-                        imageHashHex: viewModel.selectedImageHash,
-                        seed: viewModel.conversationWindow != nil ? viewModel.selectedAvatarSeed
-                            : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
-                        title: chrome.title,
-                        pictureURL: viewModel.selectedAvatarURL,
-                        nativeAsset: viewModel.hasPendingInvite ? nil
-                            : (viewModel.conversationWindow != nil
-                                ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
-                        usesNativeAsset: viewModel.conversationWindow != nil || initialAvatarSeed != nil
-                    )
-                    .frame(width: 40, height: 40)
+                if showsAvatar, let viewModel {
+                    headerAvatar(viewModel: viewModel, title: chrome.title)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(chrome.title)
@@ -3231,7 +3258,7 @@ struct ConversationView: View {
             projectedReactionTotal: viewModel.windowReactions[record.messageIdHex]?.totalCount,
             identityName: viewModel.windowDisplayName,
             identityAvatar: viewModel.windowAvatarURL,
-            identityAvatarAsset: { viewModel.hasPendingInvite ? nil : viewModel.windowIdentities[$0]?.avatarAsset },
+            identityAvatarAsset: viewModel.identityAvatarAsset(for:),
             onTapReaction: canReact ? { tally in
                 Task { await handleReactionTap(tally, on: record, viewModel: viewModel) }
             } : nil,
@@ -3297,6 +3324,8 @@ struct ConversationView: View {
         .environment(\.stickerAssets, viewModel.stickerAssets)
         .environment(\.stickerLibrary, viewModel.stickerLibrary)
         .environment(\.mediaUploadProgress, viewModel.composer.uploadProgress)
+        .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
     }
 
     private var timelineBottomSentinel: some View {
@@ -5431,6 +5460,7 @@ struct ConversationView: View {
                     if canInteract {
                         menu.reactionRow
                             .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                            .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
                             .frame(width: surfaceWidth, alignment: outgoing ? .trailing : .leading)
                             .position(x: surfaceCenterX, y: layout.groupTop + MessageActionsPresentation.reactionHeight / 2)
                             .allowsHitTesting(presented)

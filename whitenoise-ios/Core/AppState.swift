@@ -586,6 +586,7 @@ final class AppState {
     let historyNotices = HistoryNoticeStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
+    let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
     @ObservationIgnored private var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
@@ -1157,6 +1158,7 @@ final class AppState {
     ) async -> [WipeFailureItem] {
         var localCleanupFailures: [WipeFailureItem] = []
         if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
+        pendingInviteAvatarReveals.clear(account: removedRef)
         // Hold the avatar-cache erasure gate across disk cleanup, account
         // refresh, and routing so a still-displayed departing profile cannot
         // repopulate the cleared avatar cache while `refreshAccounts()` awaits.
@@ -1539,6 +1541,7 @@ final class AppState {
         accountExitIntent = nil
         checkedRetainedUndeliveredChanges = false
         toastState.discardAllQueued()
+        pendingInviteAvatarReveals.clearAll()
     }
 
     private func finishErasureRuntimeTransition() async {

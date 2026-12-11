@@ -381,6 +381,62 @@ struct PresentedChatListTests {
         withExtendedLifetime(appState) {}
     }
 
+    /// A chat this account left, or a direct chat with a blocked peer, shows
+    /// only avatars MDK already stored: MDK holds them, and a request from
+    /// the row would end the hold. So does a group whose picture is a blocked
+    /// person's, and every row waits for its own account's block list.
+    @Test func endedChatsAndBlockedDirectPeersHoldTheirAvatars() async throws {
+        let appState = AppState.test()
+        let peer = hex("22")
+        func presented(
+            _ row: ChatListRowFfi, peerId: String? = nil, avatarSource: PresentationSourceFfi = .groupFallback
+        ) -> PresentedChatRowFfi {
+            PresentedChatRowFfi(
+                row: row,
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: row.title),
+                    avatar: .placeholder(stableSeed: row.groupIdHex, source: avatarSource),
+                    titleSource: .group, avatarSource: avatarSource, peerId: peerId, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            )
+        }
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: [
+                presented(chatListRow(groupIdHex: "active", title: "Active")),
+                presented(chatListRow(groupIdHex: "ended", title: "Ended", selfMembership: .left)),
+                presented(chatListRow(groupIdHex: "direct", title: "Direct", conversationKind: .direct), peerId: peer),
+                presented(chatListRow(groupIdHex: "pictured", title: "Pictured"), peerId: peer, avatarSource: .peerProfile)
+            ],
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "direct") != nil }
+
+        // Before the block list loads, no row can tell whether its peer is blocked.
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == true)
+        model.applyBlockedAccounts([], account: "owner")
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
+        #expect(model.item(groupIdHex: "ended")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "direct")?.avatarsHeld == false)
+        #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == false)
+        model.applyBlockedAccounts([peer], account: "owner")
+        #expect(model.item(groupIdHex: "direct")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
+
+        // Another profile's rows wait for that profile's own list.
+        await model.bind(accountRef: "second", mode: .window(.chats))
+        try await eventually { model.currentAccount == "second" && model.item(groupIdHex: "active") != nil }
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == true)
+        await model.bind(accountRef: nil)
+    }
+
     @Test func aLocalRebuildDuringTheClearKeepsTheClearedRowForTheRetainedChat() async throws {
         let appState = AppState.test()
         let peer = hex("22")
@@ -406,7 +462,7 @@ struct PresentedChatListTests {
         var calls = 0
         projection.setManuallyUnread = { _, groupIdHex, _ in
             calls += 1
-            model.applyBlockedAccounts([peer])
+            model.applyBlockedAccounts([peer], account: "owner")
             return chatListRow(groupIdHex: groupIdHex, title: "Reminded", conversationKind: .direct)
         }
         appState.setAppSceneActive(true)
@@ -708,7 +764,11 @@ struct PresentedChatListTests {
         ))
         let inviteItem = try #require(model.items.first)
         #expect(inviteItem.row.pendingConfirmation)
-        #expect(ChatRow.automaticAvatarURL(inviteItem.avatarURL, pendingConfirmation: true) == nil)
+        #expect(!state.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: inviteItem.row.pendingConfirmation,
+            account: state.activeAccountRef,
+            groupIdHex: inviteItem.id
+        ))
 
         // Accepting the invite makes the delivered avatar asset eligible and
         // subsequent content-revision updates and deliberate removals converge cleanly.
@@ -729,7 +789,11 @@ struct PresentedChatListTests {
         let accepted = try #require(model.items.first)
         #expect(!accepted.row.pendingConfirmation)
         #expect(accepted.avatarAsset?.contentRevision == 1)
-        #expect(ChatRow.automaticAvatarURL(accepted.avatarURL, pendingConfirmation: false) != nil)
+        #expect(state.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: accepted.row.pendingConfirmation,
+            account: state.activeAccountRef,
+            groupIdHex: accepted.id
+        ))
 
         let rev2 = AvatarAssetFfi(
             target: "peer-target",

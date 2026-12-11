@@ -19,6 +19,10 @@ extension EnvironmentValues {
 
     @Entry var mediaOpenIntent: MediaOpenIntent? = nil
 
+    /// False in a chat the user hasn't accepted: its media waits for a tap,
+    /// whatever the auto-download settings say.
+    @Entry var allowsAutomaticMediaLoads = true
+
     /// The conversation's file-backed upload progress; nil outside a conversation.
     @Entry var mediaUploadProgress: MediaUploadProgressStore? = nil
 }
@@ -2710,6 +2714,7 @@ nonisolated enum MessageAudioBubblePresentation {
 }
 
 private struct MessageMediaTile: View {
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.mediaOpenIntent) private var openIntent
     @Environment(AppState.self) private var appState
     let item: MessageMediaAttachment
@@ -2810,14 +2815,14 @@ private struct MessageMediaTile: View {
         .clipped()
         .contentShape(Rectangle())
         .task(id: TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
-            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision)) {
+            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads))) {
             guard isTimelineRowVisible else { return }
             // The auto-download policy gates only the automatic fetch: a
             // cached thumbnail always renders, and a tap always downloads.
             let maxPixelSize = max(1, Int(ceil(max(size.width, size.height) * displayScale)))
             if item.isImage,
                MessageMediaThumbnailDecoder.cachedThumbnail(for: thumbnailCacheKey, maxPixelSize: maxPixelSize) == nil,
-               !MediaAutoDownloadStore.shared.shouldAutoDownload(.image) {
+               !(allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.image)) {
                 awaitingManualDownload = true
                 return
             }
@@ -3017,6 +3022,7 @@ private struct MessageReplyMediaThumbnail: View {
     let isFromMe: Bool
     let onLoadMedia: ConversationMediaLoader
 
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.displayScale) private var displayScale
     @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
     @State private var image: UIImage?
@@ -3061,7 +3067,7 @@ private struct MessageReplyMediaThumbnail: View {
             loadedItemID = item.id
         }
         .task(id: TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
-            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision)) {
+            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads))) {
             guard isTimelineRowVisible else { return }
             await loadThumbnailIfAllowed()
         }
@@ -3089,7 +3095,7 @@ private struct MessageReplyMediaThumbnail: View {
                 loadedItemID = item.id
                 return
             }
-            guard MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else { return }
+            guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else { return }
             guard let data = await mediaData() else { return }
             guard let thumbnail = await MessageMediaThumbnailDecoder.image(
                 data: data,
@@ -3116,7 +3122,7 @@ private struct MessageReplyMediaThumbnail: View {
             loadedItemID = item.id
             return
         }
-        guard MediaAutoDownloadStore.shared.shouldAutoDownload(.video) else { return }
+        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.video) else { return }
         let producerEpoch = MessageMediaCache.currentProducerEpoch()
         let revision = AttachmentPresentationState.shared.revision
         guard let data = try? await onLoadMedia.videoPreviewData(for: item), !Task.isCancelled,
@@ -3263,6 +3269,7 @@ private struct MessageVideoAttachmentView: View {
     let showsDuration: Bool
     let onLoadMedia: ConversationMediaLoader
 
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @State private var previewThumbnail: UIImage?
     @State private var localDuration: Double?
     @State private var lastRead: (request: TimelineMediaTaskID, overPreviewLimit: Bool)?
@@ -3299,7 +3306,7 @@ private struct MessageVideoAttachmentView: View {
 
     private var previewRequest: PreviewRequest {
         PreviewRequest(media: TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
-            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision, source: AttachmentHandoffSource(item)),
+            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads), source: AttachmentHandoffSource(item)),
             showsDuration: showsBadges && showsDuration)
     }
 
@@ -3336,7 +3343,7 @@ private struct MessageVideoAttachmentView: View {
         }
         .task(id: previewRequest) {
             let request = previewRequest.media
-            guard request.isVisible, MediaAutoDownloadStore.shared.shouldAutoDownload(.video),
+            guard request.isVisible, allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.video),
                   lastRead?.request != request || lastRead?.overPreviewLimit != true else { return }
             let needsPoster = displayThumbnail == nil
             let needsDuration = previewRequest.showsDuration && item.durationSeconds == nil
@@ -3445,6 +3452,7 @@ private struct MessageAudioAttachmentView: View {
     let width: CGFloat
     let onLoadMedia: ConversationMediaLoader
 
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @State private var player: AVAudioPlayer?
     @State private var prefetchedAudio: TimelineMediaTaskID?
     @State private var isLoading = false
@@ -3472,7 +3480,7 @@ private struct MessageAudioAttachmentView: View {
 
     private var prefetchID: TimelineMediaTaskID {
         TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
-                            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision, source: AttachmentHandoffSource(item))
+                            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads), source: AttachmentHandoffSource(item))
     }
 
     init(
@@ -3550,7 +3558,7 @@ private struct MessageAudioAttachmentView: View {
         if let metadata { applyMetadata(metadata) }
         // Metadata can come from a different message with the same audio.
         // Automatic acquisition belongs to this row’s original slot.
-        guard player == nil, !isLoading, MediaAutoDownloadStore.shared.shouldAutoDownload(.audio),
+        guard player == nil, !isLoading, allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.audio),
               let byteCount = await onLoadMedia.admitAutomaticAttachment(item), !Task.isCancelled else { return }
         if metadata == nil, byteCount <= MessageMediaAttachment.audioAnalysisByteLimit {
             var preview = item
@@ -3809,6 +3817,7 @@ struct LiftedDocumentDetails: Equatable {
 }
 
 private struct MessageDocumentAttachmentView: View {
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(AppState.self) private var appState
     let messageID: String
     @Environment(\.liftedDocuments) private var liftedDocuments
@@ -3922,8 +3931,7 @@ private struct MessageDocumentAttachmentView: View {
                 .appAppearance()
         }
         .sheet(item: $share.file) { file in
-            ActivityShareSheet(items: [file.url], onComplete: file.finish)
-                .onDisappear(perform: file.finish)
+            AttachmentShareSheet(file: file)
         }
         .onDisappear { closeDocument() }
         .onChange(of: DocumentRuntimeScope(appState)) { _, _ in
@@ -3941,11 +3949,11 @@ private struct MessageDocumentAttachmentView: View {
             }
         }
         .task(id: TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
-            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision, source: AttachmentHandoffSource(item))) {
+            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads), source: AttachmentHandoffSource(item))) {
             guard liftedDocuments == nil else { return }
             let scope = DocumentRuntimeScope(appState)
             let metadata = await onLoadMedia.prefetchDocument(item, isVisible: isTimelineRowVisible,
-                allowed: MediaAutoDownloadStore.shared.shouldAutoDownload(.document), hasContactName: displayName != nil)
+                allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.document), hasContactName: displayName != nil)
             if !Task.isCancelled, DocumentRuntimeScope(appState) == scope, let metadata {
                 byteCount = metadata.size
                 if let name = metadata.contactName { contactName = name }
@@ -4199,12 +4207,10 @@ enum MessageMediaThumbnailDecoder {
         guard let source = createSource(data, sourceOptions as CFDictionary) else {
             return nil
         }
-        // Peer-controlled MLS media attachments are admitted here purely on a
-        // `image/*` MIME prefix, which includes `image/svg+xml`. Gate the actual
-        // decoded container type through the shared remote-image allowlist so SVG
-        // (and any non-image container ImageIO would otherwise parse) is rejected
-        // before thumbnailing, mirroring the HTTP avatar/group-image path.
-        guard RemoteImageDecoder.isAllowedRemoteImageType(sourceType(source)) else {
+        // The sender's declared MIME type says nothing about the bytes. Check the
+        // container ImageIO detected, and the size its header declares, before
+        // thumbnailing, as the avatar path does.
+        guard RemoteImageDecoder.isAllowedRemoteImage(source, type: sourceType(source)) else {
             return nil
         }
         let options: [CFString: Any] = [
@@ -4590,8 +4596,7 @@ struct MessageMediaFullscreenGalleryView: View {
             dismissDragOffset = 0
         }
         .sheet(item: $mediaShare) { share in
-            ActivityShareSheet(items: [share.url], onComplete: share.finish)
-                .onDisappear(perform: share.finish)
+            AttachmentShareSheet(file: share)
         }
         .onDisappear {
             handoffControl?.cancel()

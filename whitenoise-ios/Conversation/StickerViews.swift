@@ -142,6 +142,7 @@ struct StickerMessageContent: View {
     let isFromMe: Bool
 
     @Environment(\.stickerLibrary) private var library
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
 
     var body: some View {
         StickerImage(
@@ -149,7 +150,8 @@ struct StickerMessageContent: View {
             loadsAutomatically: StickerLoadPolicy.loadsAutomatically(
                 isFromMe: isFromMe,
                 packInstalled: library?.isInstalled(sticker.packCoordinate) ?? false,
-                autoDownloadImages: MediaAutoDownloadStore.shared.shouldAutoDownload(.image)
+                autoDownloadImages: MediaAutoDownloadStore.shared.shouldAutoDownload(.image),
+                inPendingInvite: !allowsAutomaticMediaLoads
             ),
             messageIsFromMe: isFromMe
         )

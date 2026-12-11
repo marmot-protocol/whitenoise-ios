@@ -154,6 +154,42 @@ struct AttachmentHandoffTests {
         file.finish()
     }
 
+    // MARK: Warnings
+
+    /// Other apps open a shared file by its extension, which the sender chose.
+    /// A received copy whose extension can install or run something, or names a
+    /// different kind of file than the sender declared, warns before sharing.
+    @Test func receivedCopyWarnsWhenItsExtensionIsRiskyOrDisagreesWithTheDeclaredType() {
+        func warning(_ fileName: String, declared: String) -> AttachmentHandoffWarning? {
+            let handoff = AttachmentHandoffFfi(lease: lease, path: "/tmp/handoff/\(lease)/\(fileName)",
+                                               byteCount: 3, mediaType: declared, fileName: fileName)
+            let file = AttachmentShareFile(lease: AttachmentHandoffLease(handoff, releaser: FakeReleaser()))
+            defer { file.finish() }
+            return file.warning
+        }
+
+        #expect(warning("Settings.mobileconfig", declared: "application/pdf") == .riskyType(fileExtension: "mobileconfig"))
+        #expect(warning("Invoice.pdf.APP", declared: "application/octet-stream") == .riskyType(fileExtension: "app"))
+        #expect(warning("page.html", declared: "text/html") == .riskyType(fileExtension: "html"))
+        #expect(warning("installer.apk", declared: "application/vnd.android.package-archive") == .riskyType(fileExtension: "apk"))
+        #expect(warning("photo.zip", declared: "image/jpeg") == .typeMismatch(fileExtension: "zip"))
+        #expect(warning("report.docx", declared: "application/pdf") == .typeMismatch(fileExtension: "docx"))
+
+        #expect(warning("photo.jpg", declared: "image/jpeg") == nil)
+        #expect(warning("note.mp4", declared: "audio/mp4") == nil)
+        #expect(warning("voice.m4a", declared: "audio/aac") == nil)
+        #expect(warning("card.vcf", declared: "text/vcard") == nil)
+        #expect(warning("report.pdf", declared: "application/pdf; name=report.pdf") == nil)
+        #expect(warning("archive.zip", declared: "application/octet-stream") == nil)
+        #expect(warning("README", declared: "image/png") == nil)
+        #expect(warning("clip.unknownext", declared: "video/mp4") == nil)
+    }
+
+    @Test func ownExportCarriesNoWarning() {
+        let file = AttachmentShareFile(hostURL: URL(fileURLWithPath: "/tmp/draft.mobileconfig"))
+        #expect(file.warning == nil)
+    }
+
     // MARK: Protection
 
     @Test func leasedCopyIsRaisedToCompleteProtection() async throws {
