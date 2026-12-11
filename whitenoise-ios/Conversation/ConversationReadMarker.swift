@@ -16,11 +16,21 @@ final class ConversationReadMarker {
         let orderKey: TimelineHistoryOrderKey
     }
 
-    private struct UnplacedSavedMarker: Equatable {
+    struct UnplacedSavedMarker: Equatable, Sendable {
         let messageIdHex: String
         let unreadCount: UInt64?
         let firstUnreadMessageIdHex: String?
         let hasMoreAfter: Bool
+    }
+
+    struct ReadBoundary: Equatable, Sendable {
+        let highestReadWatermark: Watermark?
+        let unplacedSavedMarker: UnplacedSavedMarker?
+
+        nonisolated static let none = ReadBoundary(
+            highestReadWatermark: nil,
+            unplacedSavedMarker: nil
+        )
     }
 
     enum PendingFlushDecision: Equatable {
@@ -64,6 +74,7 @@ final class ConversationReadMarker {
     /// drops the monotonic floor.
     private let orderKey: (String) -> TimelineHistoryOrderKey?
     private let onChatListRowUpdated: ((ChatListRowFfi) -> Void)?
+    private let onReadBoundaryChanged: (() -> Void)?
     private let sleep: @Sendable (Duration) async throws -> Void
     private let markRead: MarkReadHandler
 
@@ -71,6 +82,7 @@ final class ConversationReadMarker {
     private var inFlightFlush: (taskID: UUID, watermark: Watermark)?
     private var pendingAccountRef: String?
     private var flushedWatermark: Watermark?
+    private var lastNotifiedReadBoundary: ReadBoundary = .none
     /// A persisted watermark reported by MDK whose message sits outside the
     /// loaded timeline window (for example after another linked device read
     /// ahead, or when opening directly into an older historical page). Retained
@@ -83,11 +95,37 @@ final class ConversationReadMarker {
     private var readMarkTaskID: UUID?
     private var failedFlushAttempts = 0
 
+    /// Current read-anchor state (highest local canonical watermark plus any
+    /// newer off-window saved read marker reported by MDK).
+    var readBoundary: ReadBoundary {
+        ReadBoundary(
+            highestReadWatermark: highestReadWatermark,
+            unplacedSavedMarker: unplacedSavedMarker
+        )
+    }
+
+    /// The highest canonical watermark already read in this conversation
+    /// (flushed, in flight, or pending flush).
+    var highestReadWatermark: Watermark? {
+        let candidates = [
+            flushedWatermark,
+            inFlightFlush?.watermark,
+            pendingWatermark,
+        ].compactMap { watermark -> Watermark? in
+            guard let watermark else { return nil }
+            let liveKey = resolvedOrderKey(for: watermark)
+            guard !liveKey.isUnresolvedOptimistic else { return nil }
+            return Watermark(messageIdHex: watermark.messageIdHex, orderKey: liveKey)
+        }
+        return candidates.max { $0.orderKey < $1.orderKey }
+    }
+
     init(
         groupIdHex: String,
         appState: AppState?,
         orderKey: @escaping (String) -> TimelineHistoryOrderKey?,
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)?,
+        onReadBoundaryChanged: (() -> Void)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         markRead: @escaping MarkReadHandler = ConversationReadMarker.defaultMarkRead
     ) {
@@ -95,11 +133,13 @@ final class ConversationReadMarker {
         self.appState = appState
         self.orderKey = orderKey
         self.onChatListRowUpdated = onChatListRowUpdated
+        self.onReadBoundaryChanged = onReadBoundaryChanged
         self.sleep = sleep
         self.markRead = markRead
     }
 
     func advanceWatermark(to record: AppMessageRecordFfi, isDeleted: Bool) {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         promoteUnplacedSavedMarkerIfPossible()
         guard let appState,
               let accountRef = appState.activeAccountRef
@@ -139,6 +179,7 @@ final class ConversationReadMarker {
         firstUnreadMessageIdHex: String? = nil,
         hasMoreAfter: Bool = false
     ) {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         promoteUnplacedSavedMarkerIfPossible()
         guard let messageIdHex, !messageIdHex.isEmpty else { return }
         let previousUnplaced = unplacedSavedMarker
@@ -177,6 +218,7 @@ final class ConversationReadMarker {
     /// Resumes flushing a parked pending watermark when foreground runtime
     /// availability returns, without polling while suspended.
     func flushIfNeeded() {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         guard pendingWatermark != nil,
               let appState,
               appState.canUseRuntimeForForegroundWork,
@@ -284,6 +326,13 @@ final class ConversationReadMarker {
         return newest?.record
     }
 
+    private func notifyReadBoundaryChangedIfNeeded() {
+        let current = readBoundary
+        guard current != lastNotifiedReadBoundary else { return }
+        lastNotifiedReadBoundary = current
+        onReadBoundaryChanged?()
+    }
+
     private func dropPendingWatermark() {
         pendingWatermark = nil
         pendingAccountRef = nil
@@ -317,21 +366,20 @@ final class ConversationReadMarker {
         }
     }
 
-    private func allowsCandidateAgainstUnplacedSavedMarker(
-        _ candidateKey: TimelineHistoryOrderKey
+    /// Canonical off-window read-boundary policy shared by read-marker
+    /// advancement and unread-mention projection. Never compares timestamps
+    /// across epochs: uses the in-window `firstUnreadKey` when loaded, permits
+    /// live-tail rows when an earlier `firstUnreadMessageIdHex` has positive
+    /// unread count, and otherwise fails closed.
+    nonisolated static func allowsCandidateAgainstUnplacedSavedMarker(
+        _ candidateKey: TimelineHistoryOrderKey,
+        marker: UnplacedSavedMarker,
+        firstUnreadKey: TimelineHistoryOrderKey?
     ) -> Bool {
-        promoteUnplacedSavedMarkerIfPossible()
-        guard let marker = unplacedSavedMarker else { return true }
-        if marker.messageIdHex == flushedWatermark?.messageIdHex {
-            unplacedSavedMarker = nil
-            return true
-        }
         // When MDK's authoritative first-unread row is in the loaded window,
         // canonical comparison against it cleanly separates read and unread
         // rows without comparing timestamps across epochs.
-        if let firstUnreadID = marker.firstUnreadMessageIdHex,
-           let firstUnreadKey = orderKey(firstUnreadID),
-           !firstUnreadKey.isUnresolvedOptimistic {
+        if let firstUnreadKey, !firstUnreadKey.isUnresolvedOptimistic {
             return candidateKey >= firstUnreadKey
         }
         // At the live tail (`!hasMoreAfter`) with an authoritative positive
@@ -346,6 +394,22 @@ final class ConversationReadMarker {
         // Otherwise (historical page, zero unread, or unknown off-window marker
         // placement) fail closed rather than regressing a newer saved marker.
         return false
+    }
+
+    private func allowsCandidateAgainstUnplacedSavedMarker(
+        _ candidateKey: TimelineHistoryOrderKey
+    ) -> Bool {
+        promoteUnplacedSavedMarkerIfPossible()
+        guard let marker = unplacedSavedMarker else { return true }
+        if marker.messageIdHex == flushedWatermark?.messageIdHex {
+            unplacedSavedMarker = nil
+            return true
+        }
+        return Self.allowsCandidateAgainstUnplacedSavedMarker(
+            candidateKey,
+            marker: marker,
+            firstUnreadKey: marker.firstUnreadMessageIdHex.flatMap(orderKey)
+        )
     }
 
     private func pruneSupersededPendingWatermark() {
@@ -403,6 +467,7 @@ final class ConversationReadMarker {
     }
 
     private func flushPendingReadMarks(accountRef: String, taskID: UUID) async -> Bool {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         guard readMarkTaskID == taskID, !Task.isCancelled else { return false }
         // Re-check against both any off-window saved marker and the durable
         // flushed floor before calling MDK so a stale pending entry is dropped
@@ -442,6 +507,7 @@ final class ConversationReadMarker {
             if inFlightFlush?.taskID == taskID {
                 inFlightFlush = nil
             }
+            notifyReadBoundaryChangedIfNeeded()
         }
 
         let signpost = Self.performanceSignposter.beginInterval("ConversationReadMarker.flushPendingReadMarks")
@@ -467,6 +533,7 @@ final class ConversationReadMarker {
                     latestRow: latestRow,
                     savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait
                 )
+                notifyReadBoundaryChangedIfNeeded()
                 await appState.notifications.reconcileDeliveredNotificationsAfterRead(
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
@@ -602,6 +669,7 @@ final class ConversationReadMarker {
     /// Cancels any scheduled flush task without dropping the parked watermark,
     /// so a foreground resume can flush it through `flushIfNeeded()`.
     func suspendPendingReadMarks() {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         if let interrupted = inFlightFlush?.watermark {
             let liveInterrupted = Watermark(
                 messageIdHex: interrupted.messageIdHex,
@@ -629,6 +697,7 @@ final class ConversationReadMarker {
     }
 
     func cancelPendingReadMarks() {
+        defer { notifyReadBoundaryChangedIfNeeded() }
         inFlightFlush = nil
         readMarkTask?.cancel()
         readMarkTask = nil

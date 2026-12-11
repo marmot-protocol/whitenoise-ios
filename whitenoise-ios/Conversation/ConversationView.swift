@@ -1199,6 +1199,9 @@ struct ConversationView: View {
     @State private var lastAutomaticBottomScrollTargetID: String?
     @State private var pendingSearchMatchScrollTask: Task<Void, Never>?
     @State private var messageNavigationTarget: MessageNavigationTarget?
+    @State private var visitedUnreadMentionIDs: Set<String> = []
+    @State private var highlightedMentionRowID: String?
+    @State private var mentionHighlightClearTask: Task<Void, Never>?
     /// The message whose quote the user tapped; the down arrow returns here first.
     @State private var replyOrigin: DownArrowStopAnchor?
     @State private var didPassFirstUnread = false
@@ -2506,6 +2509,14 @@ struct ConversationView: View {
                                                 viewModel: viewModel,
                                                 showsSenderIdentity: showsSenderIdentity
                                             )
+                                                .background {
+                                                    if highlightedMentionRowID == item.id {
+                                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                            .fill(Color.accentColor.opacity(0.14))
+                                                            .padding(.horizontal, 6)
+                                                            .allowsHitTesting(false)
+                                                    }
+                                                }
                                                 .opacity(searchResultID == nil || searchResultID == item.id ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
                                                 .overlay {
                                                     if searchResultID == item.id {
@@ -2574,7 +2585,7 @@ struct ConversationView: View {
                         .modifier(TimelinePinnedDateModifier(orderedHeaderIDs: dayProjection.orderedHeaderIDs, headingsByID: dayHeaders,
                                                              dimsForSearch: searchResultID != nil, viewport: timelineDateViewport))
                         .overlay(alignment: .bottomTrailing) {
-                            scrollToBottomButton(proxy: proxy, viewModel: viewModel)
+                            floatingTimelineControls(proxy: proxy, viewModel: viewModel)
                         }
                         .opacity(concealInitialTimeline ? 0 : 1)
                         .allowsHitTesting(!concealInitialTimeline)
@@ -2786,9 +2797,18 @@ struct ConversationView: View {
                         .onAppear {
                             _ = performInitialScrollIfNeeded(viewModel: viewModel)
                         }
+                        .onChange(of: chat.groupIdHex) { _, _ in
+                            visitedUnreadMentionIDs.removeAll()
+                            clearMentionHighlight()
+                        }
+                        .onChange(of: appState.activeAccountRef) { _, _ in
+                            visitedUnreadMentionIDs.removeAll()
+                            clearMentionHighlight()
+                        }
                         .onDisappear {
                             cancelPendingBottomScroll()
                             cancelPendingSearchMatchScroll()
+                            clearMentionHighlight()
                         }
                     }
                 }
@@ -3369,6 +3389,99 @@ struct ConversationView: View {
     }
 
     @ViewBuilder
+    private func floatingTimelineControls(proxy: ScrollViewProxy, viewModel: ConversationViewModel) -> some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            unreadMentionJumpChip(viewModel: viewModel)
+            scrollToBottomButton(proxy: proxy, viewModel: viewModel)
+        }
+        .padding(.trailing, ChatBubbleMetrics.timelineMargin)
+        .padding(.bottom, 10)
+    }
+
+    private struct UnreadMentionChipSurface: ViewModifier {
+        func body(content: Content) -> some View {
+            if #available(iOS 26.0, *) {
+                content.compatibleInputCapsuleChrome()
+            } else {
+                content.wnLiftedChrome(in: Capsule())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func unreadMentionJumpChip(viewModel: ConversationViewModel) -> some View {
+        let unreadMentions = (isSelectingMessages || viewModel.search.isActive)
+            ? []
+            : viewModel.unreadMentionMessageIDs(excluding: visitedUnreadMentionIDs)
+        if let nextMentionID = unreadMentions.first {
+            let count = UInt64(unreadMentions.count)
+            Button {
+                Haptics.tap()
+                jumpToNextUnreadMention(nextMentionID, viewModel: viewModel)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: "@")
+                        .font(.body.weight(.semibold))
+                    Text(verbatim: UnreadCountBadge.label(for: count))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Capsule())
+                .modifier(UnreadMentionChipSurface())
+            }
+            .buttonStyle(.plain)
+            .wnChromeDynamicType()
+            .accessibilityLabel(L10n.plural("%llu unread mentions", count))
+            .accessibilityHint(L10n.string("Jumps to the oldest unread mention"))
+            .transition(reduceTranscriptMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+        }
+    }
+
+    private func jumpToNextUnreadMention(_ messageIdHex: String, viewModel: ConversationViewModel) {
+        visitedUnreadMentionIDs.insert(messageIdHex)
+        navigateToTimelineMessage(messageIdHex, viewModel: viewModel, onUnavailable: {
+            visitedUnreadMentionIDs.remove(messageIdHex)
+            clearMentionHighlight()
+        })
+        highlightMentionRow(viewModel.displayID(for: messageIdHex))
+    }
+
+    private func highlightMentionRow(_ rowID: String) {
+        mentionHighlightClearTask?.cancel()
+        if reduceTranscriptMotion {
+            highlightedMentionRowID = rowID
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                highlightedMentionRowID = rowID
+            }
+        }
+        mentionHighlightClearTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(1_600))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, highlightedMentionRowID == rowID else { return }
+            if reduceTranscriptMotion {
+                highlightedMentionRowID = nil
+            } else {
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    highlightedMentionRowID = nil
+                }
+            }
+            mentionHighlightClearTask = nil
+        }
+    }
+
+    private func clearMentionHighlight() {
+        mentionHighlightClearTask?.cancel()
+        mentionHighlightClearTask = nil
+        highlightedMentionRowID = nil
+    }
+
+    @ViewBuilder
     private func scrollToBottomButton(proxy: ScrollViewProxy, viewModel: ConversationViewModel) -> some View {
         if TimelineBottom.shouldShowScrollToBottomControl(
             userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
@@ -3380,8 +3493,6 @@ struct ConversationView: View {
                 handleDownArrowTap(proxy: proxy, viewModel: viewModel)
             }
             .accessibilityLabel("Scroll down")
-            .padding(.trailing, ChatBubbleMetrics.timelineMargin)
-            .padding(.bottom, 10)
             .transition(.scale(scale: 0.9).combined(with: .opacity))
         }
     }
@@ -5000,6 +5111,7 @@ struct ConversationView: View {
         cancelPendingBottomScroll()
         cancelPendingSearchMatchScroll()
         cancelActionFrameMeasurement()
+        clearMentionHighlight()
     }
 
     private func navigateToTimelineMessage(

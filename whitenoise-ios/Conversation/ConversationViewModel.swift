@@ -281,6 +281,8 @@ final class ConversationViewModel {
     var suppressesInitialUnreadDivider = false
     var visibleUnreadDividerID: String? { suppressesInitialUnreadDivider ? nil : initialWindowUnreadMessageId }
     private(set) var initialWindowUnreadMessageId: String?
+    /// Observed token bumped when the conversation's read anchor advances.
+    private(set) var readAnchorGeneration = 0
     enum WindowRuntime: Equatable { case ready(Int), failed(Int) }
     private(set) var windowRuntime: WindowRuntime?
     private(set) var conversationWindow: ConversationWindowSnapshotFfi?
@@ -455,6 +457,9 @@ final class ConversationViewModel {
             timelineStore?.historyOrderKey(forMessageIdHex: messageIdHex)
         },
         onChatListRowUpdated: onChatListRowUpdated,
+        onReadBoundaryChanged: { [weak self] in
+            self?.readAnchorGeneration &+= 1
+        },
         sleep: readMarkerSleep,
         markRead: readMarkerMarkRead
     )
@@ -1438,6 +1443,44 @@ final class ConversationViewModel {
     func markConversationReadThroughTail() {
         guard let record = newestTailWatermarkCandidate() else { return }
         readMarker.advanceWatermark(to: record, isDeleted: false)
+    }
+
+    /// Unread messages in the loaded timeline that mention the active user,
+    /// ordered oldest-first past the current read anchor.
+    func unreadMentionMessageIDs(excluding visitedMessageIDs: Set<String>) -> [String] {
+        _ = timelineProjectionGeneration
+        _ = readAnchorGeneration
+        let readBoundary = readMarker.readBoundary
+        let readState = conversationWindow?.readState
+        let firstUnreadMessageIdHex = readState?.firstUnreadMessageIdHex ?? initialWindowUnreadMessageId
+        let candidates = timelineStore.timeline.compactMap { item -> UnreadMentionProjection.Candidate? in
+            guard case .message(let record, _) = item.kind else { return nil }
+            let mentionedIds = (!timelineStore.markdownProjections.isTruncated(for: item)
+                ? timelineStore.markdownProjections.mentionedAccountIds(for: item)
+                : nil) ?? UnreadMentionProjection.mentionedAccountIds(in: record.contentTokens)
+            return UnreadMentionProjection.Candidate(
+                messageIdHex: record.messageIdHex,
+                isFromMe: MessageOwnership.isMine(direction: record.direction, sender: record.sender, myAccountId: myAccountId),
+                isDeleted: isDeleted(record.messageIdHex),
+                isReadableMessage: ConversationReadMarker.canAdvanceWatermark(kind: record.kind, tags: record.tags),
+                mentionedAccountIds: mentionedIds,
+                orderKey: timelineStore.historyOrderKey(forMessageIdHex: record.messageIdHex)
+            )
+        }
+        return UnreadMentionProjection.unreadMentionMessageIDs(
+            in: candidates,
+            myAccountIdHex: myAccountId,
+            readBoundary: readBoundary,
+            readAnchorMessageIdHex: readState?.lastReadMessageIdHex,
+            firstUnreadMessageIdHex: firstUnreadMessageIdHex,
+            unplacedFirstUnreadOrderKey: readBoundary.unplacedSavedMarker?.firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
+            firstUnreadOrderKey: firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
+            hasMoreAfter: conversationWindow?.hasMoreAfter ?? false,
+            hasKnownUnreadMessages: (readState?.unreadCount ?? 0) > 0 || (readState?.unreadMentionCount ?? 0) > 0,
+            visitedMessageIDs: visitedMessageIDs
+        )
     }
 
     func flushPendingReadMarksIfNeeded() {
