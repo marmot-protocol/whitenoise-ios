@@ -203,7 +203,18 @@ struct ChatsListView: View {
                 NavigationSplitView(columnVisibility: $splitVisibility) {
                     splitSidebar(visibleRows: visibleRows, visibleRowIds: visibleRowIds, visibleRowsKey: visibleRowsKey)
                 } detail: {
-                    splitDetail
+                    // Explicit NavigationStack so ConversationView's Chat/Group Info,
+                    // sender profiles, and Share & Connect scanned profiles can push
+                    // inside the detail column. Resetting the stack's navigation
+                    // controller pops pushed pages when switching chats or Settings
+                    // detail screens without detaching the split detail column.
+                    NavigationStack {
+                        splitDetail
+                            .background {
+                                SplitDetailNavigationStackReset(token: splitDetailIdentity)
+                                    .accessibilityHidden(true)
+                            }
+                    }
                 }
                 // The column keeps its own pushed pages (e.g. Settings sub-pages), which
                 // an identity on its content does not clear. Rebuilding the split on a
@@ -1409,6 +1420,16 @@ struct ChatsListView: View {
     /// Share and Connect must not rebuild it, which would reset the sidebar's state.
     private var splitMode: String {
         showSettings ? "settings" : "chats"
+    }
+
+    private var splitDetailIdentity: ChatSplitDetailIdentity {
+        ChatSplitSelection.detailIdentity(
+            showDevices: showDevices,
+            showSettings: showSettings,
+            showShareInDetail: showShareInDetail,
+            activeAccountIdHex: appState.activeAccount?.accountIdHex,
+            selectedNavigationId: path.last?.navigationId
+        )
     }
 
     /// Regular width: the detail shows Devices, Share and Connect from Settings,

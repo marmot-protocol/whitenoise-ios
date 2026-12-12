@@ -2240,6 +2240,10 @@ Run on an iPad (13-inch) and on a 1/2 Split View width. Each step is one check.
 - [ ] Full-screen landscape: the chat list is the sidebar and the selected
       conversation fills the detail column. Tapping another chat updates the
       detail column without a back step.
+- [ ] Tap the conversation header in the detail column: Chat Info or Group Info
+      pushes inside the detail column with the chat list still visible on the
+      left; Back returns to the conversation, and selecting another chat in the
+      sidebar resets the detail column to that chat.
 - [ ] Rotate to portrait and back: the selected chat, its scroll position and its
       draft stay in place.
 - [ ] Stage Manager: resize the window narrower until it is compact width. The app

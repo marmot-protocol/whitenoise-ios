@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Colors for sidebar rows (chat list and Settings). The selection grey uses the
 /// same tone as the received bubble, under its own name so the two can change independently.
@@ -12,6 +13,17 @@ enum SidebarPalette {
 enum ChatSplitLayout: Equatable {
     case stack
     case split
+}
+
+/// Identifies the root screen in the regular-width detail `NavigationStack`.
+/// Changing it resets pushed detail pages (e.g. Chat Info or a sender profile)
+/// when the user picks another chat or switches Settings detail screens.
+enum ChatSplitDetailIdentity: Hashable {
+    case devices
+    case shareAndConnect(accountIdHex: String)
+    case chat(navigationId: UUID)
+    case settingsEmpty
+    case chatsEmpty
 }
 
 /// Pure decisions behind the chat list's selection. The selection itself is the
@@ -48,6 +60,25 @@ enum ChatSplitSelection {
         urls.filter(\.isFileURL)
     }
 
+    /// Identifies the detail column's stack root so switching chats or Settings
+    /// detail destinations discards pushed screens (Chat Info, profiles, etc.).
+    static func detailIdentity(
+        showDevices: Bool,
+        showSettings: Bool,
+        showShareInDetail: Bool,
+        activeAccountIdHex: String?,
+        selectedNavigationId: UUID?
+    ) -> ChatSplitDetailIdentity {
+        if showDevices { return .devices }
+        if showSettings, showShareInDetail, let activeAccountIdHex {
+            return .shareAndConnect(accountIdHex: activeAccountIdHex)
+        }
+        if !showSettings, let selectedNavigationId {
+            return .chat(navigationId: selectedNavigationId)
+        }
+        return showSettings ? .settingsEmpty : .chatsEmpty
+    }
+
     /// The neighbouring chat for Option-Up/Down. From no selection, Down picks the first and Up the last.
     static func adjacentGroupId(to current: String?, in ids: [String], offset: Int) -> String? {
         guard !ids.isEmpty else { return nil }
@@ -63,4 +94,47 @@ extension EnvironmentValues {
     /// Set by the regular-width detail column. Lets a chat's back button clear the
     /// selection instead of calling `dismiss`, which has no stack to pop there.
     @Entry var chatDetailClose: (() -> Void)? = nil
+}
+
+/// Pops pushed screens (Chat Info, Group Info, sender profiles, scanned profiles)
+/// from the regular-width detail `NavigationStack` when its root identity changes.
+/// SwiftUI's `navigationDestination(isPresented:)` does not populate `NavigationPath`,
+/// and attaching `.id(...)` directly to `NavigationStack` inside `NavigationSplitView`
+/// detaches the detail column's navigation controller.
+struct SplitDetailNavigationStackReset<Token: Equatable>: UIViewControllerRepresentable {
+    let token: Token
+
+    func makeUIViewController(context: Context) -> Controller {
+        Controller(token: token)
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.update(token: token)
+    }
+
+    final class Controller: UIViewController {
+        private var lastToken: Token
+
+        init(token: Token) {
+            self.lastToken = token
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not supported")
+        }
+
+        override func loadView() {
+            view = UIView()
+            view.isUserInteractionEnabled = false
+        }
+
+        func update(token: Token) {
+            guard token != lastToken else { return }
+            lastToken = token
+            guard let navigationController, navigationController.viewControllers.count > 1 else { return }
+            navigationController.popToRootViewController(animated: false)
+        }
+    }
 }
