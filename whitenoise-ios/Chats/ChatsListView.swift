@@ -66,6 +66,7 @@ struct ChatsListView: View {
     /// The selection is the navigation path: the detail column (regular width) or the pushed chat (compact).
     @State private var path: [ChatNavigationTarget] = []
     @State private var search = ChatListSearchPresentation()
+    @State private var bodySearch = ChatListMessageSearchController()
     @State private var identifierQuery = RecipientQueryModel()
     @State private var scope: ChatScope = .active
     @State private var listViewport = ChatListViewport()
@@ -113,8 +114,29 @@ struct ChatsListView: View {
         let revision: Int
     }
 
+    private struct BodySearchKey: Equatable {
+        let accountRef: String?
+        let runtimeGeneration: Int
+        let erasureGeneration: Int
+        let isRuntimeAvailable: Bool
+        let isActive: Bool
+        let query: String
+        let scope: ChatScope
+        let candidateGroupIds: Set<String>
+        let blockedAccountIds: Set<String>?
+    }
+
     enum ChatScope: CaseIterable, Hashable {
         case active, unread, archived, left
+
+        var chatListView: ChatListViewFfi {
+            switch self {
+            case .active: .chats
+            case .unread: .unread
+            case .archived: .archived
+            case .left: .left
+            }
+        }
 
         var title: LocalizedStringKey {
             switch self {
@@ -146,24 +168,30 @@ struct ChatsListView: View {
 
     struct ChatNavigationTarget: Hashable {
         /// Identifies one selected navigation, so a fresh open never inherits a reader place.
-        let navigationId = UUID()
+        let navigationId: UUID
         let groupIdHex: String
         let messageIdHex: String?
         let unreadMessageIdHex: String?
+        let searchHighlightQuery: String?
         let performance: ConversationOpenPerformance?
 
         init(
             groupIdHex: String,
             messageIdHex: String? = nil,
             unreadMessageIdHex: String? = nil,
-            performance: ConversationOpenPerformance? = nil
+            searchHighlightQuery: String? = nil,
+            performance: ConversationOpenPerformance? = nil,
+            navigationId: UUID = UUID()
         ) {
+            self.navigationId = navigationId
             self.performance = performance
             self.groupIdHex = groupIdHex
             let messageId = messageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.messageIdHex = messageId?.isEmpty == false ? messageId : nil
             let unreadMessageId = unreadMessageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.unreadMessageIdHex = unreadMessageId?.isEmpty == false ? unreadMessageId : nil
+            let highlight = searchHighlightQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.searchHighlightQuery = highlight?.isEmpty == false ? highlight : nil
         }
 
         // Retries of the same navigation attempt construct a new ChatNavigationTarget with
@@ -172,6 +200,7 @@ struct ChatsListView: View {
             lhs.groupIdHex == rhs.groupIdHex
                 && lhs.messageIdHex == rhs.messageIdHex
                 && lhs.unreadMessageIdHex == rhs.unreadMessageIdHex
+                && lhs.searchHighlightQuery == rhs.searchHighlightQuery
                 && lhs.performance == rhs.performance
         }
 
@@ -179,6 +208,7 @@ struct ChatsListView: View {
             hasher.combine(groupIdHex)
             hasher.combine(messageIdHex)
             hasher.combine(unreadMessageIdHex)
+            hasher.combine(searchHighlightQuery)
             hasher.combine(performance)
         }
     }
@@ -234,6 +264,12 @@ struct ChatsListView: View {
             // A conversation from the previous account must not stay in the detail column.
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
             readerPlace = nil
+        }
+        .onChange(of: appState.appDataErasureGeneration) { _, _ in
+            exitSearch()
+        }
+        .onChange(of: bodySearchKey) { _, _ in
+            syncBodySearch()
         }
         .onChange(of: sizeClass) { _, _ in
             // Width changes can make the stored chat restorable (e.g. after a compact start).
@@ -685,6 +721,52 @@ struct ChatsListView: View {
     /// Every exit funnels here; removing the bar takes the keyboard with it.
     private func exitSearch() {
         search.exit()
+        bodySearch.invalidate()
+    }
+
+    private var bodySearchKey: BodySearchKey {
+        let candidates: Set<String>
+        if search.isFiltering, let viewModel {
+            candidates = Set(scopedRows(viewModel).map(\.id))
+        } else {
+            candidates = []
+        }
+        return BodySearchKey(
+            accountRef: appState.activeAccountRef,
+            runtimeGeneration: appState.runtimeGeneration,
+            erasureGeneration: appState.appDataErasureGeneration,
+            isRuntimeAvailable: appState.canUseLiveRuntimeWork,
+            isActive: search.isActive,
+            query: search.trimmedQuery,
+            scope: scope,
+            candidateGroupIds: candidates,
+            blockedAccountIds: blockedUsers.blockedAccountIds(for: appState.activeAccountRef)
+        )
+    }
+
+    private func syncBodySearch() {
+        guard let viewModel,
+              let request = ChatListMessageSearchController.makeRequest(
+                  isActive: search.isActive,
+                  isFiltering: search.isFiltering,
+                  isRuntimeAvailable: appState.canUseLiveRuntimeWork,
+                  context: ChatListMessageSearchController.ScopeContext(
+                      accountRef: appState.activeAccountRef,
+                      runtimeGeneration: appState.runtimeGeneration,
+                      erasureGeneration: appState.appDataErasureGeneration,
+                      view: scope.chatListView
+                  ),
+                  query: search.trimmedQuery,
+                  candidateGroupIds: scopedRows(viewModel).map(\.id),
+                  blockedAccountIds: blockedUsers.blockedAccountIds(for: appState.activeAccountRef)
+              )
+        else {
+            bodySearch.invalidate()
+            return
+        }
+        bodySearch.update(request: request) {
+            try appState.currentMarmotClient()
+        }
     }
 
     private var subscriptionScope: SubscriptionScope {
@@ -705,12 +787,7 @@ struct ChatsListView: View {
 
     private var listMode: ChatsListViewModel.ListMode {
         if search.isActive || selectionMode { return .complete }
-        switch scope {
-        case .active: return .window(.chats)
-        case .unread: return .window(.unread)
-        case .archived: return .window(.archived)
-        case .left: return .window(.left)
-        }
+        return .window(scope.chatListView)
     }
 
     // MARK: - Filter
@@ -800,7 +877,23 @@ struct ChatsListView: View {
                         Task { await viewModel.returnWindowToTop() }
                     }
                 }
-                if groupsPinnedRows {
+                if search.isFiltering {
+                    let searchSections = currentSearchSections(viewModel)
+                    if !searchSections.chats.isEmpty {
+                        Section("Chats") {
+                            ForEach(searchSections.chats) { item in
+                                chatListRow(item, bodyMatch: nil)
+                            }
+                        }
+                    }
+                    if !searchSections.messages.isEmpty {
+                        Section("Messages") {
+                            ForEach(searchSections.messages) { row in
+                                chatListRow(row.item, bodyMatch: row.bodyMatch, isMessageSearchResult: true)
+                            }
+                        }
+                    }
+                } else if groupsPinnedRows {
                     ForEach(pinnedRows) { item in
                         chatListRow(item)
                             .moveDisabled(!canReorderPinnedRows)
@@ -870,7 +963,11 @@ struct ChatsListView: View {
         Task { await viewModel.pageWindow(direction) }
     }
 
-    private func chatListRow(_ item: ChatsListViewModel.Item) -> some View {
+    private func chatListRow(
+        _ item: ChatsListViewModel.Item,
+        bodyMatch: ChatListMessageMatch? = nil,
+        isMessageSearchResult: Bool = false
+    ) -> some View {
         let isDeleting = deletingChatIds.contains(item.id)
         let isUpdating = updatingChatIds.contains(item.id)
         let isPreparingLeave = leaveActionState.preparingGroupIds.contains(item.id)
@@ -888,7 +985,7 @@ struct ChatsListView: View {
                     .frame(width: selectionIndicatorWidth)
                     .accessibilityHidden(true)
             }
-            ChatRow(item: item)
+            ChatRow(item: item, bodyMatch: bodyMatch)
             if isDeleting {
                 ProgressView()
                     .accessibilityLabel("Deleting…")
@@ -923,7 +1020,11 @@ struct ChatsListView: View {
                 }
                 Haptics.selection()
             } else {
-                navigate(to: item)
+                navigate(
+                    to: item,
+                    bodyMatch: bodyMatch,
+                    isMessageSearchResult: isMessageSearchResult
+                )
             }
         }
         .modifier(ChatListSelectionPress(isEnabled: !selectionMode && !rowActionInProgress) {
@@ -1018,10 +1119,14 @@ struct ChatsListView: View {
                     Button("Retry") { identifierQuery.queryChanged(using: appState) }
                 }
             case .idle, .resolved, .invalid:
-                ContentUnavailableView {
-                    Label("No Results", systemImage: "magnifyingglass")
-                } description: {
-                    Text("Check the spelling or try a different search.")
+                if bodySearch.isSearching {
+                    ProgressView("Searching…")
+                } else {
+                    ContentUnavailableView {
+                        Label("No Results", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("Check the spelling or try a different search.")
+                    }
                 }
             }
         } else if scope == .archived {
@@ -1256,10 +1361,7 @@ struct ChatsListView: View {
         .disabled(selectedChatIds.isEmpty)
     }
 
-    private func currentRows(_ viewModel: ChatsListViewModel) -> [ChatsListViewModel.Item] {
-        if case .window = viewModel.listMode {
-            return viewModel.windowSnapshot?.rows.compactMap { viewModel.item(groupIdHex: $0.row.groupIdHex) } ?? []
-        }
+    private func scopedRows(_ viewModel: ChatsListViewModel) -> [ChatsListViewModel.Item] {
         let base: [ChatsListViewModel.Item]
         switch scope {
         case .active:
@@ -1275,9 +1377,29 @@ struct ChatsListView: View {
         let retained = selectionMode ? (viewModel.items + viewModel.archivedItems).filter {
             bulkLeave.retainedIDs.contains($0.id) && !baseIDs.contains($0.id)
         } : []
-        return (base + retained).filter {
-            ChatListSearch.matches(query: search.query, in: $0.searchHaystack)
+        return base + retained
+    }
+
+    private func currentSearchSections(
+        _ viewModel: ChatsListViewModel
+    ) -> ChatListSearchResultMerger.Sections<ChatsListViewModel.Item> {
+        ChatListSearchResultMerger.sections(
+            scopedItems: scopedRows(viewModel),
+            query: search.trimmedQuery,
+            id: \.id,
+            chatHaystack: \.chatSearchHaystack,
+            messageHaystack: \.messageSearchHaystack,
+            textMatchedGroupIds: bodySearch.textMatchedGroupIds,
+            bodyMatchesByGroupId: bodySearch.bodyMatchesByGroupId
+        )
+    }
+
+    private func currentRows(_ viewModel: ChatsListViewModel) -> [ChatsListViewModel.Item] {
+        if case .window = viewModel.listMode {
+            return viewModel.windowSnapshot?.rows.compactMap { viewModel.item(groupIdHex: $0.row.groupIdHex) } ?? []
         }
+        guard search.isFiltering else { return scopedRows(viewModel) }
+        return currentSearchSections(viewModel).uniqueRows(id: \.id).map(\.item)
     }
 
     @MainActor
@@ -1318,8 +1440,32 @@ struct ChatsListView: View {
         }
     }
 
-    private func navigate(to item: ChatsListViewModel.Item) {
+    private func navigate(
+        to item: ChatsListViewModel.Item,
+        bodyMatch: ChatListMessageMatch? = nil,
+        isMessageSearchResult: Bool = false
+    ) {
         let performance = appState.beginConversationOpenPerformance()
+        let fallbackMessageId: String?
+        let fallbackQuery: String?
+        if isMessageSearchResult,
+           bodyMatch == nil,
+           !item.isBlockedDirectPeer,
+           let previewText = item.previewText,
+           let latestMessageId = item.lastMessage?.messageIdHex,
+           ChatListSearch.matches(query: search.trimmedQuery, in: previewText) {
+            fallbackMessageId = latestMessageId
+            fallbackQuery = search.trimmedQuery
+        } else {
+            fallbackMessageId = nil
+            fallbackQuery = nil
+        }
+        let messageTarget = ChatListSearchResultMerger.navigationMessageTarget(
+            firstUnreadMessageIdHex: item.firstUnreadMessageIdHex,
+            bodyMatch: bodyMatch,
+            fallbackMatchedMessageIdHex: fallbackMessageId,
+            fallbackSearchQuery: fallbackQuery
+        )
         viewModel?.retainDestination(groupIdHex: item.id)
         exitSearch()
         // Replace rather than append: one selected chat, and the split detail shows it.
@@ -1328,8 +1474,9 @@ struct ChatsListView: View {
         path = [
             ChatNavigationTarget(
                 groupIdHex: item.id,
-                messageIdHex: item.firstUnreadMessageIdHex,
-                unreadMessageIdHex: item.firstUnreadMessageIdHex,
+                messageIdHex: messageTarget.messageIdHex,
+                unreadMessageIdHex: messageTarget.unreadMessageIdHex,
+                searchHighlightQuery: messageTarget.searchHighlightQuery,
                 performance: performance
             )
         ]
@@ -1341,13 +1488,16 @@ struct ChatsListView: View {
             let layout = ChatSplitSelection.layout(for: sizeClass)
             ChatDestination(
                 target: readerRestoredTarget(for: target, layout: layout),
+                destinationViewId: ChatDestinationIdentity.viewId(for: target),
                 viewModel: viewModel,
                 appState: appState,
                 onGroupLeft: { groupIdHex in
+                    bodySearch.removeGroup(groupIdHex)
                     viewModel.markGroupLeft(groupIdHex: groupIdHex)
                     path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
                 },
                 onGroupDeleted: { groupIdHex in
+                    bodySearch.removeGroup(groupIdHex)
                     viewModel.removeChatListRow(groupIdHex: groupIdHex)
                     path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
                 },
@@ -1374,7 +1524,8 @@ struct ChatsListView: View {
             groupIdHex: target.groupIdHex,
             messageIdHex: readerPlace.messageIdHex,
             unreadMessageIdHex: target.unreadMessageIdHex,
-            performance: target.performance
+            performance: target.performance,
+            navigationId: target.navigationId
         )
     }
 
@@ -1459,7 +1610,20 @@ struct ChatsListView: View {
     private func selectAdjacent(in rows: [ChatsListViewModel.Item], offset: Int) {
         guard let id = ChatSplitSelection.adjacentGroupId(
             to: path.last?.groupIdHex, in: rows.map(\.id), offset: offset
-        ), let item = rows.first(where: { $0.id == id }) else { return }
+        ) else { return }
+        if search.isFiltering, let viewModel,
+           let matchedRow = currentSearchSections(viewModel)
+            .uniqueRows(id: \.id)
+            .first(where: { $0.item.id == id }) {
+            let isMessageRow = matchedRow.id == ChatListSearchResultMerger.messageRowId(for: matchedRow.item.id)
+            navigate(
+                to: matchedRow.item,
+                bodyMatch: matchedRow.bodyMatch,
+                isMessageSearchResult: isMessageRow
+            )
+            return
+        }
+        guard let item = rows.first(where: { $0.id == id }) else { return }
         navigate(to: item)
     }
 
@@ -1811,6 +1975,7 @@ struct ChatsListView: View {
                 accountRef: ref,
                 groupIdHex: groupIdHex
             )
+            bodySearch.removeGroup(groupIdHex)
             viewModel?.removeChatListRow(groupIdHex: groupIdHex)
             path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
             Haptics.warning()
@@ -1947,7 +2112,10 @@ struct ChatsListView: View {
         guard leaveContextIsCurrent(liveContext), !Task.isCancelled else { return .cancelled }
         switch result {
         case .left:
-            if didLeave { viewModel?.markGroupLeft(groupIdHex: groupIdHex) }
+            if didLeave {
+                bodySearch.removeGroup(groupIdHex)
+                viewModel?.markGroupLeft(groupIdHex: groupIdHex)
+            }
             await viewModel?.refreshRow(groupIdHex: groupIdHex)
         case .pending:
             viewModel?.markGroupLeavePending(groupIdHex: groupIdHex)
@@ -2103,6 +2271,7 @@ struct ChatsListView: View {
 /// after the local timeline snapshot can render.
 struct ChatDestination: View {
     let target: ChatsListView.ChatNavigationTarget
+    var destinationViewId: String? = nil
     let viewModel: ChatsListViewModel
     let appState: AppState
     let onGroupLeft: (String) -> Void
@@ -2112,6 +2281,7 @@ struct ChatDestination: View {
     @State private var retryPerformance: ConversationOpenPerformance?
 
     private var performance: ConversationOpenPerformance? { retryPerformance ?? target.performance }
+    private var resolvedViewId: String { destinationViewId ?? ChatDestinationIdentity.viewId(for: target) }
 
     private var item: ChatsListViewModel.Item? {
         viewModel.item(groupIdHex: target.groupIdHex)
@@ -2139,6 +2309,7 @@ struct ChatDestination: View {
                 memberCount: item.isDirectMessage == true ? 2 : nil,
                 leaveRequestPending: item.leaveRequestPending,
                 target: target,
+                viewId: resolvedViewId,
                 performance: performance,
                 viewModel: viewModel,
                 appState: appState,
@@ -2190,6 +2361,7 @@ private struct ChatDestinationConversation: View, Equatable {
     let memberCount: Int?
     let leaveRequestPending: Bool
     let target: ChatsListView.ChatNavigationTarget
+    let viewId: String
     let performance: ConversationOpenPerformance?
     let viewModel: ChatsListViewModel
     let appState: AppState
@@ -2216,6 +2388,7 @@ private struct ChatDestinationConversation: View, Equatable {
             initialLeaveRequestPending: leaveRequestPending,
             initialTargetMessageIdHex: target.messageIdHex,
             initialUnreadMessageIdHex: target.unreadMessageIdHex,
+            initialSearchHighlightQuery: target.searchHighlightQuery,
             initialAppState: appState,
             openPerformance: performance,
             forwardDestinationProvider: {
@@ -2228,7 +2401,7 @@ private struct ChatDestinationConversation: View, Equatable {
             onDraftChanged: { viewModel.refreshDisplayProjections() },
             onReaderPlaceChanged: onReaderPlaceChanged
         )
-        .id(target.groupIdHex)
+        .id(viewId)
         .onAppear {
             HostActionPerformance.conversationBecameVisible(groupIdHex: target.groupIdHex)
         }
@@ -2255,8 +2428,22 @@ private struct ManualUnreadClearOnOpen: View {
     }
 }
 
+/// Derives the SwiftUI identity of an open conversation. Ordinary opens share
+/// the chat's `groupIdHex`; an explicit message-target jump carries its
+/// `navigationId` so jumping to a matched message in an already-open split-view
+/// chat still re-centers the conversation on that message.
+nonisolated enum ChatDestinationIdentity {
+    static func viewId(for target: ChatsListView.ChatNavigationTarget) -> String {
+        if let messageId = target.messageIdHex, messageId != target.unreadMessageIdHex {
+            return "\(target.groupIdHex)#\(target.navigationId.uuidString)"
+        }
+        return target.groupIdHex
+    }
+}
+
 /// The values of a chat-list row that an open conversation consumes.
 nonisolated struct ChatDestinationConversationInputs: Equatable {
+    let viewId: String
     let chat: AppGroupRecordFfi
     let title: String
     let avatarAsset: AvatarAssetFfi?
@@ -2267,14 +2454,17 @@ nonisolated struct ChatDestinationConversationInputs: Equatable {
     let groupIdHex: String
     let messageIdHex: String?
     let unreadMessageIdHex: String?
+    let searchHighlightQuery: String?
 }
 
 private extension ChatDestinationConversationInputs {
     @MainActor init(_ view: ChatDestinationConversation) {
-        self.init(chat: view.chat, title: view.title, avatarAsset: view.avatarAsset, avatarSeed: view.avatarSeed,
+        self.init(viewId: view.viewId, chat: view.chat, title: view.title,
+                  avatarAsset: view.avatarAsset, avatarSeed: view.avatarSeed,
                   otherMember: view.otherMember, memberCount: view.memberCount,
                   leaveRequestPending: view.leaveRequestPending, groupIdHex: view.target.groupIdHex,
-                  messageIdHex: view.target.messageIdHex, unreadMessageIdHex: view.target.unreadMessageIdHex)
+                  messageIdHex: view.target.messageIdHex, unreadMessageIdHex: view.target.unreadMessageIdHex,
+                  searchHighlightQuery: view.target.searchHighlightQuery)
     }
 }
 

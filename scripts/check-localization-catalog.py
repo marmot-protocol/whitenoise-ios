@@ -180,7 +180,7 @@ SHARED_WORDS = {
     "Description": "fr", "Documents": "fr", "Downloads": "de pt", "Fanouts": "de es fr pt", "Filter": "de",
     "GIF via GIPHY": "fr pt", "GIFs": "de es pt", "Hex": "de es fi fr it pt ru tr", "id: %@": "es fi it pt ru tr",
     "Image": "fr", "Info": "de it", "Links": "de pt", "local": "es fr pt", "Maintenance": "fr",
-    "Malware": "it", "Manual": "es pt", "Media": "fi it", "Mentions": "fr", "Message": "fr", "Minutes": "fr",
+    "Malware": "it", "Manual": "es pt", "Media": "fi it", "Mentions": "fr", "Message": "fr", "Messages": "fr", "Minutes": "fr",
     "Mode": "fr", "Moderation": "de", "Name": "de", "Notifications": "fr", "Obligations": "fr", "OK": "de fi fr it pt",
     "Online": "de", "Option %lld": "de fr", "Options": "fr", "Original": "de es pt", "Passphrase": "de it", "Photo": "fr",
     "Password": "it", "Photos": "fr", "Question": "fr", "Relay": "de es it pt", "Scan": "de",

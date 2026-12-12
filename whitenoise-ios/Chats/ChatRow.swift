@@ -11,6 +11,7 @@ struct ChatRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.appDensity) private var density
     let item: ChatsListViewModel.Item
+    var bodyMatch: ChatListMessageMatch? = nil
 
     var body: some View {
         let metrics = density.metrics
@@ -175,6 +176,20 @@ struct ChatRow: View {
     }
 
     private var previewText: Text {
+        if let bodyMatch {
+            let highlighted = Text(bodyMatch.snippet.attributedString())
+            if let prefix = Self.bodyMatchPrefix(
+                for: bodyMatch,
+                item: item,
+                activeAccountIdHex: appState.activeAccount?.accountIdHex,
+                senderName: { appState.displayName(forAccountIdHex: $0) }
+            ) {
+                return Text(verbatim: prefix + ": ")
+                    .bold()
+                    + highlighted
+            }
+            return highlighted
+        }
         var body = Text(verbatim: preview.body)
         if let symbolName = preview.systemImageName {
             body = Text(Image(systemName: symbolName)) + Text(verbatim: " ") + body
@@ -185,6 +200,34 @@ struct ChatRow: View {
                 + body
         }
         return body
+    }
+
+    static func bodyMatchPrefix(
+        for match: ChatListMessageMatch,
+        item: ChatsListViewModel.Item,
+        activeAccountIdHex: String?,
+        senderName: (String) -> String
+    ) -> String? {
+        if let me = normalizedAccountId(activeAccountIdHex),
+           let sender = normalizedAccountId(match.sender),
+           me == sender {
+            return L10n.string("You")
+        }
+        if item.isDirectMessage == false {
+            return ContentSanitizer.displayName(senderName(match.sender))
+        }
+        return nil
+    }
+
+    static func timestampDate(
+        for item: ChatsListViewModel.Item,
+        bodyMatch: ChatListMessageMatch?
+    ) -> Date? {
+        if let bodyMatch {
+            return Date(timeIntervalSince1970: TimeInterval(bodyMatch.timelineAt))
+        }
+        guard let latest = item.lastMessage else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(latest.timelineAt))
     }
 
     static func previewPresentation(
@@ -297,8 +340,8 @@ struct ChatRow: View {
     }
 
     private var timestamp: String? {
-        guard let latest = item.lastMessage else { return nil }
-        return RelativeTime.chatList(Date(timeIntervalSince1970: TimeInterval(latest.timelineAt)))
+        guard let date = Self.timestampDate(for: item, bodyMatch: bodyMatch) else { return nil }
+        return RelativeTime.chatList(date)
     }
 
 }

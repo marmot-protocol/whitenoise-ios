@@ -108,12 +108,15 @@ final class ChatsListViewModel {
         let pendingSendPreview: String?
         let selectedPreview: SelectedChatPreviewFfi?
         let actions: ChatListRowActionsFfi?
+        let chatSearchHaystack: String
+        let messageSearchHaystack: String
         let searchHaystack: String
         let leaveRequestPending: Bool
         /// MDK holds the avatars of an ended membership, or a blocked person's
         /// picture, until asked; the row shows only what MDK already stored,
         /// and so does every row until the block list says who is blocked.
         let avatarsHeld: Bool
+        let isBlockedDirectPeer: Bool
 
         init(
             row: ChatListRowFfi,
@@ -131,6 +134,7 @@ final class ChatsListViewModel {
             avatarsHeld: Bool = false,
             isBlockedDirectPeer: Bool = false,
             draftSummary: MessageDraftSummaryFfi? = nil,
+            groupDescription: String? = nil,
             prepared: PresentedChatRowFfi? = nil,
             pendingSend: PendingDraftSendHandoff? = nil,
             mentionDisplayName: MarkdownMentionResolver? = nil,
@@ -158,6 +162,7 @@ final class ChatsListViewModel {
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
             self.avatarsHeld = avatarsHeld || row.selfMembership != .member || isBlockedDirectPeer
+            self.isBlockedDirectPeer = isBlockedDirectPeer
             self.previewText = previewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil
@@ -185,11 +190,19 @@ final class ChatsListViewModel {
                 self.draftPreview = ConversationDraftPreview.text(from: draftSummary, mentionDisplayName: mentionDisplayName)
             }
             self.pendingSendPreview = pendingSendPreview
-            self.searchHaystack = Self.makeSearchHaystack(
-                title: title,
-                previewText: previewText,
-                draftPreview: self.draftPreview ?? pendingSendPreview
-            )
+            let effectiveDraftPreview = self.draftPreview ?? pendingSendPreview
+            self.chatSearchHaystack = Self.makeSearchHaystack([
+                title,
+                groupDescription
+            ])
+            self.messageSearchHaystack = Self.makeSearchHaystack([
+                isBlockedDirectPeer ? nil : previewText,
+                effectiveDraftPreview
+            ])
+            self.searchHaystack = Self.makeSearchHaystack([
+                self.chatSearchHaystack.isEmpty ? nil : self.chatSearchHaystack,
+                self.messageSearchHaystack.isEmpty ? nil : self.messageSearchHaystack
+            ])
         }
 
         var id: String { row.groupIdHex }
@@ -288,12 +301,8 @@ final class ChatsListViewModel {
             }
         }
 
-        private static func makeSearchHaystack(
-            title: String,
-            previewText: String?,
-            draftPreview: String?
-        ) -> String {
-            [title, previewText, draftPreview]
+        private static func makeSearchHaystack(_ parts: [String?]) -> String {
+            parts
                 .compactMap { $0 }
                 .joined(separator: " ")
                 .localizedLowercase
@@ -345,6 +354,7 @@ final class ChatsListViewModel {
     private var presentedCursor = PresentedChatListCursor()
     private var deferredPresentedSnapshot: PresentedChatListSnapshotFfi?
     private var avatarURLByGroupId: [String: String] = [:]
+    private var groupDescriptionByGroupId: [String: String] = [:]
     private var directPeerAccountIdByGroupId: [String: String] = [:]
     private var inviterAccountIdByGroupId: [String: String] = [:]
     private var inviterLookupCompletedGroupIds: Set<String> = []
@@ -456,6 +466,7 @@ final class ChatsListViewModel {
             }
             pendingChatListRowsByGroupId = [:]
             avatarURLByGroupId = [:]
+            groupDescriptionByGroupId = [:]
             directPeerAccountIdByGroupId = accountRef.map {
                 retainedDirectPeerCache.restore(accountRef: $0)
             } ?? [:]
@@ -1023,6 +1034,7 @@ final class ChatsListViewModel {
         rowByGroupId[groupIdHex] = nil
         itemByGroupId[groupIdHex] = nil
         avatarURLByGroupId[groupIdHex] = nil
+        groupDescriptionByGroupId[groupIdHex] = nil
         directPeerAccountIdByGroupId[groupIdHex] = nil
         inviterAccountIdByGroupId[groupIdHex] = nil
         inviterLookupCompletedGroupIds.remove(groupIdHex)
@@ -1080,6 +1092,10 @@ final class ChatsListViewModel {
             row.title = name
         }
         avatarURLByGroupId[record.groupIdHex] = record.avatarUrl
+        groupDescriptionByGroupId[record.groupIdHex] = ContentSanitizer.singleLine(
+            record.description,
+            maxLength: ContentSanitizer.maxGroupDescriptionLength
+        )
         if storeRow(row) {
             publishItems()
         }
@@ -1230,6 +1246,7 @@ final class ChatsListViewModel {
                     ?? directPeerAccountIdByGroupId[row.groupIdHex],
                 blockedAccountIds: blockedAccountIds
             ),
+            groupDescription: groupDescriptionByGroupId[row.groupIdHex],
             prepared: prepared ?? preparedRowsByGroupId[row.groupIdHex],
             pendingSend: currentAccount.flatMap {
                 draftStore.pendingSendHandoff(accountRef: $0, groupIdHex: row.groupIdHex)
