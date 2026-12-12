@@ -355,10 +355,6 @@ final class ChatsListViewModel {
     private var deferredPresentedSnapshot: PresentedChatListSnapshotFfi?
     private var avatarURLByGroupId: [String: String] = [:]
     private var groupDescriptionByGroupId: [String: String] = [:]
-    private var locallyMutatedGroupDescriptionIds: Set<String> = []
-    private var groupDescriptionsLoadedForAccount: String?
-    @ObservationIgnored private var groupDescriptionLoadTask: Task<Void, Never>?
-    @ObservationIgnored private var groupDescriptionLoadTaskID: UUID?
     private var directPeerAccountIdByGroupId: [String: String] = [:]
     private var inviterAccountIdByGroupId: [String: String] = [:]
     private var inviterLookupCompletedGroupIds: Set<String> = []
@@ -401,7 +397,6 @@ final class ChatsListViewModel {
         windowCommandTask?.cancel()
         avatarEnrichmentTask.cancel()
         pendingChatListUpdateTask?.cancel()
-        groupDescriptionLoadTask?.cancel()
     }
 
     /// Begin (or rebind, when `accountRef` changes) the projected chat-list
@@ -472,11 +467,6 @@ final class ChatsListViewModel {
             pendingChatListRowsByGroupId = [:]
             avatarURLByGroupId = [:]
             groupDescriptionByGroupId = [:]
-            locallyMutatedGroupDescriptionIds = []
-            groupDescriptionsLoadedForAccount = nil
-            groupDescriptionLoadTask?.cancel()
-            groupDescriptionLoadTask = nil
-            groupDescriptionLoadTaskID = nil
             directPeerAccountIdByGroupId = accountRef.map {
                 retainedDirectPeerCache.restore(accountRef: $0)
             } ?? [:]
@@ -1045,7 +1035,6 @@ final class ChatsListViewModel {
         itemByGroupId[groupIdHex] = nil
         avatarURLByGroupId[groupIdHex] = nil
         groupDescriptionByGroupId[groupIdHex] = nil
-        locallyMutatedGroupDescriptionIds.insert(groupIdHex)
         directPeerAccountIdByGroupId[groupIdHex] = nil
         inviterAccountIdByGroupId[groupIdHex] = nil
         inviterLookupCompletedGroupIds.remove(groupIdHex)
@@ -1103,7 +1092,6 @@ final class ChatsListViewModel {
             row.title = name
         }
         avatarURLByGroupId[record.groupIdHex] = record.avatarUrl
-        locallyMutatedGroupDescriptionIds.insert(record.groupIdHex)
         groupDescriptionByGroupId[record.groupIdHex] = ContentSanitizer.singleLine(
             record.description,
             maxLength: ContentSanitizer.maxGroupDescriptionLength
@@ -1182,75 +1170,6 @@ final class ChatsListViewModel {
         blockedAccountIds = normalized
         blockListAccount = loadedFor
         refreshDisplayProjections()
-    }
-
-    /// Merges a one-shot group-description snapshot without clobbering live
-    /// local edits or resurrecting chats removed while the load was in flight.
-    /// Keeps descriptions for chats outside the current inbox window so archived
-    /// or paginated rows inherit them as soon as they appear.
-    nonisolated static func mergeLoadedGroupDescriptions(
-        existing: [String: String],
-        loaded: [String: String],
-        locallyMutatedIds: Set<String>
-    ) -> [String: String] {
-        var merged = existing
-        for (groupId, description) in loaded where !locallyMutatedIds.contains(groupId) {
-            merged[groupId] = description
-        }
-        return merged
-    }
-
-    /// Populates sanitized group descriptions off-MainActor once per account so
-    /// chat-list search matches group descriptions synchronously as the user types.
-    func loadGroupDescriptionsIfNeeded() {
-        guard let accountRef = currentAccount,
-              let appState,
-              appState.canUseLiveRuntimeWork,
-              groupDescriptionsLoadedForAccount != accountRef,
-              groupDescriptionLoadTask == nil
-        else { return }
-        let generation = appState.runtimeGeneration
-        let loadID = UUID()
-        groupDescriptionLoadTaskID = loadID
-        groupDescriptionLoadTask = Task { @MainActor [weak self, weak appState] in
-            defer {
-                if self?.groupDescriptionLoadTaskID == loadID {
-                    self?.groupDescriptionLoadTask = nil
-                    self?.groupDescriptionLoadTaskID = nil
-                }
-            }
-            guard let appState, appState.canUseLiveRuntimeWork,
-                  let client = try? appState.currentMarmotClient(),
-                  let subscription = try? await client.subscribeChats(
-                      accountRef: accountRef,
-                      includeArchived: true
-                  )
-            else { return }
-            let groups = await client.chatsSubscriptionSnapshot(subscription)
-            guard let self, !Task.isCancelled,
-                  self.groupDescriptionLoadTaskID == loadID,
-                  self.currentAccount == accountRef,
-                  appState.runtimeGeneration == generation
-            else { return }
-            var loaded: [String: String] = [:]
-            for group in groups {
-                if let sanitized = ContentSanitizer.singleLine(
-                    group.description,
-                    maxLength: ContentSanitizer.maxGroupDescriptionLength
-                ) {
-                    loaded[group.groupIdHex] = sanitized
-                }
-            }
-            let merged = Self.mergeLoadedGroupDescriptions(
-                existing: self.groupDescriptionByGroupId,
-                loaded: loaded,
-                locallyMutatedIds: self.locallyMutatedGroupDescriptionIds
-            )
-            self.groupDescriptionsLoadedForAccount = accountRef
-            guard merged != self.groupDescriptionByGroupId else { return }
-            self.groupDescriptionByGroupId = merged
-            self.refreshDisplayProjections()
-        }
     }
 
     func refreshDisplayProjections() {

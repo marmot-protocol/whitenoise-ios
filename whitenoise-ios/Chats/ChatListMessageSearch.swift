@@ -291,6 +291,35 @@ nonisolated enum ChatListMessageSearchProjection {
         )
     }
 
+    /// Edit and delete control state accumulated across backward-paginated pages
+    /// (newest page first) so a newer delete or edit suppresses or updates an
+    /// older message on a subsequent page.
+    struct ControlState: Sendable {
+        var deletedTargets: Set<String> = []
+        var latestEditsByTarget: [String: TimelineMessageRecordFfi] = [:]
+
+        mutating func absorb(_ records: [TimelineMessageRecordFfi]) {
+            // Walk newest-first so ties within a page or across newer->older pages
+            // keep the newest edit.
+            for record in records.reversed() {
+                switch MessageSemantics.classify(kind: record.kind, tags: record.tags) {
+                case .delete(let target):
+                    deletedTargets.insert(target)
+                case .edit(let target):
+                    if let existing = latestEditsByTarget[target] {
+                        if record.timelineAt > existing.timelineAt {
+                            latestEditsByTarget[target] = record
+                        }
+                    } else {
+                        latestEditsByTarget[target] = record
+                    }
+                default:
+                    break
+                }
+            }
+        }
+    }
+
     /// Resolves any raw edit/delete control rows present in a page and returns
     /// the newest eligible match (pages are in ascending display order).
     static func newestMatch(
@@ -301,30 +330,35 @@ nonisolated enum ChatListMessageSearchProjection {
         now: Date = .now,
         locale: Locale = .current
     ) -> ChatListMessageMatch? {
-        var deletedTargets: Set<String> = []
-        var latestEditsByTarget: [String: TimelineMessageRecordFfi] = [:]
+        var controlState = ControlState()
+        return newestMatch(
+            in: records,
+            query: query,
+            controlState: &controlState,
+            blockedAccountIds: blockedAccountIds,
+            mentionDisplayName: mentionDisplayName,
+            now: now,
+            locale: locale
+        )
+    }
 
-        for record in records {
-            switch MessageSemantics.classify(kind: record.kind, tags: record.tags) {
-            case .delete(let target):
-                deletedTargets.insert(target)
-            case .edit(let target):
-                if let existing = latestEditsByTarget[target] {
-                    if record.timelineAt >= existing.timelineAt {
-                        latestEditsByTarget[target] = record
-                    }
-                } else {
-                    latestEditsByTarget[target] = record
-                }
-            default:
-                break
-            }
-        }
+    /// Resolves edit/delete control rows using and updating `controlState`
+    /// across backward-paginated pages (newest page first).
+    static func newestMatch(
+        in records: [TimelineMessageRecordFfi],
+        query: String,
+        controlState: inout ControlState,
+        blockedAccountIds: Set<String> = [],
+        mentionDisplayName: SendableMentionResolver? = nil,
+        now: Date = .now,
+        locale: Locale = .current
+    ) -> ChatListMessageMatch? {
+        controlState.absorb(records)
 
         for raw in records.reversed() {
-            guard !deletedTargets.contains(raw.messageIdHex) else { continue }
+            guard !controlState.deletedTargets.contains(raw.messageIdHex) else { continue }
             var resolved = raw
-            if let edit = latestEditsByTarget[raw.messageIdHex] {
+            if let edit = controlState.latestEditsByTarget[raw.messageIdHex] {
                 resolved.plaintext = edit.plaintext
                 resolved.contentTokens = edit.contentTokens
             }
@@ -614,6 +648,7 @@ nonisolated enum ChatListMessageSearchEngine {
         let limit = UInt32(max(1, min(pageSize, 200)))
         var cursor: Cursor?
         var pagesRead = 0
+        var controlState = ChatListMessageSearchProjection.ControlState()
 
         while pagesRead < max(1, maxPagesPerGroup) {
             guard !Task.isCancelled else { return .noMatch }
@@ -646,6 +681,7 @@ nonisolated enum ChatListMessageSearchEngine {
             if let match = ChatListMessageSearchProjection.newestMatch(
                 in: page.messages,
                 query: query,
+                controlState: &controlState,
                 blockedAccountIds: blockedAccountIds,
                 now: now,
                 locale: locale
@@ -838,6 +874,30 @@ final class ChatListMessageSearchController {
         self.now = now
         self.pageSize = pageSize
         self.maxPagesPerGroup = maxPagesPerGroup
+    }
+
+    /// Builds a body-search request only once search is active, runtime work is
+    /// permitted, and the active account's block-list snapshot has loaded.
+    nonisolated static func makeRequest(
+        isActive: Bool,
+        isFiltering: Bool,
+        isRuntimeAvailable: Bool,
+        context: ScopeContext,
+        query: String,
+        candidateGroupIds: [String],
+        blockedAccountIds: Set<String>?
+    ) -> Request? {
+        guard isActive,
+              isFiltering,
+              isRuntimeAvailable,
+              let blockedAccountIds
+        else { return nil }
+        return Request(
+            context: context,
+            query: query,
+            candidateGroupIds: candidateGroupIds,
+            blockedAccountIds: blockedAccountIds
+        )
     }
 
     @discardableResult

@@ -123,7 +123,7 @@ struct ChatsListView: View {
         let query: String
         let scope: ChatScope
         let candidateGroupIds: Set<String>
-        let blockedAccountIds: Set<String>
+        let blockedAccountIds: Set<String>?
     }
 
     enum ChatScope: CaseIterable, Hashable {
@@ -740,35 +740,30 @@ struct ChatsListView: View {
             query: search.trimmedQuery,
             scope: scope,
             candidateGroupIds: candidates,
-            blockedAccountIds: blockedUsers.blockedAccountIds
+            blockedAccountIds: blockedUsers.blockedAccountIds(for: appState.activeAccountRef)
         )
     }
 
     private func syncBodySearch() {
-        if search.isActive {
-            viewModel?.loadGroupDescriptionsIfNeeded()
-        }
-        guard search.isActive,
-              search.isFiltering,
-              appState.canUseLiveRuntimeWork,
-              let viewModel
+        guard let viewModel,
+              let request = ChatListMessageSearchController.makeRequest(
+                  isActive: search.isActive,
+                  isFiltering: search.isFiltering,
+                  isRuntimeAvailable: appState.canUseLiveRuntimeWork,
+                  context: ChatListMessageSearchController.ScopeContext(
+                      accountRef: appState.activeAccountRef,
+                      runtimeGeneration: appState.runtimeGeneration,
+                      erasureGeneration: appState.appDataErasureGeneration,
+                      view: scope.chatListView
+                  ),
+                  query: search.trimmedQuery,
+                  candidateGroupIds: scopedRows(viewModel).map(\.id),
+                  blockedAccountIds: blockedUsers.blockedAccountIds(for: appState.activeAccountRef)
+              )
         else {
             bodySearch.invalidate()
             return
         }
-        let trimmed = search.trimmedQuery
-        let candidates = scopedRows(viewModel).map(\.id)
-        let request = ChatListMessageSearchController.Request(
-            context: ChatListMessageSearchController.ScopeContext(
-                accountRef: appState.activeAccountRef,
-                runtimeGeneration: appState.runtimeGeneration,
-                erasureGeneration: appState.appDataErasureGeneration,
-                view: scope.chatListView
-            ),
-            query: trimmed,
-            candidateGroupIds: candidates,
-            blockedAccountIds: blockedUsers.blockedAccountIds
-        )
         bodySearch.update(request: request) {
             try appState.currentMarmotClient()
         }

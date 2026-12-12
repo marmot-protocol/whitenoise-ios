@@ -354,28 +354,129 @@ struct ChatListSearchTests {
         #expect((overlongSnippet?.text.count ?? 0) <= 80)
     }
 
-    @Test func groupDescriptionMergePreservesLiveEditsAndDropsRemovedChats() {
-        let keptGroup = hex("a1")
-        let editedGroup = hex("a2")
-        let removedGroup = hex("a3")
-        let outsideInitialWindowGroup = hex("a4")
-
-        let merged = ChatsListViewModel.mergeLoadedGroupDescriptions(
-            existing: [editedGroup: "Fresh live edit"],
-            loaded: [
-                keptGroup: "Snapshot description",
-                editedGroup: "Stale snapshot",
-                removedGroup: "Deleted chat description",
-                outsideInitialWindowGroup: "Archived or paged description"
-            ],
-            locallyMutatedIds: [editedGroup, removedGroup]
+    @Test func makeRequestHoldsUntilActiveAccountBlockListLoads() {
+        let context = ChatListMessageSearchController.ScopeContext(
+            accountRef: "bob",
+            runtimeGeneration: 1,
+            erasureGeneration: 0,
+            view: .chats
         )
 
-        #expect(merged == [
-            keptGroup: "Snapshot description",
-            editedGroup: "Fresh live edit",
-            outsideInitialWindowGroup: "Archived or paged description"
-        ])
+        // While the active account's block snapshot has not loaded yet, body search holds.
+        let held = ChatListMessageSearchController.makeRequest(
+            isActive: true,
+            isFiltering: true,
+            isRuntimeAvailable: true,
+            context: context,
+            query: "roadmap",
+            candidateGroupIds: [hex("a1")],
+            blockedAccountIds: nil
+        )
+        #expect(held == nil)
+
+        // Once the active account's block list arrives, the request uses it.
+        let ready = ChatListMessageSearchController.makeRequest(
+            isActive: true,
+            isFiltering: true,
+            isRuntimeAvailable: true,
+            context: context,
+            query: "roadmap",
+            candidateGroupIds: [hex("a1")],
+            blockedAccountIds: [hex("99")]
+        )
+        #expect(ready?.blockedAccountIds == [hex("99")])
+        #expect(ready?.context == context)
+    }
+
+    @Test func pagingAppliesDeleteAndEditControlRowsAcrossPages() async {
+        let groupId = hex("ac")
+        let deletedTarget = hex("41")
+        let editedTarget = hex("42")
+        let survivingOlder = hex("43")
+
+        // Page 1 (newer) holds delete and edit control rows targeting messages on page 2 (older).
+        let deleteControl = timelineRecord(
+            messageIdHex: hex("51"),
+            groupIdHex: groupId,
+            plaintext: "",
+            kind: MessageSemantics.kindDelete,
+            tags: [MessageTagFfi(values: ["e", deletedTarget])],
+            timelineAt: 600
+        )
+        let editControl = timelineRecord(
+            messageIdHex: hex("52"),
+            groupIdHex: groupId,
+            plaintext: "updated clean phrase",
+            kind: MessageSemantics.kindEdit,
+            tags: [MessageTagFfi(values: ["e", editedTarget])],
+            timelineAt: 610
+        )
+        let deletedOriginal = timelineRecord(
+            messageIdHex: deletedTarget,
+            groupIdHex: groupId,
+            plaintext: "secret deleted message",
+            timelineAt: 300
+        )
+        let editedOriginal = timelineRecord(
+            messageIdHex: editedTarget,
+            groupIdHex: groupId,
+            plaintext: "secret superseded message",
+            timelineAt: 250
+        )
+        let olderValid = timelineRecord(
+            messageIdHex: survivingOlder,
+            groupIdHex: groupId,
+            plaintext: "secret older surviving message",
+            timelineAt: 200
+        )
+
+        // Searching for "secret" must skip both the page-1 deleted message and the
+        // page-1 superseded edit on page 2, landing on the surviving older message.
+        let secretClient = ChatListMessageSearchClientDouble()
+        secretClient.setPages([
+            TimelinePageFfi(messages: [deleteControl, editControl], hasMoreBefore: true, hasMoreAfter: false),
+            TimelinePageFfi(messages: [olderValid, editedOriginal, deletedOriginal], hasMoreBefore: false, hasMoreAfter: true)
+        ], forGroup: groupId)
+
+        let secretOutcome = await ChatListMessageSearchEngine.searchGroup(
+            accountRef: "owner",
+            groupIdHex: groupId,
+            query: "secret",
+            blockedAccountIds: [],
+            client: secretClient,
+            pageSize: 10,
+            maxPagesPerGroup: 4
+        )
+        guard case .matched(let secretMatch) = secretOutcome else {
+            Issue.record("Expected surviving older match, got \(secretOutcome)")
+            return
+        }
+        #expect(secretMatch.messageIdHex == survivingOlder)
+        #expect(secretMatch.timelineAt == 200)
+
+        // Searching for the replacement text from the page-1 edit matches the page-2 message.
+        let editClient = ChatListMessageSearchClientDouble()
+        editClient.setPages([
+            TimelinePageFfi(messages: [deleteControl, editControl], hasMoreBefore: true, hasMoreAfter: false),
+            TimelinePageFfi(messages: [olderValid, editedOriginal, deletedOriginal], hasMoreBefore: false, hasMoreAfter: true)
+        ], forGroup: groupId)
+
+        let editOutcome = await ChatListMessageSearchEngine.searchGroup(
+            accountRef: "owner",
+            groupIdHex: groupId,
+            query: "updated",
+            blockedAccountIds: [],
+            client: editClient,
+            pageSize: 10,
+            maxPagesPerGroup: 4
+        )
+        guard case .matched(let editMatch) = editOutcome else {
+            Issue.record("Expected cross-page edited match, got \(editOutcome)")
+            return
+        }
+        #expect(editMatch.messageIdHex == editedTarget)
+        #expect(editMatch.timelineAt == 250)
+        #expect(editMatch.snippet.text.contains("updated"))
     }
 
     @Test func blockedDirectPeerStatusTextExcludedFromMessageSearch() {
@@ -1232,32 +1333,49 @@ struct ChatListMessageSearchBindingTests {
                 accountRef: account.label,
                 name: "General",
                 memberRefs: [],
-                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+                options: CreateGroupOptionsFfi(
+                    description: "Release coordination for Q4",
+                    initialImage: nil,
+                    disappearingMessageSecs: 0
+                )
             ).requireCreated()
 
-            func send(_ text: String) async throws {
+            func send(_ text: String) async throws -> String {
                 let revision = try await store.prepareSend(
                     ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: []),
                     accountRef: account.label,
                     groupIdHex: group.groupIdHex
                 )
-                _ = try await client.sendDraftWithClientToken(
+                let accepted = try await client.sendDraftWithClientToken(
                     accountRef: account.label,
                     revision: revision,
                     attachments: [],
                     clientToken: UUID().uuidString
                 )
                 await store.finishSend(accountRef: account.label, groupIdHex: group.groupIdHex, accepted: true)
+                return accepted.messageIdHex
             }
 
-            try await send("Quarterly audit checklist for September")
-            try await send("Thanks, see you tomorrow")
+            let olderMessageId = try await send("Quarterly audit checklist for September")
+            let olderRow = try #require(try await client.presentedChatListRow(
+                accountRef: account.label,
+                groupIdHex: group.groupIdHex
+            ))
+            let olderSecond = try #require(olderRow.row.lastMessage?.timelineAt)
+            // MDK timestamps are whole seconds; wait for the next second so the follow-up
+            // message sorts strictly newer than the audit message instead of tie-breaking by ID.
+            try await eventually(timeout: .seconds(3)) {
+                UInt64(Date().timeIntervalSince1970) > olderSecond
+            }
+            let newerMessageId = try await send("Thanks, see you tomorrow")
 
             let row = try #require(try await client.presentedChatListRow(
                 accountRef: account.label,
                 groupIdHex: group.groupIdHex
             ))
             let latestMessageId = try #require(row.row.lastMessage?.messageIdHex)
+            #expect(latestMessageId == newerMessageId)
+            #expect(latestMessageId != olderMessageId)
 
             let output = await ChatListMessageSearchEngine.search(
                 accountRef: account.label,
@@ -1270,8 +1388,21 @@ struct ChatListMessageSearchBindingTests {
 
             #expect(!output.hadIncompleteReads)
             let match = try #require(output.bodyMatchesByGroupId[group.groupIdHex])
+            #expect(match.messageIdHex == olderMessageId)
             #expect(match.messageIdHex != latestMessageId)
             #expect(match.snippet.text.localizedCaseInsensitiveContains("audit"))
+
+            // MDK's live .text query matches group descriptions without a separate host cache.
+            let descriptionOutput = await ChatListMessageSearchEngine.search(
+                accountRef: account.label,
+                view: .chats,
+                query: "coordination",
+                candidateGroupIds: [group.groupIdHex],
+                blockedAccountIds: [],
+                client: client
+            )
+            #expect(!descriptionOutput.hadIncompleteReads)
+            #expect(descriptionOutput.textMatchedGroupIds.contains(group.groupIdHex))
         }
     }
 }
