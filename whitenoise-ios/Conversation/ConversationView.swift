@@ -723,6 +723,7 @@ final class ConversationComposerState {
     var showGiphySearch = false
     var showStickerPicker = false
     var customEmojiPicker: CustomEmojiPicker?
+    var showDraftConflictAlert = false
 
     // Imperative / non-body state: observed by `ConversationComposerInputView`
     // (for `voiceRecorder`) or read only in callbacks, never invalidating the
@@ -746,6 +747,8 @@ private struct ConversationComposerInputView: View {
     let makeDictationBinding: () -> ComposerDictationBinding?
     let isEditSubmissionEnabled: () -> Bool
     let hasSavedDraft: () -> Bool
+    let isDraftConflicted: Bool
+    let onReviewDraftConflict: () -> Void
     let onCancelEdit: () -> Void
     let onCreatePoll: () -> Void
     let onCustomEmoji: () -> Void
@@ -790,6 +793,26 @@ private struct ConversationComposerInputView: View {
                 CustomEmojiSendNotice(message: message) {
                     viewModel?.dismissCustomEmojiSendError()
                 }
+            }
+            if composer.editSession == nil, isDraftConflicted, !composer.showDraftConflictAlert {
+                HStack(alignment: .center, spacing: 8) {
+                    Label {
+                        Text("Draft changed")
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+
+                    Button("Review", action: onReviewDraftConflict)
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .padding(.leading, 20)
+                .padding(.trailing, 16)
             }
             ComposerBar(
                 draft: $composer.draft,
@@ -973,16 +996,31 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
     let onFileImporterResult: (Result<[URL], Error>) -> Void
     let onResolveDraftConflict: (Bool) -> Void
 
+    private var isDraftConflicted: Bool {
+        draftAccountRef.map {
+            appState.conversationDraftStore.conflictedKeys.contains(
+                ConversationDraftKey(accountRef: $0, groupIdHex: groupIdHex)
+            )
+        } ?? false
+    }
+
     func body(content: Content) -> some View {
         content
-            .alert("Draft changed", isPresented: Binding(
-                get: { draftAccountRef.map { appState.conversationDraftStore.conflictedKeys.contains(ConversationDraftKey(accountRef: $0, groupIdHex: groupIdHex)) } ?? false },
-                set: { _ in }
-            )) {
+            .alert("Draft changed", isPresented: $composer.showDraftConflictAlert) {
                 Button("Keep my draft") { onResolveDraftConflict(true) }
                 Button("Use saved draft", role: .destructive) { onResolveDraftConflict(false) }
+                Button("Cancel", role: .cancel) {}
             } message: {
                 Text("The saved draft changed while you were editing. Your text is preserved. Choose which version to keep.")
+            }
+            .onChange(of: isDraftConflicted, initial: true) { _, conflicted in
+                composer.showDraftConflictAlert = conflicted
+            }
+            .onChange(of: draftAccountRef) { _, _ in
+                composer.showDraftConflictAlert = isDraftConflicted
+            }
+            .onChange(of: groupIdHex) { _, _ in
+                composer.showDraftConflictAlert = isDraftConflicted
             }
             .sheet(isPresented: $composer.showCameraCapture) {
                 CameraCaptureView(
@@ -2131,6 +2169,12 @@ struct ConversationView: View {
                 makeDictationBinding: { composerDictationBinding },
                 isEditSubmissionEnabled: { editSubmissionEnabled },
                 hasSavedDraft: { composerHasSavedDraft },
+                isDraftConflicted: draftAccountRef.map {
+                    appState.conversationDraftStore.conflictedKeys.contains(
+                        ConversationDraftKey(accountRef: $0, groupIdHex: chat.groupIdHex)
+                    )
+                } ?? false,
+                onReviewDraftConflict: { composer.showDraftConflictAlert = true },
                 onCancelEdit: cancelEdit,
                 onCreatePoll: openPollComposer,
                 onCustomEmoji: openComposerCustomEmojiPicker,
@@ -4014,6 +4058,12 @@ struct ConversationView: View {
             return
         }
         guard let viewModel, let accountRef = draftAccountRef, viewModel.canSendMessages else { return }
+        if appState.conversationDraftStore.conflictedKeys.contains(
+            ConversationDraftKey(accountRef: accountRef, groupIdHex: chat.groupIdHex)
+        ) {
+            composer.showDraftConflictAlert = true
+            return
+        }
         if let rejection = ConversationSendPreparation.removeOversizedAttachments(from: &composer.mediaDrafts) {
             persistCurrentDraft()
             presentComposerSizeRejection(rejection)
@@ -4306,11 +4356,22 @@ struct ConversationView: View {
 
     private func resolveDraftConflict(keepLocal: Bool) {
         guard let accountRef = draftAccountRef else { return }
+        let targetGroupIdHex = chat.groupIdHex
         Task {
             do {
-                try await appState.conversationDraftStore.resolveConflict(accountRef: accountRef, groupIdHex: chat.groupIdHex, keepLocal: keepLocal)
-                if !keepLocal { await restorePersistedDraft() }
+                try await appState.conversationDraftStore.resolveConflict(
+                    accountRef: accountRef,
+                    groupIdHex: targetGroupIdHex,
+                    keepLocal: keepLocal
+                )
+                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
+                if !keepLocal {
+                    await restorePersistedDraft()
+                } else if composer.editSession == nil {
+                    persistCurrentDraft()
+                }
             } catch {
+                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
                 appState.present(UserFacingError.toast(title: L10n.string("Draft changed"), error: error))
             }
         }
