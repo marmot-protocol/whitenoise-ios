@@ -1,10 +1,24 @@
 import Foundation
+import MarmotKit
 
 /// What tapping a link inside a message bubble does.
 nonisolated enum MessageLinkAction: Equatable {
     case openProfile(npub: String)
     case openChat(groupIdHex: String)
     case confirmExternal(URL)
+    case blocked
+}
+
+/// Tap-time decision driven by MDK's single `MarkdownLinkVerdictFfi`.
+nonisolated enum MessageLinkVerdictAction: Equatable {
+    case openProfile(npub: String)
+    case openChat(groupIdHex: String)
+    case openExternalDirectly(URL)
+    case confirmExternal(
+        URL,
+        displayHost: MarkdownLinkDisplayHostFfi?,
+        reasons: [MarkdownLinkConfirmationReasonFfi]
+    )
     case blocked
 }
 
@@ -41,6 +55,26 @@ nonisolated enum MessageLinkPolicy {
 }
 
 nonisolated extension MessageLinkPolicy {
+    static func action(for url: URL, verdict: MarkdownLinkVerdictFfi) -> MessageLinkVerdictAction {
+        switch verdict {
+        case .inert:
+            return .blocked
+        case .inApp(let raw):
+            let target = URL(string: raw) ?? url
+            switch action(for: target) {
+            case .openProfile(let npub): return .openProfile(npub: npub)
+            case .openChat(let groupIdHex): return .openChat(groupIdHex: groupIdHex)
+            case .confirmExternal, .blocked: return .blocked
+            }
+        case .external(let raw, let displayHost, let reasons):
+            let target = URL(string: raw) ?? url
+            if reasons.isEmpty {
+                return .openExternalDirectly(target)
+            }
+            return .confirmExternal(target, displayHost: displayHost, reasons: reasons)
+        }
+    }
+
     static func copyText(for url: URL) -> String? {
         action(for: url) == .blocked ? nil : url.absoluteString
     }

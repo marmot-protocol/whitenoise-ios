@@ -1465,7 +1465,11 @@ struct ConversationView: View {
                     }
                     searchBarInset
                     if let viewModel {
-                        GroupRecoveryView(model: viewModel.recovery, groupID: chat.groupIdHex) {
+                        GroupRecoveryView(
+                            model: viewModel.recovery,
+                            groupID: viewModel.group.groupIdHex,
+                            memberAccountIds: Set(viewModel.members.map(\.memberIdHex))
+                        ) {
                             _ = await viewModel.refreshGroupManagement()
                             await viewModel.refreshTimelineWindowAfterLocalPrune()
                         }

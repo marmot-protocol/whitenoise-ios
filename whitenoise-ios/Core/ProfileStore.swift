@@ -2,6 +2,8 @@ import Foundation
 import MarmotKit
 import OSLog
 
+// TODO(marmotkit-next-rc): Adopt batched profile refresh (MDK #4231) once it ships in the next MarmotKit RC.
+
 struct ProfileProjectionRequest: Equatable, Sendable {
     var accountIdHex: String
     var localAccountLabel: String?

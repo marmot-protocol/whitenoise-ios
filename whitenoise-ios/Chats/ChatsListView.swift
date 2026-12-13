@@ -472,6 +472,7 @@ struct ChatsListView: View {
             }
             .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
                 await appState.historyNotices.refresh(using: appState)
+                await appState.peerPqKeyAlerts.refresh(using: appState)
             }
             .animation(.smooth(duration: 0.2), value: appState.isConnectivityCatchUpInProgress)
             .background { keyboardShortcutButtons(rows: visibleRows) }

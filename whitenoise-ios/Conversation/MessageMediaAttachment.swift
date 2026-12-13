@@ -355,16 +355,39 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         self.localTarget = localTarget
     }
 
+    /// MDK's byte-verified attachment kind when the decrypted bytes have been inspected.
+    var verifiedKind: AttachmentKindFfi? = nil
+
+    /// Non-`.unknown` verified kind; `.unknown` falls back to `mediaType` so
+    /// formats outside MDK's signature table (e.g. `.mov`, `.webm`, FLAC) still render.
+    private var actionableVerifiedKind: AttachmentKindFfi? {
+        guard let verifiedKind, verifiedKind != .unknown else { return nil }
+        return verifiedKind
+    }
+
+    var effectiveMediaType: String {
+        actionableVerifiedKind?.verifiedMediaType ?? mediaType
+    }
+
     var isImage: Bool {
-        MediaAttachmentPolicy.isDecodableImageMediaType(mediaType)
+        if let verified = actionableVerifiedKind {
+            return verified.isImage
+        }
+        return MediaAttachmentPolicy.isDecodableImageMediaType(mediaType)
     }
 
     var isGIF: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/gif"
+        if let verified = actionableVerifiedKind {
+            return verified == .gif
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/gif"
     }
 
     var isWebP: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/webp"
+        if let verified = actionableVerifiedKind {
+            return verified == .webp
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/webp"
     }
 
     var supportsAnimatedPlayback: Bool {
@@ -377,11 +400,17 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     }
 
     var isVideo: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("video/")
+        if let verified = actionableVerifiedKind {
+            return verified == .mp4
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("video/")
     }
 
     var isAudio: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("audio/")
+        if let verified = actionableVerifiedKind {
+            return verified.isAudio
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("audio/")
     }
 
     struct InlineRow: Identifiable {
@@ -459,11 +488,11 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     }
 
     var isDocument: Bool {
-        MediaAttachmentKind.classify(mediaType: mediaType, fileName: fileName) == .document
+        kind == .document
     }
 
     var kind: MediaAttachmentKind {
-        MediaAttachmentKind.classify(mediaType: mediaType, fileName: fileName)
+        MediaAttachmentKind.classify(mediaType: effectiveMediaType, fileName: fileName)
     }
 
     var rejectionMessage: String? {

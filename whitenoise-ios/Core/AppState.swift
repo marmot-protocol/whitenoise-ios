@@ -584,6 +584,8 @@ final class AppState {
     var groupMembershipUpdate: GroupRecoveryUpdate?
     var groupProjectionUpdate: GroupRecoveryUpdate?
     let historyNotices = HistoryNoticeStore()
+    /// Open peer post-quantum key-change alerts for the active account.
+    let peerPqKeyAlerts = PeerPqKeyAlertStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
@@ -622,10 +624,30 @@ final class AppState {
            moderationProjectionRoute?.groupID == update.update.groupIdHex {
             groupProjectionUpdate = GroupRecoveryUpdate(accountID: update.accountIdHex, groupID: update.update.groupIdHex)
         }
-        if case .groupStateUpdated(let accountID, _, let groupID) = event,
-           activeAccount?.accountIdHex == accountID,
-           visibleChat?.groupIdHex == groupID {
-            groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+        if case .groupStateUpdated(let accountID, let accountLabel, let groupID) = event {
+            if activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
+                groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+            }
+            retentionSweeper.reschedule()
+            // Proactively copy host-local mute/notify preferences to a ReInit
+            // successor even when the chat is closed so background/NSE wakes
+            // inherit the mute state before the first successor push arrives.
+            if let client = try? currentMarmotClient() {
+                Task {
+                    guard let record = (try? await client.groupDetails(
+                        accountRef: accountLabel, groupIdHex: groupID
+                    ))?.group else { return }
+                    if record.groupIdHex != groupID {
+                        ChatMuteStore.migrateGroup(
+                            accountIdHex: accountID, from: groupID, to: record.groupIdHex
+                        )
+                    } else if record.reinitialized, let successorID = record.successorGroupIdHex {
+                        ChatMuteStore.copyGroup(
+                            accountIdHex: accountID, from: groupID, to: successorID
+                        )
+                    }
+                }
+            }
         }
         // MDK applies device-local membership changes before delivering these
         // events and creates no system row. The group-record subscription can
@@ -639,6 +661,9 @@ final class AppState {
         }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
+        }
+        if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await peerPqKeyAlerts.refresh(using: self) }
         }
         deviceLinks.observe(event, using: self)
         let noticeAccountID: String
@@ -1534,6 +1559,7 @@ final class AppState {
     func resetInMemoryStateForErasure() {
         deviceLinks.resetForErasure()
         historyNotices.clear()
+        peerPqKeyAlerts.clear()
         recentDirectChatPeers = RecentDirectChatPeerStore()
         recentCreatedChatRows = RecentCreatedChatRowStore()
         pendingAccountSetupReadiness.removeAll()
