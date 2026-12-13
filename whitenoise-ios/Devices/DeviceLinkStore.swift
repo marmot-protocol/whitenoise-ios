@@ -567,6 +567,13 @@ final class DeviceLinkStore {
         self.scope == scope && matches(appState)
     }
 
+    /// True while the same profile remains selected, even across background
+    /// suspension or a runtime rebuild for that profile.
+    private func sameAccount(_ scope: Scope, using appState: AppState) -> Bool {
+        appState.activeAccountRef == scope.accountRef
+            && appState.activeAccount?.accountIdHex == scope.accountIdHex
+    }
+
     private func matches(_ appState: AppState) -> Bool {
         appState.canUseLiveRuntime && appState.activeAccountRef == scope?.accountRef
             && appState.runtimeGeneration == scope?.runtimeGeneration
@@ -709,17 +716,25 @@ final class DeviceLinkStore {
             let next = try await mutate(in: scope, using: appState) { marmot, account in
                 try await self.calls.decline(marmot, account, promptID)
             }
-            guard stillIn(scope, using: appState) else { return }
+            // Discard completion feedback if the user switched accounts or erased data.
+            guard sameAccount(scope, using: appState) else { return }
             let wasPresentingSheet = (sheet != nil)
             pendingLinkStoppedAlert = true
             refusingPromptID = nil
-            apply(next)
+            // Keep the stale-snapshot guard: only apply the returned snapshot and
+            // refresh if the runtime generation and live runtime still match.
+            let isCurrentRuntime = stillIn(scope, using: appState)
+            if isCurrentRuntime {
+                apply(next)
+            }
             sheetDismissed(promptID: promptID)
             if !wasPresentingSheet {
                 presentPendingLinkStoppedAlert()
             }
-            // Pulls the sign-in and compromise state so the Devices screen shows it.
-            await refresh(using: appState)
+            if isCurrentRuntime {
+                // Pulls the sign-in and compromise state so the Devices screen shows it.
+                await refresh(using: appState)
+            }
         } catch {
             if refusingPromptID == promptID {
                 refusingPromptID = nil

@@ -763,4 +763,64 @@ extension DeviceLinkStoreTests {
             #expect(!store.showsLinkStoppedAlert)
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func refusingPromptRetainsFeedbackAcrossSuspensionAndDropsOnAccountSwitch() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let prompt = linkPrompt("p1", .preparing)
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [prompt])
+            let store = f.makeStore()
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "p1"))
+
+            // App enters background (suspending the live runtime) while decline is in flight.
+            let suspendCheckpoint = AsyncTestCheckpoint()
+            f.decline = { _, _ in
+                await suspendCheckpoint.pause()
+                return deviceLinkSnapshot(prompts: [], newDevice: .linked)
+            }
+            let suspendedRefuse = Task { try await store.refuseLink(promptID: "p1", using: f.appState) }
+            await suspendCheckpoint.waitUntilPaused()
+            let suspensionTask = f.appState.runtimeLifecycle.startRuntimeSuspension()
+            #expect(!f.appState.canUseLiveRuntime)
+            await suspendCheckpoint.release()
+            try await suspendedRefuse.value
+            await suspensionTask.value
+
+            // Stale snapshot from the suspended runtime is not applied, but refusal
+            // feedback and sheet dismissal are still delivered for the same account.
+            #expect(store.snapshot?.newDevice == nil)
+            #expect(store.sheet == nil)
+            // Same-account runtime rebuild keeps the queued refusal feedback.
+            store.clear(keepingPresentation: true)
+            store.presentPendingLinkStoppedAlert()
+            #expect(store.showsLinkStoppedAlert)
+            store.dismissLinkStoppedAlert()
+        }
+
+        // Switching accounts while decline is in flight discards refusal feedback.
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let prompt = linkPrompt("p1", .preparing)
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [prompt])
+            let store = f.makeStore()
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "p1"))
+
+            let switchCheckpoint = AsyncTestCheckpoint()
+            f.decline = { _, _ in
+                await switchCheckpoint.pause()
+                return deviceLinkSnapshot(prompts: [])
+            }
+            let switchedRefuse = Task { try await store.refuseLink(promptID: "p1", using: f.appState) }
+            await switchCheckpoint.waitUntilPaused()
+            f.appState.activeAccountRef = f.secondary.label
+            await switchCheckpoint.release()
+            try await switchedRefuse.value
+
+            store.presentPendingLinkStoppedAlert()
+            #expect(!store.showsLinkStoppedAlert)
+        }
+    }
 }
