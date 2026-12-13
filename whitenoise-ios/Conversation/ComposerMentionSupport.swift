@@ -497,6 +497,44 @@ final class ComposerMentionController {
         draft = updated
     }
 
+    func recordLeadingMention(
+        displayName: String,
+        npub: String,
+        from oldDraft: String,
+        to updatedDraft: String
+    ) {
+        synchronizeSelections(with: oldDraft)
+        selectedMentions = ComposerMentionSelectionTracker.reconcile(
+            selectedMentions,
+            from: oldDraft,
+            to: updatedDraft
+        )
+        let token = "@\(displayName)"
+        if !npub.isEmpty, updatedDraft.hasPrefix(token) {
+            let length = token.utf16.count
+            selectedMentions.removeAll {
+                max(0, $0.utf16Location) < min(length, $0.utf16Location + $0.utf16Length)
+            }
+            selectedMentions.append(ComposerMentionSelection(
+                utf16Location: 0,
+                utf16Length: length,
+                displayName: displayName,
+                npub: npub
+            ))
+        }
+        observedDraft = updatedDraft
+    }
+
+    func reconcileDraftEdit(from oldDraft: String, to updatedDraft: String) {
+        synchronizeSelections(with: oldDraft)
+        selectedMentions = ComposerMentionSelectionTracker.reconcile(
+            selectedMentions,
+            from: oldDraft,
+            to: updatedDraft
+        )
+        observedDraft = updatedDraft
+    }
+
     func clearSelections() {
         selectedMentions = []
         observedDraft = nil

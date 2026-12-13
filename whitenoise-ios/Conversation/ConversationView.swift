@@ -774,12 +774,19 @@ private struct ConversationComposerInputView: View {
             }
             let inlineAudioDraft = ComposerMediaDraftPresentation.inlineAudioDraft(in: composer.mediaDrafts)
             let mentionCandidates = inlineAudioDraft == nil ? (viewModel?.mentionCandidates(for: composer.draft) ?? []) : []
-            let slashCommandCandidates: [AgentSlashCommandCandidate] = {
+            let slashCommandSessionToken: String? = {
                 guard inlineAudioDraft == nil,
                       composer.editSession == nil,
                       mentionCandidates.isEmpty,
                       let viewModel
-                else { return [] }
+                else { return nil }
+                return viewModel.agentSlashCommandSessionToken(
+                    for: composer.draft,
+                    selectionUTF16: composer.draftSelectionUTF16
+                )
+            }()
+            let slashCommandCandidates: [AgentSlashCommandCandidate] = {
+                guard slashCommandSessionToken != nil, let viewModel else { return [] }
                 return viewModel.agentSlashCommandCandidates(
                     for: composer.draft,
                     selectionUTF16: composer.draftSelectionUTF16
@@ -814,7 +821,7 @@ private struct ConversationComposerInputView: View {
                 onInputFocusChange: { composer.isInputFocused = $0 },
                 draftSelectionUTF16: composer.draftSelectionUTF16,
                 onSelectionChange: { range in
-                    if composer.draft.first == "/" {
+                    if AgentSlashCommandQuery.mightContainActiveToken(in: composer.draft) {
                         if composer.draftSelectionUTF16 != range {
                             composer.draftSelectionUTF16 = range
                         }
@@ -824,6 +831,7 @@ private struct ConversationComposerInputView: View {
                 },
                 caretOverride: composer.caretOverride,
                 mentionCandidates: mentionCandidates,
+                slashCommandSessionToken: slashCommandSessionToken,
                 slashCommandCandidates: slashCommandCandidates,
                 onSlashCommandSelect: { candidate in
                     if let nextCaret = viewModel?.applyAgentSlashCommand(

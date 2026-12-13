@@ -300,6 +300,7 @@ struct ComposerBar: View {
     var onSelectionChange: (NSRange) -> Void = { _ in }
     var caretOverride: (id: Int, location: Int)? = nil
     let mentionCandidates: [ComposerMentionCandidate]
+    var slashCommandSessionToken: String? = nil
     var slashCommandCandidates: [AgentSlashCommandCandidate] = []
     var onSlashCommandSelect: (AgentSlashCommandCandidate) -> Void = { _ in }
     var topAccessory: AnyView? = nil
@@ -374,7 +375,8 @@ struct ComposerBar: View {
     private var inputEnabled: Bool { disabledMessage == nil }
 
     private var activeSlashCommandToken: String? {
-        AgentSlashCommandQuery.active(in: draft, selectionUTF16: draftSelectionUTF16).map { "/\($0.query)" }
+        slashCommandSessionToken
+            ?? AgentSlashCommandQuery.active(in: draft, selectionUTF16: draftSelectionUTF16).map { "/\($0.query)" }
     }
 
     private var visibleSlashCommandCandidates: [AgentSlashCommandCandidate] {
