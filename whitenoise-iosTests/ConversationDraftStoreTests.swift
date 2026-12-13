@@ -1278,6 +1278,30 @@ struct ConversationDraftStoreBindingTests {
             try await store.resolveConflict(accountRef: account.label, groupIdHex: groupIdHex, keepLocal: false)
             #expect(!store.conflictedKeys.contains(key))
             #expect(await store.snapshot(accountRef: account.label, groupIdHex: groupIdHex)?.canonicalText == "saved version wins")
+
+            // 6. Send-time conflict (composer emptied, submitted snapshot pending in store):
+            // resolving with keepLocal: true must save the submitted draft without clearing it.
+            let thirdBase = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+            _ = try await client.saveMessageDraftIfRevision(
+                accountRef: account.label,
+                revision: thirdBase.revision,
+                snapshot: textSnapshot("remote edit before send")
+            )
+            store.beginQueuedSend(accountRef: account.label, groupIdHex: groupIdHex)
+            await #expect(throws: MarmotKitError.MessageDraftRevisionConflict) {
+                _ = try await store.prepareSend(
+                    textSnapshot("submitted text"),
+                    accountRef: account.label,
+                    groupIdHex: groupIdHex
+                )
+            }
+            #expect(store.conflictedKeys.contains(key))
+            try await store.resolveConflict(accountRef: account.label, groupIdHex: groupIdHex, keepLocal: true)
+            #expect(!store.conflictedKeys.contains(key))
+            #expect(
+                try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content
+                    == "submitted text"
+            )
         }
     }
 

@@ -439,6 +439,10 @@ final class ConversationDraftStore {
     @ObservationIgnored private var activeWrites: [ConversationDraftKey: Int] = [:]
     @ObservationIgnored private var resetWaiters: [ConversationDraftKey: [CheckedContinuation<Void, Never>]] = [:]
     @ObservationIgnored private var selections: [ConversationDraftKey: SelectedMessageDraftFfi] = [:]
+    /// Preserves the last-known saved draft content when a revision conflict's
+    /// reconciliation read fails transiently, so the next flush must reconcile
+    /// against this baseline instead of silently overwriting a competing edit.
+    @ObservationIgnored private var pendingConflictBases: [ConversationDraftKey: SelectedMessageDraftContentFfi?] = [:]
     @ObservationIgnored private var sendingKeys: Set<ConversationDraftKey> = []
     @ObservationIgnored private var suppressEmptyAfterSendKeys: Set<ConversationDraftKey> = []
     @ObservationIgnored private var editedWhileSending: Set<ConversationDraftKey> = []
@@ -634,6 +638,7 @@ final class ConversationDraftStore {
             defer { state.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
             let fresh = try await lease.client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
             selections[key] = fresh
+            pendingConflictBases.removeValue(forKey: key)
             conflictedKeys.remove(key)
             if keepLocal {
                 if let pending = pendingWrites[key],
@@ -789,6 +794,7 @@ final class ConversationDraftStore {
         let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
         var selectedHasDraft: Bool?
         if accepted {
+            pendingConflictBases.removeValue(forKey: key)
             if let state = persistence as? AppState,
                let client = try? state.currentMarmotClient(),
                let selected = try? await client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex) {
@@ -1219,6 +1225,7 @@ final class ConversationDraftStore {
         if succeeded {
             resetKeys.insert(key)
             selections[key] = nil
+            pendingConflictBases.removeValue(forKey: key)
             suppressEmptyAfterSendKeys.remove(key)
             conflictedKeys.remove(key)
             pendingWrites[key] = nil
@@ -1257,6 +1264,7 @@ final class ConversationDraftStore {
             pendingWrites[key] = nil
             summaries[key] = nil
             selections[key] = nil
+            pendingConflictBases.removeValue(forKey: key)
             suppressEmptyAfterSendKeys.remove(key)
             conflictedKeys.remove(key)
             sendingKeys.remove(key)
@@ -1343,59 +1351,65 @@ final class ConversationDraftStore {
             let lease = try client == nil ? state?.runtimeLifecycle.beginForegroundRuntimeMutation() : nil
             defer { if let lease { state?.runtimeLifecycle.endForegroundRuntimeMutation(lease) } }
             if let liveClient = client ?? lease?.client {
-                let selected: SelectedMessageDraftFfi
-                if let cached = selections[key] { selected = cached }
-                else { selected = try await liveClient.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex) }
                 let saved: SelectedMessageDraftFfi
-                do {
-                    saved = try await performRevisionedWrite(
-                        client: liveClient,
-                        key: key,
-                        selected: selected,
-                        pending: pending
-                    )
-                } catch MarmotKitError.MessageDraftRevisionConflict {
-                    let fresh: SelectedMessageDraftFfi
+                if let cached = selections[key] {
                     do {
-                        fresh = try await liveClient.selectedMessageDraft(
-                            accountRef: key.accountRef,
-                            groupIdHex: key.groupIdHex
-                        )
-                    } catch {
-                        if selections[key]?.revision === selected.revision {
-                            selections[key] = nil
-                        }
-                        throw error
-                    }
-                    switch ConversationDraftConflictReconciliation.decide(
-                        previous: selected.draft,
-                        fresh: fresh.draft,
-                        intent: pending.reconciliationIntent
-                    ) {
-                    case .alreadySatisfied:
-                        saved = fresh
-                    case .retryOnFresh:
-                        selections[key] = fresh
                         saved = try await performRevisionedWrite(
                             client: liveClient,
                             key: key,
-                            selected: fresh,
+                            selected: cached,
                             pending: pending
                         )
-                    case .conflict:
-                        throw MarmotKitError.MessageDraftRevisionConflict
+                    } catch MarmotKitError.MessageDraftRevisionConflict {
+                        saved = try await reconcileAfterConflict(
+                            client: liveClient,
+                            key: key,
+                            base: cached.draft,
+                            rejectedRevision: cached.revision,
+                            pending: pending
+                        )
+                    }
+                } else if let deferredBase = pendingConflictBases[key] {
+                    saved = try await reconcileAfterConflict(
+                        client: liveClient,
+                        key: key,
+                        base: deferredBase,
+                        rejectedRevision: nil,
+                        pending: pending
+                    )
+                } else {
+                    let selected = try await liveClient.selectedMessageDraft(
+                        accountRef: key.accountRef,
+                        groupIdHex: key.groupIdHex
+                    )
+                    do {
+                        saved = try await performRevisionedWrite(
+                            client: liveClient,
+                            key: key,
+                            selected: selected,
+                            pending: pending
+                        )
+                    } catch MarmotKitError.MessageDraftRevisionConflict {
+                        saved = try await reconcileAfterConflict(
+                            client: liveClient,
+                            key: key,
+                            base: selected.draft,
+                            rejectedRevision: selected.revision,
+                            pending: pending
+                        )
                     }
                 }
+                pendingConflictBases.removeValue(forKey: key)
                 selections[key] = saved
-                if case .save(let snapshot) = pending.operation, !pending.keepsSavedFiles {
-                    let heldAfterSave = MessageDraftAttachmentInputs.fileBackedIDs(in: saved)
-                    if snapshot.mediaAttachments.contains(where: {
-                        MessageDraftAttachmentInputs.needsStaging($0) && !heldAfterSave.contains($0.id)
-                    }) {
-                        stageLargeAttachments(snapshot.mediaAttachments, key: key)
-                    }
-                }
                 if pendingWrites[key]?.revision == pending.revision {
+                    if case .save(let snapshot) = pending.operation, !pending.keepsSavedFiles {
+                        let heldAfterSave = MessageDraftAttachmentInputs.fileBackedIDs(in: saved)
+                        if snapshot.mediaAttachments.contains(where: {
+                            MessageDraftAttachmentInputs.needsStaging($0) && !heldAfterSave.contains($0.id)
+                        }) {
+                            stageLargeAttachments(snapshot.mediaAttachments, key: key)
+                        }
+                    }
                     pendingWrites[key] = nil
                     summaries[key] = Self.summary(for: saved)
                     generation &+= 1
@@ -1431,6 +1445,49 @@ final class ConversationDraftStore {
             return
         } catch {
             Self.logger.error("Failed to persist encrypted composer draft")
+        }
+    }
+
+    private func reconcileAfterConflict(
+        client: MarmotClient,
+        key: ConversationDraftKey,
+        base: SelectedMessageDraftContentFfi?,
+        rejectedRevision: MessageDraftRevisionFfi?,
+        pending: PendingWrite
+    ) async throws -> SelectedMessageDraftFfi {
+        let fresh: SelectedMessageDraftFfi
+        do {
+            fresh = try await client.selectedMessageDraft(
+                accountRef: key.accountRef,
+                groupIdHex: key.groupIdHex
+            )
+        } catch {
+            if pendingConflictBases.index(forKey: key) == nil {
+                pendingConflictBases.updateValue(base, forKey: key)
+            }
+            if let rejectedRevision, selections[key]?.revision === rejectedRevision {
+                selections[key] = nil
+            }
+            throw error
+        }
+        switch ConversationDraftConflictReconciliation.decide(
+            previous: base,
+            fresh: fresh.draft,
+            intent: pending.reconciliationIntent
+        ) {
+        case .alreadySatisfied:
+            return fresh
+        case .retryOnFresh:
+            selections[key] = fresh
+            return try await performRevisionedWrite(
+                client: client,
+                key: key,
+                selected: fresh,
+                pending: pending
+            )
+        case .conflict:
+            pendingConflictBases.removeValue(forKey: key)
+            throw MarmotKitError.MessageDraftRevisionConflict
         }
     }
 

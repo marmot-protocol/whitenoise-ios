@@ -4367,7 +4367,10 @@ struct ConversationView: View {
                 guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
                 if !keepLocal {
                     await restorePersistedDraft()
-                } else if composer.editSession == nil {
+                } else if composer.editSession == nil,
+                          !composer.draft.isEmpty
+                            || !composer.mediaDrafts.isEmpty
+                            || viewModel?.replyTargetMessageIdHex != nil {
                     persistCurrentDraft()
                 }
             } catch {
