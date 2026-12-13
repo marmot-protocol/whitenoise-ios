@@ -39,7 +39,7 @@ struct LinkedDevicesView: View {
             if !store.moves.isEmpty { movesSection }
             signInsSection
             if store.keyPackageRefreshOverdue { keyPackageSection }
-            if store.hasDeviceGroup || resetResult != nil { resetDeviceGroupSection }
+            if appState.activeAccountRef != nil { resetDeviceGroupSection }
             if let errorMessage {
                 Section {
                     Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
@@ -465,30 +465,32 @@ struct LinkedDevicesView: View {
                     Label(resetResult.message, systemImage: "checkmark.circle.fill")
                         .font(.footnote)
                         .foregroundStyle(.green)
-                case .busy(let message):
-                    Label(message, systemImage: "clock.badge.exclamationmark")
+                case .resetSucceededRotationFailed:
+                    Label(resetResult.message, systemImage: "exclamationmark.circle.fill")
                         .font(.footnote)
                         .foregroundStyle(.orange)
-                case .unclear(let message):
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                case .busy:
+                    Label(resetResult.message, systemImage: "clock.badge.exclamationmark")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                case .refused, .unclear:
+                    Label(resetResult.message, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
             }
-            if store.hasDeviceGroup {
-                Button(role: .destructive) {
-                    confirmation = .reset
-                } label: {
-                    HStack {
-                        Label("Reset Device Group", systemImage: "arrow.counterclockwise")
-                        if busyKey == "reset" {
-                            Spacer()
-                            ProgressView()
-                        }
+            Button(role: .destructive) {
+                confirmation = .reset
+            } label: {
+                HStack {
+                    Label("Reset Device Group", systemImage: "arrow.counterclockwise")
+                    if busyKey == "reset" {
+                        Spacer()
+                        ProgressView()
                     }
                 }
-                .disabled(busyKey != nil)
             }
+            .disabled(busyKey != nil)
         } header: {
             Text("Device Group Repair")
         } footer: {
@@ -523,8 +525,7 @@ struct LinkedDevicesView: View {
         Task {
             defer { busyKey = nil }
             do {
-                try await store.resetForRepair(using: appState)
-                resetResult = .success
+                resetResult = try await store.resetForRepair(using: appState)
             } catch {
                 resetResult = DeviceGroupResetResult.fromError(error)
             }

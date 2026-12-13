@@ -624,10 +624,30 @@ final class AppState {
            moderationProjectionRoute?.groupID == update.update.groupIdHex {
             groupProjectionUpdate = GroupRecoveryUpdate(accountID: update.accountIdHex, groupID: update.update.groupIdHex)
         }
-        if case .groupStateUpdated(let accountID, _, let groupID) = event,
-           activeAccount?.accountIdHex == accountID,
-           visibleChat?.groupIdHex == groupID {
-            groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+        if case .groupStateUpdated(let accountID, let accountLabel, let groupID) = event {
+            if activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
+                groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+            }
+            retentionSweeper.reschedule()
+            // Proactively copy host-local mute/notify preferences to a ReInit
+            // successor even when the chat is closed so background/NSE wakes
+            // inherit the mute state before the first successor push arrives.
+            if let client = try? currentMarmotClient() {
+                Task {
+                    guard let record = (try? await client.groupDetails(
+                        accountRef: accountLabel, groupIdHex: groupID
+                    ))?.group else { return }
+                    if record.groupIdHex != groupID {
+                        ChatMuteStore.migrateGroup(
+                            accountIdHex: accountID, from: groupID, to: record.groupIdHex
+                        )
+                    } else if record.reinitialized, let successorID = record.successorGroupIdHex {
+                        ChatMuteStore.copyGroup(
+                            accountIdHex: accountID, from: groupID, to: successorID
+                        )
+                    }
+                }
+            }
         }
         // MDK applies device-local membership changes before delivering these
         // events and creates no system row. The group-record subscription can

@@ -275,6 +275,9 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
     /// The sender declared an image, video, audio, text or PDF, but the extension
     /// names another kind of file, which is how other apps will open it.
     case typeMismatch(fileExtension: String)
+    /// MDK inspected the decrypted bytes and found a different kind than the
+    /// sender declared.
+    case contentMismatch(verifiedKind: AttachmentKindFfi)
 
     /// Extensions whose files install, run or configure something when opened on
     /// iOS, or on a Mac, PC or Android device the file is passed on to.
@@ -306,7 +309,7 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
                 return
             }
             if verification.declaredMatch == .differs {
-                self = .typeMismatch(fileExtension: label)
+                self = .contentMismatch(verifiedKind: verification.kind)
                 return
             }
         }

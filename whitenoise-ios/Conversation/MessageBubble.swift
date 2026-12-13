@@ -1621,33 +1621,25 @@ struct MessageBubble: View {
 
     private func handleMessageLink(_ url: URL) -> OpenURLAction.Result {
         if let verdict = MarkdownMessageBuilder.linkVerdicts(in: record.contentTokens)[url] {
-            switch verdict {
-            case .inert:
-                return .discarded
-            case .inApp(let raw):
-                let target = URL(string: raw) ?? url
-                switch MessageLinkPolicy.action(for: target) {
-                case .openProfile(let npub):
-                    if displaysReader { readerProfile = npub } else { appState.presentProfile(npub: npub) }
-                    return .handled
-                case .openChat(let groupIdHex):
-                    appState.presentChat(groupIdHex: groupIdHex)
-                    return .handled
-                case .confirmExternal, .blocked:
-                    return .discarded
-                }
-            case .external(let raw, let displayHost, let reasons):
-                let target = URL(string: raw) ?? url
-                if reasons.isEmpty {
-                    openURL(target)
-                } else {
-                    pendingExternalLink = PendingMessageExternalLink(
-                        url: target,
-                        displayHost: displayHost,
-                        confirmationReasons: reasons
-                    )
-                }
+            switch MessageLinkPolicy.action(for: url, verdict: verdict) {
+            case .openProfile(let npub):
+                if displaysReader { readerProfile = npub } else { appState.presentProfile(npub: npub) }
                 return .handled
+            case .openChat(let groupIdHex):
+                appState.presentChat(groupIdHex: groupIdHex)
+                return .handled
+            case .openExternalDirectly(let target):
+                openURL(target)
+                return .handled
+            case .confirmExternal(let target, let displayHost, let reasons):
+                pendingExternalLink = PendingMessageExternalLink(
+                    url: target,
+                    displayHost: displayHost,
+                    confirmationReasons: reasons
+                )
+                return .handled
+            case .blocked:
+                return .discarded
             }
         }
         switch MessageLinkPolicy.action(for: url) {

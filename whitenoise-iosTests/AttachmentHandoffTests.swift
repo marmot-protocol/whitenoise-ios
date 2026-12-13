@@ -244,7 +244,7 @@ struct AttachmentHandoffTests {
         )
         let mismatchShare = AttachmentShareFile(lease: AttachmentHandoffLease(mismatchHandoff, releaser: FakeReleaser()))
         defer { mismatchShare.finish() }
-        #expect(mismatchShare.warning == .typeMismatch(fileExtension: "pdf"))
+        #expect(mismatchShare.warning == .contentMismatch(verifiedKind: .pdf))
 
         var spoofedImage = MessageMediaAttachment(
             id: "spoofed",
@@ -257,7 +257,21 @@ struct AttachmentHandoffTests {
         #expect(spoofedImage.isImage)
         spoofedImage.verifiedKind = .pdf
         #expect(!spoofedImage.isImage)
+        #expect(spoofedImage.isDocument)
+        #expect(spoofedImage.kind == .document)
         #expect(spoofedImage.effectiveMediaType == "application/pdf")
+
+        // `.unknown` falls back to the declared mediaType so formats outside MDK's signature table still render.
+        var movVideo = MessageMediaAttachment(
+            id: "mov",
+            reference: nil,
+            fileName: "clip.mov",
+            mediaType: "video/quicktime",
+            dim: nil,
+            localData: nil
+        )
+        movVideo.verifiedKind = .unknown
+        #expect(movVideo.isVideo)
     }
 
     @Test func ownExportCarriesNoWarning() {

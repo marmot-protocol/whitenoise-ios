@@ -8,8 +8,8 @@ nonisolated enum MessageRetentionSweepPolicy {
     static let sweepIntervalNanoseconds: UInt64 = 30_000_000_000
     static let minimumWakeGapNanoseconds: UInt64 = 5_000_000_000
     static let failureBackoffNanoseconds: UInt64 = 60_000_000_000
-    static let idlePollIntervalNanoseconds: UInt64 = 60_000_000_000
-    static let maxWakeIntervalNanoseconds: UInt64 = 300_000_000_000
+    static let idlePollIntervalNanoseconds: UInt64 = 30_000_000_000
+    static let maxWakeIntervalNanoseconds: UInt64 = 30_000_000_000
 
     /// Computes the next wake delay from MDK's `nextRetentionSweepDue` results
     /// across accounts. Applies a minimum gap so deferred groups never busy-loop,
@@ -160,6 +160,7 @@ final class MessageRetentionSweeper {
     nonisolated static let taskSleep: Sleep = { try await Task.sleep(nanoseconds: $0) }
 
     private var sweepTask: Task<Void, Never>?
+    private var sleepTask: Task<Void, Error>?
     private var groupSubscriptionsByAccountRef: [String: MessageRetentionGroupSubscription] = [:]
     private var pendingMediaPlaintextHashes: Set<String> = []
     private var pendingFullMediaPurge = false
@@ -189,11 +190,15 @@ final class MessageRetentionSweeper {
     }
 
     func cancelWithoutAwaiting() {
+        sleepTask?.cancel()
+        sleepTask = nil
         sweepTask?.cancel()
         cancelGroupSubscriptions()
     }
 
     func cancel() async {
+        sleepTask?.cancel()
+        sleepTask = nil
         let task = sweepTask
         sweepTask = nil
         task?.cancel()
@@ -204,14 +209,31 @@ final class MessageRetentionSweeper {
         }
     }
 
+    /// Wakes a sleeping sweeper immediately so it re-queries
+    /// `nextRetentionSweepDue` after a send, sync, retention change, read mark,
+    /// or block-list change that may have introduced an earlier deadline.
+    func reschedule() {
+        sleepTask?.cancel()
+    }
+
     private func runSweepLoop() async {
         while !Task.isCancelled {
             let wakeDelay = await sweepOnce()
-            do {
+            guard !Task.isCancelled else { return }
+            let waiter = Task { [sleep] in
                 try await sleep(wakeDelay)
-            } catch {
-                return
             }
+            sleepTask = waiter
+            do {
+                try await waiter.value
+            } catch {
+                sleepTask = nil
+                // Outer task cancellation ends the loop; cancelling only `sleepTask`
+                // via `reschedule()` wakes the loop immediately to re-check deadlines.
+                if Task.isCancelled { return }
+                continue
+            }
+            sleepTask = nil
         }
     }
 

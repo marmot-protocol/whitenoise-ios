@@ -302,10 +302,12 @@ nonisolated enum ChatMuteStore {
         setNotifyMode(mode, accountIdHex: accountIdHex, groupIdHex: groupIdHex, defaults: defaults)
     }
 
-    /// Moves per-chat mute and notify-mode preferences when a chat upgrades via
-    /// MLS ReInit to a successor group ID. Preserves any preference already set
-    /// on the successor ID.
-    static func migrateGroup(
+    /// Copies per-chat mute and notify-mode preferences to a ReInit successor
+    /// group ID while keeping the old key intact (used as soon as a group
+    /// reports `successorGroupIdHex` so background/NSE wakes inherit the mute
+    /// state even when the chat is closed). Preserves any preference already
+    /// set on the successor ID.
+    static func copyGroup(
         accountIdHex: String,
         from oldGroupIdHex: String,
         to newGroupIdHex: String,
@@ -317,22 +319,47 @@ nonisolated enum ChatMuteStore {
               oldKey != newKey
         else { return }
         var muted = storedMutedChatKeys(defaults: defaults)
-        if muted.remove(oldKey) != nil {
+        if muted.contains(oldKey), !muted.contains(newKey) {
             muted.insert(newKey)
             defaults.set(Array(muted), forKey: storageKey)
         }
         var modes = (defaults.dictionary(forKey: notifyModeStorageKey) as? [String: String]) ?? [:]
-        if let oldMode = modes.removeValue(forKey: oldKey) {
-            if modes[newKey] == nil {
-                modes[newKey] = oldMode
-            }
+        if let oldMode = modes[oldKey], modes[newKey] == nil {
+            modes[newKey] = oldMode
             defaults.set(modes, forKey: notifyModeStorageKey)
         }
         var deadlines = mutedUntilByChatKey(defaults: defaults)
-        if let oldDeadline = deadlines.removeValue(forKey: oldKey) {
-            if deadlines[newKey] == nil {
-                deadlines[newKey] = oldDeadline
-            }
+        if let oldDeadline = deadlines[oldKey], deadlines[newKey] == nil {
+            deadlines[newKey] = oldDeadline
+            defaults.set(deadlines, forKey: mutedUntilStorageKey)
+        }
+    }
+
+    /// Moves per-chat mute and notify-mode preferences when a chat upgrades via
+    /// MLS ReInit to a successor group ID. Preserves any preference already set
+    /// on the successor ID.
+    static func migrateGroup(
+        accountIdHex: String,
+        from oldGroupIdHex: String,
+        to newGroupIdHex: String,
+        defaults: UserDefaults? = ChatMuteStore.defaults
+    ) {
+        copyGroup(accountIdHex: accountIdHex, from: oldGroupIdHex, to: newGroupIdHex, defaults: defaults)
+        guard let defaults,
+              let oldKey = key(accountIdHex: accountIdHex, groupIdHex: oldGroupIdHex),
+              let newKey = key(accountIdHex: accountIdHex, groupIdHex: newGroupIdHex),
+              oldKey != newKey
+        else { return }
+        var muted = storedMutedChatKeys(defaults: defaults)
+        if muted.remove(oldKey) != nil {
+            defaults.set(Array(muted), forKey: storageKey)
+        }
+        var modes = (defaults.dictionary(forKey: notifyModeStorageKey) as? [String: String]) ?? [:]
+        if modes.removeValue(forKey: oldKey) != nil {
+            defaults.set(modes, forKey: notifyModeStorageKey)
+        }
+        var deadlines = mutedUntilByChatKey(defaults: defaults)
+        if deadlines.removeValue(forKey: oldKey) != nil {
             defaults.set(deadlines, forKey: mutedUntilStorageKey)
         }
     }

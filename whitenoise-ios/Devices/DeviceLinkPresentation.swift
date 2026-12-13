@@ -474,12 +474,17 @@ nonisolated enum UnrecognizedSignInPresentation {
 /// Result state of an explicit `resetDeviceGroupForRepair` action.
 nonisolated enum DeviceGroupResetResult: Equatable {
     case success
+    case resetSucceededRotationFailed(String)
     case busy(String)
+    case refused(DeviceGroupRefusal)
     case unclear(String)
 
     static func fromError(_ error: Error) -> DeviceGroupResetResult {
-        if let refusal = DeviceGroupRefusal(error: error), refusal.reason == "device_group_busy" {
-            return .busy(refusal.message)
+        if let refusal = DeviceGroupRefusal(error: error) {
+            if refusal.reason == "device_group_busy" {
+                return .busy(refusal.message)
+            }
+            return .refused(refusal)
         }
         return .unclear(
             UserFacingError.message(
@@ -493,8 +498,15 @@ nonisolated enum DeviceGroupResetResult: Equatable {
         switch self {
         case .success:
             L10n.string("This device’s hidden device group was reset. Link your devices again to sync.")
+        case .resetSucceededRotationFailed(let detail):
+            L10n.formatted(
+                "This device’s hidden device group was reset, but publishing a fresh messaging key failed (%@). Try linking again once you’re online.",
+                detail
+            )
         case .busy(let message), .unclear(let message):
             message
+        case .refused(let refusal):
+            refusal.message
         }
     }
 }

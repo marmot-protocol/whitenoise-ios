@@ -388,10 +388,17 @@ enum MarkdownMessageBuilder {
     }
 
     /// Resolves MDK's single link-safety verdict (`MarkdownLinkVerdictFfi`) into
-    /// a tappable URL, or `nil` when MDK judged the link inert.
-    static func allowedLinkURL(verdict: MarkdownLinkVerdictFfi) -> URL? {
+    /// a tappable URL, or `nil` when MDK judged the link inert. Preserves the
+    /// app's own staging interop scheme (`marmot-staging:`) when MDK returns
+    /// `.inert` for an unlisted app scheme.
+    static func allowedLinkURL(verdict: MarkdownLinkVerdictFfi, fallbackDest: String? = nil) -> URL? {
         switch verdict {
         case .inert:
+            if let fallbackDest,
+               let url = allowedLinkURL(fallbackDest),
+               DeepLink.isKnownInteropScheme(url.scheme) {
+                return url
+            }
             return nil
         case .inApp(let url), .external(let url, _, _):
             return URL(string: url)
@@ -800,9 +807,9 @@ enum MarkdownMessageBuilder {
                 nested.strikethrough = true
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted
 
-            case .link(_, _, let children, _, let verdict):
+            case .link(let dest, _, let children, _, let verdict):
                 var nested = context
-                if context.link == nil, let url = allowedLinkURL(verdict: verdict) {
+                if context.link == nil, let url = allowedLinkURL(verdict: verdict, fallbackDest: dest) {
                     nested.link = url
                 }
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted

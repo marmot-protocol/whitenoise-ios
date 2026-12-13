@@ -97,6 +97,14 @@ struct DeviceLinkPresentationTests {
             Issue.record("Expected .busy for device_group_busy refusal")
         }
 
+        let refusedError = MarmotKitError.Runtime(details: "device group refused: no_device_group")
+        if case .refused(let refusal) = DeviceGroupResetResult.fromError(refusedError) {
+            #expect(refusal.reason == "no_device_group")
+            #expect(!refusal.message.isEmpty)
+        } else {
+            Issue.record("Expected .refused for no_device_group refusal")
+        }
+
         let unclearError = MarmotKitError.Runtime(details: "unexpected transport drop")
         if case .unclear(let message) = DeviceGroupResetResult.fromError(unclearError) {
             #expect(!message.isEmpty)

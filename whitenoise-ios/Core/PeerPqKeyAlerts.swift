@@ -174,12 +174,40 @@ final class PeerPqKeyAlertStore {
         }
     }
 
+    /// Pure scope check ensuring a queued confirm/dismiss only executes when
+    /// the alert still belongs to the currently loaded account/runtime and is
+    /// still present in the displayed list.
+    nonisolated static func canMutate(
+        alert: PeerPqKeyAlertFfi,
+        in alerts: [PeerPqKeyAlertFfi],
+        capturedAccountRef: String?,
+        capturedRuntimeGeneration: Int?,
+        activeAccountRef: String?,
+        currentRuntimeGeneration: Int,
+        canUseLiveRuntime: Bool
+    ) -> Bool {
+        guard canUseLiveRuntime,
+              let capturedAccountRef,
+              capturedAccountRef == activeAccountRef,
+              capturedRuntimeGeneration == currentRuntimeGeneration
+        else { return false }
+        return alerts.contains(alert)
+    }
+
     private func mutate(
         _ alert: PeerPqKeyAlertFfi,
         using appState: AppState,
         operation: @MainActor (MarmotClient, String) async throws -> Void
     ) async -> Bool {
-        guard appState.canUseLiveRuntime, let account = appState.activeAccountRef else { return false }
+        guard Self.canMutate(
+            alert: alert,
+            in: alerts,
+            capturedAccountRef: accountRef,
+            capturedRuntimeGeneration: runtimeGeneration,
+            activeAccountRef: appState.activeAccountRef,
+            currentRuntimeGeneration: appState.runtimeGeneration,
+            canUseLiveRuntime: appState.canUseLiveRuntime
+        ), let account = accountRef else { return false }
         let id = PeerPqKeyAlertPresentation.alertID(alert)
         guard !busyAlertIDs.contains(id) else { return false }
         busyAlertIDs.insert(id)
@@ -189,9 +217,12 @@ final class PeerPqKeyAlertStore {
             defer { appState.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
             try await operation(lease.client, account)
         } catch {
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn’t update key alert"), error: error))
+            if matches(appState) {
+                appState.present(UserFacingError.toast(title: L10n.string("Couldn’t update key alert"), error: error))
+            }
             return false
         }
+        guard matches(appState) else { return true }
         await refresh(using: appState)
         return true
     }
