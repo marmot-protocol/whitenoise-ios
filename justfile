@@ -31,6 +31,7 @@ checks:
     @python3 scripts/check-marmotkit-bindings.py
     @./scripts/ci/check-marmotkit-channel.sh
     @python3 -m unittest discover -s scripts/tests
+    @/bin/bash scripts/tests/test-ci-timing.sh
 
 # Lint Swift files and localization catalogs
 lint:

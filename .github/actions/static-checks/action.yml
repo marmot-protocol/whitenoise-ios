@@ -20,7 +20,9 @@ runs:
     - name: Test repository scripts
       if: ${{ !cancelled() }}
       shell: bash
-      run: python3 -m unittest discover -s scripts/tests
+      run: |
+        python3 -m unittest discover -s scripts/tests
+        /bin/bash scripts/tests/test-ci-timing.sh
 
     - name: Install SwiftLint
       id: install-swiftlint

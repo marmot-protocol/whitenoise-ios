@@ -65,7 +65,9 @@ if [ -n "${WN_TEST_COMPILATION_CACHE:-}" ]; then
 fi
 
 run() {
-  if command -v xcbeautify >/dev/null 2>&1; then
+  if [ -n "${WN_TEST_TIMING_DIR:-}" ]; then
+    run_timed "$@"
+  elif command -v xcbeautify >/dev/null 2>&1; then
     xcodebuild "$@" | xcbeautify
   else
     xcodebuild "$@"
@@ -87,8 +89,14 @@ phase() {
   shift
   local start=$SECONDS
   local status=0
+  if [ -n "${WN_TEST_TIMING_DIR:-}" ]; then
+    timing_event "$label start"
+  fi
   "$@" || status=$?
   echo "==> ${label}: $((SECONDS - start))s"
+  if [ -n "${WN_TEST_TIMING_DIR:-}" ]; then
+    timing_event "$label end (status $status)"
+  fi
   return "$status"
 }
 
@@ -109,19 +117,47 @@ case "$DESTINATION" in
   *) udid="" ;;
 esac
 
-if [ -n "$udid" ] && [ -z "${CI:-}" ]; then
-  xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 &
-  boot_pid=$!
+# WN_TEST_TIMING_DIR=build/timing ./scripts/test.sh creates a fresh directory per run.
+if [ -n "${WN_TEST_TIMING_DIR:-}" ]; then
+  source scripts/ci/test-timing.sh
+  start_timing
 fi
 
 # Best effort, like the background boot: the test run still boots the simulator
 # itself if this fails, but say why it failed.
 boot_simulator() {
-  local output
+  local output status=0
+  if [ -n "${WN_TEST_TIMING_DIR:-}" ]; then
+    timing_event "bootstatus start"
+    if [ -z "${CI:-}" ]; then
+      # In the local background subshell, forward cleanup to the actual boot command.
+      xcrun simctl bootstatus "$udid" -b > "$report_dir/bootstatus.log" 2>&1 &
+      local child=$!
+      trap 'kill "$child" 2>/dev/null || true; wait "$child" || true; exit 143' TERM
+      wait "$child" || status=$?
+      trap - TERM
+    else
+      xcrun simctl bootstatus "$udid" -b > "$report_dir/bootstatus.log" 2>&1 || status=$?
+    fi
+    timing_event "bootstatus end (status $status)"
+    if [ "$status" -ne 0 ]; then
+      echo "warning: simctl bootstatus failed, see bootstatus.log" >&2
+    fi
+    return 0
+  fi
   if ! output=$(xcrun simctl bootstatus "$udid" -b 2>&1); then
     echo "warning: simctl bootstatus failed: $output" >&2
   fi
 }
+
+if [ -n "$udid" ] && [ -z "${CI:-}" ]; then
+  if [ -n "${WN_TEST_TIMING_DIR:-}" ]; then
+    boot_simulator &
+  else
+    xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 &
+  fi
+  boot_pid=$!
+fi
 
 if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
   rm -f "$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun
@@ -131,6 +167,7 @@ phase "build-for-testing" run build-for-testing "${xcodebuild_args[@]}" "${build
 
 if [ -n "$boot_pid" ]; then
   wait "$boot_pid" || true
+  boot_pid=""
 elif [ -n "$udid" ]; then
   phase "simulator-boot" boot_simulator
 fi
@@ -168,14 +205,27 @@ if [ "${#extra_test_args[@]}" -gt 0 ]; then
   test_cmd+=("${extra_test_args[@]}")
 fi
 
-if [ "$has_only_testing" = true ]; then
+if [ -n "${WN_TEST_TIMING_DIR:-}" ]; then
+  perl -MTime::HiRes=time -e 'printf "%.6f %s\n", time, $ARGV[0]' "$udid" > "$timing_dir/gate-start"
+  if [ "${#xctestrun_args[@]}" -gt 0 ]; then
+    timing_event "using .xctestrun"
+  else
+    timing_event "using project and scheme"
+  fi
+  test_logs=("$timing_dir/test-without-building.raw.log" "$timing_dir/test-without-building.stderr.raw.log")
+  phase "test-without-building" run "${test_cmd[@]}"
+elif [ "$has_only_testing" = true ]; then
   test_log="$(mktemp)"
+  test_logs=("$test_log")
   trap 'rm -f "$test_log"' EXIT
   phase "test-without-building" run_logged "$test_log" "${test_cmd[@]}"
-  if ! grep -Eq 'Executed [1-9][0-9]* tests?|Test run with [1-9][0-9]* tests?' "$test_log"; then
+else
+  phase "test-without-building" run "${test_cmd[@]}"
+fi
+
+if [ "$has_only_testing" = true ]; then
+  if ! grep -Eq 'Executed [1-9][0-9]* tests?|Test run with [1-9][0-9]* tests?' "${test_logs[@]}"; then
     echo "error: filter matched 0 tests — check suite/function names (Swift Testing functions need trailing '()')." >&2
     exit 1
   fi
-else
-  phase "test-without-building" run "${test_cmd[@]}"
 fi
