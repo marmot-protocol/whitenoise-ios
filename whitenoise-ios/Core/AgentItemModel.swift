@@ -2342,7 +2342,12 @@ nonisolated enum AgentSlashCommandQuery {
     struct ReplacementResult: Equatable, Sendable {
         let text: String
         let caretUTF16Location: Int
-        /// Non-nil when an explicit leading `@<displayName>` mention was inserted at offset 0.
+        /// UTF-16 range in the original draft that was replaced.
+        let replacedRangeUTF16: NSRange
+        /// UTF-16 length of the replacement substring inserted at `replacedRangeUTF16.location`.
+        let replacementUTF16Length: Int
+        /// Non-nil when an explicit leading `@<displayName>` mention was inserted at offset 0
+        /// and should be bound in `ComposerMentionController`.
         let insertedLeadingMentionDisplayName: String?
     }
 
@@ -2571,7 +2576,7 @@ nonisolated enum AgentSlashCommandQuery {
     }
 
     /// Disambiguates two distinct agents that happen to share the same display name
-    /// by appending a short key suffix to their picker badge.
+    /// by appending an abbreviated canonical npub through `IdentityPresentation`.
     private static func agentBadgeLabels(for sessions: [SourceSession]) -> [String: String] {
         var nameByAgent: [String: String] = [:]
         for source in sessions {
@@ -2586,9 +2591,13 @@ nonisolated enum AgentSlashCommandQuery {
         }
         var labels: [String: String] = [:]
         for (agentKey, name) in nameByAgent {
-            if (countsByName[name.lowercased()] ?? 0) > 1 {
-                let suffix = String(agentKey.suffix(4))
-                labels[agentKey] = "\(name) · \(suffix)"
+            if (countsByName[name.lowercased()] ?? 0) > 1,
+               let shortNpub = IdentityPresentation.subtitleNpub(
+                   accountIdHex: agentKey,
+                   knownName: name,
+                   abbreviation: .short
+               ) {
+                labels[agentKey] = "\(name) · \(shortNpub)"
             } else {
                 labels[agentKey] = name
             }
@@ -2599,12 +2608,15 @@ nonisolated enum AgentSlashCommandQuery {
     /// Replaces the active `/token` with `/<name> ` (and prepends `@<agent> `
     /// when `explicitAgentDisplayName` is provided and no leading mention is already
     /// present), preserving any leading mention and trailing text without
-    /// duplicating an existing single space.
+    /// duplicating an existing single space. If the agent's display name itself
+    /// parses as a canonical `npub` mention, inserts the selected agent's canonical
+    /// `npub` instead so `ComposerMentionCanonicalizer` cannot redirect to another account.
     static func replacing(
         session: Session,
         in draft: String,
         with commandName: String,
-        explicitAgentDisplayName: String? = nil
+        explicitAgentDisplayName: String? = nil,
+        explicitAgentAccountIdHex: String? = nil
     ) -> ReplacementResult {
         let cleanName = commandName.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -2620,8 +2632,18 @@ nonisolated enum AgentSlashCommandQuery {
            safeStart == 0,
            let rawAgentName = explicitAgentDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawAgentName.isEmpty {
-            mentionPrefix = "@\(rawAgentName) "
-            insertedMentionName = rawAgentName
+            let probe = "@\(rawAgentName)"
+            if NostrMentionScanner.canonicalNpub(in: probe, at: probe.startIndex) != nil {
+                if let canonical = IdentityPresentation.canonicalNpub(accountIdHex: explicitAgentAccountIdHex) {
+                    mentionPrefix = "@\(canonical) "
+                } else {
+                    mentionPrefix = ""
+                }
+                insertedMentionName = nil
+            } else {
+                mentionPrefix = "@\(rawAgentName) "
+                insertedMentionName = rawAgentName
+            }
         } else {
             mentionPrefix = ""
             insertedMentionName = nil
@@ -2639,6 +2661,8 @@ nonisolated enum AgentSlashCommandQuery {
         return ReplacementResult(
             text: prefix + inserted + suffix,
             caretUTF16Location: caret,
+            replacedRangeUTF16: NSRange(location: safeStart, length: safeEnd - safeStart),
+            replacementUTF16Length: inserted.utf16.count,
             insertedLeadingMentionDisplayName: insertedMentionName
         )
     }

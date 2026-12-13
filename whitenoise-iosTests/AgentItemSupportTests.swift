@@ -2739,6 +2739,131 @@ struct AgentItemSupportTests {
     }
 
     @MainActor
+    @Test func multiAgentSlashCommandsGuardCanonicalSpoofingDuplicateMentionsAndEmptyResolvedRoster() throws {
+        let appState = AppState.test()
+        appState.activeAccountRef = "me"
+        let agentAHex = hex("a1")
+        let agentBHex = hex("b2")
+        let agentANpub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: agentAHex))
+        let agentBNpub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: agentBHex))
+
+        // 1. Two agents sharing display name "Alex" disambiguate via IdentityPresentation npub, never raw hex.
+        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
+            profile: nil, projectedName: "Alex", localAccountLabel: nil
+        )
+        appState.profileStore.profileProjectionCache[agentBHex] = ProfileDisplayProjection(
+            profile: nil, projectedName: "Alex", localAccountLabel: nil
+        )
+        let sharedGroup = group(name: "Duplicate Names", id: hex("ee"))
+        let viewModel = ConversationViewModel(appState: appState, group: sharedGroup)
+        let sessionA = timelineRecord(
+            messageIdHex: hex("41"),
+            groupIdHex: sharedGroup.groupIdHex,
+            sender: agentAHex,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [],
+            timelineAt: 200,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemType: "session",
+                state: .running,
+                title: "Alex",
+                fieldsJson: #"{"type":"session","body":{"agent":"Alex","commands":[{"name":"review","description":"A review","hint":""}]}}"#
+            )
+        )
+        let sessionB = timelineRecord(
+            messageIdHex: hex("42"),
+            groupIdHex: sharedGroup.groupIdHex,
+            sender: agentBHex,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [],
+            timelineAt: 201,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemType: "session",
+                state: .running,
+                title: "Alex",
+                fieldsJson: #"{"type":"session","body":{"agent":"Alex","commands":[{"name":"review","description":"B review","hint":""}]}}"#
+            )
+        )
+        viewModel.applyTimelinePage(
+            TimelinePageFfi(messages: [sessionA, sessionB], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+
+        let duplicateCandidates = viewModel.agentSlashCommandCandidates(
+            for: "/rev",
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        let candidateA = try #require(duplicateCandidates.first { $0.agentAccountIdHex.lowercased() == agentAHex })
+        let candidateB = try #require(duplicateCandidates.first { $0.agentAccountIdHex.lowercased() == agentBHex })
+        let expectedShortA = try #require(IdentityPresentation.subtitleNpub(accountIdHex: agentAHex, knownName: "Alex"))
+        let expectedShortB = try #require(IdentityPresentation.subtitleNpub(accountIdHex: agentBHex, knownName: "Alex"))
+        #expect(candidateA.agentDisplayName == "Alex · \(expectedShortA)")
+        #expect(candidateB.agentDisplayName == "Alex · \(expectedShortB)")
+        #expect(candidateA.agentDisplayName?.contains("a1a1") == false)
+        #expect(candidateB.agentDisplayName?.contains("b2b2") == false)
+
+        // 2. Prepending `@Alex` for agent A preserves an existing trailing `@Alex` binding to agent B.
+        var duplicateDraft = "/rev ask @Alex about this"
+        let trailingAlexOffset = (duplicateDraft as NSString).range(of: "@Alex").location
+        viewModel.restoreComposerMentionDraftState(ComposerMentionDraftState(
+            draft: duplicateDraft,
+            selectedMentions: [
+                ComposerMentionSelection(
+                    utf16Location: trailingAlexOffset,
+                    utf16Length: "@Alex".utf16.count,
+                    displayName: "Alex",
+                    npub: agentBNpub
+                ),
+            ]
+        ))
+        let caret = viewModel.applyAgentSlashCommand(
+            candidateA,
+            to: &duplicateDraft,
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        #expect(duplicateDraft == "@Alex /review ask @Alex about this")
+        #expect(caret == "@Alex /review ".utf16.count)
+        #expect(
+            viewModel.composerMentionDraftState(for: duplicateDraft).canonicalText
+                == "@\(agentANpub) /review ask @\(agentBNpub) about this"
+        )
+
+        // 3. Display name spoofing another account's canonical npub inserts the selected agent's canonical npub.
+        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
+            profile: nil, projectedName: agentBNpub, localAccountLabel: nil
+        )
+        var spoofDraft = "/rev"
+        _ = viewModel.applyAgentSlashCommand(
+            candidateA,
+            to: &spoofDraft,
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        #expect(spoofDraft == "@\(agentANpub) /review ")
+        #expect(viewModel.composerMentionDraftState(for: spoofDraft).canonicalText == "@\(agentANpub) /review ")
+
+        // 4. Resolved self-only roster excludes departed agents' retained sessions even when addressed by npub.
+        viewModel.applyGroupRoster(GroupRosterFfi(
+            groupIdHex: sharedGroup.groupIdHex,
+            members: [groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true)],
+            epoch: 3,
+            rosterRevision: 3,
+            selfMembership: .member,
+            memberCount: 1,
+            lifecycleState: .stable
+        ))
+        #expect(viewModel.agentSlashCommandCandidates(for: "/rev", selectionUTF16: nil).isEmpty)
+        let addressedDeparted = "@\(agentANpub) /rev"
+        #expect(viewModel.agentSlashCommandCandidates(
+            for: addressedDeparted,
+            selectionUTF16: NSRange(location: addressedDeparted.utf16.count, length: 0)
+        ).isEmpty)
+    }
+
+    @MainActor
     @Test func activeRunningSubagentsReportsNestedPathAfterParentTurnEnds() {
         let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Codex", id: hex("bb")))
         let agent = hex("aa")

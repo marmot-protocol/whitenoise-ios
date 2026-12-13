@@ -2773,44 +2773,40 @@ final class ConversationViewModel {
             session: session,
             in: oldDraft,
             with: candidate.name,
-            explicitAgentDisplayName: explicitDisplayName
+            explicitAgentDisplayName: explicitDisplayName,
+            explicitAgentAccountIdHex: candidate.agentAccountIdHex
         )
         draft = result.text
 
-        let candidateNpub = NostrProfileReference.npub(fromAccountIdHex: candidate.agentAccountIdHex) ?? ""
-        if let insertedName = result.insertedLeadingMentionDisplayName {
-            mentionController.recordLeadingMention(
-                displayName: insertedName,
-                npub: candidateNpub,
-                from: oldDraft,
-                to: result.text
-            )
-        } else {
-            mentionController.reconcileDraftEdit(from: oldDraft, to: result.text)
+        let candidateNpub = IdentityPresentation.canonicalNpub(accountIdHex: candidate.agentAccountIdHex) ?? ""
+        var leadingMention: (displayName: String, npub: String)?
+        if let insertedName = result.insertedLeadingMentionDisplayName, !candidateNpub.isEmpty {
+            leadingMention = (insertedName, candidateNpub)
+        } else if session.addressedAgentAccountIdHex == candidateKey,
+                  !candidateNpub.isEmpty,
+                  !mentionController.selectedMentions.contains(where: { $0.utf16Location == 0 }),
+                  NostrMentionScanner.canonicalNpub(in: result.text, at: result.text.startIndex) == nil {
             // If the user free-typed `@DisplayName /cmd` (any casing) without picking from
             // the `@` menu, bind that exact leading token to the selected agent's npub so
             // ComposerMentionCanonicalizer serializes it reliably on send.
-            if session.addressedAgentAccountIdHex == candidateKey,
-               !candidateNpub.isEmpty,
-               !mentionController.selectedMentions.contains(where: { $0.utf16Location == 0 }),
-               NostrMentionScanner.canonicalNpub(in: result.text, at: result.text.startIndex) == nil {
-                let nsResult = result.text as NSString
-                let safeStart = min(max(0, session.tokenStartUTF16), nsResult.length)
-                let leadingSlice = nsResult.substring(to: safeStart)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if leadingSlice.hasPrefix("@") {
-                    let typedName = String(leadingSlice.dropFirst())
-                    if !typedName.isEmpty {
-                        mentionController.recordLeadingMention(
-                            displayName: typedName,
-                            npub: candidateNpub,
-                            from: result.text,
-                            to: result.text
-                        )
-                    }
+            let nsResult = result.text as NSString
+            let safeStart = min(max(0, session.tokenStartUTF16), nsResult.length)
+            let leadingSlice = nsResult.substring(to: safeStart)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if leadingSlice.hasPrefix("@") {
+                let typedName = String(leadingSlice.dropFirst())
+                if !typedName.isEmpty {
+                    leadingMention = (typedName, candidateNpub)
                 }
             }
         }
+        mentionController.applyProgrammaticReplacement(
+            replacedRangeUTF16: result.replacedRangeUTF16,
+            replacementUTF16Length: result.replacementUTF16Length,
+            leadingMention: leadingMention,
+            from: oldDraft,
+            to: result.text
+        )
         return result.caretUTF16Location
     }
 
@@ -2859,10 +2855,11 @@ final class ConversationViewModel {
 
     private func eligibleAgentSlashCommandSources() -> [AgentSlashCommandQuery.SourceSession] {
         let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
         return latestAgentSessions.compactMap { proj in
             guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
             let senderKey = proj.sender.lowercased()
-            if !rosterIds.isEmpty, !rosterIds.contains(senderKey) { return nil }
+            if enforceRoster, !rosterIds.contains(senderKey) { return nil }
             return AgentSlashCommandQuery.SourceSession(
                 agentAccountIdHex: proj.sender,
                 agentDisplayName: windowDisplayName(for: proj.sender),
@@ -2889,9 +2886,10 @@ final class ConversationViewModel {
     private func isMultiAgentChat(sources: [AgentSlashCommandQuery.SourceSession]) -> Bool {
         var agentIds = Set(sources.map { $0.agentAccountIdHex.lowercased() })
         let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
         for participant in agentChatParticipants {
             let key = participant.agentAccountIdHex.lowercased()
-            if rosterIds.isEmpty || rosterIds.contains(key) {
+            if !enforceRoster || rosterIds.contains(key) {
                 agentIds.insert(key)
             }
         }

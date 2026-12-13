@@ -497,41 +497,50 @@ final class ComposerMentionController {
         draft = updated
     }
 
-    func recordLeadingMention(
-        displayName: String,
-        npub: String,
+    /// Updates stored mention ranges deterministically for a programmatic range
+    /// replacement (such as slash-command insertion), preserving trailing bindings
+    /// even when prepending a duplicate display name.
+    func applyProgrammaticReplacement(
+        replacedRangeUTF16: NSRange,
+        replacementUTF16Length: Int,
+        leadingMention: (displayName: String, npub: String)?,
         from oldDraft: String,
         to updatedDraft: String
     ) {
         synchronizeSelections(with: oldDraft)
-        selectedMentions = ComposerMentionSelectionTracker.reconcile(
-            selectedMentions,
-            from: oldDraft,
-            to: updatedDraft
-        )
-        let token = "@\(displayName)"
-        if !npub.isEmpty, updatedDraft.hasPrefix(token) {
-            let length = token.utf16.count
-            selectedMentions.removeAll {
-                max(0, $0.utf16Location) < min(length, $0.utf16Location + $0.utf16Length)
-            }
-            selectedMentions.append(ComposerMentionSelection(
-                utf16Location: 0,
-                utf16Length: length,
-                displayName: displayName,
-                npub: npub
-            ))
-        }
-        observedDraft = updatedDraft
-    }
+        let replaceStart = replacedRangeUTF16.location
+        let replaceEnd = replacedRangeUTF16.location + replacedRangeUTF16.length
+        let delta = replacementUTF16Length - replacedRangeUTF16.length
 
-    func reconcileDraftEdit(from oldDraft: String, to updatedDraft: String) {
-        synchronizeSelections(with: oldDraft)
-        selectedMentions = ComposerMentionSelectionTracker.reconcile(
-            selectedMentions,
-            from: oldDraft,
-            to: updatedDraft
-        )
+        var updated: [ComposerMentionSelection] = []
+        for var selection in selectedMentions {
+            let selStart = selection.utf16Location
+            let selEnd = selection.utf16Location + selection.utf16Length
+            if selEnd <= replaceStart {
+                updated.append(selection)
+            } else if selStart >= replaceEnd {
+                selection.utf16Location += delta
+                updated.append(selection)
+            }
+        }
+
+        if let leadingMention, !leadingMention.npub.isEmpty {
+            let token = "@\(leadingMention.displayName)"
+            if updatedDraft.hasPrefix(token) {
+                let length = token.utf16.count
+                updated.removeAll {
+                    max(0, $0.utf16Location) < min(length, $0.utf16Location + $0.utf16Length)
+                }
+                updated.append(ComposerMentionSelection(
+                    utf16Location: 0,
+                    utf16Length: length,
+                    displayName: leadingMention.displayName,
+                    npub: leadingMention.npub
+                ))
+            }
+        }
+
+        selectedMentions = updated
         observedDraft = updatedDraft
     }
 
