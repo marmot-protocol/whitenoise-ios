@@ -340,10 +340,11 @@ enum DocumentAttributedFormatter {
             let quoteDepth = intentComponents.reduce(into: 0) { count, component in
                 if case .blockQuote = component.kind { count += 1 }
             }
-            let listItemComponent = intentComponents.first {
+            let listItemIndex = intentComponents.firstIndex {
                 if case .listItem = $0.kind { return true }
                 return false
             }
+            let listItemComponent = listItemIndex.map { intentComponents[$0] }
             let isThematicBreak = intentComponents.contains {
                 if case .thematicBreak = $0.kind { return true }
                 return false
@@ -369,13 +370,17 @@ enum DocumentAttributedFormatter {
             }
 
             if isNewBlock,
+               let listItemIndex,
                let listItemComponent,
                emittedListItemIDs.insert(listItemComponent.identity).inserted,
                case .listItem(let ordinal) = listItemComponent.kind {
-                let isOrdered = intentComponents.contains {
-                    if case .orderedList = $0.kind { return true }
-                    return false
+                let owningList = intentComponents.dropFirst(listItemIndex + 1).first { component in
+                    switch component.kind {
+                    case .orderedList, .unorderedList: return true
+                    default: return false
+                    }
                 }
+                let isOrdered: Bool = if case .orderedList = owningList?.kind { true } else { false }
                 let marker = isOrdered ? "\(ordinal). " : "• "
                 result.append(NSAttributedString(
                     string: marker,

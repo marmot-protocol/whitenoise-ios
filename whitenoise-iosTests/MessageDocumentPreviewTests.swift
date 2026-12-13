@@ -170,6 +170,37 @@ struct MessageDocumentPreviewTests {
         #expect(await MessageDocumentPreview.parse(data: oversized, format: .markdown) == nil)
     }
 
+    @Test func markdownFormatterResolvesMixedNestedListMarkersFromOwningList() async throws {
+        let markdown = """
+        1. Outer ordered
+           - Nested bullet A
+           - Nested bullet B
+        2. Second ordered
+
+        - Outer bullet
+          1. Nested ordered 1
+          2. Nested ordered 2
+        """
+        let preview = try #require(await MessageDocumentPreview.parse(data: Data(markdown.utf8), format: .markdown))
+        guard case .markdown(let doc) = preview.content else {
+            Issue.record("Expected markdown preview")
+            return
+        }
+        let formatted = DocumentAttributedFormatter.markdown(
+            doc,
+            traitCollection: UITraitCollection()
+        ).string
+        let lines = formatted.components(separatedBy: "\n").filter { !$0.isEmpty }
+
+        #expect(lines.contains("1. Outer ordered"))
+        #expect(lines.contains("• Nested bullet A"))
+        #expect(lines.contains("• Nested bullet B"))
+        #expect(lines.contains("2. Second ordered"))
+        #expect(lines.contains("• Outer bullet"))
+        #expect(lines.contains("1. Nested ordered 1"))
+        #expect(lines.contains("2. Nested ordered 2"))
+    }
+
     @Test func markdownPreviewSheetRendersSelectableTextAndKeepsLinkNavigationExplicit() async throws {
         let appState = AppState.test()
         let bytes = Data("# Heading\n\nSelectable passage with [link](https://example.com).".utf8)
