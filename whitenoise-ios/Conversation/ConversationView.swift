@@ -1446,11 +1446,16 @@ struct ConversationView: View {
             .background {
                 ConversationNavigationBarVisibility()
                     .accessibilityHidden(true)
-                InteractivePopGestureEnabler(
-                    onBegin: beginPopTransition,
-                    onFinish: finishPopTransition
-                )
-                    .accessibilityHidden(true)
+                // Only pushed conversations (compact stack) need the custom back-swipe
+                // enabler; in regular-width split view the conversation is the detail
+                // stack root and UIKit handles edge-swiping pushed Chat Info/Profile views.
+                if chatDetailClose == nil {
+                    InteractivePopGestureEnabler(
+                        onBegin: beginPopTransition,
+                        onFinish: finishPopTransition
+                    )
+                        .accessibilityHidden(true)
+                }
                 // Command-W closes the chat through the same path as the back control.
                 Button("Close Chat") { navigateBack() }
                     .keyboardShortcut("w", modifiers: .command)

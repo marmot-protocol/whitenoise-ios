@@ -21,8 +21,19 @@ struct ChatSplitSelectionTests {
                 showSettings: true,
                 showShareInDetail: true,
                 activeAccountIdHex: "acct-1",
-                selectedNavigationId: firstNav
-            ) == .devices
+                selectedNavigationId: firstNav,
+                settingsDetailResetGeneration: 1
+            ) == .devices(resetGeneration: 1)
+        )
+        #expect(
+            ChatSplitSelection.detailIdentity(
+                showDevices: true,
+                showSettings: true,
+                showShareInDetail: false,
+                activeAccountIdHex: "acct-1",
+                selectedNavigationId: firstNav,
+                settingsDetailResetGeneration: 2
+            ) == .devices(resetGeneration: 2)
         )
         #expect(
             ChatSplitSelection.detailIdentity(
@@ -30,8 +41,19 @@ struct ChatSplitSelectionTests {
                 showSettings: true,
                 showShareInDetail: true,
                 activeAccountIdHex: "acct-1",
-                selectedNavigationId: firstNav
-            ) == .shareAndConnect(accountIdHex: "acct-1")
+                selectedNavigationId: firstNav,
+                settingsDetailResetGeneration: 1
+            ) == .shareAndConnect(accountIdHex: "acct-1", resetGeneration: 1)
+        )
+        #expect(
+            ChatSplitSelection.detailIdentity(
+                showDevices: false,
+                showSettings: true,
+                showShareInDetail: true,
+                activeAccountIdHex: "acct-1",
+                selectedNavigationId: firstNav,
+                settingsDetailResetGeneration: 2
+            ) == .shareAndConnect(accountIdHex: "acct-1", resetGeneration: 2)
         )
         #expect(
             ChatSplitSelection.detailIdentity(
@@ -144,6 +166,59 @@ struct ChatSplitSelectionTests {
                 window.layoutIfNeeded()
                 return !model.detailsVisible && nav.viewControllers.count == 1 && nav.navigationBar.isHidden
             }
+
+            // Open details + a modal sheet (like Add Members or Edit Group Info), then switch
+            // chats: both the sheet and details must dismiss instead of floating over chat-3.
+            model.openDetails?()
+            try await eventually(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return model.detailsVisible
+            }
+            model.openSheet?()
+            try await eventually(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return model.sheetVisible
+            }
+
+            model.selectChat("chat-3")
+            try await eventually(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return model.conversationAppeared == "chat-3"
+                    && !model.sheetVisible
+                    && !model.detailsVisible
+                    && nav.viewControllers.count == 1
+                    && nav.navigationBar.isHidden
+            }
+            #expect(model.conversationAppeared == "chat-3")
+            #expect(!model.sheetVisible)
+            #expect(!model.detailsVisible)
+            #expect(nav.viewControllers.count == 1)
+            #expect(nav.navigationBar.isHidden)
+        }
+    }
+
+    @MainActor
+    @Test func splitDetailResetDefersPopUntilInFlightPushFinishes() async throws {
+        let root = UIViewController()
+        let resetController = SplitDetailNavigationStackReset<String>.Controller(token: "chat-1")
+        root.addChild(resetController)
+        root.view.addSubview(resetController.view)
+        resetController.didMove(toParent: root)
+
+        let navigation = UINavigationController(rootViewController: root)
+
+        try await withHostedWindow(navigation, frame: CGRect(x: 0, y: 0, width: 1024, height: 768)) { window in
+            let details = UIViewController()
+            navigation.pushViewController(details, animated: true)
+            // Immediately trigger a reset while the push transition is still in flight.
+            resetController.update(token: "chat-2")
+
+            try await eventually(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return navigation.transitionCoordinator == nil && navigation.viewControllers.count == 1
+            }
+            #expect(navigation.viewControllers.count == 1)
+            #expect(navigation.topViewController === root)
         }
     }
 
@@ -204,9 +279,11 @@ private final class SplitDetailHarnessModel {
     var detailsAppeared: String?
     var detailsVisible = false
     var profileVisible = false
+    var sheetVisible = false
     @ObservationIgnored var openDetails: (() -> Void)?
     @ObservationIgnored var closeDetails: (() -> Void)?
     @ObservationIgnored var openNestedProfile: (() -> Void)?
+    @ObservationIgnored var openSheet: (() -> Void)?
     @ObservationIgnored weak var detailNavigationController: UINavigationController?
 
     func selectChat(_ id: String) {
@@ -271,6 +348,7 @@ private struct SplitDetailDetailsStub: View {
     let model: SplitDetailHarnessModel
     let chatId: String
     @State private var showProfile = false
+    @State private var showSheet = false
 
     var body: some View {
         Text("Details \(chatId)")
@@ -279,9 +357,15 @@ private struct SplitDetailDetailsStub: View {
                 model.detailsAppeared = chatId
                 model.detailsVisible = true
                 model.openNestedProfile = { showProfile = true }
+                model.openSheet = { showSheet = true }
             }
             .onDisappear {
                 model.detailsVisible = false
+            }
+            .sheet(isPresented: $showSheet) {
+                Text("Sheet \(chatId)")
+                    .onAppear { model.sheetVisible = true }
+                    .onDisappear { model.sheetVisible = false }
             }
             .navigationDestination(isPresented: $showProfile) {
                 Text("Profile \(chatId)")

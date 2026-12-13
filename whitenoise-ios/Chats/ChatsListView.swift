@@ -51,6 +51,8 @@ struct ChatsListView: View {
     @State private var showDevices = false
     /// Regular width: Settings' Share and Connect, shown in the detail column.
     @State private var showShareInDetail = false
+    /// Increments on each Settings detail selection so re-tapping Share & Connect or Devices resets its stack.
+    @State private var settingsDetailResetGeneration = 0
     @State private var showChatSyncInfo = false
     @State private var showAddProfile = false
     @State private var dismissAddProfileAfterSettingsRemoval = false
@@ -1406,6 +1408,7 @@ struct ChatsListView: View {
 
     /// Regular width: Settings' Devices and Share and Connect open in the detail column.
     private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
+        settingsDetailResetGeneration += 1
         switch destination {
         case .shareAndConnect:
             showDevices = false
@@ -1428,7 +1431,8 @@ struct ChatsListView: View {
             showSettings: showSettings,
             showShareInDetail: showShareInDetail,
             activeAccountIdHex: appState.activeAccount?.accountIdHex,
-            selectedNavigationId: path.last?.navigationId
+            selectedNavigationId: path.last?.navigationId,
+            settingsDetailResetGeneration: settingsDetailResetGeneration
         )
     }
 
