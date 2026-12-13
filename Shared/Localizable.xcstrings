@@ -212844,6 +212844,864 @@
           }
         }
       }
+    },
+    "Did You Start This?" : {
+      "comment" : "Heading for the device-link ownership check shown before confirmation emoji appear.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hast du das gestartet?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Iniciaste esto tú?"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aloititko tämän itse?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avez-vous lancé cette demande ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’hai avviato tu?"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você iniciou isso?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы это начали?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bunu Siz mi Başlattınız?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是你发起的吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這是你發起的嗎？"
+          }
+        }
+      }
+    },
+    "I Didn’t Start This" : {
+      "comment" : "Destructive button refusing a device-link request the user did not initiate.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ich habe das nicht gestartet"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No inicié esto"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En aloittanut tätä"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Je n’ai pas lancé cette demande"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non l’ho avviato io"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eu não iniciei isso"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Я это не начинал"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bunu Ben Başlatmadım"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不是我发起的"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不是我發起的"
+          }
+        }
+      }
+    },
+    "Link Stopped" : {
+      "comment" : "Alert title shown after the user refuses an incoming device-link request.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verknüpfung gestoppt"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vinculación detenida"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yhdistäminen pysäytetty"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Association arrêtée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collegamento interrotto"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vinculação interrompida"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Привязка остановлена"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlantı Durduruldu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关联已停止"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連結已停止"
+          }
+        }
+      }
+    },
+    "Only continue if you are setting up White Noise on another device yourself and it is in front of you now. White Noise never contacts you to ask you to link a device or check emoji. If someone asked you to do this, it’s a scam." : {
+      "comment" : "Warning shown during the device-link ownership check before confirmation emoji appear.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fahre nur fort, wenn du White Noise selbst auf einem anderen Gerät einrichtest und es gerade vor dir liegt. White Noise kontaktiert dich niemals, um dich zum Verknüpfen eines Geräts oder zum Prüfen von Emojis aufzufordern. Wenn dich jemand darum gebeten hat, handelt es sich um Betrug."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continúa solo si estás configurando White Noise en otro dispositivo tú mismo y lo tienes delante ahora. White Noise nunca se pone en contacto contigo para pedirte que vincules un dispositivo o verifiques emojis. Si alguien te pidió que hicieras esto, es una estafa."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jatka vain, jos olet itse ottamassa White Noisea käyttöön toisella laitteella ja laite on nyt edessäsi. White Noise ei koskaan ota sinuun yhteyttä pyytääkseen sinua yhdistämään laitteen tai tarkistamaan emojeja. Jos joku pyysi sinua tekemään tämän, kyseessä on huijaus."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuez uniquement si vous configurez vous-même White Noise sur un autre appareil et qu’il se trouve devant vous maintenant. White Noise ne vous contacte jamais pour vous demander d’associer un appareil ou de vérifier des emojis. Si quelqu’un vous a demandé de le faire, c’est une arnaque."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continua solo se stai configurando White Noise su un altro dispositivo di persona e lo hai davanti a te ora. White Noise non ti contatta mai per chiederti di collegare un dispositivo o controllare le emoji. Se qualcuno ti ha chiesto di farlo, è una truffa."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continue apenas se você mesmo estiver configurando o White Noise em outro dispositivo e ele estiver na sua frente agora. O White Noise nunca entra em contato para pedir que você vincule um dispositivo ou verifique emojis. Se alguém pediu para você fazer isso, é golpe."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продолжайте, только если вы сами настраиваете White Noise на другом устройстве и оно сейчас перед вами. White Noise никогда не связывается с вами с просьбой привязать устройство или проверить эмодзи. Если кто-то попросил вас об этом, это мошенничество."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca başka bir cihazda White Noise’u kendiniz kuruyorsanız ve cihaz şu an önünüzdeyse devam edin. White Noise bir cihaz bağlamanızı veya emojileri kontrol etmenizi istemek için sizinle asla iletişime geçmez. Biri bunu yapmanızı istediyse bu bir dolandırıcılıktır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅当你亲自在另一台设备上设置 White Noise 且该设备就在你眼前时才继续。White Noise 绝不会联系你要求关联设备或核对表情符号。如果有人让你这样做，这就是诈骗。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅當你親自在另一部裝置上設定 White Noise 且該裝置就在你眼前時才繼續。White Noise 絕不會聯繫你要求連結裝置或核對表情符號。如果有人讓你這樣做，這就是詐騙。"
+          }
+        }
+      }
+    },
+    "Set a passcode on this device to link another device." : {
+      "comment" : "Error shown when device-owner authentication is unavailable during device linking.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lege einen Gerätecode fest, um ein weiteres Gerät zu verknüpfen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configura un código en este dispositivo para vincular otro dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aseta tälle laitteelle pääsykoodi, jotta voit yhdistää toisen laitteen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Définissez un code sur cet appareil pour en associer un autre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imposta un codice su questo dispositivo per collegarne un altro."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Defina um código neste dispositivo para vincular outro dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Установите код-пароль на этом устройстве, чтобы привязать другое устройство."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başka bir cihaz bağlamak için bu cihazda bir şifre belirleyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在此设备上设置密码，然后再关联其他设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在此裝置上設定密碼，再連結其他裝置。"
+          }
+        }
+      }
+    },
+    "Show the emoji to link a device" : {
+      "comment" : "Biometric/passcode prompt reason before revealing device-link confirmation emoji.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Emojis zum Verknüpfen eines Geräts anzeigen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar los emojis para vincular un dispositivo"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Näytä emojit laitteen yhdistämistä varten"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher les emojis pour associer un appareil"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra le emoji per collegare un dispositivo"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar os emojis para vincular um dispositivo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать эмодзи для привязки устройства"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir cihaz bağlamak için emojileri göster"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示用于关联设备的表情符号"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示用於連結裝置的表情符號"
+          }
+        }
+      }
+    },
+    "Someone Asked Me to Do This" : {
+      "comment" : "Button refusing a device-link request when someone else coached the user to approve it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jemand hat mich darum gebeten"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alguien me pidió que hiciera esto"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joku pyysi minua tekemään tämän"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quelqu’un m’a demandé de le faire"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualcuno mi ha chiesto di farlo"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alguém me pediu para fazer isso"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кто-то попросил меня об этом"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Biri Bunu Yapmamı İstedi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人让我这样做"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人讓我這樣做"
+          }
+        }
+      }
+    },
+    "The New Device Is With Me" : {
+      "comment" : "Primary button confirming the user physically has the new device they are linking.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das neue Gerät ist bei mir"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tengo el dispositivo nuevo conmigo"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uusi laite on luonani"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nouvel appareil est avec moi"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il nuovo dispositivo è con me"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O novo dispositivo está comigo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новое устройство у меня"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni Cihaz Yanımda"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新设备在我身边"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新裝置在我身邊"
+          }
+        }
+      }
+    },
+    "The link was stopped. If you didn’t start it, someone else may have your private key. Review sign-ins in Settings → Devices." : {
+      "comment" : "Alert message shown after the user refuses an incoming device-link request.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Verknüpfung wurde gestoppt. Wenn du sie nicht gestartet hast, hat möglicherweise jemand anderes deinen privaten Schlüssel. Prüfe die Anmeldungen unter Einstellungen → Geräte."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se detuvo la vinculación. Si no la iniciaste tú, puede que otra persona tenga tu clave privada. Revisa los inicios de sesión en Configuración → Dispositivos."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yhdistäminen pysäytettiin. Jos et aloittanut sitä, jollakulla muulla voi olla yksityinen avaimesi. Tarkista kirjautumiset kohdassa Asetukset → Laitteet."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’association a été arrêtée. Si vous ne l’avez pas lancée, quelqu’un d’autre a peut-être votre clé privée. Examinez les connexions dans Paramètres → Appareils."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il collegamento è stato interrotto. Se non l’hai avviato tu, qualcun altro potrebbe avere la tua chiave privata. Controlla gli accessi in Impostazioni → Dispositivi."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A vinculação foi interrompida. Se você não a iniciou, outra pessoa pode ter sua chave privada. Revise os logins em Configurações → Dispositivos."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Привязка остановлена. Если вы её не начинали, возможно, ваш приватный ключ есть у кого-то ещё. Проверьте входы в разделе Настройки → Устройства."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlantı durduruldu. Bunu siz başlatmadıysanız özel anahtarınız başka birinde olabilir. Girişleri Ayarlar → Cihazlar bölümünde inceleyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关联已停止。如果这不是你发起的，其他人可能拥有你的私钥。请在“设置 → 设备”中查看登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連結已停止。如果這不是你發起的，其他人可能擁有你的私鑰。請在「設定 → 裝置」中查看登入。"
+          }
+        }
+      }
+    },
+    "Unlock to Compare Emoji" : {
+      "comment" : "Heading prompting device-owner authentication before revealing confirmation emoji.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zum Vergleichen der Emojis entsperren"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquea para comparar emojis"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avaa lukitus vertaillaksesi emojeja"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déverrouillez pour comparer les emojis"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sblocca per confrontare le emoji"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloqueie para comparar emojis"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разблокируйте, чтобы сравнить эмодзи"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Emojileri Karşılaştırmak İçin Kilidi Açın"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解锁以比对表情符号"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解鎖以比對表情符號"
+          }
+        }
+      }
+    },
+    "Unlock to Show Emoji" : {
+      "comment" : "Button triggering Face ID, Touch ID, or passcode before showing confirmation emoji.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zum Anzeigen der Emojis entsperren"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquear para mostrar emojis"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avaa lukitus ja näytä emojit"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déverrouiller pour afficher les emojis"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sblocca per mostrare le emoji"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquear para mostrar emojis"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разблокировать и показать эмодзи"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Emojileri Göstermek İçin Kilidi Aç"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解锁以显示表情符号"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解鎖以顯示表情符號"
+          }
+        }
+      }
+    },
+    "Use Face ID, Touch ID or your passcode to show the emoji for this link." : {
+      "comment" : "Message explaining why device-owner authentication is requested before revealing confirmation emoji.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende Face ID, Touch ID oder deinen Code, um die Emojis für diese Verknüpfung anzuzeigen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa Face ID, Touch ID o tu código para mostrar los emojis de esta vinculación."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Näytä tämän yhdistämisen emojit käyttämällä Face ID:tä, Touch ID:tä tai pääsykoodiasi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez Face ID, Touch ID ou votre code pour afficher les emojis de cette association."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa Face ID, Touch ID o il tuo codice per mostrare le emoji per questo collegamento."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use o Face ID, o Touch ID ou seu código para mostrar os emojis desta vinculação."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте Face ID, Touch ID или код-пароль, чтобы показать эмодзи для этой привязки."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu bağlantının emojilerini göstermek için Face ID, Touch ID veya şifrenizi kullanın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用面容 ID、触控 ID 或密码来显示此次关联的表情符号。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 Face ID、Touch ID 或密碼來顯示此次連結的表情符號。"
+          }
+        }
+      }
+    },
+    "You’re on a phone call. Scammers often call to get you to approve a link. Hang up and check first." : {
+      "comment" : "Warning shown during device-link approval when a phone call is active.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du führst gerade ein Telefonat. Betrüger rufen oft an, um dich zur Freigabe einer Verknüpfung zu bewegen. Lege auf und prüfe es zuerst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estás en una llamada telefónica. Los estafadores suelen llamar para conseguir que apruebes una vinculación. Cuelga y compruébalo primero."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet puhelussa. Huijarit soittavat usein saadakseen sinut hyväksymään yhdistämisen. Katkaise puhelu ja tarkista ensin."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes en appel téléphonique. Les escrocs appellent souvent pour vous pousser à approuver une association. Raccrochez et vérifiez d’abord."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei in una chiamata telefonica. I truffatori chiamano spesso per farti approvare un collegamento. Riaggancia e controlla prima."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você está em uma ligação. Golpistas costumam ligar para fazer você aprovar uma vinculação. Desligue e verifique primeiro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы сейчас разговариваете по телефону. Мошенники часто звонят, чтобы заставить вас одобрить привязку. Положите трубку и сначала всё проверьте."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şu anda bir telefon görüşmesindesiniz. Dolandırıcılar genellikle bir bağlantıyı onaylamanızı sağlamak için arar. Telefonu kapatın ve önce kontrol edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你正在通话中。诈骗者经常通过电话诱使你批准设备关联。请先挂断电话再核实。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你正在通話中。詐騙者經常透過電話誘使你核准裝置連結。請先掛斷電話再核實。"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"

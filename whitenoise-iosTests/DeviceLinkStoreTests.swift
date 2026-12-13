@@ -681,4 +681,86 @@ extension DeviceLinkStoreTests {
             #expect(relaunched.attentionBanner(using: f.appState, hasVisibleChats: true) == nil)
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func refusingPromptDismissesSheetRefreshesSignInsAndQueuesLinkStoppedAlert() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let prompt = linkPrompt("p1", .preparing)
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [prompt])
+            let store = f.makeStore()
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "p1"))
+
+            let signIn = unrecognizedSignIn(slot: hex("c9"))
+            var declinedPrompts: [(String, String)] = []
+            f.decline = { account, promptID in
+                declinedPrompts.append((account, promptID))
+                f.snapshots[account] = deviceLinkSnapshot(prompts: [])
+                f.signIns = [signIn]
+                return deviceLinkSnapshot(prompts: [])
+            }
+
+            try await store.refuseLink(promptID: "p1", using: f.appState)
+
+            #expect(declinedPrompts.count == 1)
+            #expect(declinedPrompts[0].0 == f.primary.label)
+            #expect(declinedPrompts[0].1 == "p1")
+            #expect(store.sheet == nil)
+            #expect(store.signIns == [signIn])
+            // Held pending until sheet onDismiss fires, so dismissal cannot swallow the alert.
+            #expect(!store.showsLinkStoppedAlert)
+            store.presentPendingLinkStoppedAlert()
+            #expect(store.showsLinkStoppedAlert)
+            store.dismissLinkStoppedAlert()
+            #expect(!store.showsLinkStoppedAlert)
+            // Presenting again after dismissal is a no-op.
+            store.presentPendingLinkStoppedAlert()
+            #expect(!store.showsLinkStoppedAlert)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func refusingPromptShowsAlertImmediatelyIfSheetDismissedInFlightAndSkipsOnFailure() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let prompt = linkPrompt("p1", .preparing)
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [prompt])
+            let store = f.makeStore()
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "p1"))
+
+            // Failure must neither dismiss the sheet nor queue the alert.
+            f.decline = { _, _ in
+                throw MarmotKitError.Runtime(details: "transient failure")
+            }
+            await #expect(throws: Error.self) {
+                try await store.refuseLink(promptID: "p1", using: f.appState)
+            }
+            #expect(store.sheet == .approve(promptID: "p1"))
+            store.presentPendingLinkStoppedAlert()
+            #expect(!store.showsLinkStoppedAlert)
+
+            // If the user swiped the sheet down while decline is in flight, the alert
+            // cannot rely on a future onDismiss and must surface right away.
+            let checkpoint = AsyncTestCheckpoint()
+            f.decline = { account, _ in
+                await checkpoint.pause()
+                f.snapshots[account] = deviceLinkSnapshot(prompts: [])
+                return deviceLinkSnapshot(prompts: [])
+            }
+            let refuseTask = Task { try await store.refuseLink(promptID: "p1", using: f.appState) }
+            await checkpoint.waitUntilPaused()
+            store.sheetDismissed(promptID: "p1")
+            store.presentPendingLinkStoppedAlert()
+            #expect(!store.showsLinkStoppedAlert)
+            await checkpoint.release()
+            try await refuseTask.value
+            #expect(store.showsLinkStoppedAlert)
+
+            // Clearing on account switch clears any active or pending alert.
+            store.clear()
+            #expect(!store.showsLinkStoppedAlert)
+        }
+    }
 }

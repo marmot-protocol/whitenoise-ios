@@ -1,3 +1,5 @@
+import MarmotKit
+import SwiftUI
 import Testing
 import UIKit
 @testable import whitenoise_ios
@@ -87,5 +89,41 @@ struct WindowCaptureProtectionTests {
         protection.update(enabled: true, window: nil, sceneIsActive: false, isCaptured: false)
         #expect(!protection.isActive)
         #expect(protection.shieldWindow == nil)
+    }
+
+    @Test func deviceLinkCodeViewShieldsWithoutSecureTextFieldOrAccessibilityInterference() async throws {
+        let code = [
+            DeviceLinkEmojiFfi(emoji: "🍎", description: "Apple"),
+            DeviceLinkEmojiFfi(emoji: "🍐", description: "Pear"),
+            DeviceLinkEmojiFfi(emoji: "🍊", description: "Orange"),
+            DeviceLinkEmojiFfi(emoji: "🍋", description: "Lemon"),
+            DeviceLinkEmojiFfi(emoji: "🍌", description: "Banana"),
+            DeviceLinkEmojiFfi(emoji: "🍉", description: "Watermelon"),
+            DeviceLinkEmojiFfi(emoji: "🍇", description: "Grapes"),
+        ]
+        let host = UIHostingController(rootView: DeviceLinkCodeView(code: code))
+
+        try await withHostedWindow(host, frame: CGRect(x: 0, y: 0, width: 390, height: 300)) { window in
+            let allViews = Self.descendants(of: window)
+            #expect(allViews.allSatisfy { !($0 is UITextField) })
+            let observer = try #require(allViews.compactMap { $0 as? ScreenPrivacyObserverView }.first)
+            #expect(observer.isEnabled)
+            #expect(!observer.isAccessibilityElement)
+            #expect(observer.accessibilityElementsHidden)
+            defer { observer.protection.removeShield() }
+
+            observer.refresh(sceneIsActive: false)
+            #expect(observer.protection.isActive)
+            observer.refresh(sceneIsActive: true)
+            #expect(!observer.protection.isActive)
+        }
+    }
+
+    private static func descendants(of root: UIView) -> [UIView] {
+        var result: [UIView] = [root]
+        for child in root.subviews {
+            result.append(contentsOf: descendants(of: child))
+        }
+        return result
     }
 }

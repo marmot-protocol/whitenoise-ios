@@ -17,16 +17,23 @@ struct DeviceLinkApprovalView: View {
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var showsMismatchAlert = false
-    @State private var linkReadyForCodeKey: String?
-    @State private var showsRefusedAlert = false
-    @State private var ownershipAnswer: DeviceLinkOwnershipAnswer?
-    @State private var authenticated = false
-    @State private var authenticating = false
-    @State private var confirmationUnlocked = false
+    @State private var gateState = DeviceLinkApprovalGateState()
+    @State private var authenticatingScope: DeviceLinkApprovalScope?
+    @State private var authTask: Task<Void, Never>?
     @State private var callMonitor = DeviceLinkCallMonitor()
 
     private var store: DeviceLinkStore { appState.deviceLinks }
     private var prompt: DeviceLinkPromptFfi? { store.prompt(promptID) }
+    private var approvalScope: DeviceLinkApprovalScope {
+        DeviceLinkApprovalScope(
+            promptID: promptID,
+            accountRef: appState.activeAccountRef,
+            runtimeGeneration: appState.runtimeGeneration
+        )
+    }
+    private var isAuthenticating: Bool {
+        authenticatingScope == approvalScope
+    }
 
     var body: some View {
         NavigationStack {
@@ -74,10 +81,13 @@ struct DeviceLinkApprovalView: View {
             } message: {
                 Text("If you didn’t try to link a device, someone else may have your private key. Review sign-ins in Settings → Devices.")
             }
-            .alert("Link Stopped", isPresented: $showsRefusedAlert) {
-                Button("OK") { store.sheetDismissed(promptID: promptID) }
-            } message: {
-                Text("The link was stopped. If you didn’t start it, someone else may have your private key. Review sign-ins in Settings → Devices.")
+            .onChange(of: approvalScope, initial: true) { _, nextScope in
+                resetForScopeChange(to: nextScope)
+            }
+            .onDisappear {
+                authTask?.cancel()
+                authTask = nil
+                authenticatingScope = nil
             }
         }
     }
@@ -85,9 +95,7 @@ struct DeviceLinkApprovalView: View {
     @ViewBuilder
     private func content(_ prompt: DeviceLinkPromptFfi) -> some View {
         switch prompt.state {
-        case .comparing(let code) where DeviceLinkOwnershipPolicy.revealsCode(
-            answer: ownershipAnswer, authenticated: authenticated
-        ):
+        case .comparing(let code) where gateState.revealsCode(for: approvalScope):
             Section {
                 DeviceLinkStatusHeader(
                     systemImage: "eyes",
@@ -130,7 +138,10 @@ struct DeviceLinkApprovalView: View {
             Section {
                 // One row, so the list doesn't butt two inset-free rows together.
                 VStack(spacing: 12) {
-                    let approvalDelayKey = "\(promptID):\(code.map(\.emoji).joined())"
+                    let approvalCodeKey = DeviceLinkApprovalCodeKey(
+                        scope: approvalScope,
+                        codeKey: code.map(\.emoji).joined()
+                    )
                     WNButton(title: "They Match — Link Device", size: .standard, isLoading: busy) {
                         guard let label = DeviceLabelInput.validated(label) else { return }
                         let thisDeviceLabel = needsOwnName ? DeviceLabelInput.validated(ownLabel) : nil
@@ -143,15 +154,23 @@ struct DeviceLinkApprovalView: View {
                         }
                     }
                     .disabled(
-                        linkReadyForCodeKey != approvalDelayKey
+                        !gateState.isLinkReady(for: approvalCodeKey)
                             || DeviceLabelInput.validated(label) == nil
                             || (needsOwnName && DeviceLabelInput.validated(ownLabel) == nil)
                     )
-                    .task(id: approvalDelayKey) {
-                        linkReadyForCodeKey = nil
-                        try? await Task.sleep(for: Self.linkEnableDelay)
+                    .task(id: approvalCodeKey) {
+                        gateState.clearLinkReady()
+                        do {
+                            try await Task.sleep(for: Self.linkEnableDelay)
+                        } catch {
+                            return
+                        }
                         guard !Task.isCancelled else { return }
-                        linkReadyForCodeKey = approvalDelayKey
+                        let currentCodeKey = DeviceLinkApprovalCodeKey(
+                            scope: approvalScope,
+                            codeKey: code.map(\.emoji).joined()
+                        )
+                        gateState.markLinkReady(capturedKey: approvalCodeKey, currentKey: currentCodeKey)
                     }
                     WNButton(title: "They Don’t Match", emphasis: .secondary, size: .standard) {
                         showsMismatchAlert = true
@@ -161,7 +180,7 @@ struct DeviceLinkApprovalView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
             .disabled(busy)
-        case .comparing where ownershipAnswer == .newDeviceIsWithMe:
+        case .comparing where gateState.ownershipAnswer(for: approvalScope) == .newDeviceIsWithMe:
             authenticationSection
         case .comparing:
             ownershipSections
@@ -302,22 +321,24 @@ struct DeviceLinkApprovalView: View {
                 .foregroundStyle(.orange)
             }
         }
-        .task {
-            // A section that reappears after its task was cancelled waits the full delay again.
-            confirmationUnlocked = false
+        .task(id: approvalScope) {
+            let capturedScope = approvalScope
+            // A section that reappears or switches scope waits the full delay again.
+            gateState.clearConfirmationUnlock()
             do {
                 try await Task.sleep(for: DeviceLinkOwnershipPolicy.confirmationDelay)
             } catch {
                 return
             }
-            confirmationUnlocked = true
+            guard !Task.isCancelled else { return }
+            gateState.unlockConfirmation(capturedScope: capturedScope, currentScope: approvalScope)
         }
         Section {
             VStack(spacing: 12) {
                 WNButton(title: "The New Device Is With Me", size: .standard) {
-                    ownershipAnswer = .newDeviceIsWithMe
+                    gateState.setOwnershipAnswer(.newDeviceIsWithMe, for: approvalScope)
                 }
-                .disabled(!confirmationUnlocked)
+                .disabled(!gateState.isConfirmationUnlocked(for: approvalScope))
                 WNButton(title: "I Didn’t Start This", emphasis: .destructive, size: .standard) {
                     refuseLink()
                 }
@@ -343,7 +364,7 @@ struct DeviceLinkApprovalView: View {
             .padding(.vertical, 8)
         }
         Section {
-            WNButton(title: "Unlock to Show Emoji", size: .standard, isLoading: authenticating) {
+            WNButton(title: "Unlock to Show Emoji", size: .standard, isLoading: isAuthenticating) {
                 authenticate()
             }
         }
@@ -351,30 +372,48 @@ struct DeviceLinkApprovalView: View {
         .listRowInsets(EdgeInsets())
     }
 
+    private func resetForScopeChange(to nextScope: DeviceLinkApprovalScope) {
+        let changed = gateState.scope != nextScope
+        gateState.reset(to: nextScope)
+        if changed {
+            authTask?.cancel()
+            authTask = nil
+            authenticatingScope = nil
+            errorMessage = nil
+        }
+    }
+
     private func refuseLink() {
         run {
-            try await store.decline(promptID: promptID, using: appState)
-            // Pulls the sign-in and compromise state so the Devices screen shows it.
-            await store.refresh(using: appState)
-            showsRefusedAlert = true
+            try await store.refuseLink(promptID: promptID, using: appState)
         }
     }
 
     private func authenticate() {
-        guard !authenticating else { return }
-        authenticating = true
-        Task {
-            defer { authenticating = false }
-            switch await DeviceOwnerAuthentication.authenticate(
+        let capturedScope = approvalScope
+        guard authenticatingScope != capturedScope else { return }
+        authTask?.cancel()
+        authenticatingScope = capturedScope
+        errorMessage = nil
+        authTask = Task {
+            defer {
+                if authenticatingScope == capturedScope {
+                    authTask = nil
+                    authenticatingScope = nil
+                }
+            }
+            let result = await DeviceOwnerAuthentication.authenticate(
                 reason: L10n.string("Show the emoji to link a device")
+            )
+            guard !Task.isCancelled, approvalScope == capturedScope else { return }
+            if gateState.applyAuthenticationResult(
+                result,
+                capturedScope: capturedScope,
+                currentScope: approvalScope
             ) {
-            case .succeeded:
-                authenticated = true
-                errorMessage = nil
-            case .failed:
-                break
-            case .unavailable:
                 errorMessage = L10n.string("Set a passcode on this device to link another device.")
+            } else if result == .succeeded {
+                errorMessage = nil
             }
         }
     }
@@ -387,6 +426,7 @@ struct DeviceLinkApprovalView: View {
 
     private func run(_ action: @escaping () async throws -> Void) {
         guard !busy else { return }
+        let capturedScope = approvalScope
         busy = true
         errorMessage = nil
         Task {
@@ -394,6 +434,7 @@ struct DeviceLinkApprovalView: View {
             do {
                 try await action()
             } catch {
+                guard approvalScope == capturedScope else { return }
                 errorMessage = UserFacingError.message(for: error)
             }
         }

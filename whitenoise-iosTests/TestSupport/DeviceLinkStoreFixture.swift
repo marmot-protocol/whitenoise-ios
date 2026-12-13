@@ -38,6 +38,7 @@ final class DeviceLinkStoreFixture {
     var start: ((Marmot, String) async throws -> DeviceLinkSnapshotFfi)?
     var rotate: ((Marmot, String) async throws -> Void)?
     var approval: ((String, String, String, Bool, Bool) async throws -> DeviceLinkSnapshotFfi)?
+    var decline: ((String, String) async throws -> DeviceLinkSnapshotFfi)?
     var rename: ((String, String, String) async throws -> Void)?
     var switchAccount: ((AppState, String) async -> Void)?
 
@@ -76,6 +77,10 @@ final class DeviceLinkStoreFixture {
         calls.link = { _, account, prompt, label, chats, history in
             guard let approval = self.approval else { preconditionFailure("Unexpected linkDevice") }
             return try await approval(account, prompt, label, chats, history)
+        }
+        calls.decline = { _, account, prompt in
+            guard let decline = self.decline else { preconditionFailure("Unexpected declineDeviceLink") }
+            return try await decline(account, prompt)
         }
         calls.rename = { _, account, slot, label in
             guard let rename = self.rename else { preconditionFailure("Unexpected renameLinkedDevice") }

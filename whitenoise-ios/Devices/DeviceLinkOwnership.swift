@@ -21,6 +21,134 @@ nonisolated enum DeviceLinkOwnershipPolicy {
     }
 }
 
+/// Binds approval-sheet ownership/authentication state and in-flight tasks
+/// to one prompt, account, and runtime generation.
+nonisolated struct DeviceLinkApprovalScope: Hashable, Sendable {
+    let promptID: String
+    let accountRef: String?
+    let runtimeGeneration: Int
+}
+
+/// Scopes a revealed emoji code to the approval session that displayed it,
+/// so a new prompt, profile, runtime, or code restarts the 1-second link delay.
+nonisolated struct DeviceLinkApprovalCodeKey: Hashable, Sendable {
+    let scope: DeviceLinkApprovalScope
+    let codeKey: String
+}
+
+/// Tracks the ownership-check, device-owner unlock, and delay gates for one
+/// approval scope. Any change in prompt, account, or runtime immediately
+/// invalidates prior answers, authentication, and delay completions.
+nonisolated struct DeviceLinkApprovalGateState: Equatable, Sendable {
+    private(set) var scope: DeviceLinkApprovalScope?
+    private(set) var ownershipAnswer: DeviceLinkOwnershipAnswer?
+    private(set) var authenticated = false
+    private(set) var confirmationUnlockedScope: DeviceLinkApprovalScope?
+    private(set) var linkReadyKey: DeviceLinkApprovalCodeKey?
+
+    func ownershipAnswer(for currentScope: DeviceLinkApprovalScope) -> DeviceLinkOwnershipAnswer? {
+        scope == currentScope ? ownershipAnswer : nil
+    }
+
+    func isAuthenticated(for currentScope: DeviceLinkApprovalScope) -> Bool {
+        scope == currentScope && authenticated
+    }
+
+    func revealsCode(for currentScope: DeviceLinkApprovalScope) -> Bool {
+        DeviceLinkOwnershipPolicy.revealsCode(
+            answer: ownershipAnswer(for: currentScope),
+            authenticated: isAuthenticated(for: currentScope)
+        )
+    }
+
+    func isConfirmationUnlocked(for currentScope: DeviceLinkApprovalScope) -> Bool {
+        confirmationUnlockedScope == currentScope
+    }
+
+    func isLinkReady(for key: DeviceLinkApprovalCodeKey) -> Bool {
+        linkReadyKey == key
+    }
+
+    mutating func reset(to nextScope: DeviceLinkApprovalScope) {
+        guard scope != nextScope else { return }
+        scope = nextScope
+        ownershipAnswer = nil
+        authenticated = false
+        confirmationUnlockedScope = nil
+        linkReadyKey = nil
+    }
+
+    mutating func clearConfirmationUnlock() {
+        confirmationUnlockedScope = nil
+    }
+
+    mutating func unlockConfirmation(
+        capturedScope: DeviceLinkApprovalScope,
+        currentScope: DeviceLinkApprovalScope
+    ) {
+        guard capturedScope == currentScope else { return }
+        if scope != currentScope {
+            reset(to: currentScope)
+        }
+        confirmationUnlockedScope = currentScope
+    }
+
+    mutating func setOwnershipAnswer(
+        _ answer: DeviceLinkOwnershipAnswer,
+        for currentScope: DeviceLinkApprovalScope
+    ) {
+        if scope != currentScope {
+            reset(to: currentScope)
+        }
+        ownershipAnswer = answer
+        if answer != .newDeviceIsWithMe {
+            authenticated = false
+            linkReadyKey = nil
+        }
+    }
+
+    /// Applies an authentication outcome only if the approval scope still
+    /// matches and the user is still confirming ownership in that scope.
+    /// Returns `true` when device owner authentication is unavailable and an
+    /// error message should be shown.
+    @discardableResult
+    mutating func applyAuthenticationResult(
+        _ result: DeviceOwnerAuthenticationResult,
+        capturedScope: DeviceLinkApprovalScope,
+        currentScope: DeviceLinkApprovalScope
+    ) -> Bool {
+        guard capturedScope == currentScope,
+              scope == currentScope,
+              ownershipAnswer == .newDeviceIsWithMe else {
+            return false
+        }
+        switch result {
+        case .succeeded:
+            authenticated = true
+            return false
+        case .failed:
+            return false
+        case .unavailable:
+            return true
+        }
+    }
+
+    mutating func clearLinkReady() {
+        linkReadyKey = nil
+    }
+
+    mutating func markLinkReady(
+        capturedKey: DeviceLinkApprovalCodeKey,
+        currentKey: DeviceLinkApprovalCodeKey
+    ) {
+        guard capturedKey == currentKey,
+              revealsCode(for: currentKey.scope) else {
+            return
+        }
+        linkReadyKey = currentKey
+    }
+}
+
 nonisolated enum DeviceOwnerAuthenticationResult: Equatable, Sendable {
     case succeeded
     case failed

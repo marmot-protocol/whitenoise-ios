@@ -76,6 +76,11 @@ final class DeviceLinkStore {
 
     /// The device sheet MainView presents.
     private(set) var sheet: Sheet?
+    /// Shown above the sheet on MainView after the user refuses an approval prompt,
+    /// so tearing down the approval sheet when MDK drops the prompt never swallows it.
+    private(set) var showsLinkStoppedAlert = false
+    private var pendingLinkStoppedAlert = false
+    private var refusingPromptID: String?
     private(set) var unlinkedNotice: UnlinkedNotice?
     /// Further unlinked profiles, raised one at a time after the visible notice.
     private var queuedUnlinkedAccountIDs: [String] = []
@@ -290,11 +295,23 @@ final class DeviceLinkStore {
         sheet = nil
     }
 
+    func presentPendingLinkStoppedAlert() {
+        guard pendingLinkStoppedAlert else { return }
+        pendingLinkStoppedAlert = false
+        showsLinkStoppedAlert = true
+    }
+
+    func dismissLinkStoppedAlert() {
+        pendingLinkStoppedAlert = false
+        showsLinkStoppedAlert = false
+    }
+
     private func updatePromptPresentation() {
         // Incoming requests surface in the Chats banner and Devices screen instead
         // of opening sheets on their own; close an already-opened sheet once MDK
         // stops listing its request, without advancing to another one.
         guard let presentedPromptID else { return }
+        if presentedPromptID == refusingPromptID { return }
         if !(snapshot?.prompts ?? []).contains(where: { $0.promptId == presentedPromptID }) {
             sheet = nil
         }
@@ -504,6 +521,9 @@ final class DeviceLinkStore {
     func clear(keepingPresentation: Bool = false) {
         if !keepingPresentation {
             sheet = nil
+            pendingLinkStoppedAlert = false
+            showsLinkStoppedAlert = false
+            refusingPromptID = nil
             startsLinkOnPresent = false
             pendingOwnLabel = nil
             // A new runtime for the same account keeps the roster until it's
@@ -669,7 +689,43 @@ final class DeviceLinkStore {
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
         try await mutateSnapshot(using: appState) { marmot, account in
-            try await marmot.declineDeviceLink(accountRef: account, promptId: promptID)
+            try await self.calls.decline(marmot, account, promptID)
+        }
+    }
+
+    /// Existing device: user said they did not start the link or someone asked
+    /// them to. Declines the prompt, dismisses the sheet, queues the "Link
+    /// Stopped" alert above the sheet so dismissal cannot swallow it, and
+    /// refreshes sign-in and compromise state for the Devices screen.
+    func refuseLink(promptID: String, using appState: AppState) async throws {
+        let scope = try actionScope(using: appState)
+        refusingPromptID = promptID
+        defer {
+            if refusingPromptID == promptID {
+                refusingPromptID = nil
+            }
+        }
+        do {
+            let next = try await mutate(in: scope, using: appState) { marmot, account in
+                try await self.calls.decline(marmot, account, promptID)
+            }
+            guard stillIn(scope, using: appState) else { return }
+            let wasPresentingSheet = (sheet != nil)
+            pendingLinkStoppedAlert = true
+            refusingPromptID = nil
+            apply(next)
+            sheetDismissed(promptID: promptID)
+            if !wasPresentingSheet {
+                presentPendingLinkStoppedAlert()
+            }
+            // Pulls the sign-in and compromise state so the Devices screen shows it.
+            await refresh(using: appState)
+        } catch {
+            if refusingPromptID == promptID {
+                refusingPromptID = nil
+            }
+            updatePromptPresentation()
+            throw error
         }
     }
 

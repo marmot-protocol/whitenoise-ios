@@ -37,6 +37,9 @@ nonisolated struct DeviceLinkCalls {
     var link: @MainActor (Marmot, String, String, String, Bool, Bool) async throws -> DeviceLinkSnapshotFfi = {
         try await $0.linkDevice(accountRef: $1, promptId: $2, label: $3, addToAllChats: $4, bringHistory: $5)
     }
+    var decline: @MainActor (Marmot, String, String) async throws -> DeviceLinkSnapshotFfi = {
+        try await $0.declineDeviceLink(accountRef: $1, promptId: $2)
+    }
     var rename: @MainActor (Marmot, String, String, String) async throws -> Void = {
         try await $0.renameLinkedDevice(accountRef: $1, slotIdHex: $2, label: $3)
     }
