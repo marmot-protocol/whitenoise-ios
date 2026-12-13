@@ -92,7 +92,10 @@ final class GroupDetailsViewModel {
             throw error
         }
         membershipActionInFlight = true
-        defer { membershipActionInFlight = false }
+        defer {
+            membershipActionInFlight = false
+            reconcileInviteAccess()
+        }
         do {
             appState.present(.warning(L10n.string("Inviting members…"), message: L10n.string("Publishing group update.")))
             let result = try await performGroupChange(accountRef: accountRef, isInvite: true, using: appState) {

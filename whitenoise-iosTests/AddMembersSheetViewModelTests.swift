@@ -143,17 +143,26 @@ struct AddMembersSheetViewModelTests {
         #expect(recordedCalls[0].members == ["npub1alice", "npub1bob"])
         #expect(recordedCalls[0].admins == ["npub1alice"])
 
-        // Live admin demotion dismisses the sheet and blocks submission before reaching MDK.
+        // Live admin demotion while an invite is in flight keeps the sheet pinned until the action ends,
+        // then dismisses it automatically once membershipActionInFlight clears.
         detailsModel.showAddMembers = true
         let demotedState = managementState(isSelfAdmin: false, isLastAdmin: false)
-        conversation.applyGroupMutation(GroupMutationResultFfi(
-            summary: SendSummaryFfi(published: 1, messageIds: []),
-            details: GroupDetailsFfi(group: groupRecord, members: []),
-            managementState: demotedState
-        ))
-        detailsModel.reconcileInviteAccess()
+        marmot.inviteMembers = { _, _, _, _ in
+            conversation.applyGroupMutation(GroupMutationResultFfi(
+                summary: SendSummaryFfi(published: 1, messageIds: []),
+                details: GroupDetailsFfi(group: groupRecord, members: []),
+                managementState: demotedState
+            ))
+            detailsModel.reconcileInviteAccess()
+            #expect(detailsModel.showAddMembers)
+            throw MarmotKitError.Runtime(details: "relay refused")
+        }
+        await #expect(throws: MarmotKitError.self) {
+            try await detailsModel.invite(submission, using: appState)
+        }
         #expect(!detailsModel.showAddMembers)
 
+        // Subsequent submissions while demoted are blocked before reaching MDK.
         await #expect(throws: MarmotKitError.NotGroupAdmin(groupIdHex: groupRecord.groupIdHex)) {
             try await detailsModel.invite(submission, using: appState)
         }
@@ -182,6 +191,7 @@ struct AddMembersSheetViewModelTests {
             }
         )
 
+        appState.activeAccountRef = "account"
         _ = try await AddToGroupInviteCalls.perform(
             accountRef: "account",
             groupIdHex: groupRecord.groupIdHex,
@@ -214,6 +224,27 @@ struct AddMembersSheetViewModelTests {
                 prompter: prompter,
                 using: appState,
                 calls: calls
+            )
+        }
+        #expect(recorded.count == 2)
+
+        // Switching accounts while canInvite is in flight must abort before calling invite.
+        let switchingCalls = AddToGroupInviteCalls(
+            canInvite: { state, _, _ in
+                state.activeAccountRef = "other-account"
+                return true
+            },
+            invite: calls.invite
+        )
+        await #expect(throws: CancellationError.self) {
+            _ = try await AddToGroupInviteCalls.perform(
+                accountRef: "account",
+                groupIdHex: groupRecord.groupIdHex,
+                contactNpub: "npub1dave",
+                role: .admin,
+                prompter: prompter,
+                using: appState,
+                calls: switchingCalls
             )
         }
         #expect(recorded.count == 2)
@@ -323,10 +354,11 @@ struct AddMembersSheetViewModelTests {
                 window.layoutIfNeeded()
                 return harnessModel.reloadCount > countAfterSecondBackground
             }
+            let inviteLabel = L10n.string("Invite")
             try await eventually {
                 window.layoutIfNeeded()
                 guard let inviteElement = findAccessibilityElement(
-                    labeled: "Invite",
+                    labeled: inviteLabel,
                     in: navigationController.navigationBar
                 ) else {
                     return false
@@ -334,7 +366,7 @@ struct AddMembersSheetViewModelTests {
                 return !inviteElement.accessibilityTraits.contains(.notEnabled)
             }
             let inviteElement = try #require(
-                findAccessibilityElement(labeled: "Invite", in: navigationController.navigationBar)
+                findAccessibilityElement(labeled: inviteLabel, in: navigationController.navigationBar)
             )
             #expect(inviteElement.accessibilityActivate())
             try await eventually {

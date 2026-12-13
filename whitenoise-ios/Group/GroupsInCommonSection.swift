@@ -196,8 +196,14 @@ nonisolated struct AddToGroupInviteCalls: Sendable {
         return try await GroupChangeAdvisoryRetry.perform(
             {
                 onAttempt()
+                let attemptGeneration = appState.runtimeGeneration
                 guard try await calls.canInvite(appState, accountRef, groupIdHex) else {
                     throw MarmotKitError.NotGroupAdmin(groupIdHex: groupIdHex)
+                }
+                guard !Task.isCancelled,
+                      appState.activeAccountRef == accountRef,
+                      appState.runtimeGeneration == attemptGeneration else {
+                    throw CancellationError()
                 }
                 // One contact: no summary means they couldn't be added and nothing changed.
                 return try await calls.invite(
@@ -411,7 +417,10 @@ struct AddToGroupSheet: View {
         // runtime restart is judged against its own runtime.
         var runtimeGeneration = appState.runtimeGeneration
         busyGroupIdHex = group.groupIdHex
-        defer { busyGroupIdHex = nil }
+        defer {
+            busyGroupIdHex = nil
+            reconcileSelectedGroup()
+        }
         error = nil
         do {
             _ = try await AddToGroupInviteCalls.perform(
