@@ -356,6 +356,8 @@ struct SharedMediaLibraryView: View {
             try await conversation.playbackFileURL(for: media)
         } openHandoff: { media, control in
             try await conversation.openHandoff(for: media, control: control)
+        } admitAutomaticAttachment: { media in
+            await conversation.admitAutomaticAttachment(for: media)
         }
     }
 

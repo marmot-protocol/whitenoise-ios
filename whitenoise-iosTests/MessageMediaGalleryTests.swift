@@ -45,10 +45,42 @@ struct MessageMediaGalleryTests {
     }
 
     @Test func restoringARetainedVideoWaitsForPlayBeforeReadingItsBytes() {
-        let load = MessageMediaFullscreenGalleryPresentation.videoDemand
-        #expect(load(.automatic, true, 0, 0, false) == nil)
-        #expect(load(.automatic, true, 1, 0, false) == .explicit)
-        #expect(load(.automatic, true, 2, 1, true) == .retry)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: true, playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == nil)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: true, playRequest: 1, handledRequest: 0, afterFailure: false
+        ) == .explicit)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: true, playRequest: 2, handledRequest: 1, afterFailure: true
+        ) == .retry)
+    }
+
+    @Test func swipingOntoAReceivedVideoWaitsForExplicitPlayTapBeforeOpeningPlayer() {
+        // Direct tap on a video tile opens with `.explicit` demand and starts playback immediately.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .explicit, waitForPlay: false, playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == .explicit)
+
+        // Swiping from an image onto an adjacent received video yields `.automatic` selection
+        // demand and must NOT hand the container to AVPlayer until the user explicitly taps Play.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == nil)
+
+        // Tapping Play on the swiped video promotes to `.explicit`, and retry after failure promotes to `.retry`.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, playRequest: 1, handledRequest: 0, afterFailure: false
+        ) == .explicit)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, playRequest: 2, handledRequest: 1, afterFailure: true
+        ) == .retry)
+
+        // Confirming an already-playing own outgoing video continues without promoting acquisition.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, resumeConfirmed: true,
+            playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == .automatic)
     }
 
     @Test func aVerifiedOutgoingVideoKeepsItsNativePlaybackIntentWithoutPromotingAcquisition() {

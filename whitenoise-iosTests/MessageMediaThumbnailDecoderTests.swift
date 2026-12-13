@@ -49,6 +49,63 @@ struct MessageMediaThumbnailDecoderTests {
         #expect(cached.size.width > 0)
     }
 
+    @Test func playedPreviewCachePopulatesPosterDurationAndNotificationOnlyAfterExplicitPlayback() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MessageVideoPlayedPreview-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await writeTestVideo(to: url, size: CGSize(width: 96, height: 54))
+
+        let item = MessageMediaAttachment(
+            id: "received-video-\(UUID().uuidString)",
+            reference: nil,
+            fileName: "clip.mov",
+            mediaType: "video/quicktime",
+            dim: "96x54",
+            localData: nil
+        )
+        let cacheKey = MessageVideoThumbnailPresentation.cacheKey(for: item)
+
+        // Before explicit playback, neither poster nor parsed duration is cached.
+        #expect(MessageVideoThumbnailDecoder.cachedThumbnail(
+            for: cacheKey,
+            maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
+        ) == nil)
+        #expect(MessageVideoThumbnailDecoder.duration(for: cacheKey) == nil)
+
+        var notifiedKeys: [String] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: MessageVideoThumbnailDecoder.playedPreviewDidChange,
+            object: nil,
+            queue: .main
+        ) { notification in
+            if let key = notification.object as? String {
+                notifiedKeys.append(key)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Parallel cache-purge tests can advance the global media producer epoch
+        // mid-decode, causing `cachePlayedPreview` to discard its in-flight result.
+        // Retry only when an unrelated global invalidation happened during the call.
+        for _ in 0..<5 {
+            let epochBefore = MessageMediaCache.currentProducerEpoch()
+            let revisionBefore = AttachmentPresentationState.shared.revision
+            notifiedKeys.removeAll()
+            await MessageVideoThumbnailDecoder.cachePlayedPreview(for: item, url: url, scale: 2)
+            if epochBefore == MessageMediaCache.currentProducerEpoch(),
+               revisionBefore == AttachmentPresentationState.shared.revision {
+                break
+            }
+        }
+
+        #expect(MessageVideoThumbnailDecoder.cachedThumbnail(
+            for: cacheKey,
+            maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
+        ) != nil)
+        #expect((MessageVideoThumbnailDecoder.duration(for: cacheKey) ?? 0) > 0)
+        #expect(notifiedKeys == [cacheKey])
+    }
+
     private func writeTestVideo(to url: URL, size: CGSize) async throws {
         let width = max(1, Int(size.width.rounded()))
         let height = max(1, Int(size.height.rounded()))
