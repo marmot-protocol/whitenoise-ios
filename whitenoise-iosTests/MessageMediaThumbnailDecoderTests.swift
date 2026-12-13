@@ -90,10 +90,13 @@ struct MessageMediaThumbnailDecoderTests {
         for _ in 0..<5 {
             let epochBefore = MessageMediaCache.currentProducerEpoch()
             let revisionBefore = AttachmentPresentationState.shared.revision
-            notifiedKeys.removeAll()
             await MessageVideoThumbnailDecoder.cachePlayedPreview(for: item, url: url, scale: 2)
-            if epochBefore == MessageMediaCache.currentProducerEpoch(),
-               revisionBefore == AttachmentPresentationState.shared.revision {
+            let populated = MessageVideoThumbnailDecoder.cachedThumbnail(
+                for: cacheKey,
+                maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
+            ) != nil && (MessageVideoThumbnailDecoder.duration(for: cacheKey) ?? 0) > 0
+            if populated || (epochBefore == MessageMediaCache.currentProducerEpoch()
+                && revisionBefore == AttachmentPresentationState.shared.revision) {
                 break
             }
         }

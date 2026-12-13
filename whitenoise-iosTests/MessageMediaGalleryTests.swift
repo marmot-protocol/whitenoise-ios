@@ -83,6 +83,54 @@ struct MessageMediaGalleryTests {
         ) == .automatic)
     }
 
+    @Test func passivelySelectedRetainedVideoEnablesExportActionsWithoutOpeningPlayer() async {
+        let video = attachment(id: "swiped-video", mediaType: "video/mp4")
+        var byteReads = 0
+        var playbackFileOpens = 0
+        var admittedCount = 0
+        var retainedSize: Int? = 8_192
+        let loader = ConversationMediaLoader(
+            { _ in
+                byteReads += 1
+                return Data([1, 2, 3])
+            },
+            playbackFileURL: { _ in
+                playbackFileOpens += 1
+                return FileManager.default.temporaryDirectory.appendingPathComponent("should-not-open.mp4")
+            },
+            admitAutomaticAttachment: { _ in
+                admittedCount += 1
+                return retainedSize
+            }
+        )
+
+        // Retained video on passive swipe becomes export-ready without reading bytes or creating AVPlayer.
+        let retained = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+            item: video, initialMediaData: nil, waitForPlay: false, using: loader
+        )
+        #expect(retained.ready)
+        #expect(retained.data == nil)
+        #expect(admittedCount == 1)
+        #expect(byteReads == 0)
+        #expect(playbackFileOpens == 0)
+
+        // Restored video waiting for Play does not query or mark ready.
+        let restored = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+            item: video, initialMediaData: nil, waitForPlay: true, using: loader
+        )
+        #expect(!restored.ready)
+        #expect(admittedCount == 1)
+
+        // Unretained / policy-blocked video stays not-ready until tapped.
+        retainedSize = nil
+        let unretained = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+            item: video, initialMediaData: nil, waitForPlay: false, using: loader
+        )
+        #expect(!unretained.ready)
+        #expect(byteReads == 0)
+        #expect(playbackFileOpens == 0)
+    }
+
     @Test func aVerifiedOutgoingVideoKeepsItsNativePlaybackIntentWithoutPromotingAcquisition() {
         let player = TestPlayer()
         var outgoing = TranscriptMediaSelection(openingID: "draft")

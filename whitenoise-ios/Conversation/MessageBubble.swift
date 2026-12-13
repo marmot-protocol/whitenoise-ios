@@ -4355,6 +4355,21 @@ nonisolated enum MessageMediaFullscreenGalleryPresentation {
         return onSelection.isUserInitiated || resumeConfirmed ? onSelection : nil
     }
 
+    /// Determines whether Save/Share/Forward can be enabled for a passively selected
+    /// video without constructing `AVPlayer` or reading container bytes into RAM.
+    @MainActor
+    static func prepareVideoExportWithoutPlayer(
+        item: MessageMediaAttachment,
+        initialMediaData: Data?,
+        waitForPlay: Bool,
+        using loader: ConversationMediaLoader
+    ) async -> (ready: Bool, data: Data?) {
+        guard !waitForPlay else { return (false, nil) }
+        if let initialMediaData { return (true, initialMediaData) }
+        guard await loader.admitAutomaticAttachment(item) != nil else { return (false, nil) }
+        return (true, nil)
+    }
+
     @MainActor static func prepareVideo(_ player: AVPlayer, demand: AttachmentDemand, resumeConfirmed: Bool = false) {
         if demand.isUserInitiated || resumeConfirmed { player.play() } else { player.pause() }
     }
@@ -5009,7 +5024,18 @@ private struct MessageMediaFullscreenVideoPage: View {
                 playRequest: playRequest,
                 handledRequest: handledPlayRequest,
                 afterFailure: didFail
-            ) else { return }
+            ) else {
+                let prepared = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+                    item: item,
+                    initialMediaData: initialMediaData,
+                    waitForPlay: waitsForRestoredPlay,
+                    using: onLoadMedia
+                )
+                if prepared.ready, !Task.isCancelled, isSelected {
+                    onData(prepared.data)
+                }
+                return
+            }
             handledPlayRequest = playRequest
             await loadVideo(demand: demand)
         }
