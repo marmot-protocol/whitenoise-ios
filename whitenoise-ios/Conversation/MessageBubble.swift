@@ -3974,7 +3974,7 @@ private struct MessageDocumentAttachmentView: View {
     private var fileSymbol: String {
         switch fileExtension {
         case "pdf": "doc.richtext"
-        case "doc", "docx", "txt": "doc.text"
+        case "doc", "docx", "txt", "md", "markdown": "doc.text"
         case "xls", "xlsx": "tablecells"
         case "zip": "archivebox"
         case "vcf", "vcard": "person.crop.circle"
@@ -3990,8 +3990,12 @@ private struct MessageDocumentAttachmentView: View {
     }
 
     private func openDocument(_ request: UUID) async {
+        let scope = DocumentRuntimeScope(appState)
         func isCurrent() -> Bool {
-            !Task.isCancelled && openingID == request && (openIntent == nil || openIntent?.current == request)
+            !Task.isCancelled
+                && openingID == request
+                && DocumentRuntimeScope(appState) == scope
+                && (openIntent == nil || openIntent?.current == request)
         }
         defer {
             openIntent?.finish(request)

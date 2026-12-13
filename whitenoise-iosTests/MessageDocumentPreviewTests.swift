@@ -2,6 +2,7 @@ import Foundation
 import MarmotKit
 import Observation
 import PDFKit
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -92,4 +93,193 @@ struct MessageDocumentPreviewTests {
             try await appState.runtimeLifecycle.closeForAppErasure()
         }
     }
+
+    @Test func markdownFormatDispatchMatchesMediaTypesAndFallbackExtensions() {
+        let canonical = MessageMediaAttachment(
+            id: "1", reference: nil, fileName: "notes.md", mediaType: "text/markdown", dim: nil, localData: nil
+        )
+        let xMarkdown = MessageMediaAttachment(
+            id: "2", reference: nil, fileName: "guide.markdown", mediaType: "text/x-markdown", dim: nil, localData: nil
+        )
+        let octetStreamMD = MessageMediaAttachment(
+            id: "3", reference: nil, fileName: "README.MD", mediaType: "application/octet-stream", dim: nil, localData: nil
+        )
+        let emptyTypeMarkdown = MessageMediaAttachment(
+            id: "4", reference: nil, fileName: "spec.markdown", mediaType: "", dim: nil, localData: nil
+        )
+        let plainText = MessageMediaAttachment(
+            id: "5", reference: nil, fileName: "notes.md", mediaType: "text/plain", dim: nil, localData: nil
+        )
+
+        #expect(DocumentPreviewFormat(for: canonical) == .markdown)
+        #expect(DocumentPreviewFormat(for: xMarkdown) == .markdown)
+        #expect(DocumentPreviewFormat(for: octetStreamMD) == .markdown)
+        #expect(DocumentPreviewFormat(for: emptyTypeMarkdown) == .markdown)
+        #expect(DocumentPreviewFormat(for: plainText) == .text)
+        #expect(DocumentPreviewFormat.markdown.byteLimit == DocumentPreviewFormat.text.byteLimit)
+    }
+
+    @Test func markdownPreviewSanitizesUnsafeLinksImagesHtmlAndRejectsMalformedOrOversizedInput() async throws {
+        let source = """
+        # Release\u{202e} Notes
+
+        - [Safe](https://example.com/docs)
+        - [Blocked](javascript:alert(1))
+        - ![Diagram](https://evil.example/tracker.png)
+
+        <script>alert("xss")</script>
+
+        > Quoted line
+
+        ```swift
+        let x = 1
+        ```
+        """
+        let preview = try #require(await MessageDocumentPreview.parse(data: Data(source.utf8), format: .markdown))
+        guard case .markdown(let markdown) = preview.content else {
+            Issue.record("Expected a markdown preview")
+            return
+        }
+        #expect(!markdown.source.contains("\u{202e}"))
+
+        // Never retain imageURLs or disallowed link schemes.
+        let imageURLs = markdown.attributed.runs.compactMap(\.imageURL)
+        #expect(imageURLs.isEmpty)
+        let links = markdown.attributed.runs.compactMap(\.link)
+        #expect(links == [URL(string: "https://example.com/docs")!])
+
+        // Formatter scales headings and separates blocks cleanly across Dynamic Type sizes.
+        let normalTraits = UITraitCollection(preferredContentSizeCategory: .large)
+        let largeTraits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+        let renderedNormal = DocumentAttributedFormatter.markdown(markdown, traitCollection: normalTraits)
+        let renderedLarge = DocumentAttributedFormatter.markdown(markdown, traitCollection: largeTraits)
+        #expect(renderedNormal.string.contains("Release Notes"))
+        #expect(renderedNormal.string.contains("• Safe"))
+        #expect(renderedNormal.string.contains("• Blocked"))
+        #expect(renderedNormal.string.contains("Quoted line"))
+        #expect(renderedNormal.string.contains("let x = 1"))
+
+        let normalHeadingFont = try #require(renderedNormal.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        let largeHeadingFont = try #require(renderedLarge.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        #expect(largeHeadingFont.pointSize > normalHeadingFont.pointSize)
+
+        // Malformed UTF-8, empty, and oversized files return nil so openDocument falls back to handoff.
+        #expect(await MessageDocumentPreview.parse(data: Data([0xff, 0xc0]), format: .markdown) == nil)
+        #expect(await MessageDocumentPreview.parse(data: Data(), format: .markdown) == nil)
+        let oversized = Data(repeating: 65, count: DocumentPreviewFormat.markdown.byteLimit + 1)
+        #expect(await MessageDocumentPreview.parse(data: oversized, format: .markdown) == nil)
+    }
+
+    @Test func markdownPreviewSheetRendersSelectableTextAndKeepsLinkNavigationExplicit() async throws {
+        let appState = AppState.test()
+        let bytes = Data("# Heading\n\nSelectable passage with [link](https://example.com).".utf8)
+        let preview = try #require(await MessageDocumentPreview.parse(data: bytes, format: .markdown))
+        let item = MessageMediaAttachment(
+            id: "md-1", reference: nil, fileName: "notes.md", mediaType: "text/markdown", dim: nil, localData: bytes
+        )
+        let loader = ConversationMediaLoader { _ in bytes }
+
+        let host = UIHostingController(
+            rootView: MessageDocumentPreviewSheet(preview: preview, item: item, loader: loader)
+                .environment(appState)
+        )
+        try await withHostedWindow(host) { window in
+            try await eventually {
+                window.layoutIfNeeded()
+                return findFirst(UITextView.self, in: window) != nil
+            }
+            let textView = try #require(findFirst(UITextView.self, in: window))
+            #expect(!textView.isEditable)
+            #expect(textView.isSelectable)
+            #expect(textView.dataDetectorTypes.isEmpty)
+            #expect(textView.attributedText.string.contains("Selectable passage"))
+
+            let range = (textView.attributedText.string as NSString).range(of: "Selectable passage")
+            #expect(range.location != NSNotFound)
+            textView.selectedRange = range
+            #expect(textView.selectedRange == range)
+        }
+    }
+
+    @Test func openDocumentFallsBackOnOversizedOrMalformedMarkdownAndDropsStaleCompletionAfterAccountSwitch() async throws {
+        let item = MessageMediaAttachment(
+            id: "md-open", reference: nil, fileName: "notes.md", mediaType: "text/markdown", dim: nil, localData: nil
+        )
+        let shareURL = FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString).md")
+        try Data("# Full file".utf8).write(to: shareURL)
+        defer { try? FileManager.default.removeItem(at: shareURL) }
+
+        let releaser = NoopHandoffReleaser()
+        let lease = AttachmentHandoffLease(
+            lease: String(repeating: "a", count: 32),
+            path: shareURL.path,
+            releaser: releaser
+        )
+
+        // 1. Oversized markdown triggers original-file handoff instead of opening a preview.
+        let presentation = DocumentSharePresentation()
+        var handoffCalls = 0
+        var reportedSize: Int?
+        let oversizedLoader = ConversationMediaLoader(
+            { _ in throw AttachmentReadError.previewLimitExceeded(byteCount: 128 * 1024) },
+            openHandoff: { _, _ in
+                handoffCalls += 1
+                return lease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        let oversizedPreview = try await presentation.openDocument(
+            item,
+            using: oversizedLoader,
+            demand: .explicit,
+            isCurrent: { true },
+            handoffItem: { item },
+            didReadSize: { reportedSize = $0 }
+        )
+        #expect(oversizedPreview == nil)
+        #expect(handoffCalls == 1)
+        #expect(reportedSize == 128 * 1024)
+        #expect(presentation.file?.url == shareURL)
+        presentation.close()
+
+        // 2. Late fetch completing after closing or switching accounts throws CancellationError
+        //    and neither returns a preview nor opens a share sheet.
+        var stillCurrent = true
+        var staleHandoffCalls = 0
+        let staleLoader = ConversationMediaLoader(
+            { _ in
+                stillCurrent = false
+                return Data("# Late markdown".utf8)
+            },
+            openHandoff: { _, _ in
+                staleHandoffCalls += 1
+                return lease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        await #expect(throws: CancellationError.self) {
+            _ = try await presentation.openDocument(
+                item,
+                using: staleLoader,
+                demand: .explicit,
+                isCurrent: { stillCurrent },
+                handoffItem: { item },
+                didReadSize: { _ in }
+            )
+        }
+        #expect(staleHandoffCalls == 0)
+        #expect(presentation.file == nil)
+    }
+
+    private func findFirst<V: UIView>(_ type: V.Type, in root: UIView) -> V? {
+        if let match = root as? V { return match }
+        for subview in root.subviews {
+            if let match = findFirst(type, in: subview) { return match }
+        }
+        return nil
+    }
+}
+
+private actor NoopHandoffReleaser: AttachmentHandoffReleasing {
+    func releaseAttachmentHandoff(lease: String) async throws {}
 }
