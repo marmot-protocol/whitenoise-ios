@@ -156,9 +156,75 @@ private struct ProfileGroupSummaryRow: View {
     }
 }
 
+/// Marmot operations for inviting one contact from their profile into an
+/// existing group. Revalidates live invite permission before every attempt.
+nonisolated struct AddToGroupInviteCalls: Sendable {
+    var canInvite: @MainActor (AppState, _ accountRef: String, _ groupIdHex: String) async throws -> Bool
+    var invite: @MainActor (
+        AppState, _ accountRef: String, _ groupIdHex: String, _ memberRef: String, _ initialAdminRefs: [String]
+    ) async throws -> GroupInviteResultFfi
+
+    static let live = AddToGroupInviteCalls(
+        canInvite: { appState, accountRef, groupIdHex in
+            try await appState.currentMarmotClient().groupManagementState(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex
+            ).canInvite
+        },
+        invite: { appState, accountRef, groupIdHex, memberRef, initialAdminRefs in
+            try await appState.currentMarmotClient().inviteMembersDetailed(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                memberRefs: [memberRef],
+                initialAdminRefs: initialAdminRefs
+            )
+        }
+    )
+
+    @MainActor
+    static func perform(
+        accountRef: String,
+        groupIdHex: String,
+        contactNpub: String,
+        role: GroupInviteRole,
+        prompter: GroupChangeAdvisoryPrompter,
+        using appState: AppState,
+        calls: AddToGroupInviteCalls = .live,
+        onAttempt: @MainActor () -> Void = {}
+    ) async throws -> SendSummaryFfi {
+        let initialAdminRefs = role == .admin ? [contactNpub] : []
+        return try await GroupChangeAdvisoryRetry.perform(
+            {
+                onAttempt()
+                guard try await calls.canInvite(appState, accountRef, groupIdHex) else {
+                    throw MarmotKitError.NotGroupAdmin(groupIdHex: groupIdHex)
+                }
+                // One contact: no summary means they couldn't be added and nothing changed.
+                return try await calls.invite(
+                    appState,
+                    accountRef,
+                    groupIdHex,
+                    contactNpub,
+                    initialAdminRefs
+                ).invite.requireSummary()
+            },
+            consent: { advisory in
+                await prompter.requestConsent(for: advisory, isInvite: true)
+            },
+            acknowledge: { advisory in
+                _ = try await appState.currentMarmotClient().acknowledgeGroupChangeAdvisory(
+                    advisory,
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex
+                )
+            }
+        )
+    }
+}
+
 /// Picker over the groups the viewer administers that don't yet include the
-/// contact. Selecting one publishes the invite; the engine enforces admin
-/// rights on the mutation path.
+/// contact. Selecting a group pushes a review step where the admin chooses
+/// Member (default) or Admin before publishing the invite.
 struct AddToGroupSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -169,8 +235,11 @@ struct AddToGroupSheet: View {
     var loadError: String?
     var onReload: @MainActor () async -> Void
     var onAdded: @MainActor () async -> Void = {}
+    var inviteCalls: AddToGroupInviteCalls = .live
 
     @State private var loadedKey: String?
+    @State private var selectedGroup: SharedGroupsProjection.SharedGroup?
+    @State private var selectedRole: GroupInviteRole = .member
     @State private var busyGroupIdHex: String?
     @State private var error: String?
     @State private var advisoryPrompter = GroupChangeAdvisoryPrompter()
@@ -181,13 +250,15 @@ struct AddToGroupSheet: View {
                 Section {
                     ForEach(isRefreshing || loadError != nil ? [] : groups) { group in
                         Button {
-                            Task { await add(to: group) }
+                            selectedRole = .member
+                            error = nil
+                            selectedGroup = group
                         } label: {
                             HStack {
                                 ProfileGroupSummaryRow(group: group)
-                                if busyGroupIdHex == group.groupIdHex {
-                                    ProgressView()
-                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
                             .contentShape(.rect)
                         }
@@ -200,7 +271,7 @@ struct AddToGroupSheet: View {
                     }
                 }
 
-                if let error, !isRefreshing {
+                if let error, !isRefreshing, selectedGroup == nil {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
@@ -229,6 +300,9 @@ struct AddToGroupSheet: View {
             .task(id: reloadKey) { await reload() }
             .navigationTitle("Add to Group")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $selectedGroup) { group in
+                reviewView(for: group)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -239,6 +313,61 @@ struct AddToGroupSheet: View {
         }
         .groupChangeAdvisoryAlert(advisoryPrompter)
         .onDisappear { advisoryPrompter.cancelPending() }
+    }
+
+    private func reviewView(for group: SharedGroupsProjection.SharedGroup) -> some View {
+        List {
+            Section {
+                ProfileGroupSummaryRow(group: group)
+                LabeledContent("Invitee", value: contactName)
+            }
+
+            Section {
+                ForEach(GroupInviteRole.allCases, id: \.self) { role in
+                    Button {
+                        selectedRole = role
+                    } label: {
+                        HStack {
+                            Text(role.label)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            if selectedRole == role {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busyGroupIdHex != nil)
+                    .accessibilityAddTraits(selectedRole == role ? .isSelected : [])
+                }
+            } header: {
+                Text("Role")
+            } footer: {
+                Text("Invited admins can manage members, edit group info, and change group settings.")
+            }
+
+            if let error {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Review Invite")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(busyGroupIdHex != nil)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(busyGroupIdHex != nil ? L10n.string("Inviting…") : L10n.string("Invite")) {
+                    Task { await add(to: group, role: selectedRole) }
+                }
+                .disabled(busyGroupIdHex != nil || isRefreshing || loadError != nil)
+            }
+        }
     }
 
     private var reloadKey: String {
@@ -256,7 +385,7 @@ struct AddToGroupSheet: View {
         loadedKey = key
     }
 
-    private func add(to group: SharedGroupsProjection.SharedGroup) async {
+    private func add(to group: SharedGroupsProjection.SharedGroup, role: GroupInviteRole) async {
         guard !isRefreshing, loadError == nil,
               busyGroupIdHex == nil, let accountRef = appState.activeAccountRef else { return }
         // Advanced to the runtime each attempt ran on, so a consented retry after a
@@ -266,17 +395,16 @@ struct AddToGroupSheet: View {
         defer { busyGroupIdHex = nil }
         error = nil
         do {
-            _ = try await GroupChangeAdvisoryRetry.perform(prompter: advisoryPrompter, isInvite: true, client: {
-                runtimeGeneration = appState.runtimeGeneration
-                return try appState.currentMarmotClient()
-            }, accountRef: accountRef, groupIdHex: group.groupIdHex) { client in
-                // One contact: no summary means they couldn't be added and nothing changed.
-                try await client.inviteMembersDetailed(
-                    accountRef: accountRef,
-                    groupIdHex: group.groupIdHex,
-                    memberRefs: [contactNpub]
-                ).invite.requireSummary()
-            }
+            _ = try await AddToGroupInviteCalls.perform(
+                accountRef: accountRef,
+                groupIdHex: group.groupIdHex,
+                contactNpub: contactNpub,
+                role: role,
+                prompter: advisoryPrompter,
+                using: appState,
+                calls: inviteCalls,
+                onAttempt: { runtimeGeneration = appState.runtimeGeneration }
+            )
             guard isCurrent(accountRef: accountRef, runtimeGeneration: runtimeGeneration) else { return }
             await onAdded()
             guard isCurrent(accountRef: accountRef, runtimeGeneration: runtimeGeneration) else { return }

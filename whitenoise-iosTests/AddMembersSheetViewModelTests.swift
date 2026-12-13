@@ -24,11 +24,197 @@ struct AddMembersSheetViewModelTests {
         #expect(model.error == "Recipient KeyPackage incompatible")
         #expect(model.selection.memberRefs == [alice.memberRef])
 
-        await model.invite(onSubmit: { refs in
-            #expect(refs == [alice.memberRef])
+        await model.invite(onSubmit: { submission in
+            #expect(submission == GroupInviteSubmission(memberRefs: [alice.memberRef], initialAdminRefs: []))
         }, dismiss: { dismissed = true })
         #expect(dismissed)
         #expect(model.error == nil)
+    }
+
+    @Test func inviteRolesDefaultToMemberTrackAdminSelectionsAndResetOnRemoval() {
+        let model = AddMembersSheetViewModel()
+        let alice = member(hexByte: "aa", npub: "npub1alice")
+        let bob = member(hexByte: "bb", npub: "npub1bob")
+        let carol = member(hexByte: "cc", npub: "npub1carol")
+
+        model.selection.add(alice)
+        model.selection.add(bob)
+        #expect(model.role(for: alice.accountIdHex) == .member)
+        #expect(model.role(for: bob.accountIdHex) == .member)
+        #expect(!model.hasSelectedAdmin)
+
+        // Unselected accounts cannot be granted admin role.
+        model.setRole(.admin, for: carol.accountIdHex)
+        #expect(model.role(for: carol.accountIdHex) == .member)
+
+        model.beginReview()
+        #expect(model.isReviewing)
+
+        model.setRole(.admin, for: alice.accountIdHex)
+        #expect(model.role(for: alice.accountIdHex) == .admin)
+        #expect(model.role(for: bob.accountIdHex) == .member)
+        #expect(model.hasSelectedAdmin)
+        #expect(model.submission == GroupInviteSubmission(
+            memberRefs: [alice.memberRef, bob.memberRef],
+            initialAdminRefs: [alice.memberRef]
+        ))
+
+        // Removing an admin invitee clears their role; re-adding starts back at Member.
+        #expect(model.remove(accountIdHex: alice.accountIdHex))
+        #expect(model.isReviewing)
+        #expect(model.role(for: alice.accountIdHex) == .member)
+        model.selection.add(alice)
+        #expect(model.role(for: alice.accountIdHex) == .member)
+
+        // Removing every invitee exits the review step cleanly.
+        #expect(model.remove(accountIdHex: alice.accountIdHex))
+        #expect(model.remove(accountIdHex: bob.accountIdHex))
+        #expect(!model.isReviewing)
+    }
+
+    @Test func inviteFailurePreservesConfirmedRolesThroughRetry() async {
+        let model = AddMembersSheetViewModel()
+        let alice = member(hexByte: "aa", npub: "npub1alice")
+        let bob = member(hexByte: "bb", npub: "npub1bob")
+        model.selection.add(alice)
+        model.selection.add(bob)
+        model.beginReview()
+        model.setRole(.admin, for: alice.accountIdHex)
+
+        var submissions: [GroupInviteSubmission] = []
+        var dismissed = false
+        await model.invite(onSubmit: { submission in
+            submissions.append(submission)
+            throw GroupChangeAdvisoryDeclined(advisory: .catchingUp)
+        }, dismiss: { dismissed = true })
+
+        #expect(!dismissed)
+        #expect(model.isReviewing)
+        #expect(model.role(for: alice.accountIdHex) == .admin)
+        #expect(model.role(for: bob.accountIdHex) == .member)
+
+        await model.invite(onSubmit: { submission in
+            submissions.append(submission)
+        }, dismiss: { dismissed = true })
+
+        #expect(dismissed)
+        #expect(submissions == [
+            GroupInviteSubmission(memberRefs: [alice.memberRef, bob.memberRef], initialAdminRefs: [alice.memberRef]),
+            GroupInviteSubmission(memberRefs: [alice.memberRef, bob.memberRef], initialAdminRefs: [alice.memberRef]),
+        ])
+    }
+
+    @Test func groupDetailsInviteForwardsInitialAdminsAndBlocksDemotedAdmin() async throws {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account"
+        let groupRecord = group(name: "Core", id: hex("11"))
+        let conversation = ConversationViewModel(appState: appState, group: groupRecord)
+        let adminState = managementState(isSelfAdmin: true, isLastAdmin: false)
+        conversation.applyGroupMutation(GroupMutationResultFfi(
+            summary: SendSummaryFfi(published: 1, messageIds: []),
+            details: GroupDetailsFfi(group: groupRecord, members: []),
+            managementState: adminState
+        ))
+
+        let marmot = GroupDetailsMarmotDouble()
+        var recordedCalls: [(members: [String], admins: [String])] = []
+        marmot.inviteMembers = { _, _, memberRefs, initialAdminRefs in
+            recordedCalls.append((memberRefs, initialAdminRefs))
+            return GroupInviteResultFfi(
+                invite: InviteMembersResultFfi(
+                    summary: SendSummaryFfi(published: 1, messageIds: []),
+                    memberOutcomes: []
+                ),
+                details: GroupDetailsFfi(group: groupRecord, members: []),
+                managementState: adminState
+            )
+        }
+        let detailsModel = groupDetailsModel(marmot: marmot)
+        detailsModel.conversation = conversation
+
+        let submission = GroupInviteSubmission(
+            memberRefs: ["npub1alice", "npub1bob"],
+            initialAdminRefs: ["npub1alice"]
+        )
+        try await detailsModel.invite(submission, using: appState)
+        #expect(recordedCalls.count == 1)
+        #expect(recordedCalls[0].members == ["npub1alice", "npub1bob"])
+        #expect(recordedCalls[0].admins == ["npub1alice"])
+
+        // Live admin demotion dismisses the sheet and blocks submission before reaching MDK.
+        detailsModel.showAddMembers = true
+        let demotedState = managementState(isSelfAdmin: false, isLastAdmin: false)
+        conversation.applyGroupMutation(GroupMutationResultFfi(
+            summary: SendSummaryFfi(published: 1, messageIds: []),
+            details: GroupDetailsFfi(group: groupRecord, members: []),
+            managementState: demotedState
+        ))
+        detailsModel.reconcileInviteAccess()
+        #expect(!detailsModel.showAddMembers)
+
+        await #expect(throws: MarmotKitError.NotGroupAdmin(groupIdHex: groupRecord.groupIdHex)) {
+            try await detailsModel.invite(submission, using: appState)
+        }
+        #expect(recordedCalls.count == 1)
+    }
+
+    @Test func addToGroupInviteAppliesSelectedRoleAndRevalidatesAdminPermission() async throws {
+        let appState = AppState.test()
+        let prompter = GroupChangeAdvisoryPrompter()
+        let groupRecord = group(name: "Design", id: hex("22"))
+        var canInvite = true
+        var recorded: [(member: String, admins: [String])] = []
+
+        let calls = AddToGroupInviteCalls(
+            canInvite: { _, _, _ in canInvite },
+            invite: { _, _, _, memberRef, initialAdminRefs in
+                recorded.append((memberRef, initialAdminRefs))
+                return GroupInviteResultFfi(
+                    invite: InviteMembersResultFfi(
+                        summary: SendSummaryFfi(published: 1, messageIds: []),
+                        memberOutcomes: []
+                    ),
+                    details: GroupDetailsFfi(group: groupRecord, members: []),
+                    managementState: managementState(isSelfAdmin: true, isLastAdmin: false)
+                )
+            }
+        )
+
+        _ = try await AddToGroupInviteCalls.perform(
+            accountRef: "account",
+            groupIdHex: groupRecord.groupIdHex,
+            contactNpub: "npub1bob",
+            role: .member,
+            prompter: prompter,
+            using: appState,
+            calls: calls
+        )
+        _ = try await AddToGroupInviteCalls.perform(
+            accountRef: "account",
+            groupIdHex: groupRecord.groupIdHex,
+            contactNpub: "npub1alice",
+            role: .admin,
+            prompter: prompter,
+            using: appState,
+            calls: calls
+        )
+        #expect(recorded.count == 2)
+        #expect(recorded[0].member == "npub1bob" && recorded[0].admins.isEmpty)
+        #expect(recorded[1].member == "npub1alice" && recorded[1].admins == ["npub1alice"])
+
+        canInvite = false
+        await #expect(throws: MarmotKitError.NotGroupAdmin(groupIdHex: groupRecord.groupIdHex)) {
+            _ = try await AddToGroupInviteCalls.perform(
+                accountRef: "account",
+                groupIdHex: groupRecord.groupIdHex,
+                contactNpub: "npub1carol",
+                role: .admin,
+                prompter: prompter,
+                using: appState,
+                calls: calls
+            )
+        }
+        #expect(recorded.count == 2)
     }
 
     @Test func keyPackagePrewarmCoalescesRapidSelectionChanges() async {

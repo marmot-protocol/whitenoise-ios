@@ -81,20 +81,30 @@ final class GroupDetailsViewModel {
         cleanupTranscriptExportFile()
     }
 
-    func invite(refs: [String], using appState: AppState) async throws {
+    func invite(_ submission: GroupInviteSubmission, using appState: AppState) async throws {
         guard let conversation, let accountRef = appState.activeAccountRef else { throw GroupDetailsActionError.noActiveAccount }
         // Throwing keeps the caller from treating a skipped invite as success
         // (the sheet would dismiss and drop the staged selection).
         guard !membershipActionInFlight else { throw GroupDetailsActionError.operationInFlight }
+        guard conversation.canInviteMembers else {
+            let error = MarmotKitError.NotGroupAdmin(groupIdHex: conversation.group.groupIdHex)
+            handleActionError(error, title: L10n.string("Invite failed"), using: appState)
+            throw error
+        }
         membershipActionInFlight = true
         defer { membershipActionInFlight = false }
         do {
             appState.present(.warning(L10n.string("Inviting members…"), message: L10n.string("Publishing group update.")))
-            let result = try await performGroupChange(accountRef: accountRef, isInvite: true, using: appState) { client in
-                try await client.inviteMembersDetailed(
-                    accountRef: accountRef,
-                    groupIdHex: conversation.group.groupIdHex,
-                    memberRefs: refs
+            let result = try await performGroupChange(accountRef: accountRef, isInvite: true, using: appState) {
+                guard conversation.canInviteMembers else {
+                    throw MarmotKitError.NotGroupAdmin(groupIdHex: conversation.group.groupIdHex)
+                }
+                return try await self.marmotCalls.inviteMembers(
+                    appState,
+                    accountRef,
+                    conversation.group.groupIdHex,
+                    submission.memberRefs,
+                    submission.initialAdminRefs
                 )
             }
             conversation.applyGroupMutation(result)
@@ -110,7 +120,7 @@ final class GroupDetailsViewModel {
             } else {
                 Haptics.success()
                 appState.present(.success(
-                    L10n.plural("Invited %lld members", Int64(refs.count)),
+                    L10n.plural("Invited %lld members", Int64(submission.memberRefs.count)),
                     message: publishMessage(for: summary)
                 ))
             }
@@ -120,6 +130,14 @@ final class GroupDetailsViewModel {
             // The sheet stays open on this error, so it must name who failed too.
             throw (error as? GroupMembersUnavailableError)?.naming { appState.knownDisplayName(forAccountIdHex: $0) }
                 ?? error
+        }
+    }
+
+    /// Dismisses the add-members sheet if the viewer loses invite permission
+    /// while browsing or reviewing invitees.
+    func reconcileInviteAccess() {
+        if conversation?.canInviteMembers != true, !membershipActionInFlight {
+            showAddMembers = false
         }
     }
 

@@ -5,6 +5,9 @@ import MarmotKit
 /// their call site resolved; the ones that take `AppState` resolve it themselves,
 /// right before the call, as their call sites did.
 nonisolated struct GroupDetailsMarmotCalls: Sendable {
+    var inviteMembers: @MainActor (
+        AppState, _ accountRef: String, _ groupIdHex: String, _ memberRefs: [String], _ initialAdminRefs: [String]
+    ) async throws -> GroupInviteResultFfi
     var updateGroupProfile: @MainActor (
         MarmotClient, _ accountRef: String, _ groupIdHex: String, _ name: String, _ description: String
     ) async throws -> SendSummaryFfi
@@ -42,6 +45,14 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
     ) async throws -> Void
 
     static let marmot = GroupDetailsMarmotCalls(
+        inviteMembers: { appState, accountRef, groupIdHex, memberRefs, initialAdminRefs in
+            try await appState.currentMarmotClient().inviteMembersDetailed(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                memberRefs: memberRefs,
+                initialAdminRefs: initialAdminRefs
+            )
+        },
         updateGroupProfile: { client, accountRef, groupIdHex, name, description in
             try await client.updateGroupProfile(
                 accountRef: accountRef,
