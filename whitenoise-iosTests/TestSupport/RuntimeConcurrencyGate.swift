@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 actor AsyncTestGate {
@@ -13,6 +14,25 @@ actor AsyncTestGate {
         await acquire()
         defer { release() }
         return try await operation()
+    }
+
+    // Timestamp the handoff on the actor. Return errors as data so the caller
+    // can record a failed case after giving the next waiter its permit.
+    func withTimedLock(
+        _ operation: @Sendable () async throws -> Void
+    ) async -> (acquired: Date, released: Date, result: Result<Void, Error>) {
+        await acquire()
+        let acquired = Date()
+        let result: Result<Void, Error>
+        do {
+            try await operation()
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        let released = Date()
+        release()
+        return (acquired, released, result)
     }
 
     private func acquire() async {
@@ -59,12 +79,51 @@ struct MarmotRuntimeConcurrencyLimit: SuiteTrait, TestTrait, TestScoping {
         performing function: @concurrent @Sendable () async throws -> Void
     ) async throws {
         guard testCase != nil else { return try await function() }
-        let trace = GateTrace.shared
+        guard let trace = GateTrace.shared else {
+            return try await marmotRuntimeTestGate.withLock { try await function() }
+        }
+        let bootstrap = test.id.nameComponents.first == "AppStateBootstrapTests" ? BootstrapTrace() : nil
         let requested = Date()
-        try await marmotRuntimeTestGate.withLock {
-            let acquired = Date()
-            defer { trace?.record(test: test, requested: requested, acquired: acquired, released: Date()) }
-            try await function()
+        let hold = await marmotRuntimeTestGate.withTimedLock {
+            if let bootstrap {
+                try await BootstrapTrace.$current.withValue(bootstrap) { try await function() }
+            } else {
+                try await function()
+            }
+        }
+        trace.record(test: test, requested: requested, acquired: hold.acquired, released: hold.released, bootstrap: bootstrap)
+        try hold.result.get()
+    }
+}
+
+/// Collect marks in memory for one permit holder, including its cleanup.
+/// Fixed labels only. Never capture case arguments or fixture data.
+final class BootstrapTrace: Sendable {
+    @TaskLocal static var current: BootstrapTrace?
+
+    private struct Mark {
+        let name: String
+        let at: TimeInterval
+        let durationMs: UInt64?
+        let outcome: String?
+    }
+
+    private let marks = Mutex<[Mark]>([])
+
+    static func mark(_ name: StaticString, durationMs: UInt64? = nil, outcome: StaticString? = nil) {
+        current?.marks.withLock {
+            $0.append(Mark(name: name.description, at: Date().timeIntervalSince1970,
+                           durationMs: durationMs, outcome: outcome?.description))
+        }
+    }
+
+    func snapshot(through release: Date) -> [[String: Any]] {
+        let captured = marks.withLock { $0 }
+        return captured.filter { $0.at <= release.timeIntervalSince1970 }.map { mark in
+            var fields: [String: Any] = ["name": mark.name, "at": mark.at]
+            fields["durationMs"] = mark.durationMs
+            fields["outcome"] = mark.outcome
+            return fields
         }
     }
 }
@@ -97,13 +156,14 @@ final class GateTrace: Sendable {
         self.path = path
     }
 
-    func record(test: Test, requested: Date, acquired: Date, released: Date) {
-        let record: [String: Any] = [
+    func record(test: Test, requested: Date, acquired: Date, released: Date, bootstrap: BootstrapTrace?) {
+        var record: [String: Any] = [
             "test": String(describing: test.id),
             "requested": requested.timeIntervalSince1970,
             "acquired": acquired.timeIntervalSince1970,
             "released": released.timeIntervalSince1970,
         ]
+        record["bootstrap"] = bootstrap?.snapshot(through: released)
         guard var data = try? JSONSerialization.data(withJSONObject: record) else { return }
         data.append(0x0A)
         lock.lock()

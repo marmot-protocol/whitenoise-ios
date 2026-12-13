@@ -7,6 +7,11 @@ on:
       - master
       - develop
   workflow_dispatch:
+    inputs:
+      collect_timing:
+        description: Collect build, simulator and runtime gate timings
+        type: boolean
+        default: false
   schedule:
     # Daily full verification on develop at 05:17 UTC (after nightly staging build).
     - cron: "17 5 * * *"
@@ -173,7 +178,17 @@ jobs:
         # generated Swift that recompiles most of the app), which takes about
         # 30 minutes to build before ~15 minutes of tests.
         timeout-minutes: 50
+        env:
+          WN_TEST_TIMING_DIR: ${{ github.event_name == 'workflow_dispatch' && inputs.collect_timing && runner.temp || '' }}
         run: ./scripts/test.sh
+
+      - name: Collect runtime gate traces
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.collect_timing
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          source scripts/ci/test-timing.sh
+          collect_ci_gate_traces "$RUNNER_TEMP"
 
       - name: Save compilation cache
         if: always() && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')
@@ -188,6 +203,17 @@ jobs:
         with:
           name: TestResults
           path: build/TestResults.xcresult
+          if-no-files-found: warn
+
+      # Raw Xcode logs can include test arguments. Upload only the timing files.
+      - name: Upload test timings
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.collect_timing
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: TestTiming-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wn-timing.*/report/*
+          retention-days: 7
           if-no-files-found: warn
 
   # Single required status for branch protection on both develop and master.

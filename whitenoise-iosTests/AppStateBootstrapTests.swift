@@ -2021,20 +2021,28 @@ struct AppStateBootstrapTests {
     @Test func preBootstrapBackgroundSuspensionIsReleasedByForegroundReturn() async throws {
         let appState = try testAppState()
 
+        BootstrapTrace.mark("suspension.request")
         let suspension = appState.startRuntimeSuspension()
         var suspensionCompleted = false
         let observer = Task { @MainActor in
             await suspension.value
             suspensionCompleted = true
         }
+        BootstrapTrace.mark("yield.begin")
         await Task.yield()
+        BootstrapTrace.mark("yield.end")
 
         #expect(!suspensionCompleted)
 
+        BootstrapTrace.mark("activation.request")
         let activation = appState.startForegroundActivation()
+        BootstrapTrace.mark("activation.scheduled")
         await suspension.value
+        BootstrapTrace.mark("suspension.joined")
         await activation.value
+        BootstrapTrace.mark("activation.joined")
         await observer.value
+        BootstrapTrace.mark("observer.joined")
 
         #expect(suspensionCompleted)
         #expect(appState.isAppSceneActive)
@@ -4004,6 +4012,7 @@ struct AppStateBootstrapTests {
             await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
         }
         await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        BootstrapTrace.mark("push.registrationCancelled")
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -4012,6 +4021,7 @@ struct AppStateBootstrapTests {
             await appState.restorePendingNativePush()
         }
         await checkpoint.waitUntilPaused()
+        BootstrapTrace.mark("push.restorePaused")
 
         // Explicit disable supersedes the paused restore pass before writing.
         let disable = Task { @MainActor in
@@ -4021,8 +4031,10 @@ struct AppStateBootstrapTests {
             !appState.nativePushRestoreIntents.accountRefs.contains(account.label)
         }
         await checkpoint.release()
+        BootstrapTrace.mark("push.restoreReleased")
         _ = try await disable.value
         await restore.value
+        BootstrapTrace.mark("push.restoreJoined")
 
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
         #expect(appState.nativePushRestoreIntents.accountRefs.isEmpty)
@@ -4263,7 +4275,9 @@ struct AppStateBootstrapTests {
         #expect(!appState.isAccountExitInProgress)
 
         var failure: Toast?
+        BootstrapTrace.mark("signOut.begin")
         let signedOut = await appState.signOut(onError: { failure = $0 })
+        BootstrapTrace.mark("signOut.end")
 
         // The guard clears on every exit path, including a failed sign-out.
         #expect(!appState.isAccountExitInProgress)
@@ -4403,6 +4417,8 @@ struct AppStateBootstrapTests {
         mutationDrainSleeper: @escaping RuntimeLifecycle.RetrySleeper = RuntimeLifecycle.defaultRetrySleeper,
         nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) throws -> AppState {
+        BootstrapTrace.mark("fixture.begin")
+        defer { BootstrapTrace.mark("fixture.end") }
         resetPersistedActiveAccountRef()
         return try ownedAppState(
             client: try ownedTestClient(relayUrls: relayUrls),
@@ -4423,7 +4439,9 @@ struct AppStateBootstrapTests {
     private func ownedTestClient(
         relayUrls: [String] = MarmotClient.unreachableTestRelays
     ) throws -> MarmotClient {
-        try TestRuntimeScope.own(MarmotClient.testClient(relayUrls: relayUrls), ownsRoot: true)
+        BootstrapTrace.mark("client.begin")
+        defer { BootstrapTrace.mark("client.end") }
+        return try TestRuntimeScope.own(MarmotClient.testClient(relayUrls: relayUrls), ownsRoot: true)
     }
 
     /// Reopens an owned root, as a relaunch would. The root is removed by the
@@ -4452,7 +4470,30 @@ struct AppStateBootstrapTests {
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) throws -> AppState {
-        try TestRuntimeScope.own(AppState.test(
+        // Forward the lifecycle's existing measurements unchanged. These spans
+        // overlap the awaiting tasks and must not be added to their wall time.
+        let recorder: RuntimeLifecycle.HostPerformanceRecorder
+        if BootstrapTrace.current != nil {
+            recorder = { client, operation, durationMs, outcome in
+                let status: StaticString = switch outcome {
+                case .success: "success"
+                case .failure: "failure"
+                case .cancelled: "cancelled"
+                case .timeout: "timeout"
+                case .unavailable: "unavailable"
+                @unknown default: "unknown"
+                }
+                switch operation {
+                case .runtimeInit: BootstrapTrace.mark("runtime.init", durationMs: durationMs, outcome: status)
+                case .accountLoad: BootstrapTrace.mark("accounts.load", durationMs: durationMs, outcome: status)
+                default: break
+                }
+                hostPerformanceRecorder(client, operation, durationMs, outcome)
+            }
+        } else {
+            recorder = hostPerformanceRecorder
+        }
+        return try TestRuntimeScope.own(AppState.test(
             client: client,
             notifications: notifications,
             signUpDraftStore: signUpDraftStore,
@@ -4465,7 +4506,7 @@ struct AppStateBootstrapTests {
             runtimeConstructionRetryPolicy: runtimeConstructionRetryPolicy,
             mutationDrainSleeper: mutationDrainSleeper,
             notificationCatchUpCalls: notificationCatchUpCalls,
-            hostPerformanceRecorder: hostPerformanceRecorder,
+            hostPerformanceRecorder: recorder,
             retentionSweepSleep: retentionSweepSleep,
             accountRefreshReads: accountRefreshReads,
             nativePushRestoreOperations: nativePushRestoreOperations
@@ -4490,9 +4531,13 @@ struct AppStateBootstrapTests {
             refreshReads: refreshReads, mutationDrainSleeper: mutationDrainSleeper,
             nativePushRestoreOperations: nativePushRestoreOperations
         )
+        BootstrapTrace.mark("bootstrap.begin")
         await appState.bootstrap()
+        BootstrapTrace.mark("bootstrap.end")
         #expect(appState.phase == .onboarding)
+        BootstrapTrace.mark("identity.begin")
         let account = try await appState.createIdentity()
+        BootstrapTrace.mark("identity.end")
         #expect(appState.phase == .ready)
         return (appState, [account])
     }
@@ -4523,7 +4568,9 @@ struct AppStateBootstrapTests {
 
     private func stopReadyRuntime(_ appState: AppState) async {
         guard appState.phase == .ready || appState.notificationSubscriptionActive else { return }
+        BootstrapTrace.mark("stop.begin")
         await appState.startRuntimeSuspension().value
+        BootstrapTrace.mark("stop.end")
         resetPersistedActiveAccountRef()
     }
 

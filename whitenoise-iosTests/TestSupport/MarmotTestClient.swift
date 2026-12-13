@@ -154,11 +154,14 @@ final class TestRuntimeScope: Sendable {
 
     /// Returns the shutdown errors; the caller decides whether they fail the test.
     fileprivate func close() async -> [any Error] {
+        BootstrapTrace.mark("cleanup.begin")
+        defer { BootstrapTrace.mark("cleanup.end") }
         let snapshot = owned.withLock { owned in
             defer { owned = Owned() }
             return owned
         }
         let live = await Self.suspend(snapshot.appStates)
+        BootstrapTrace.mark("cleanup.suspended")
         var errors: [any Error] = []
         for runtime in live.map(\.marmot) + snapshot.clients.map(\.marmot) + snapshot.runtimes {
             do {
@@ -167,6 +170,7 @@ final class TestRuntimeScope: Sendable {
                 errors.append(error)
             }
         }
+        BootstrapTrace.mark("cleanup.closed")
         // A failed shutdown may leave a runtime open on any owned root (an
         // AppState can rebuild one there), so keep them all, as `withTestClient` does.
         guard errors.isEmpty else { return errors }
@@ -203,6 +207,7 @@ struct ClosesTestRuntimes: SuiteTrait, TestTrait, TestScoping {
         guard testCase != nil else { return try await function() }
         let scope = TestRuntimeScope()
         try await TestRuntimeScope.$current.withValue(scope) {
+            BootstrapTrace.mark("scope.begin")
             do {
                 try await function()
             } catch {
