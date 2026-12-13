@@ -302,6 +302,41 @@ nonisolated enum ChatMuteStore {
         setNotifyMode(mode, accountIdHex: accountIdHex, groupIdHex: groupIdHex, defaults: defaults)
     }
 
+    /// Moves per-chat mute and notify-mode preferences when a chat upgrades via
+    /// MLS ReInit to a successor group ID. Preserves any preference already set
+    /// on the successor ID.
+    static func migrateGroup(
+        accountIdHex: String,
+        from oldGroupIdHex: String,
+        to newGroupIdHex: String,
+        defaults: UserDefaults? = ChatMuteStore.defaults
+    ) {
+        guard let defaults,
+              let oldKey = key(accountIdHex: accountIdHex, groupIdHex: oldGroupIdHex),
+              let newKey = key(accountIdHex: accountIdHex, groupIdHex: newGroupIdHex),
+              oldKey != newKey
+        else { return }
+        var muted = storedMutedChatKeys(defaults: defaults)
+        if muted.remove(oldKey) != nil {
+            muted.insert(newKey)
+            defaults.set(Array(muted), forKey: storageKey)
+        }
+        var modes = (defaults.dictionary(forKey: notifyModeStorageKey) as? [String: String]) ?? [:]
+        if let oldMode = modes.removeValue(forKey: oldKey) {
+            if modes[newKey] == nil {
+                modes[newKey] = oldMode
+            }
+            defaults.set(modes, forKey: notifyModeStorageKey)
+        }
+        var deadlines = mutedUntilByChatKey(defaults: defaults)
+        if let oldDeadline = deadlines.removeValue(forKey: oldKey) {
+            if deadlines[newKey] == nil {
+                deadlines[newKey] = oldDeadline
+            }
+            defaults.set(deadlines, forKey: mutedUntilStorageKey)
+        }
+    }
+
     /// Normalizes a key component and rejects blank or separator-bearing input.
     /// The `:` guard keeps the `account:group` join unambiguous at this
     /// documented trust boundary — without it, `("aa:bb", "cc")` and

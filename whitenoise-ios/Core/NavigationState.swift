@@ -124,6 +124,12 @@ final class NavigationState {
         }
     }
 
+    @MainActor
+    func followReinitializedChat(from oldGroupIdHex: String, to newGroupIdHex: String) {
+        guard let current = visibleChat, current.groupIdHex == oldGroupIdHex else { return }
+        visibleChat = VisibleChatRoute(accountRef: current.accountRef, groupIdHex: newGroupIdHex)
+    }
+
     func isViewingNotificationDestination(
         accountRef: String,
         groupIdHex: String,

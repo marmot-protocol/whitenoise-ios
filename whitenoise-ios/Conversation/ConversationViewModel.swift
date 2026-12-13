@@ -649,8 +649,13 @@ final class ConversationViewModel {
         conversationWindow.map { $0.header.lifecycle == .disbanded } ?? (group.disbanded || managementState?.lifecycleState == .disbanded)
     }
 
+    var isGroupReinitialized: Bool {
+        conversationWindow.map { $0.header.lifecycle == .reinitialized }
+            ?? (group.reinitialized || managementState?.lifecycleState == .reinitialized)
+    }
+
     var isGroupDisbandingOrDisbanded: Bool {
-        isGroupDisbanding || isGroupDisbanded
+        isGroupDisbanding || isGroupDisbanded || isGroupReinitialized
     }
 
     var isGroupUnrecoverable: Bool {
@@ -767,6 +772,11 @@ final class ConversationViewModel {
     var inactiveGroupMessage: String? {
         guard !canSendMessages else { return nil }
         if !timelineStore.canStageOutgoingMessage { return L10n.string("Waiting for pending messages to resolve.") }
+        if isGroupReinitialized {
+            return GroupManagementPresentation.reinitializedComposerMessage(
+                successorStatus: group.successorStatus
+            )
+        }
         if isGroupDisbanded {
             return GroupManagementPresentation.disbandedComposerMessage
         }
@@ -3642,9 +3652,22 @@ final class ConversationViewModel {
     }
 
     func applyGroupRecord(_ record: AppGroupRecordFfi) {
+        let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: record.leaveRequestPending)
         applyGroupMlsTrackedChanges {
             group = record
+        }
+        if record.groupIdHex != previousGroupID {
+            if let myAccountId {
+                ChatMuteStore.migrateGroup(
+                    accountIdHex: myAccountId,
+                    from: previousGroupID,
+                    to: record.groupIdHex
+                )
+            }
+            if let appState, appState.visibleChat?.groupIdHex == previousGroupID {
+                appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
+            }
         }
     }
 
@@ -3904,6 +3927,14 @@ final class ConversationViewModel {
                 appState.present(UserFacingError.toast(
                     title: L10n.string("Couldn't confirm invitation"),
                     error: error
+                ))
+                return nil
+            } catch MarmotKitError.PeerPqKeyUnconfirmed {
+                await appState.peerPqKeyAlerts.refresh(using: appState)
+                Haptics.error()
+                appState.present(UserFacingError.toast(
+                    title: L10n.string("Security key needs confirmation"),
+                    error: MarmotKitError.PeerPqKeyUnconfirmed
                 ))
                 return nil
             } catch MarmotKitError.GroupInviteNotPending {

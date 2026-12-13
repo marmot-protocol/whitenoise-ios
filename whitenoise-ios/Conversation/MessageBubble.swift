@@ -784,6 +784,8 @@ struct MessageBubble: View {
         .sheet(item: $pendingExternalLink) { link in
             MessageLinkActionSheet(
                 url: link.url,
+                displayHost: link.displayHost,
+                confirmationReasons: link.confirmationReasons,
                 onOpen: {
                     pendingExternalLink = nil
                     openURL(link.url)
@@ -1618,6 +1620,36 @@ struct MessageBubble: View {
     }
 
     private func handleMessageLink(_ url: URL) -> OpenURLAction.Result {
+        if let verdict = MarkdownMessageBuilder.linkVerdicts(in: record.contentTokens)[url] {
+            switch verdict {
+            case .inert:
+                return .discarded
+            case .inApp(let raw):
+                let target = URL(string: raw) ?? url
+                switch MessageLinkPolicy.action(for: target) {
+                case .openProfile(let npub):
+                    if displaysReader { readerProfile = npub } else { appState.presentProfile(npub: npub) }
+                    return .handled
+                case .openChat(let groupIdHex):
+                    appState.presentChat(groupIdHex: groupIdHex)
+                    return .handled
+                case .confirmExternal, .blocked:
+                    return .discarded
+                }
+            case .external(let raw, let displayHost, let reasons):
+                let target = URL(string: raw) ?? url
+                if reasons.isEmpty {
+                    openURL(target)
+                } else {
+                    pendingExternalLink = PendingMessageExternalLink(
+                        url: target,
+                        displayHost: displayHost,
+                        confirmationReasons: reasons
+                    )
+                }
+                return .handled
+            }
+        }
         switch MessageLinkPolicy.action(for: url) {
         case .openProfile(let npub):
             if displaysReader { readerProfile = npub } else { appState.presentProfile(npub: npub) }
@@ -2170,6 +2202,8 @@ private struct ReactionMetadataRowLayout: Layout {
 
 private struct PendingMessageExternalLink: Identifiable, Equatable {
     let url: URL
+    var displayHost: MarkdownLinkDisplayHostFfi?
+    var confirmationReasons: [MarkdownLinkConfirmationReasonFfi] = []
 
     var id: String { url.absoluteString }
 }
@@ -2177,6 +2211,53 @@ private struct PendingMessageExternalLink: Identifiable, Equatable {
 nonisolated enum MessageExternalLinkConfirmation {
     private static let maxDisplayedHostCharacters = 96
     private static let maxDisplayedURLCharacters = 180
+
+    static func displayText(
+        for url: URL,
+        displayHost: MarkdownLinkDisplayHostFfi?,
+        reasons: [MarkdownLinkConfirmationReasonFfi]
+    ) -> String {
+        let base: String
+        let displayedURL = elided(ContentSanitizer.textRun(url.absoluteString), maxCharacters: maxDisplayedURLCharacters)
+        if let displayHost {
+            let unicode = elided(ContentSanitizer.textRun(displayHost.unicode), maxCharacters: maxDisplayedHostCharacters)
+            let ascii = elided(ContentSanitizer.textRun(displayHost.ascii), maxCharacters: maxDisplayedHostCharacters)
+            let hostText: String = if !unicode.isEmpty, unicode.caseInsensitiveCompare(ascii) != .orderedSame {
+                L10n.formatted("%@ (IDN/punycode: %@)", unicode, ascii)
+            } else if !ascii.isEmpty {
+                ascii
+            } else {
+                unicode
+            }
+            base = hostText.isEmpty
+                ? L10n.formatted("This link opens:\n%@", displayedURL)
+                : L10n.formatted("This link opens %@:\n%@", hostText, displayedURL)
+        } else {
+            base = displayText(for: url)
+        }
+        let notes = reasons.map(reasonDescription)
+        guard !notes.isEmpty else { return base }
+        return "\(base)\n\n\(notes.joined(separator: "\n"))"
+    }
+
+    static func reasonDescription(_ reason: MarkdownLinkConfirmationReasonFfi) -> String {
+        switch reason {
+        case .labelNotUrl:
+            L10n.string("• The link text differs from the destination address.")
+        case .labelHiddenCharacters:
+            L10n.string("• The link text contains hidden or bidirectional characters.")
+        case .internationalizedHost:
+            L10n.string("• The domain uses internationalized characters (punycode).")
+        case .ipAddressHost:
+            L10n.string("• The destination uses a raw IP address instead of a domain name.")
+        case .nonPublicHost:
+            L10n.string("• The destination points to a local or non-public network address.")
+        case .userinfo:
+            L10n.string("• The address includes a username or password prefix.")
+        case .nonDefaultPort:
+            L10n.string("• The address uses a non-standard port.")
+        }
+    }
 
     static func displayText(for url: URL) -> String {
         let displayedURL = elided(ContentSanitizer.textRun(url.absoluteString), maxCharacters: maxDisplayedURLCharacters)

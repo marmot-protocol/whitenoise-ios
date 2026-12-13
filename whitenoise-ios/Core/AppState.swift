@@ -584,6 +584,8 @@ final class AppState {
     var groupMembershipUpdate: GroupRecoveryUpdate?
     var groupProjectionUpdate: GroupRecoveryUpdate?
     let historyNotices = HistoryNoticeStore()
+    /// Open peer post-quantum key-change alerts for the active account.
+    let peerPqKeyAlerts = PeerPqKeyAlertStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
@@ -639,6 +641,9 @@ final class AppState {
         }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
+        }
+        if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await peerPqKeyAlerts.refresh(using: self) }
         }
         deviceLinks.observe(event, using: self)
         let noticeAccountID: String
@@ -1534,6 +1539,7 @@ final class AppState {
     func resetInMemoryStateForErasure() {
         deviceLinks.resetForErasure()
         historyNotices.clear()
+        peerPqKeyAlerts.clear()
         recentDirectChatPeers = RecentDirectChatPeerStore()
         recentCreatedChatRows = RecentCreatedChatRowStore()
         pendingAccountSetupReadiness.removeAll()

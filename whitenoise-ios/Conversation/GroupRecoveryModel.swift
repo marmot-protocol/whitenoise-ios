@@ -16,6 +16,10 @@ final class GroupRecoveryModel {
     private(set) var refusedRelays: [GroupCommitRefusedRelayFfi] = []
     private(set) var isDismissingRefusal = false
     private(set) var refusalDismissError: String?
+    /// Set when a reinitialized group's successor didn't arrive within MDK's window.
+    private(set) var reinitSuccessorNotReceived = false
+    private(set) var isDismissingReinitNotice = false
+    private(set) var reinitDismissError: String?
     private var generation = UUID()
     private var readTicket = UUID()
     private var accountRef: String?
@@ -35,6 +39,9 @@ final class GroupRecoveryModel {
         refusedRelays = []
         isDismissingRefusal = false
         refusalDismissError = nil
+        reinitSuccessorNotReceived = false
+        isDismissingReinitNotice = false
+        reinitDismissError = nil
     }
 
     func refresh(using appState: AppState, groupID: String) async {
@@ -59,7 +66,13 @@ final class GroupRecoveryModel {
         // nil delivery: nothing owed and every refusal acknowledged. A failed read keeps the last answer.
         let delivery: GroupCommitDeliveryFfi?? = try? await client.groupCommitDelivery(
             accountRef: account, groupIdHex: groupID)
+        // Re-read the group record so MDK recomputes `successorStatus` (e.g. `.notReceived` after 1 day).
+        let groupRecord = (try? await client.groupDetails(accountRef: account, groupIdHex: groupID))?.group
         guard !Task.isCancelled, generation == context, readTicket == ticket, matches(appState) else { return }
+        if let groupRecord {
+            reinitSuccessorNotReceived = groupRecord.reinitialized && groupRecord.successorStatus == .notReceived
+            if !reinitSuccessorNotReceived { reinitDismissError = nil }
+        }
         if case .some(let delivery) = delivery {
             refusedRelays = delivery?.refusedRelays ?? []
         }
@@ -124,6 +137,29 @@ final class GroupRecoveryModel {
         await refresh(using: appState, groupID: groupID)
     }
 
+    /// Dismisses MDK's "successor group not received" notice; the chat stays read-only history.
+    func dismissReinitSuccessorNotice(using appState: AppState, groupID: String) async {
+        guard !isDismissingReinitNotice, matches(appState), let accountRef else { return }
+        let context = generation
+        isDismissingReinitNotice = true
+        reinitDismissError = nil
+        readTicket = UUID()
+        defer { if generation == context { isDismissingReinitNotice = false } }
+        do {
+            let lease = try appState.runtimeLifecycle.beginForegroundRuntimeMutation()
+            defer { appState.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
+            try await lease.client.dismissReinitSuccessorNotice(accountRef: accountRef, groupIdHex: groupID)
+        } catch {
+            guard generation == context, matches(appState) else { return }
+            reinitDismissError = UserFacingError.message(
+                for: error, fallbackMessage: L10n.string("Couldn’t dismiss this notice. Try again.")
+            )
+            return
+        }
+        guard generation == context, matches(appState) else { return }
+        await refresh(using: appState, groupID: groupID)
+    }
+
     func decide(_ offer: GroupRejoinInvitationFfi, confirm: Bool, using appState: AppState) async -> Bool {
         guard !isBusy, matches(appState), let accountRef,
               let status, Self.containsDisplayedOffer(offer, in: status) else { return false }
@@ -167,15 +203,20 @@ final class GroupRecoveryModel {
             status: status,
             errorMessage: errorMessage,
             syncParked: syncParked,
-            hasCommitRefusal: !refusedRelays.isEmpty
+            hasCommitRefusal: !refusedRelays.isEmpty,
+            reinitSuccessorNotReceived: reinitSuccessorNotReceived
         )
     }
 
     /// Whether the recovery area has anything to show, so it takes no space otherwise.
     static func hasContent(
-        status: GroupRecoveryStatusFfi?, errorMessage: String?, syncParked: Bool, hasCommitRefusal: Bool
+        status: GroupRecoveryStatusFfi?,
+        errorMessage: String?,
+        syncParked: Bool,
+        hasCommitRefusal: Bool,
+        reinitSuccessorNotReceived: Bool = false
     ) -> Bool {
-        guard errorMessage == nil, !syncParked, !hasCommitRefusal else { return true }
+        guard errorMessage == nil, !syncParked, !hasCommitRefusal, !reinitSuccessorNotReceived else { return true }
         guard let status else { return false }
         return !status.rejoinInvitations.isEmpty || status.automaticRecoveryFailed || status.historyMayBeIncomplete
             || status.pendingReinvites > 0 || status.failedReinvites > 0

@@ -6,6 +6,33 @@ import MarmotKit
 nonisolated enum MessageRetentionSweepPolicy {
 
     static let sweepIntervalNanoseconds: UInt64 = 30_000_000_000
+    static let minimumWakeGapNanoseconds: UInt64 = 5_000_000_000
+    static let failureBackoffNanoseconds: UInt64 = 60_000_000_000
+    static let idlePollIntervalNanoseconds: UInt64 = 60_000_000_000
+    static let maxWakeIntervalNanoseconds: UInt64 = 300_000_000_000
+
+    /// Computes the next wake delay from MDK's `nextRetentionSweepDue` results
+    /// across accounts. Applies a minimum gap so deferred groups never busy-loop,
+    /// backs off on prune failures, and caps the maximum wait.
+    static func nextWakeNanoseconds(
+        dueAtMsValues: [UInt64?],
+        hadFailure: Bool,
+        nowMs: UInt64
+    ) -> UInt64 {
+        if hadFailure {
+            return failureBackoffNanoseconds
+        }
+        guard let earliestDueMs = dueAtMsValues.compactMap({ $0 }).min() else {
+            return idlePollIntervalNanoseconds
+        }
+        guard earliestDueMs > nowMs else {
+            return minimumWakeGapNanoseconds
+        }
+        let deltaMs = earliestDueMs - nowMs
+        let deltaNs = deltaMs.multipliedReportingOverflow(by: 1_000_000)
+        let rawNs = deltaNs.overflow ? maxWakeIntervalNanoseconds : deltaNs.partialValue
+        return min(max(rawNs, minimumWakeGapNanoseconds), maxWakeIntervalNanoseconds)
+    }
 
     /// A pass needs a live foreground runtime with an active account; the
     /// local-foreground gate already folds scene, suspension, and client state.
@@ -34,6 +61,7 @@ nonisolated enum MessageRetentionSweep {
         var prunedMessageCount: UInt64 = 0
         var mediaPlaintextHashes: Set<String> = []
         var requiresFullMediaPurge = false
+        var hadFailure = false
     }
 
     /// One sweep pass delegates expiry eligibility to Marmot so unread-message,
@@ -54,6 +82,7 @@ nonisolated enum MessageRetentionSweep {
                   )
             else { continue }
             for group in report.groups {
+                if group.status == .failed { outcome.hadFailure = true }
                 let ciphertextHashes = Set(group.mediaCiphertextSha256.map { $0.lowercased() })
                 if group.prunedMessages > 0 || !ciphertextHashes.isEmpty {
                     outcome.prunedGroupIds.insert(group.groupIdHex)
@@ -177,23 +206,23 @@ final class MessageRetentionSweeper {
 
     private func runSweepLoop() async {
         while !Task.isCancelled {
-            await sweepOnce()
+            let wakeDelay = await sweepOnce()
             do {
-                try await sleep(MessageRetentionSweepPolicy.sweepIntervalNanoseconds)
+                try await sleep(wakeDelay)
             } catch {
                 return
             }
         }
     }
 
-    private func sweepOnce() async {
+    private func sweepOnce() async -> UInt64 {
         guard let appState,
               MessageRetentionSweepPolicy.canSweep(
                 phase: appState.phase,
                 canUseRuntimeForLocalForegroundWork: appState.canUseRuntimeForLocalForegroundWork
               ),
               let client = try? appState.currentMarmotClient()
-        else { return }
+        else { return MessageRetentionSweepPolicy.sweepIntervalNanoseconds }
         if pendingFullMediaPurge {
             if await MessageMediaCache.purgeAllDecryptedMedia() {
                 pendingFullMediaPurge = false
@@ -206,7 +235,7 @@ final class MessageRetentionSweeper {
             pendingMediaPlaintextHashes.removeAll()
         }
         let accountRefs = MessageRetentionSweepPolicy.sweepAccountRefs(from: appState.accounts)
-        guard !accountRefs.isEmpty else { return }
+        guard !accountRefs.isEmpty else { return MessageRetentionSweepPolicy.idlePollIntervalNanoseconds }
         let groupsByAccountRef = await groupSnapshots(client: client, accountRefs: accountRefs)
         let outcome = await MessageRetentionSweep.run(
             client: client,
@@ -225,8 +254,35 @@ final class MessageRetentionSweeper {
                   )) {
             pendingMediaPlaintextHashes.formUnion(outcome.mediaPlaintextHashes)
         }
-        guard !Task.isCancelled, !outcome.prunedGroupIds.isEmpty else { return }
-        appState.noteRetentionSweepCompleted(prunedGroupIds: outcome.prunedGroupIds)
+        if !Task.isCancelled, !outcome.prunedGroupIds.isEmpty {
+            appState.noteRetentionSweepCompleted(prunedGroupIds: outcome.prunedGroupIds)
+        }
+        return await nextWakeDelay(client: client, accountRefs: accountRefs, hadFailure: outcome.hadFailure)
+    }
+
+    private func nextWakeDelay(
+        client: MarmotClient,
+        accountRefs: [String],
+        hadFailure: Bool
+    ) async -> UInt64 {
+        let nowMs = UInt64(Date().timeIntervalSince1970 * 1_000)
+        var dueValues: [UInt64?] = []
+        var anySucceeded = false
+        for accountRef in accountRefs {
+            guard !Task.isCancelled else { break }
+            if let due = try? await client.nextRetentionSweepDue(accountRef: accountRef, nowMs: nowMs) {
+                anySucceeded = true
+                dueValues.append(due.dueAtMs)
+            }
+        }
+        guard anySucceeded else {
+            return MessageRetentionSweepPolicy.sweepIntervalNanoseconds
+        }
+        return MessageRetentionSweepPolicy.nextWakeNanoseconds(
+            dueAtMsValues: dueValues,
+            hadFailure: hadFailure,
+            nowMs: nowMs
+        )
     }
 
     private func groupSnapshots(

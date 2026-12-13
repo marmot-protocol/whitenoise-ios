@@ -21,6 +21,7 @@ struct LinkedDevicesView: View {
     @Environment(AppState.self) private var appState
     @State private var busyKey: String?
     @State private var errorMessage: String?
+    @State private var resetResult: DeviceGroupResetResult?
     @State private var confirmation: Confirmation?
     @State private var showChatSyncInfo = false
 
@@ -38,6 +39,7 @@ struct LinkedDevicesView: View {
             if !store.moves.isEmpty { movesSection }
             signInsSection
             if store.keyPackageRefreshOverdue { keyPackageSection }
+            if store.hasDeviceGroup || resetResult != nil { resetDeviceGroupSection }
             if let errorMessage {
                 Section {
                     Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
@@ -74,19 +76,19 @@ struct LinkedDevicesView: View {
             case .startFresh:
                 Button("Start Fresh") { run("startFresh") { try await store.startFresh(using: appState) } }
             case .reset:
-                Button("Reset", role: .destructive) {
-                    run("reset") { try await store.resetForRepair(using: appState) }
+                Button("Reset Device Group", role: .destructive) {
+                    runReset()
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: { item in
             switch item {
             case .reject:
-                Text("Your devices will refuse to link this sign-in and will warn you about it. Use this only if you didn’t sign in there.")
+                Text("Your devices will refuse to link this sign-in and will warn you about it. This is hard to undo — use it only if you didn’t sign in there.")
             case .startFresh:
                 Text("Your earlier sign-ins won’t be asked about again, and only chats you’re invited to from now on appear here. You can still link this device to one of them later.")
             case .reset:
-                Text("This device forgets its list of your other devices and publishes a new messaging key so it can be linked again. Your chats, messages and private key stay on this device.")
+                Text("This discards only this device’s copy of the hidden device group. It does not sign you out, delete chats, or remove your keys. Afterwards, link your devices again.")
             }
         }
     }
@@ -95,7 +97,7 @@ struct LinkedDevicesView: View {
         switch confirmation {
         case .reject: "Mark Sign-In as Not You?"
         case .startFresh: "Start Fresh on This Device?"
-        case .reset: "Reset This Device’s Links?"
+        case .reset: "Reset Device Group?"
         case nil: ""
         }
     }
@@ -420,7 +422,7 @@ struct LinkedDevicesView: View {
                 if UnrecognizedSignInPresentation.answeredElsewhere(signIn) {
                     Button("Dismiss") { answer(signIn, .dismiss) }
                 } else {
-                    Button("Link This Device…") { store.present(.addDevice) }
+                    Button("This Was Me — Link Device…") { store.present(.addDevice) }
                     if signIn.state == .prompt {
                         Button("Not Now") { answer(signIn, .notNow) }
                     }
@@ -442,11 +444,55 @@ struct LinkedDevicesView: View {
             Text(UnrecognizedSignInPresentation.detail(signIn))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if let pqWarning = UnrecognizedSignInPresentation.otherPqKeyMessage(signIn) {
+                Text(pqWarning)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
             if signIn.previouslyLinkedHere {
                 Text("A device previously linked here is missing from this device’s list. Open both devices to check the link.")
                     .font(.footnote)
                     .foregroundStyle(.orange)
             }
+        }
+    }
+
+    private var resetDeviceGroupSection: some View {
+        Section {
+            if let resetResult {
+                switch resetResult {
+                case .success:
+                    Label(resetResult.message, systemImage: "checkmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.green)
+                case .busy(let message):
+                    Label(message, systemImage: "clock.badge.exclamationmark")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                case .unclear(let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+            if store.hasDeviceGroup {
+                Button(role: .destructive) {
+                    confirmation = .reset
+                } label: {
+                    HStack {
+                        Label("Reset Device Group", systemImage: "arrow.counterclockwise")
+                        if busyKey == "reset" {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(busyKey != nil)
+            }
+        } header: {
+            Text("Device Group Repair")
+        } footer: {
+            Text("Discards only this device’s copy of the hidden device group so you can link your devices again. Your chats, messages, and keys stay on this device.")
         }
     }
 
@@ -466,6 +512,22 @@ struct LinkedDevicesView: View {
     private func answer(_ signIn: UnrecognizedSignInFfi, _ response: SignInResponseFfi) {
         run("signIn:\(signIn.slotIdHex)") {
             try await store.answerSignIn(slotIdHex: signIn.slotIdHex, response: response, using: appState)
+        }
+    }
+
+    private func runReset() {
+        guard busyKey == nil else { return }
+        busyKey = "reset"
+        errorMessage = nil
+        resetResult = nil
+        Task {
+            defer { busyKey = nil }
+            do {
+                try await store.resetForRepair(using: appState)
+                resetResult = .success
+            } catch {
+                resetResult = DeviceGroupResetResult.fromError(error)
+            }
         }
     }
 

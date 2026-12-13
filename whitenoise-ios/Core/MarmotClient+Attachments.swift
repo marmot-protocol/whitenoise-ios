@@ -135,7 +135,8 @@ extension MarmotClient {
     /// `onLocalHit` receives the elapsed milliseconds of a successful retained-byte read.
     func acquireAttachmentData(accountRef: String, groupID: String, target: AttachmentLocalTargetFfi,
                                demand: AttachmentDemand, previewByteLimit: Int? = nil,
-                               onLocalHit: (@Sendable (UInt64) -> Void)? = nil) async throws -> Data {
+                               onLocalHit: (@Sendable (UInt64) -> Void)? = nil,
+                               onVerification: (@Sendable (AttachmentVerificationFfi?) -> Void)? = nil) async throws -> Data {
         let localReadStartedAt = ContinuousClock.now
         let (asset, assetRef, wasLocalHit) = try await resolveLocalOrFetchedAsset(
             accountRef: accountRef,
@@ -143,6 +144,7 @@ extension MarmotClient {
             target: target,
             demand: demand
         )
+        onVerification?(asset.verification)
         guard asset.byteCount <= 512 * 1024 * 1024 else { throw AttachmentReadError.tooLarge }
         if let previewByteLimit, asset.byteCount > previewByteLimit {
             throw AttachmentReadError.previewLimitExceeded(byteCount: Int(asset.byteCount))
