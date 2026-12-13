@@ -112,6 +112,7 @@ struct ChatsListView: View {
         let scope: ChatScope
         let searchText: String
         let revision: Int
+        let visibleRowIds: Set<String>
     }
 
     private struct BodySearchKey: Equatable {
@@ -226,7 +227,8 @@ struct ChatsListView: View {
         let visibleRowsKey = VisibleRowsKey(
             scope: scope,
             searchText: search.query,
-            revision: viewModel?.visibleRowsRevision ?? 0
+            revision: viewModel?.visibleRowsRevision ?? 0,
+            visibleRowIds: visibleRowIds
         )
         Group {
             if ChatSplitSelection.layout(for: sizeClass) == .split {
@@ -270,6 +272,19 @@ struct ChatsListView: View {
         }
         .onChange(of: bodySearchKey) { _, _ in
             syncBodySearch()
+        }
+        .onReceive(appState.chatListSearchInvalidations) { invalidation in
+            guard search.isActive,
+                  search.isFiltering,
+                  invalidation.matches(
+                      accountRef: appState.activeAccountRef,
+                      accountIdHex: appState.activeAccount?.accountIdHex
+                  )
+            else { return }
+            bodySearch.invalidateGroup(
+                invalidation.groupIdHex,
+                includeTextMatch: invalidation.kind == .groupStateChanged
+            )
         }
         .onChange(of: sizeClass) { _, _ in
             // Width changes can make the stored chat restorable (e.g. after a compact start).
@@ -744,7 +759,7 @@ struct ChatsListView: View {
         )
     }
 
-    private func syncBodySearch() {
+    private func syncBodySearch(force: Bool = false) {
         guard let viewModel,
               let request = ChatListMessageSearchController.makeRequest(
                   isActive: search.isActive,
@@ -764,9 +779,13 @@ struct ChatsListView: View {
             bodySearch.invalidate()
             return
         }
-        bodySearch.update(request: request) {
+        bodySearch.update(request: request, force: force) {
             try appState.currentMarmotClient()
         }
+    }
+
+    private func retryBodySearch() {
+        syncBodySearch(force: true)
     }
 
     private var subscriptionScope: SubscriptionScope {
@@ -891,6 +910,19 @@ struct ChatsListView: View {
                             ForEach(searchSections.messages) { row in
                                 chatListRow(row.item, bodyMatch: row.bodyMatch, isMessageSearchResult: true)
                             }
+                        }
+                    }
+                    if bodySearch.hadIncompleteResults, !bodySearch.isSearching, !searchSections.isEmpty {
+                        Section {
+                            HStack(spacing: 12) {
+                                Label("Some search results may be missing.", systemImage: "exclamationmark.triangle")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Retry") { retryBodySearch() }
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .listRowSeparator(.hidden)
                         }
                     }
                 } else if groupsPinnedRows {
@@ -1119,9 +1151,19 @@ struct ChatsListView: View {
                     Button("Retry") { identifierQuery.queryChanged(using: appState) }
                 }
             case .idle, .resolved, .invalid:
-                if bodySearch.isSearching {
+                switch ChatListSearchEmptyState.resolve(
+                    isSearching: bodySearch.isSearching,
+                    hadIncompleteResults: bodySearch.hadIncompleteResults
+                ) {
+                case .searching:
                     ProgressView("Searching…")
-                } else {
+                case .incomplete:
+                    ContentUnavailableView {
+                        Label("Some search results may be missing.", systemImage: "exclamationmark.triangle")
+                    } actions: {
+                        Button("Retry") { retryBodySearch() }
+                    }
+                case .noResults:
                     ContentUnavailableView {
                         Label("No Results", systemImage: "magnifyingglass")
                     } description: {
@@ -1451,7 +1493,7 @@ struct ChatsListView: View {
         if isMessageSearchResult,
            bodyMatch == nil,
            !item.isBlockedDirectPeer,
-           let previewText = item.previewText,
+           let previewText = item.searchablePreviewText,
            let latestMessageId = item.lastMessage?.messageIdHex,
            ChatListSearch.matches(query: search.trimmedQuery, in: previewText) {
             fallbackMessageId = latestMessageId

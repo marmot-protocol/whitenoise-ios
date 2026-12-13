@@ -100,6 +100,9 @@ final class ChatsListViewModel {
         let inviterAccountIdHex: String?
         let isMuted: Bool
         let previewText: String?
+        /// Eligible message content for fast message search and jump targeting
+        /// (excludes synthetic UI labels, deletion notices, and system chrome).
+        let searchablePreviewText: String?
         let previewSymbolName: String?
         let previewExpired: Bool
         let draftPreview: String?
@@ -142,13 +145,23 @@ final class ChatsListViewModel {
             now: Date = Date()
         ) {
             let previewExpired = ChatPreviewRetention.isExpired(row.lastMessage, at: now)
+            let previewContent = isBlockedDirectPeer || previewExpired
+                ? nil
+                : row.lastMessage.map {
+                    MessagePreview.chatListPreviewContent(
+                        $0,
+                        mentionDisplayName: mentionDisplayName,
+                        systemEventNaming: systemEventNaming
+                    )
+                }
             let previewText = isBlockedDirectPeer
                 ? L10n.string("You blocked this user")
-                : previewExpired ? nil : Self.sanitizedPreview(
-                    from: row.lastMessage,
-                    mentionDisplayName: mentionDisplayName,
-                    systemEventNaming: systemEventNaming
-                )
+                : previewContent.flatMap {
+                    ContentSanitizer.messagePreviewLine($0.display, maxLength: 140)
+                }
+            let searchablePreviewText = previewContent?.searchable.flatMap {
+                ContentSanitizer.messagePreviewLine($0, maxLength: 140)
+            }
             self.row = row
             self.avatarURL = avatarURL
             self.selectedAvatar = selectedAvatar
@@ -164,6 +177,7 @@ final class ChatsListViewModel {
             self.avatarsHeld = avatarsHeld || row.selfMembership != .member || isBlockedDirectPeer
             self.isBlockedDirectPeer = isBlockedDirectPeer
             self.previewText = previewText
+            self.searchablePreviewText = searchablePreviewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil
                 : row.lastMessage.flatMap(ChatListAttachmentPresentation.systemImageName(for:))
@@ -196,7 +210,7 @@ final class ChatsListViewModel {
                 groupDescription
             ])
             self.messageSearchHaystack = Self.makeSearchHaystack([
-                isBlockedDirectPeer ? nil : previewText,
+                searchablePreviewText,
                 effectiveDraftPreview
             ])
             self.searchHaystack = Self.makeSearchHaystack([
@@ -284,23 +298,6 @@ final class ChatsListViewModel {
             return IdentityFormatter.short(row.groupIdHex)
         }
 
-        private static func sanitizedPreview(
-            from preview: ChatListMessagePreviewFfi?,
-            mentionDisplayName: MarkdownMentionResolver?,
-            systemEventNaming: GroupSystemEventNaming
-        ) -> String? {
-            preview.flatMap {
-                ContentSanitizer.messagePreviewLine(
-                    MessagePreview.body(
-                        $0,
-                        mentionDisplayName: mentionDisplayName,
-                        systemEventNaming: systemEventNaming
-                    ),
-                    maxLength: 140
-                )
-            }
-        }
-
         private static func makeSearchHaystack(_ parts: [String?]) -> String {
             parts
                 .compactMap { $0 }
@@ -354,7 +351,6 @@ final class ChatsListViewModel {
     private var presentedCursor = PresentedChatListCursor()
     private var deferredPresentedSnapshot: PresentedChatListSnapshotFfi?
     private var avatarURLByGroupId: [String: String] = [:]
-    private var groupDescriptionByGroupId: [String: String] = [:]
     private var directPeerAccountIdByGroupId: [String: String] = [:]
     private var inviterAccountIdByGroupId: [String: String] = [:]
     private var inviterLookupCompletedGroupIds: Set<String> = []
@@ -466,7 +462,6 @@ final class ChatsListViewModel {
             }
             pendingChatListRowsByGroupId = [:]
             avatarURLByGroupId = [:]
-            groupDescriptionByGroupId = [:]
             directPeerAccountIdByGroupId = accountRef.map {
                 retainedDirectPeerCache.restore(accountRef: $0)
             } ?? [:]
@@ -1034,7 +1029,6 @@ final class ChatsListViewModel {
         rowByGroupId[groupIdHex] = nil
         itemByGroupId[groupIdHex] = nil
         avatarURLByGroupId[groupIdHex] = nil
-        groupDescriptionByGroupId[groupIdHex] = nil
         directPeerAccountIdByGroupId[groupIdHex] = nil
         inviterAccountIdByGroupId[groupIdHex] = nil
         inviterLookupCompletedGroupIds.remove(groupIdHex)
@@ -1092,10 +1086,6 @@ final class ChatsListViewModel {
             row.title = name
         }
         avatarURLByGroupId[record.groupIdHex] = record.avatarUrl
-        groupDescriptionByGroupId[record.groupIdHex] = ContentSanitizer.singleLine(
-            record.description,
-            maxLength: ContentSanitizer.maxGroupDescriptionLength
-        )
         if storeRow(row) {
             publishItems()
         }
@@ -1246,7 +1236,6 @@ final class ChatsListViewModel {
                     ?? directPeerAccountIdByGroupId[row.groupIdHex],
                 blockedAccountIds: blockedAccountIds
             ),
-            groupDescription: groupDescriptionByGroupId[row.groupIdHex],
             prepared: prepared ?? preparedRowsByGroupId[row.groupIdHex],
             pendingSend: currentAccount.flatMap {
                 draftStore.pendingSendHandoff(accountRef: $0, groupIdHex: row.groupIdHex)

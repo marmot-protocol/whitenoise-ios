@@ -812,6 +812,73 @@ nonisolated enum ChatListSearchResultMerger {
     }
 }
 
+/// Runtime event signal used to invalidate cached chat-list search results for
+/// one group without disturbing unrelated chats.
+nonisolated struct ChatListSearchInvalidation: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case timelineChanged
+        case groupStateChanged
+    }
+
+    let accountIdHex: String
+    let accountLabel: String
+    let groupIdHex: String
+    let kind: Kind
+
+    static func from(_ event: MarmotEventFfi) -> Self? {
+        switch event {
+        case .projectionUpdated(let update):
+            return Self(
+                accountIdHex: update.accountIdHex,
+                accountLabel: update.accountLabel,
+                groupIdHex: update.update.groupIdHex,
+                kind: .timelineChanged
+            )
+        case .messageReceived(let received):
+            return Self(
+                accountIdHex: received.accountIdHex,
+                accountLabel: received.accountLabel,
+                groupIdHex: received.message.groupIdHex,
+                kind: .timelineChanged
+            )
+        case .groupStateUpdated(let accountIdHex, let accountLabel, let groupIdHex):
+            return Self(
+                accountIdHex: accountIdHex,
+                accountLabel: accountLabel,
+                groupIdHex: groupIdHex,
+                kind: .groupStateChanged
+            )
+        default:
+            return nil
+        }
+    }
+
+    func matches(accountRef: String?, accountIdHex activeAccountIdHex: String?) -> Bool {
+        if let activeAccountIdHex,
+           !activeAccountIdHex.isEmpty,
+           accountIdHex.caseInsensitiveCompare(activeAccountIdHex) == .orderedSame {
+            return true
+        }
+        if let accountRef, !accountRef.isEmpty, accountLabel == accountRef {
+            return true
+        }
+        return false
+    }
+}
+
+/// Pure display state for the empty chat-list search overlay.
+nonisolated enum ChatListSearchEmptyState: Equatable, Sendable {
+    case searching
+    case incomplete
+    case noResults
+
+    static func resolve(isSearching: Bool, hadIncompleteResults: Bool) -> Self {
+        if isSearching { return .searching }
+        if hadIncompleteResults { return .incomplete }
+        return .noResults
+    }
+}
+
 /// MainActor coordinator for debounced, cancellable chat-list message search.
 @MainActor
 @Observable
@@ -849,9 +916,23 @@ final class ChatListMessageSearchController {
     private(set) var hadIncompleteResults = false
     private(set) var activeQuery = ""
 
+    private static let maxCommitExpiryRescansPerGroup = 3
+
+    /// Advances on every full search start and on invalidation.
     @ObservationIgnored private var generation: UInt64 = 0
+    /// Advances only on invalidation or context/query changes so retention
+    /// deadlines for retained snippets stay active while replacement reads run.
+    @ObservationIgnored private var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var searchTask: Task<Void, Never>?
-    @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    @ObservationIgnored private var expiryTimerTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledExpiryDeadline: Date?
+    @ObservationIgnored private var replacementTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingReplacementGroupIds: Set<String> = []
+    @ObservationIgnored private var pendingTextRefreshGroupIds: Set<String> = []
+    @ObservationIgnored private var dirtyDuringSearchGroupIds: Set<String> = []
+    @ObservationIgnored private var inFlightReplacementGroupIds: Set<String> = []
+    @ObservationIgnored private var dirtyDuringReplacementGroupIds: Set<String> = []
+    @ObservationIgnored private var expiryRetryCountByGroupId: [String: Int] = [:]
     @ObservationIgnored private var activeClient: (any ChatListMessageSearchClient)?
     @ObservationIgnored private var removedGroupIds: Set<String> = []
     @ObservationIgnored private var lastContext: ScopeContext?
@@ -901,8 +982,17 @@ final class ChatListMessageSearchController {
     }
 
     @discardableResult
+    func retry(
+        clientProvider: () throws -> any ChatListMessageSearchClient
+    ) -> Task<Void, Never>? {
+        guard let request = lastRequest else { return nil }
+        return update(request: request, force: true, clientProvider: clientProvider)
+    }
+
+    @discardableResult
     func update(
         request: Request,
+        force: Bool = false,
         clientProvider: () throws -> any ChatListMessageSearchClient
     ) -> Task<Void, Never>? {
         let trimmed = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -924,11 +1014,17 @@ final class ChatListMessageSearchController {
             blockedAccountIds: normalizedBlocked
         )
         let hasExpiredMatches = bodyMatchesByGroupId.values.contains { $0.isExpired(at: currentNow) }
-        if normalizedRequest == lastRequest, !hadIncompleteResults, !hasExpiredMatches, searchTask != nil || !isSearching {
+        if !force,
+           normalizedRequest == lastRequest,
+           !hadIncompleteResults,
+           !hasExpiredMatches,
+           searchTask != nil || !isSearching {
             return searchTask
         }
 
-        if lastContext != normalizedRequest.context || activeQuery != normalizedRequest.query {
+        let sessionChanged = lastContext != normalizedRequest.context || activeQuery != normalizedRequest.query
+        if sessionChanged {
+            sessionGeneration &+= 1
             bodyMatchesByGroupId = [:]
             textMatchedGroupIds = []
         } else {
@@ -951,13 +1047,20 @@ final class ChatListMessageSearchController {
         generation &+= 1
         let currentGeneration = generation
         searchTask?.cancel()
-        expiryTask?.cancel()
-        expiryTask = nil
+        replacementTask?.cancel()
+        replacementTask = nil
+        pendingReplacementGroupIds = []
+        pendingTextRefreshGroupIds = []
+        dirtyDuringSearchGroupIds = []
+        inFlightReplacementGroupIds = []
+        dirtyDuringReplacementGroupIds = []
+        expiryRetryCountByGroupId = [:]
         activeClient = client
         removedGroupIds = []
         hadIncompleteResults = false
         isSearching = true
         activeQuery = trimmed
+        rescheduleExpiryTimer()
 
         let debounce = debounceDuration
         let sleeper = sleep
@@ -1002,28 +1105,96 @@ final class ChatListMessageSearchController {
             let allowed = Set(self.lastRequest?.candidateGroupIds ?? candidates)
             let currentBlocked = self.lastRequest?.blockedAccountIds ?? blocked
             let removed = self.removedGroupIds
-            self.bodyMatchesByGroupId = output.bodyMatchesByGroupId.filter { groupId, match in
-                allowed.contains(groupId)
-                    && !removed.contains(groupId)
-                    && !currentBlocked.contains(match.sender.lowercased())
-                    && !match.isExpired(at: commitNow)
+            let dirtyGroups = self.dirtyDuringSearchGroupIds
+            self.dirtyDuringSearchGroupIds = []
+
+            var committedMatches: [String: ChatListMessageMatch] = [:]
+            var expiredAtCommitGroupIds: [String] = []
+            for (groupId, match) in output.bodyMatchesByGroupId {
+                guard allowed.contains(groupId),
+                      !removed.contains(groupId),
+                      !dirtyGroups.contains(groupId),
+                      !currentBlocked.contains(match.sender.lowercased())
+                else { continue }
+                if match.isExpired(at: commitNow) {
+                    expiredAtCommitGroupIds.append(groupId)
+                } else {
+                    committedMatches[groupId] = match
+                }
             }
+
+            self.bodyMatchesByGroupId = committedMatches
             self.textMatchedGroupIds = output.textMatchedGroupIds.filter {
-                allowed.contains($0) && !removed.contains($0)
+                allowed.contains($0) && !removed.contains($0) && !dirtyGroups.contains($0)
             }
             self.hadIncompleteResults = output.hadIncompleteReads
             self.isSearching = false
             self.searchTask = nil
-            self.scheduleExpiryRefresh(generation: currentGeneration)
+            self.rescheduleExpiryTimer()
+
+            var groupsToRescan: Set<String> = []
+            for groupId in expiredAtCommitGroupIds {
+                let retries = self.expiryRetryCountByGroupId[groupId, default: 0] + 1
+                if retries <= Self.maxCommitExpiryRescansPerGroup {
+                    self.expiryRetryCountByGroupId[groupId] = retries
+                    groupsToRescan.insert(groupId)
+                }
+            }
+            for groupId in dirtyGroups where allowed.contains(groupId) && !removed.contains(groupId) {
+                groupsToRescan.insert(groupId)
+            }
+            if !groupsToRescan.isEmpty {
+                self.pendingReplacementGroupIds.formUnion(groupsToRescan)
+                self.drainPendingReplacementReadsIfNeeded(generation: currentGeneration)
+            }
         }
         searchTask = task
         return task
+    }
+
+    /// Invalidates cached search hits for one group whose timeline or metadata
+    /// changed while a search is open, and queues a targeted re-scan for that
+    /// group while preserving cached hits for all other chats.
+    func invalidateGroup(_ groupIdHex: String, includeTextMatch: Bool = false) {
+        guard let request = lastRequest,
+              request.candidateGroupIds.contains(groupIdHex),
+              !removedGroupIds.contains(groupIdHex)
+        else { return }
+
+        bodyMatchesByGroupId.removeValue(forKey: groupIdHex)
+        if includeTextMatch {
+            textMatchedGroupIds.remove(groupIdHex)
+        }
+        expiryRetryCountByGroupId[groupIdHex] = 0
+        rescheduleExpiryTimer()
+
+        if searchTask != nil {
+            dirtyDuringSearchGroupIds.insert(groupIdHex)
+            if includeTextMatch {
+                pendingTextRefreshGroupIds.insert(groupIdHex)
+            }
+            return
+        }
+
+        if inFlightReplacementGroupIds.contains(groupIdHex) {
+            dirtyDuringReplacementGroupIds.insert(groupIdHex)
+        }
+        pendingReplacementGroupIds.insert(groupIdHex)
+        if includeTextMatch {
+            pendingTextRefreshGroupIds.insert(groupIdHex)
+        }
+        drainPendingReplacementReadsIfNeeded(generation: generation)
     }
 
     func removeGroup(_ groupIdHex: String) {
         removedGroupIds.insert(groupIdHex)
         bodyMatchesByGroupId.removeValue(forKey: groupIdHex)
         textMatchedGroupIds.remove(groupIdHex)
+        pendingReplacementGroupIds.remove(groupIdHex)
+        pendingTextRefreshGroupIds.remove(groupIdHex)
+        dirtyDuringSearchGroupIds.remove(groupIdHex)
+        dirtyDuringReplacementGroupIds.remove(groupIdHex)
+        expiryRetryCountByGroupId.removeValue(forKey: groupIdHex)
         if let last = lastRequest {
             let remaining = last.candidateGroupIds.filter { $0 != groupIdHex }
             lastRequest = Request(
@@ -1033,17 +1204,26 @@ final class ChatListMessageSearchController {
                 blockedAccountIds: last.blockedAccountIds
             )
         }
-        if searchTask == nil {
-            scheduleExpiryRefresh(generation: generation)
-        }
+        // Only adjust the deadline timer; never cancel an unrelated chat's in-flight replacement read.
+        rescheduleExpiryTimer()
     }
 
     func invalidate() {
         generation &+= 1
+        sessionGeneration &+= 1
         searchTask?.cancel()
         searchTask = nil
-        expiryTask?.cancel()
-        expiryTask = nil
+        expiryTimerTask?.cancel()
+        expiryTimerTask = nil
+        scheduledExpiryDeadline = nil
+        replacementTask?.cancel()
+        replacementTask = nil
+        pendingReplacementGroupIds = []
+        pendingTextRefreshGroupIds = []
+        dirtyDuringSearchGroupIds = []
+        inFlightReplacementGroupIds = []
+        dirtyDuringReplacementGroupIds = []
+        expiryRetryCountByGroupId = [:]
         activeClient = nil
         removedGroupIds = []
         lastContext = nil
@@ -1055,15 +1235,22 @@ final class ChatListMessageSearchController {
         activeQuery = ""
     }
 
-    private func scheduleExpiryRefresh(generation targetGeneration: UInt64) {
-        expiryTask?.cancel()
-        expiryTask = nil
-        guard generation == targetGeneration,
-              let earliest = bodyMatchesByGroupId.values.compactMap(\.retentionExpiresAt).min()
-        else { return }
+    private func rescheduleExpiryTimer() {
+        guard let earliest = bodyMatchesByGroupId.values.compactMap(\.retentionExpiresAt).min() else {
+            expiryTimerTask?.cancel()
+            expiryTimerTask = nil
+            scheduledExpiryDeadline = nil
+            return
+        }
+        if expiryTimerTask != nil, scheduledExpiryDeadline == earliest {
+            return
+        }
+        expiryTimerTask?.cancel()
+        scheduledExpiryDeadline = earliest
+        let targetSession = sessionGeneration
         let delay = earliest.timeIntervalSince(now())
         let sleeper = sleep
-        expiryTask = Task { @MainActor [weak self] in
+        expiryTimerTask = Task { @MainActor [weak self] in
             if delay > 0 {
                 do {
                     try await sleeper(.seconds(delay))
@@ -1071,39 +1258,56 @@ final class ChatListMessageSearchController {
                     return
                 }
             }
-            guard let self, !Task.isCancelled, self.generation == targetGeneration else { return }
-            await self.refreshExpiredMatches(generation: targetGeneration)
+            guard let self, !Task.isCancelled, self.sessionGeneration == targetSession else { return }
+            self.expiryTimerTask = nil
+            self.scheduledExpiryDeadline = nil
+            self.handleExpiryDeadlineReached(session: targetSession)
         }
     }
 
-    private func refreshExpiredMatches(generation targetGeneration: UInt64) async {
+    private func handleExpiryDeadlineReached(session targetSession: UInt64) {
+        guard sessionGeneration == targetSession else { return }
         let currentNow = now()
         let expiredGroupIds = bodyMatchesByGroupId.compactMap { groupId, match in
             match.isExpired(at: currentNow) ? groupId : nil
         }
-        guard !expiredGroupIds.isEmpty else {
-            scheduleExpiryRefresh(generation: targetGeneration)
-            return
-        }
         for groupId in expiredGroupIds {
             bodyMatchesByGroupId.removeValue(forKey: groupId)
         }
+        rescheduleExpiryTimer()
 
-        guard searchTask == nil,
+        guard !expiredGroupIds.isEmpty, searchTask == nil else { return }
+        let allowed = Set(lastRequest?.candidateGroupIds ?? [])
+        let eligible = expiredGroupIds.filter { allowed.contains($0) && !removedGroupIds.contains($0) }
+        guard !eligible.isEmpty else { return }
+        pendingReplacementGroupIds.formUnion(eligible)
+        drainPendingReplacementReadsIfNeeded(generation: generation)
+    }
+
+    private func drainPendingReplacementReadsIfNeeded(generation targetGeneration: UInt64) {
+        guard replacementTask == nil,
+              searchTask == nil,
+              generation == targetGeneration,
+              !pendingReplacementGroupIds.isEmpty,
               let request = lastRequest,
               let accountRef = request.context.accountRef,
               let client = activeClient
-        else {
-            scheduleExpiryRefresh(generation: targetGeneration)
-            return
-        }
+        else { return }
 
         let allowed = Set(request.candidateGroupIds)
-        let groupsToRefresh = expiredGroupIds.filter { allowed.contains($0) && !removedGroupIds.contains($0) }
-        guard !groupsToRefresh.isEmpty else {
-            scheduleExpiryRefresh(generation: targetGeneration)
-            return
+        let groupsToScan = pendingReplacementGroupIds
+            .filter { allowed.contains($0) && !removedGroupIds.contains($0) }
+            .sorted()
+        pendingReplacementGroupIds.subtract(groupsToScan)
+        pendingReplacementGroupIds = pendingReplacementGroupIds.filter {
+            allowed.contains($0) && !removedGroupIds.contains($0)
         }
+        guard !groupsToScan.isEmpty else { return }
+
+        let refreshTextGroups = pendingTextRefreshGroupIds.intersection(groupsToScan)
+        pendingTextRefreshGroupIds.subtract(refreshTextGroups)
+        inFlightReplacementGroupIds = Set(groupsToScan)
+        dirtyDuringReplacementGroupIds = []
 
         let query = request.query
         let view = request.context.view
@@ -1112,39 +1316,70 @@ final class ChatListMessageSearchController {
         let maxPagesPerGroup = maxPagesPerGroup
         let nowProvider = now
 
-        let detached = Task.detached(priority: .utility) {
-            await ChatListMessageSearchEngine.search(
-                accountRef: accountRef,
-                view: view,
-                query: query,
-                candidateGroupIds: groupsToRefresh,
-                blockedAccountIds: blocked,
-                client: client,
-                pageSize: pageSize,
-                maxPagesPerGroup: maxPagesPerGroup,
-                now: nowProvider()
-            )
-        }
-        let output = await withTaskCancellationHandler {
-            await detached.value
-        } onCancel: {
-            detached.cancel()
-        }
+        replacementTask = Task { @MainActor [weak self] in
+            let detached = Task.detached(priority: .utility) {
+                await ChatListMessageSearchEngine.search(
+                    accountRef: accountRef,
+                    view: view,
+                    query: query,
+                    candidateGroupIds: groupsToScan,
+                    blockedAccountIds: blocked,
+                    client: client,
+                    pageSize: pageSize,
+                    maxPagesPerGroup: maxPagesPerGroup,
+                    now: nowProvider()
+                )
+            }
+            let output = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+            }
 
-        guard !Task.isCancelled, generation == targetGeneration else { return }
-        let commitNow = nowProvider()
-        let currentAllowed = Set(lastRequest?.candidateGroupIds ?? [])
-        let currentBlocked = lastRequest?.blockedAccountIds ?? blocked
-        for (groupId, match) in output.bodyMatchesByGroupId
-            where currentAllowed.contains(groupId)
-            && !removedGroupIds.contains(groupId)
-            && !currentBlocked.contains(match.sender.lowercased())
-            && !match.isExpired(at: commitNow) {
-            bodyMatchesByGroupId[groupId] = match
+            guard let self, !Task.isCancelled, self.generation == targetGeneration else { return }
+            let commitNow = nowProvider()
+            let currentAllowed = Set(self.lastRequest?.candidateGroupIds ?? [])
+            let currentBlocked = self.lastRequest?.blockedAccountIds ?? blocked
+            let dirtyGroups = self.dirtyDuringReplacementGroupIds
+            self.inFlightReplacementGroupIds = []
+            self.dirtyDuringReplacementGroupIds = []
+            self.replacementTask = nil
+
+            for groupId in refreshTextGroups where !dirtyGroups.contains(groupId) {
+                if currentAllowed.contains(groupId),
+                   !self.removedGroupIds.contains(groupId),
+                   output.textMatchedGroupIds.contains(groupId) {
+                    self.textMatchedGroupIds.insert(groupId)
+                } else {
+                    self.textMatchedGroupIds.remove(groupId)
+                }
+            }
+
+            for groupId in groupsToScan where !dirtyGroups.contains(groupId) {
+                guard currentAllowed.contains(groupId),
+                      !self.removedGroupIds.contains(groupId),
+                      let match = output.bodyMatchesByGroupId[groupId],
+                      !currentBlocked.contains(match.sender.lowercased())
+                else { continue }
+                if match.isExpired(at: commitNow) {
+                    let retries = self.expiryRetryCountByGroupId[groupId, default: 0] + 1
+                    if retries <= Self.maxCommitExpiryRescansPerGroup {
+                        self.expiryRetryCountByGroupId[groupId] = retries
+                        self.pendingReplacementGroupIds.insert(groupId)
+                    }
+                } else {
+                    self.bodyMatchesByGroupId[groupId] = match
+                    self.expiryRetryCountByGroupId[groupId] = 0
+                }
+            }
+
+            if output.hadIncompleteReads {
+                self.hadIncompleteResults = true
+            }
+            self.rescheduleExpiryTimer()
+            if !self.pendingReplacementGroupIds.isEmpty {
+                self.drainPendingReplacementReadsIfNeeded(generation: targetGeneration)
+            }
         }
-        if output.hadIncompleteReads {
-            hadIncompleteResults = true
-        }
-        scheduleExpiryRefresh(generation: targetGeneration)
     }
 }

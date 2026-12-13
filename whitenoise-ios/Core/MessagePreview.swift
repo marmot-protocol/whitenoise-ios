@@ -186,52 +186,83 @@ enum MessagePreview {
         mentionDisplayName: MarkdownMentionResolver? = nil,
         systemEventNaming: GroupSystemEventNaming = .unresolvedIdentities
     ) -> String {
+        chatListPreviewContent(
+            preview,
+            mentionDisplayName: mentionDisplayName,
+            systemEventNaming: systemEventNaming
+        ).display
+    }
+
+    /// Computes both the chat-row display preview and the eligible searchable
+    /// message body in a single pass so mention resolution runs at most once.
+    /// Searchable content excludes synthetic UI labels ("Poll:", "Photo",
+    /// "Sticker", "New message", "Unsupported event"), deletion notices,
+    /// system/agent chrome, and non-textual wire envelopes while preserving raw
+    /// poll questions and eligible plaintext/captions.
+    static func chatListPreviewContent(
+        _ preview: ChatListMessagePreviewFfi,
+        mentionDisplayName: MarkdownMentionResolver? = nil,
+        systemEventNaming: GroupSystemEventNaming = .unresolvedIdentities
+    ) -> (display: String, searchable: String?) {
         if preview.deleted {
-            return MessageDeletionPresentation.text(source: preview.deletionSource)
+            return (MessageDeletionPresentation.text(source: preview.deletionSource), nil)
         }
-        if MessageSemantics.isUnsupportedEventKind(preview.kind) { return unsupportedEventLabel }
+        if MessageSemantics.isUnsupportedEventKind(preview.kind) {
+            return (unsupportedEventLabel, nil)
+        }
         if preview.kind == MessageSemantics.kindGroupSystem {
-            guard let event = preview.groupSystem else { return "" }
-            return GroupSystemEventPresentation.displayText(
+            guard let event = preview.groupSystem else { return ("", nil) }
+            let text = GroupSystemEventPresentation.displayText(
                 projected: event,
                 sender: preview.sender,
                 currentAccountIdHex: systemEventNaming.currentAccountIdHex,
                 displayName: systemEventNaming.displayName
             ) ?? ""
+            return (text, nil)
         }
-        if preview.sticker != nil, preview.plaintext.isEmpty { return stickerLabel }
+        if preview.sticker != nil, preview.plaintext.isEmpty {
+            return (stickerLabel, nil)
+        }
         if !preview.plaintext.isEmpty {
             if MessageSemantics.isTypedAgentEventKind(preview.kind) {
                 if let parsed = AgentEventPresentation.previewText(from: preview.plaintext) {
-                    return parsed
+                    return (parsed, nil)
                 }
                 if preview.kind == MessageSemantics.kindAgentActivity {
-                    return ContentSanitizer.compactSingleLine(
+                    let text = ContentSanitizer.compactSingleLine(
                         preview.plaintext,
                         maxLength: AgentEventPresentation.maxPrimaryTextLength
                     ) ?? ""
+                    return (text, nil)
                 }
-                return ""
+                return ("", nil)
             }
             if preview.kind == MessageSemantics.kindPoll {
-                return pollPreview(question: preview.plaintext)
+                return (pollPreview(question: preview.plaintext), preview.plaintext)
             }
             if let label = RemoteGiphyMedia.envelopePreviewText(for: preview.plaintext) {
-                return label
+                return (label, nil)
             }
-            return flattenedBody(
+            let flattened = flattenedBody(
                 plaintext: preview.plaintext,
                 tokens: preview.contentTokens,
                 mentionDisplayName: mentionDisplayName
             )
+            let isEligibleKind = preview.groupSystem == nil
+                && preview.kind != MessageSemantics.kindReaction
+                && preview.kind != MessageSemantics.kindDelete
+                && preview.kind != MessageSemantics.kindEdit
+                && RemoteGiphyMedia.parse(wireText: preview.plaintext) == nil
+                && SharedLocationText.location(from: preview.plaintext) == nil
+            return (flattened, isEligibleKind ? flattened : nil)
         }
         if let label = ChatListAttachmentPresentation.label(
             kind: preview.attachmentKind,
             count: preview.attachmentCount
         ) {
-            return label
+            return (label, nil)
         }
-        return L10n.string("New message")
+        return (L10n.string("New message"), nil)
     }
 
     /// Previews show markdown stripped of syntax when parsed tokens exist.

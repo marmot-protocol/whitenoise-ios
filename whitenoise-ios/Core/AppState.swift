@@ -602,6 +602,8 @@ final class AppState {
     )
     /// Visible attachment collections subscribe independently to off-window changes.
     let attachmentProjectionUpdates = PassthroughSubject<RuntimeProjectionUpdateFfi, Never>()
+    /// Open chat-list searches subscribe to per-group timeline and metadata changes.
+    let chatListSearchInvalidations = PassthroughSubject<ChatListSearchInvalidation, Never>()
     let pollVotesInvalidation = PollVotesInvalidation()
     // Review is a separate destination; timeline visibility ends when it is pushed.
     @ObservationIgnored var moderationProjectionRoute: GroupRecoveryUpdate?
@@ -615,6 +617,9 @@ final class AppState {
     func handleRuntimeEvent(_ event: MarmotEventFfi, generation: Int) {
         guard runtimeEventsGeneration == generation else { return }
         if case .projectionUpdated(let update) = event { attachmentProjectionUpdates.send(update) }
+        if let invalidation = ChatListSearchInvalidation.from(event) {
+            chatListSearchInvalidations.send(invalidation)
+        }
         pollVotesInvalidation.observe(event)
         if case .projectionUpdated(let update) = event,
            activeAccount?.accountIdHex == update.accountIdHex,
