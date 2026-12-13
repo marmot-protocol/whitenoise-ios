@@ -44,6 +44,47 @@ nonisolated enum HoldGesturePolicy {
     }
 }
 
+nonisolated struct VoiceRecordingPreparationOrigin: Equatable, Sendable {
+    let accountRef: String?
+    let groupIdHex: String
+    let runtimeGeneration: Int
+}
+
+nonisolated enum VoiceRecordingPreparationDisposition: Equatable, Sendable {
+    case stageForReview
+    case stageAndSend
+    case discardStale
+}
+
+/// Decides what to do when a completed voice recording finishes preparing off-main.
+/// Leaving the originating chat/account/runtime or cancelling/superseding the take
+/// retires stale work without touching the current composer. Reply-target or draft
+/// changes during a quick-send hold fall back to staging for review via
+/// `ComposerDictationPresentation.sendsOnFinish`.
+nonisolated enum VoiceRecordingPreparationPolicy {
+    static func disposition(
+        sendsWhenReady: Bool,
+        isEditing: Bool,
+        originAtStart: VoiceRecordingPreparationOrigin,
+        originNow: VoiceRecordingPreparationOrigin,
+        composerAtHoldStart: ComposerHoldSnapshot?,
+        composerNow: ComposerHoldSnapshot,
+        tokenMatches: Bool
+    ) -> VoiceRecordingPreparationDisposition {
+        guard tokenMatches, originNow == originAtStart else {
+            return .discardStale
+        }
+        if sendsWhenReady && ComposerDictationPresentation.sendsOnFinish(
+            isEditing: isEditing,
+            composerAtHoldStart: composerAtHoldStart,
+            composerNow: composerNow
+        ) {
+            return .stageAndSend
+        }
+        return .stageForReview
+    }
+}
+
 nonisolated enum VoiceRecordingFileProtection {
     static let activeRecording = FileProtectionType.completeUnlessOpen
     static let completedRecording = FileProtectionType.complete
