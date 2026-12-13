@@ -101,7 +101,6 @@ struct AddMembersSheet: View {
             .navigationDestination(isPresented: $model.isReviewing) {
                 reviewView
             }
-            .interactiveDismissDisabled(model.isInviting)
             .task {
                 await model.directory.load(using: appState)
                 updateUserSearch()
@@ -117,10 +116,6 @@ struct AddMembersSheet: View {
             .onChange(of: appState.profileRefreshGeneration) { _, _ in
                 model.directory.refreshSearchFields(using: appState)
             }
-            .onDisappear {
-                model.userSearch.cancel()
-                model.cancelMemberKeyPackagePrewarm()
-            }
             .fullScreenCover(isPresented: $showScanner) {
                 ScannerSheet { raw in
                     showScanner = false
@@ -128,6 +123,11 @@ struct AddMembersSheet: View {
                 }
                 .appAppearance()
             }
+        }
+        .interactiveDismissDisabled(model.isInviting)
+        .onDisappear {
+            model.userSearch.cancel()
+            model.cancelMemberKeyPackagePrewarm()
         }
     }
 

@@ -1,6 +1,8 @@
 import MarmotKit
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import whitenoise_ios
 
 @MainActor
@@ -217,6 +219,185 @@ struct AddMembersSheetViewModelTests {
         #expect(recorded.count == 2)
     }
 
+    @Test func addToGroupReviewReloadsAfterRuntimeRestartAndPopsRemovedGroup() async throws {
+        let appState = AppState.test(
+            runtimeClientFactory: { _, _, _, _ in throw CancellationError() },
+            runtimeStarter: { _ in },
+            runtimeCloser: { _ in }
+        )
+        appState.setPhase(.ready)
+        appState.activeAccountRef = "account"
+        let groupRecord = group(name: "Design", id: hex("33"))
+        let sharedGroup = SharedGroupsProjection.SharedGroup(
+            groupIdHex: groupRecord.groupIdHex,
+            title: "Design",
+            avatarUrl: nil,
+            imageHashHex: nil,
+            memberCount: 3,
+            isDirectMessage: false
+        )
+        var inviteCount = 0
+        let inviteCalls = AddToGroupInviteCalls(
+            canInvite: { _, _, _ in true },
+            invite: { _, _, _, _, _ in
+                inviteCount += 1
+                return GroupInviteResultFfi(
+                    invite: InviteMembersResultFfi(
+                        summary: SendSummaryFfi(published: 1, messageIds: []),
+                        memberOutcomes: []
+                    ),
+                    details: GroupDetailsFfi(group: groupRecord, members: []),
+                    managementState: managementState(isSelfAdmin: true, isLastAdmin: false)
+                )
+            }
+        )
+        let harnessModel = AddToGroupReviewHarnessModel(groups: [sharedGroup])
+        let host = UIHostingController(
+            rootView: AddToGroupReviewHarnessView(model: harnessModel, inviteCalls: inviteCalls)
+                .environment(appState)
+        )
+        try await withHostedWindow(host) { window in
+            try await eventually {
+                window.layoutIfNeeded()
+                return harnessModel.reloadCount == 1
+            }
+
+            let collectionView = try #require(findFirst(UICollectionView.self, in: window))
+            try await eventually {
+                window.layoutIfNeeded()
+                return collectionView.numberOfSections > 0 && collectionView.numberOfItems(inSection: 0) == 1
+            }
+            let firstCell = try #require(collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+            #expect(activateAccessibilityElement(in: firstCell))
+
+            let navigationController = try #require(findFirst(UINavigationController.self, in: host))
+            try await eventually {
+                window.layoutIfNeeded()
+                return navigationController.viewControllers.count == 2
+            }
+
+            // Simulate backgrounding and foregrounding while Review Invite is pushed so reloadKey changes.
+            appState.setAppSceneActive(false)
+            try await eventually {
+                window.layoutIfNeeded()
+                return harnessModel.reloadCount >= 2
+            }
+            let countAfterBackground = harnessModel.reloadCount
+            appState.setAppSceneActive(true)
+            try await eventually {
+                window.layoutIfNeeded()
+                return harnessModel.reloadCount > countAfterBackground
+            }
+            #expect(navigationController.viewControllers.count == 2)
+
+            // If the refreshed list no longer contains the group (e.g. viewer lost admin rights),
+            // Review Invite pops back to the picker automatically.
+            harnessModel.groups = []
+            try await eventually {
+                window.layoutIfNeeded()
+                return navigationController.viewControllers.count == 1
+            }
+
+            // Re-enter Review Invite, cycle background/foreground again, and confirm Invite executes
+            // (verifying both the toolbar button and guard !isRefreshing recovered after resume).
+            harnessModel.groups = [sharedGroup]
+            try await eventually {
+                window.layoutIfNeeded()
+                return collectionView.numberOfSections > 0 && collectionView.numberOfItems(inSection: 0) == 1
+            }
+            let restoredCell = try #require(collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+            #expect(activateAccessibilityElement(in: restoredCell))
+            try await eventually {
+                window.layoutIfNeeded()
+                return navigationController.viewControllers.count == 2
+            }
+            let countBeforeSecondCycle = harnessModel.reloadCount
+            appState.setAppSceneActive(false)
+            try await eventually {
+                window.layoutIfNeeded()
+                return harnessModel.reloadCount > countBeforeSecondCycle
+            }
+            let countAfterSecondBackground = harnessModel.reloadCount
+            appState.setAppSceneActive(true)
+            try await eventually {
+                window.layoutIfNeeded()
+                return harnessModel.reloadCount > countAfterSecondBackground
+            }
+            try await eventually {
+                window.layoutIfNeeded()
+                guard let inviteElement = findAccessibilityElement(
+                    labeled: "Invite",
+                    in: navigationController.navigationBar
+                ) else {
+                    return false
+                }
+                return !inviteElement.accessibilityTraits.contains(.notEnabled)
+            }
+            let inviteElement = try #require(
+                findAccessibilityElement(labeled: "Invite", in: navigationController.navigationBar)
+            )
+            #expect(inviteElement.accessibilityActivate())
+            try await eventually {
+                window.layoutIfNeeded()
+                return inviteCount == 1
+            }
+        }
+    }
+
+    private func findAccessibilityElement(labeled label: String, in object: Any) -> NSObject? {
+        if let element = object as? NSObject, element.accessibilityLabel == label {
+            return element
+        }
+        if let container = object as? NSObject, let children = container.accessibilityElements {
+            for child in children {
+                if let match = findAccessibilityElement(labeled: label, in: child) {
+                    return match
+                }
+            }
+        }
+        if let view = object as? UIView {
+            for subview in view.subviews {
+                if let match = findAccessibilityElement(labeled: label, in: subview) {
+                    return match
+                }
+            }
+        }
+        return nil
+    }
+
+    private func activateAccessibilityElement(in object: Any) -> Bool {
+        if let element = object as? NSObject, element.accessibilityActivate() {
+            return true
+        }
+        if let container = object as? NSObject, let children = container.accessibilityElements {
+            for child in children where activateAccessibilityElement(in: child) {
+                return true
+            }
+        }
+        if let view = object as? UIView {
+            for subview in view.subviews where activateAccessibilityElement(in: subview) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func findFirst<V: UIView>(_ type: V.Type, in root: UIView) -> V? {
+        if let match = root as? V { return match }
+        for subview in root.subviews {
+            if let match = findFirst(type, in: subview) { return match }
+        }
+        return nil
+    }
+
+    private func findFirst<VC: UIViewController>(_ type: VC.Type, in root: UIViewController) -> VC? {
+        if let match = root as? VC { return match }
+        for child in root.children {
+            if let match = findFirst(type, in: child) { return match }
+        }
+        return nil
+    }
+
     @Test func keyPackagePrewarmCoalescesRapidSelectionChanges() async {
         let model = AddMembersSheetViewModel()
         let alice = member(hexByte: "aa", npub: "npub1alice")
@@ -286,5 +467,31 @@ struct AddMembersSheetViewModelTests {
             hasActiveAccount: true
         ))
         #expect(!AddMembersPresentation.canInvite(stagedCount: 0, isInviting: false))
+    }
+}
+
+@MainActor
+@Observable
+private final class AddToGroupReviewHarnessModel {
+    var groups: [SharedGroupsProjection.SharedGroup]
+    var reloadCount = 0
+
+    init(groups: [SharedGroupsProjection.SharedGroup]) {
+        self.groups = groups
+    }
+}
+
+private struct AddToGroupReviewHarnessView: View {
+    let model: AddToGroupReviewHarnessModel
+    let inviteCalls: AddToGroupInviteCalls
+
+    var body: some View {
+        AddToGroupSheet(
+            contactNpub: "npub1alice",
+            contactName: "Alice",
+            groups: model.groups,
+            onReload: { model.reloadCount += 1 },
+            inviteCalls: inviteCalls
+        )
     }
 }

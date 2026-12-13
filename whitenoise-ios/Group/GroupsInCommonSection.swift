@@ -297,7 +297,6 @@ struct AddToGroupSheet: View {
                     }
                 }
             }
-            .task(id: reloadKey) { await reload() }
             .navigationTitle("Add to Group")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(item: $selectedGroup) { group in
@@ -309,8 +308,11 @@ struct AddToGroupSheet: View {
                         .disabled(busyGroupIdHex != nil)
                 }
             }
-            .interactiveDismissDisabled(busyGroupIdHex != nil)
         }
+        .task(id: reloadKey) { await reload() }
+        .onChange(of: loadedKey) { _, _ in reconcileSelectedGroup() }
+        .onChange(of: groups) { _, _ in reconcileSelectedGroup() }
+        .interactiveDismissDisabled(busyGroupIdHex != nil)
         .groupChangeAdvisoryAlert(advisoryPrompter)
         .onDisappear { advisoryPrompter.cancelPending() }
     }
@@ -349,6 +351,14 @@ struct AddToGroupSheet: View {
                 Text("Invited admins can manage members, edit group info, and change group settings.")
             }
 
+            if let loadError, !isRefreshing {
+                Section {
+                    Label(loadError, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Button("Retry") { Task { await reload() } }
+                }
+            }
+
             if let error {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -383,6 +393,15 @@ struct AddToGroupSheet: View {
         await onReload()
         guard !Task.isCancelled, reloadKey == key else { return }
         loadedKey = key
+    }
+
+    private func reconcileSelectedGroup() {
+        guard !isRefreshing, loadError == nil, busyGroupIdHex == nil,
+              let selectedGroup,
+              !groups.contains(where: { $0.groupIdHex == selectedGroup.groupIdHex }) else {
+            return
+        }
+        self.selectedGroup = nil
     }
 
     private func add(to group: SharedGroupsProjection.SharedGroup, role: GroupInviteRole) async {
