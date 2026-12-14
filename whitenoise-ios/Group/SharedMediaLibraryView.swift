@@ -308,8 +308,7 @@ struct SharedMediaLibraryView: View {
             )
         }
         .sheet(item: $fileShare) { share in
-            ActivityShareSheet(items: [share.url], onComplete: share.finish)
-                .onDisappear(perform: share.finish)
+            AttachmentShareSheet(file: share)
         }
         .onDisappear {
             cancelPendingFileShare()
@@ -357,6 +356,8 @@ struct SharedMediaLibraryView: View {
             try await conversation.playbackFileURL(for: media)
         } openHandoff: { media, control in
             try await conversation.openHandoff(for: media, control: control)
+        } admitAutomaticAttachment: { media in
+            await conversation.admitAutomaticAttachment(for: media)
         }
     }
 

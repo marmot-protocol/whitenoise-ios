@@ -35,6 +35,7 @@ struct GroupDetailsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Bindable var viewModel: ConversationViewModel
     var openAddMembersOnAppear = false
     var onGroupChanged: (AppGroupRecordFfi) -> Void = { _ in }
@@ -64,6 +65,9 @@ struct GroupDetailsView: View {
         viewModel.canEditGroup && !viewModel.isGroupDisbandingOrDisbanded
     }
     private var isDirectMessage: Bool { viewModel.groupDisplay.isDirectMessage }
+    private var retentionPresentation: GroupRetentionControlPresentation {
+        model.retentionPresentation
+    }
     /// Membership or epoch changes can change which leaves advertise linked devices
     /// or reflect an automatic activation commit.
     private var accountDevicesActivationKey: String {
@@ -121,6 +125,7 @@ struct GroupDetailsView: View {
                 Section {
                     NavigationLink {
                         GroupModerationView(conversation: viewModel)
+                            .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     } label: {
                         Label("Moderation", systemImage: "flag")
                     }
@@ -166,7 +171,8 @@ struct GroupDetailsView: View {
         }
         .navigationDestination(isPresented: $showContactProfile) {
             if let contactNpub {
-                ProfileContentView(npub: contactNpub, showsMessageAction: false)
+                ProfileContentView(npub: contactNpub, showsMessageAction: false,
+                                   allowsRemoteAvatars: viewModel.showsAvatars)
                     .toolbarRole(.editor)
             }
         }
@@ -198,11 +204,13 @@ struct GroupDetailsView: View {
                 showAddContactToGroup = false
             }
         }
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
         .navigationDestination(isPresented: $showNotifications) {
             ChatNotificationsView(model: model)
         }
         .navigationDestination(isPresented: $showMediaLibrary) {
             SharedMediaLibraryView(conversation: viewModel)
+                .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
         }
         .navigationDestination(isPresented: $showRelays) {
             GroupRelaysView(relays: viewModel.group.relays)
@@ -218,7 +226,7 @@ struct GroupDetailsView: View {
         .sheet(isPresented: $model.showAddMembers) {
             AddMembersSheet(
                 normalize: { try await appState.currentMarmotClient().normalizeMemberRef(memberRef: $0) },
-                onSubmit: { refs in try await model.invite(refs: refs, using: appState) },
+                onSubmit: { submission in try await model.invite(submission, using: appState) },
                 excludedAccountIds: AddMembersPresentation.excludedInviteAccountIds(
                     activeAccountIdHex: appState.activeAccount?.accountIdHex,
                     members: viewModel.members,
@@ -228,6 +236,12 @@ struct GroupDetailsView: View {
             )
             .groupChangeAdvisoryAlert(model.advisoryPrompter)
             .appAppearance()
+        }
+        .onChange(of: viewModel.canInviteMembers) { _, _ in
+            model.reconcileInviteAccess()
+        }
+        .onChange(of: model.canEditRetention) { _, _ in
+            model.reconcileRetentionEditorAccess()
         }
         .sheet(isPresented: $model.showRetentionEditor) {
             GroupRetentionEditorSheet(
@@ -359,6 +373,8 @@ struct GroupDetailsView: View {
             try await viewModel.data(for: media)
         } playbackFileURL: { media in
             try await viewModel.playbackFileURL(for: media)
+        } admitAutomaticAttachment: { media in
+            await viewModel.admitAutomaticAttachment(for: media)
         }
     }
 
@@ -438,7 +454,12 @@ struct GroupDetailsView: View {
         return Section {
             VStack(spacing: 10) {
                 Group {
-                    if hasGroupImage {
+                    if viewModel.offersAvatarReveal {
+                        avatarRevealButton {
+                            groupAvatar(groupDisplay: groupDisplay, displayTitle: displayTitle)
+                                .frame(width: 104, height: 104)
+                        }
+                    } else if hasGroupImage {
                         Button {
                             showsAvatarViewer = true
                         } label: {
@@ -512,7 +533,7 @@ struct GroupDetailsView: View {
             seed: viewModel.selectedAvatarSeed,
             title: displayTitle,
             pictureURL: viewModel.selectedAvatarURL,
-            nativeAsset: viewModel.hasPendingInvite ? nil : viewModel.conversationWindow?.header.avatarAsset,
+            nativeAsset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
             usesNativeAsset: viewModel.conversationWindow != nil,
             nativeMaxPixelSize: nativeMaxPixelSize
         )
@@ -522,9 +543,21 @@ struct GroupDetailsView: View {
         NativeAvatarBubble(
             seed: contactAccountIdHex ?? viewModel.group.groupIdHex,
             title: contactTitle,
-            asset: viewModel.hasPendingInvite ? nil : viewModel.conversationWindow?.header.avatarAsset,
+            asset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
             maxPixelSize: maxPixelSize
         )
+    }
+
+    /// In an unaccepted invite, a tap loads the chat's pictures instead of opening one.
+    private func avatarRevealButton(@ViewBuilder avatar: () -> some View) -> some View {
+        Button {
+            viewModel.revealAvatars()
+        } label: {
+            avatar().overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.string("Profile and Group Pictures"))
+        .accessibilityHint(L10n.string("Tap to load"))
     }
 
     private func viewerPixelSize(for size: CGFloat) -> Int {
@@ -532,7 +565,7 @@ struct GroupDetailsView: View {
     }
 
     private var hasContactImage: Bool {
-        guard !viewModel.hasPendingInvite,
+        guard viewModel.showsAvatars,
               let asset = viewModel.conversationWindow?.header.avatarAsset
         else { return false }
         return asset.availability == .ready || asset.availability == .stale
@@ -548,14 +581,20 @@ struct GroupDetailsView: View {
                     nostrAddress: contactNip05,
                     isAddressVerified: contactIdentity.verifiedNip05 == contactNip05
                 ) { size in
-                    Button {
-                        showsAvatarViewer = true
-                    } label: {
-                        contactAvatar().frame(width: size, height: size)
+                    if viewModel.offersAvatarReveal {
+                        avatarRevealButton {
+                            contactAvatar().frame(width: size, height: size)
+                        }
+                    } else {
+                        Button {
+                            showsAvatarViewer = true
+                        } label: {
+                            contactAvatar().frame(width: size, height: size)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.string("Photo"))
+                        .disabled(!hasContactImage)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.string("Photo"))
-                    .disabled(!hasContactImage)
                 }
                 .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
                     contactAvatar(maxPixelSize: viewerPixelSize(for: size)).frame(width: size, height: size)
@@ -579,7 +618,7 @@ struct GroupDetailsView: View {
                         }
                     }
                     DetailsQuickAction(title: "Disappearing") {
-                        Button { model.showRetentionEditor = true } label: {
+                        Button { model.openRetentionEditor() } label: {
                             Image(systemName: "timer")
                         }
                         .disabled(!isAdmin || model.membershipActionInFlight)
@@ -626,16 +665,19 @@ struct GroupDetailsView: View {
         Section("Shared in Chat") {
             NavigationLink {
                 SharedMediaLibraryView(conversation: viewModel, initialCategory: .media)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
             } label: {
                 Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
             }
             NavigationLink {
                 SharedMediaLibraryView(conversation: viewModel, initialCategory: .links)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
             } label: {
                 Label("Links", systemImage: "link")
             }
             NavigationLink {
                 SharedMediaLibraryView(conversation: viewModel, initialCategory: .files)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
             } label: {
                 Label("Documents", systemImage: "doc")
             }
@@ -685,13 +727,26 @@ struct GroupDetailsView: View {
                     appearance: .circular,
                     action: { model.setMuted(!model.isMuted, using: appState) }
                 )
-                DetailsActionButton(
-                    title: "Disappearing",
-                    systemImage: "timer",
-                    isDisabled: !isAdmin || model.membershipActionInFlight,
-                    appearance: .circular,
-                    action: { model.showRetentionEditor = true }
-                )
+                switch retentionPresentation.header {
+                case .actionButton(let isEnabled):
+                    DetailsActionButton(
+                        title: "Disappearing",
+                        systemImage: "timer",
+                        isDisabled: !isEnabled,
+                        appearance: .circular,
+                        action: { model.openRetentionEditor() }
+                    )
+                case .readOnlyStatus(
+                    let compactDuration,
+                    let showsLockBadge,
+                    let accessibilityValue
+                ):
+                    readOnlyRetentionHeaderStatus(
+                        compactDuration: compactDuration,
+                        showsLockBadge: showsLockBadge,
+                        accessibilityValue: accessibilityValue
+                    )
+                }
                 DetailsActionButton(
                     title: "Search",
                     systemImage: "magnifyingglass",
@@ -704,6 +759,62 @@ struct GroupDetailsView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
+    }
+
+    private func readOnlyRetentionHeaderStatus(
+        compactDuration: String,
+        showsLockBadge: Bool,
+        accessibilityValue: String
+    ) -> some View {
+        let borderOpacity = colorSchemeContrast == .increased ? 1.0 : 0.7
+        let borderWidth: CGFloat = colorSchemeContrast == .increased ? 1.75 : 1.5
+        return VStack(spacing: 6) {
+            ZStack(alignment: .bottomTrailing) {
+                Circle()
+                    .strokeBorder(
+                        .secondary.opacity(borderOpacity),
+                        style: StrokeStyle(lineWidth: borderWidth, dash: [4, 3])
+                    )
+                    .frame(width: 44, height: 44)
+                    .overlay {
+                        Image(systemName: "timer")
+                            .font(.body.weight(.medium))
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .foregroundStyle(.secondary)
+                    }
+                if showsLockBadge {
+                    Image(systemName: "lock.fill")
+                        .font(.caption2.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .foregroundStyle(.secondary)
+                        .padding(3)
+                        .background(
+                            Circle()
+                                .fill(Color(uiColor: .systemGroupedBackground))
+                        )
+                        .offset(x: 2, y: 2)
+                }
+            }
+            .accessibilityHidden(true)
+            VStack(spacing: 2) {
+                Text("Disappearing")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(DetailsQuickActionsGridLayout.labelMinimumScaleFactor)
+                Text(compactDuration)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Disappearing messages")
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(.isStaticText)
     }
 
     private func openGroupInfoEditor() {
@@ -727,21 +838,20 @@ struct GroupDetailsView: View {
             },
             onSeeAll: { showMediaLibrary = true }
         )
+        .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
     }
 
     // MARK: - Settings
 
     private var settingsSection: some View {
         Section {
-            if isAdmin {
+            if retentionPresentation.canEdit {
                 Button {
-                    model.showRetentionEditor = true
+                    model.openRetentionEditor()
                 } label: {
                     settingsRow(title: "Disappearing messages", systemImage: "timer") {
                         HStack(spacing: 6) {
-                            Text(GroupSystemEventPresentation.retentionSettingLabel(
-                                seconds: viewModel.group.disappearingMessageSecs
-                            ))
+                            Text(retentionPresentation.durationLabel)
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
@@ -751,11 +861,27 @@ struct GroupDetailsView: View {
                 .buttonStyle(.plain)
                 .disabled(model.membershipActionInFlight)
             } else {
-                settingsRow(title: "Disappearing messages", systemImage: "timer") {
-                    Text(GroupSystemEventPresentation.retentionSettingLabel(
-                        seconds: viewModel.group.disappearingMessageSecs
-                    ))
+                LabeledContent {
+                    Text(retentionPresentation.durationLabel)
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Disappearing messages")
+                            if let reason = retentionPresentation.readOnlyReason {
+                                Text(reason)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "timer")
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isStaticText)
             }
 
             Button {
@@ -862,7 +988,7 @@ struct GroupDetailsView: View {
                     GroupMemberRow(
                         member: member,
                         isAdmin: viewModel.isAdmin(member),
-                        allowsRemoteAvatars: !viewModel.hasPendingInvite
+                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
                     )
                 }
             } else if filtered.isEmpty {
@@ -875,7 +1001,7 @@ struct GroupDetailsView: View {
                         // the destructive section and Settings.
                         GroupMemberDetailsRow(
                             member: member,
-                            allowsRemoteAvatars: !viewModel.hasPendingInvite
+                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
                         )
                     } else {
                         Button {
@@ -883,7 +1009,7 @@ struct GroupDetailsView: View {
                         } label: {
                             GroupMemberDetailsRow(
                                 member: member,
-                                allowsRemoteAvatars: !viewModel.hasPendingInvite
+                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
                             )
                                 .contentShape(Rectangle())
                         }
@@ -1149,7 +1275,7 @@ struct GroupDetailsView: View {
     }
 
     private var hasGroupImage: Bool {
-        guard !viewModel.hasPendingInvite else { return false }
+        guard viewModel.showsAvatars else { return false }
         if let window = viewModel.conversationWindow {
             let availability = window.header.avatarAsset?.availability
             return availability == .ready || availability == .stale
@@ -1189,7 +1315,7 @@ struct GroupDetailsView: View {
     // MARK: - Member actions
 
     private func profileDestination(npub: String, moderation: ProfileModerationContext?) -> some View {
-        ProfileContentView(npub: npub, moderation: moderation)
+        ProfileContentView(npub: npub, moderation: moderation, allowsRemoteAvatars: viewModel.showsAvatars)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
     }

@@ -167,6 +167,18 @@ final class DirectChatStarter {
         return StartedDirectChat(groupIdHex: groupIdHex, chatListRow: row ?? nil)
     }
 
+    /// Options for an explicit second chat with the same person. Both people
+    /// found it as admins, matching the canonical direct chat MDK creates, so
+    /// the other person can change the timer, name and members.
+    static func separateChatOptions(memberRef: String) -> CreateGroupOptionsFfi {
+        CreateGroupOptionsFfi(
+            description: nil,
+            initialImage: nil,
+            disappearingMessageSecs: 0,
+            initialAdmins: [memberRef]
+        )
+    }
+
     private static func createGroupInMarmot(
         appState: AppState,
         accountRef: String,
@@ -176,11 +188,7 @@ final class DirectChatStarter {
             accountRef: accountRef,
             name: "",
             memberRefs: [memberRef],
-            options: CreateGroupOptionsFfi(
-                description: nil,
-                initialImage: nil,
-                disappearingMessageSecs: 0
-            )
+            options: separateChatOptions(memberRef: memberRef)
         ).requireCreated()
     }
 

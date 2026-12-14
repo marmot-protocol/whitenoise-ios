@@ -2,9 +2,12 @@ import SwiftUI
 import MarmotKit
 
 /// Renders a structured agent item (kind 1201 with `AgentItemFfi`) in the
-/// main conversation timeline or inside a subagent thread.
+/// main conversation timeline or inside a subagent thread, aligned flush with
+/// normal received chat bubbles on `ChatBubbleMetrics.timelineMargin`.
 struct AgentItemRow: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let projection: AgentItemProjection
+    let timestamp: UInt64
     let senderName: String
     let showsSenderName: Bool
     let isTwoPersonChat: Bool
@@ -21,36 +24,84 @@ struct AgentItemRow: View {
     let onOpenSubagentThread: (AgentItemProjection) -> Void
     let onInsertDraftText: (String) -> Void
     var onRecheckPendingStatus: (String) -> Void = { _ in }
+    var replyPreview: ConversationReplyPreview? = nil
+    var onTapReplyPreview: (() -> Void)? = nil
+    var canInterrupt: Bool = true
+    var waitingForText: String? = nil
     var debugStyle: MessageDebugStyle? = nil
 
     @State private var isExpanded = false
+    @State private var showAllPlanSteps = false
+    @State private var copiedRecently = false
     @State private var selectedOptionsByQuestion: [String: [String]] = [:]
     @State private var typedTextByQuestion: [String: String] = [:]
 
+    private var oppositeInset: CGFloat {
+        sizeClass == .regular ? ChatBubbleMetrics.regularOppositeInset : ChatBubbleMetrics.compactOppositeInset
+    }
+
+    private var cardMaxWidth: CGFloat? {
+        sizeClass == .regular ? ChatBubbleMetrics.regularMaximumWidth : nil
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                headerRow
-                bodyContent
-                if !projection.cuts.isEmpty {
-                    cutsFooter
-                }
-                if let debugStyle {
-                    debugFooter(debugStyle)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: 540, alignment: .leading)
-            .background(cardBackground, in: .rect(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(cardBorderColor, lineWidth: cardBorderWidth)
-            }
-
-            Spacer(minLength: 16)
+            cardContent
+                .frame(maxWidth: cardMaxWidth, alignment: .leading)
+            Spacer(minLength: oppositeInset)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ChatBubbleMetrics.timelineMargin)
         .padding(.vertical, 2)
+    }
+
+    private var cardContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let replyPreview, showsStartedByQuote {
+                AgentStartedByQuoteBanner(preview: replyPreview, onTap: onTapReplyPreview)
+            }
+            headerRow
+            bodyContent
+            if !projection.cuts.isEmpty {
+                cutsFooter
+            }
+            if let debugStyle {
+                debugFooter(debugStyle)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground, in: .rect(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(cardBorderColor, lineWidth: cardBorderWidth)
+        }
+    }
+
+    private var showsStartedByQuote: Bool {
+        guard projection.item.startedByMessageIdHex != nil else { return false }
+        switch projection.body {
+        case .turn:
+            return true
+        case .notice(let notice):
+            return notice.kind == "refused"
+        default:
+            return false
+        }
+    }
+
+    private var formattedTimestamp: String? {
+        guard timestamp > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(timestamp))
+            .formatted(date: .omitted, time: .shortened)
+    }
+
+    private var showsStateBadge: Bool {
+        // Sessions stay `running` across turns until closed; never show a turn-like
+        // spinning "Running" badge if a session card is ever rendered directly.
+        if case .session = projection.body, projection.item.state == .running {
+            return false
+        }
+        return true
     }
 
     // MARK: - Header
@@ -88,7 +139,15 @@ struct AgentItemRow: View {
 
                 Spacer(minLength: 8)
 
-                AgentItemStateBadge(state: projection.item.state)
+                if showsStateBadge {
+                    AgentItemStateBadge(state: projection.item.state)
+                }
+
+                if let formattedTimestamp {
+                    Text(formattedTimestamp)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
     }
@@ -123,7 +182,7 @@ struct AgentItemRow: View {
         }
     }
 
-    // MARK: - Turn
+    // MARK: - Turn (visible for failed turns or in debug mode)
 
     private func turnBody(_ turn: AgentItemBody.Turn) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -139,10 +198,7 @@ struct AgentItemRow: View {
                         .foregroundStyle(.secondary)
                 }
                 if let usage = turn.usage {
-                    let parts = [
-                        usage.inputTokens.map { "\(AgentItemFormatting.tokenCountString($0)) in" },
-                        usage.outputTokens.map { "\(AgentItemFormatting.tokenCountString($0)) out" },
-                    ].compactMap { $0 }
+                    let parts = usageParts(usage)
                     if !parts.isEmpty {
                         Text(parts.joined(separator: " · "))
                             .font(.caption.monospacedDigit())
@@ -150,32 +206,14 @@ struct AgentItemRow: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if projection.item.state == .running, canInteract {
-                    Button {
-                        onStop(projection)
-                    } label: {
-                        HStack(spacing: 4) {
-                            if stopPending {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "stop.fill").font(.caption2)
-                            }
-                            Text(stopPending ? L10n.string("Stopping…") : L10n.string("Stop"))
-                                .font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.red.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.red)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(stopPending)
+                if projection.item.state == .running, canInteract, canInterrupt {
+                    stopActionPill
                 }
             }
-            if let text = sanitizedPlaintext {
+            if let text = sanitizedFullPlaintext, !text.isEmpty {
                 Text(text)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(projection.item.state == .failed ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -184,57 +222,67 @@ struct AgentItemRow: View {
     // MARK: - Tool
 
     private func toolBody(_ tool: AgentItemBody.Tool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let copyText = toolCopyableText(tool)
+        return VStack(alignment: .leading, spacing: 6) {
             if let summary = toolSummaryLine(tool) {
                 Text(summary)
-                    .font(tool.kind == .command ? .caption.monospaced() : .caption)
+                    .font(.caption.monospaced())
                     .foregroundStyle(.primary)
                     .lineLimit(isExpanded ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.tertiarySystemBackground), in: .rect(cornerRadius: 8, style: .continuous))
             }
 
-            HStack(spacing: 8) {
-                Text(toolKindLabel(tool.kind))
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
-
-                if let exitCode = tool.exitCode {
-                    Text("exit \(exitCode)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(exitCode == 0 ? Color.secondary : Color.red)
-                }
-                if let ms = tool.durationMs {
-                    Text(AgentItemFormatting.durationString(milliseconds: ms))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                if !tool.changes.isEmpty {
-                    Text(L10n.plural("%lld files", Int64(tool.changes.count)))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 0)
-
-                if toolHasExpandableDetails(tool) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            isExpanded.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(isExpanded ? L10n.string("Hide") : toolExpandLabel(tool))
-                                .font(.caption.weight(.medium))
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.caption2)
-                        }
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.vertical, 4)
+            if tool.exitCode != nil || tool.durationMs != nil || !tool.changes.isEmpty {
+                HStack(spacing: 8) {
+                    if let exitCode = tool.exitCode {
+                        Text("exit \(exitCode)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(exitCode == 0 ? Color.secondary : Color.red)
                     }
-                    .buttonStyle(.plain)
+                    if let ms = tool.durationMs {
+                        Text(AgentItemFormatting.durationString(milliseconds: ms))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    if !tool.changes.isEmpty {
+                        Text(L10n.plural("%lld files", Int64(tool.changes.count)))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if toolHasExpandableDetails(tool) || copyText != nil {
+                HStack(spacing: 8) {
+                    if toolHasExpandableDetails(tool) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                isExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                Text(toolDisclosureLabel(tool))
+                                    .font(.caption.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 2)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    if let copyText {
+                        copyButton(text: copyText)
+                    }
                 }
             }
 
@@ -293,15 +341,20 @@ struct AgentItemRow: View {
                 }
             }
             if let input = tool.inputPrettyJson, !input.isEmpty {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    Text(input)
-                        .font(.caption2.monospaced())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L10n.string("Input"))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        Text(input)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(8)
+                    .background(Color(.tertiarySystemBackground), in: .rect(cornerRadius: 8, style: .continuous))
                 }
-                .padding(8)
-                .background(Color(.tertiarySystemBackground), in: .rect(cornerRadius: 8, style: .continuous))
             }
         }
     }
@@ -311,46 +364,53 @@ struct AgentItemRow: View {
     private var reasoningBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let text = sanitizedFullPlaintext, !text.isEmpty {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        isExpanded.toggle()
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            isExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                            Text(L10n.string("Reasoning"))
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 2)
+                        .contentShape(.rect)
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(isExpanded ? L10n.string("Hide thinking") : L10n.string("Show thinking"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(Color.accentColor)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.vertical, 2)
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 0)
+
+                    copyButton(text: text)
                 }
-                .buttonStyle(.plain)
 
                 if isExpanded {
                     Text(text)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text(text)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
                 }
             }
         }
     }
 
-    // MARK: - Plan
+    // MARK: - Plan (folds when > 5 steps: first 3 + disclosure)
 
     private func planBody(_ plan: AgentItemBody.Plan) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let shouldFoldEntries = plan.entries.count > 5
+        let visibleEntries = (shouldFoldEntries && !showAllPlanSteps)
+            ? Array(plan.entries.prefix(3))
+            : plan.entries
+        let hiddenCount = max(0, plan.entries.count - visibleEntries.count)
+
+        return VStack(alignment: .leading, spacing: 6) {
             if !plan.entries.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(plan.entries) { entry in
+                    ForEach(Array(visibleEntries.enumerated()), id: \.offset) { _, entry in
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: planEntryIcon(entry.state))
                                 .font(.caption)
@@ -363,6 +423,26 @@ struct AgentItemRow: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                }
+
+                if shouldFoldEntries {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showAllPlanSteps.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showAllPlanSteps ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                            Text(showAllPlanSteps
+                                 ? L10n.string("Show fewer steps")
+                                 : L10n.plural("Show %lld more steps", Int64(hiddenCount)))
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             if let planText = plan.text, !planText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -378,7 +458,7 @@ struct AgentItemRow: View {
                     } label: {
                         Text(isExpanded ? L10n.string("Show less") : L10n.string("Show full plan"))
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -446,7 +526,7 @@ struct AgentItemRow: View {
         }
     }
 
-    // MARK: - Session
+    // MARK: - Session (debug fallback only; normally hidden from transcript)
 
     private func sessionBody(_ session: AgentItemBody.Session) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -458,6 +538,15 @@ struct AgentItemRow: View {
                     Text(session.harnessVersion)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
+                }
+                if let label = session.label.flatMap({ ContentSanitizer.compactSingleLine($0, maxLength: 40) }),
+                   !label.isEmpty {
+                    Text(label)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
                 }
                 Spacer(minLength: 0)
                 if canInteract {
@@ -474,14 +563,11 @@ struct AgentItemRow: View {
                     .buttonStyle(.plain)
                 }
             }
-            let summaryParts = session.settings.compactMap { setting -> String? in
-                guard let value = setting.value, !value.isEmpty else { return nil }
-                return "\(setting.label): \(value)"
-            }
-            if !summaryParts.isEmpty {
-                Text(summaryParts.joined(separator: " · "))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            if let title = session.title.flatMap({ ContentSanitizer.compactSingleLine($0, maxLength: 120) }),
+               !title.isEmpty {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
                     .lineLimit(2)
             }
         }
@@ -497,6 +583,8 @@ struct AgentItemRow: View {
             && settledChoiceLabel.map { label in
                 sanitizedFullPlaintext?.caseInsensitiveCompare("Answered: \(label)") == .orderedSame
             } == true
+        let isPendingOrInFlight = pendingRequest != nil && pendingRequest?.sendFailed != true
+
         return VStack(alignment: .leading, spacing: 8) {
             if let text = sanitizedFullPlaintext, !text.isEmpty, !redundantSettledText {
                 Text(text)
@@ -509,38 +597,31 @@ struct AgentItemRow: View {
             }
 
             if projection.item.state == .waiting {
+                if let waitingForText, !waitingForText.isEmpty {
+                    Text(waitingForText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 if let pending = pendingRequest, !pending.sendFailed {
                     pendingStatusRow(pending)
-                } else if canInteract {
+                }
+                if canInteract {
                     if pendingRequest?.sendFailed == true {
                         Text(L10n.string("Couldn't send answer. Try again."))
                             .font(.caption2)
                             .foregroundStyle(.red)
                     }
-                    VStack(spacing: 6) {
-                        ForEach(approval.choices) { choice in
-                            Button {
-                                onApproveChoice(choice, projection)
-                            } label: {
-                                Text(choice.label)
-                                    .font(.subheadline.weight(.semibold))
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: .infinity, minHeight: 40)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        choice.isAllow
-                                            ? Color.accentColor
-                                            : (choice.isDeny ? Color.red.opacity(0.14) : Color(.tertiarySystemFill)),
-                                        in: .rect(cornerRadius: 10, style: .continuous)
-                                    )
-                                    .foregroundStyle(
-                                        choice.isAllow
-                                            ? Color.white
-                                            : (choice.isDeny ? Color.red : Color.primary)
-                                    )
+                    if approval.choices.count >= 4 {
+                        AgentFlowLayout(spacing: 6) {
+                            ForEach(approval.choices) { choice in
+                                approvalChoiceButton(choice, compact: true, disabled: isPendingOrInFlight)
                             }
-                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        VStack(spacing: 6) {
+                            ForEach(approval.choices) { choice in
+                                approvalChoiceButton(choice, compact: false, disabled: isPendingOrInFlight)
+                            }
                         }
                     }
                 }
@@ -550,21 +631,49 @@ struct AgentItemRow: View {
         }
     }
 
+    private func approvalChoiceButton(
+        _ choice: AgentItemBody.ApprovalChoice,
+        compact: Bool,
+        disabled: Bool
+    ) -> some View {
+        Button {
+            onApproveChoice(choice, projection)
+        } label: {
+            Text(choice.label)
+                .font(compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 36 : 44)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    choice.isAllow
+                        ? Color.accentColor
+                        : (choice.isDeny ? Color.red.opacity(0.14) : Color(.tertiarySystemFill)),
+                    in: .rect(cornerRadius: 10, style: .continuous)
+                )
+                .foregroundStyle(
+                    choice.isAllow
+                        ? WNNeutralAccent.foreground
+                        : (choice.isDeny ? Color.red : Color.primary)
+                )
+                .opacity(disabled ? 0.5 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
     private func settledApprovalFooter(_ approval: AgentItemBody.Approval) -> some View {
         let chosenLabel: String? = approval.answer?.choice.flatMap { id in
             approval.choices.first(where: { $0.id == id })?.label ?? id
         }
         return HStack(spacing: 6) {
-            Image(systemName: projection.item.state == .done ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(projection.item.state == .done ? Color.green : Color.orange)
             if let chosenLabel {
                 if let who = answeredByName {
-                    Text(L10n.formatted("%@ · by %@", chosenLabel, who))
+                    Text(L10n.formatted("Answered: %@ · by %@", chosenLabel, who))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 } else {
-                    Text(chosenLabel)
+                    Text(L10n.formatted("Answered: %@", chosenLabel))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -581,6 +690,11 @@ struct AgentItemRow: View {
     private func questionBody(_ question: AgentItemBody.Question) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if projection.item.state == .waiting {
+                if let waitingForText, !waitingForText.isEmpty {
+                    Text(waitingForText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 if question.requiresTerminalForSecrets(isTwoPersonChat: isTwoPersonChat) {
                     ForEach(question.questions) { asked in
                         askedQuestionPrompt(asked)
@@ -723,12 +837,12 @@ struct AgentItemRow: View {
                         } label: {
                             Text(L10n.string("Send Answer"))
                                 .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(
                                     canSubmitQuestionForm(question) ? Color.accentColor : Color(.tertiarySystemFill),
                                     in: .rect(cornerRadius: 10, style: .continuous)
                                 )
-                                .foregroundStyle(canSubmitQuestionForm(question) ? Color.white : Color.secondary)
+                                .foregroundStyle(canSubmitQuestionForm(question) ? WNNeutralAccent.foreground : Color.secondary)
                         }
                         .buttonStyle(.plain)
                         .disabled(!canSubmitQuestionForm(question))
@@ -807,38 +921,93 @@ struct AgentItemRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            // Live elapsed time while running, plus duration/usage when available.
+            HStack(spacing: 8) {
+                if projection.item.state == .running, timestamp > 0 {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let elapsedSeconds = max(0, Int(context.date.timeIntervalSince1970) - Int(timestamp))
+                        Text(L10n.formatted("Running for %@", AgentItemFormatting.elapsedString(seconds: elapsedSeconds)))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let ms = task.durationMs {
+                    Text(AgentItemFormatting.durationString(milliseconds: ms))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                if let usage = task.usage {
+                    let parts = usageParts(usage)
+                    if !parts.isEmpty {
+                        Text(parts.joined(separator: " · "))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
             if task.kind == "subagent" {
-                // Waiting approval/question inside the subagent's thread surfaces right here.
+                // Waiting approval/question inside the subagent's thread lifts right into the main chat.
                 if let waitingList = subagentSummary?.waitingInteractions, !waitingList.isEmpty {
                     ForEach(waitingList, id: \.messageIdHex) { waiting in
                         subagentWaitingBanner(waiting)
                     }
                 }
 
-                Button {
-                    onOpenSubagentThread(projection)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "bubble.left.and.text.bubble.right")
-                            .font(.caption)
-                        let count = subagentSummary?.totalEntryCount ?? 0
-                        Text(count > 0
-                             ? L10n.plural("Open thread (%lld items)", Int64(count))
-                             : L10n.string("Open thread"))
-                            .font(.caption.weight(.semibold))
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
+                HStack(spacing: 8) {
+                    Button {
+                        onOpenSubagentThread(projection)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bubble.left.and.text.bubble.right")
+                                .font(.caption)
+                            let count = subagentSummary?.totalEntryCount ?? 0
+                            Text(count > 0
+                                 ? L10n.formatted("Open Thread (%lld)", Int64(count))
+                                 : L10n.string("Open Thread"))
+                                .font(.caption.weight(.semibold))
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 38)
+                        .background(Color.accentColor.opacity(0.10), in: .rect(cornerRadius: 10, style: .continuous))
                     }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: 40)
-                    .background(Color.accentColor.opacity(0.10), in: .rect(cornerRadius: 10, style: .continuous))
+                    .buttonStyle(.plain)
+
+                    if projection.item.state == .running, canInteract, canInterrupt {
+                        stopActionPill
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
+    }
+
+    private var stopActionPill: some View {
+        Button {
+            onStop(projection)
+        } label: {
+            HStack(spacing: 4) {
+                if stopPending {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.subheadline)
+                }
+                Text(stopPending ? L10n.string("Stopping…") : L10n.string("Stop"))
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 38)
+            .background(Color.red.opacity(0.14), in: .rect(cornerRadius: 10, style: .continuous))
+            .foregroundStyle(.red)
+        }
+        .buttonStyle(.plain)
+        .disabled(stopPending)
+        .accessibilityLabel(L10n.string("Stop"))
     }
 
     private func subagentWaitingBanner(_ waiting: AgentItemProjection) -> some View {
@@ -865,8 +1034,8 @@ struct AgentItemRow: View {
                 if let pending = pendingForSubagentItem(waiting.messageIdHex), !pending.sendFailed {
                     pendingStatusRow(pending)
                 } else if canInteract {
-                    HStack(spacing: 6) {
-                        ForEach(approval.choices.prefix(2)) { choice in
+                    AgentFlowLayout(spacing: 6) {
+                        ForEach(approval.choices) { choice in
                             Button {
                                 onApproveChoice(choice, waiting)
                             } label: {
@@ -876,20 +1045,36 @@ struct AgentItemRow: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 7)
                                     .background(
-                                        choice.isAllow ? Color.accentColor : Color.red.opacity(0.14),
+                                        choice.isAllow
+                                            ? Color.accentColor
+                                            : (choice.isDeny ? Color.red.opacity(0.14) : Color(.tertiarySystemFill)),
                                         in: Capsule()
                                     )
-                                    .foregroundStyle(choice.isAllow ? Color.white : Color.red)
+                                    .foregroundStyle(
+                                        choice.isAllow
+                                            ? WNNeutralAccent.foreground
+                                            : (choice.isDeny ? Color.red : Color.primary)
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
-                        if approval.choices.count > 2 {
-                            Button(L10n.string("More…")) {
-                                onOpenSubagentThread(projection)
-                            }
-                            .font(.caption.weight(.medium))
-                        }
                     }
+                }
+            } else if case .question = waiting.body {
+                if let pending = pendingForSubagentItem(waiting.messageIdHex), !pending.sendFailed {
+                    pendingStatusRow(pending)
+                } else if canInteract {
+                    Button {
+                        onOpenSubagentThread(projection)
+                    } label: {
+                        Text(L10n.string("Answer in thread"))
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.accentColor, in: Capsule())
+                            .foregroundStyle(WNNeutralAccent.foreground)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -914,6 +1099,30 @@ struct AgentItemRow: View {
     }
 
     // MARK: - Shared subviews & helpers
+
+    private func copyButton(text: String) -> some View {
+        Button {
+            SensitiveClipboard.copyLocalOnly(text)
+            Haptics.tap()
+            copiedRecently = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                copiedRecently = false
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: copiedRecently ? "checkmark" : "doc.on.doc")
+                    .font(.caption2)
+                Text(copiedRecently ? L10n.string("Copied") : L10n.string("Copy"))
+                    .font(.caption2.weight(.medium))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
 
     private func pendingStatusRow(_ pending: AgentInteractionStore.PendingRequest) -> some View {
         HStack(spacing: 8) {
@@ -955,6 +1164,13 @@ struct AgentItemRow: View {
         }
         .foregroundStyle(style.category.accentColor.opacity(0.85))
         .padding(.top, 2)
+    }
+
+    private func usageParts(_ usage: AgentItemBody.Usage) -> [String] {
+        [
+            usage.inputTokens.map { "\(AgentItemFormatting.tokenCountString($0)) in" },
+            usage.outputTokens.map { "\(AgentItemFormatting.tokenCountString($0)) out" },
+        ].compactMap { $0 }
     }
 
     private var sanitizedPlaintext: String? {
@@ -1045,19 +1261,6 @@ struct AgentItemRow: View {
         }
     }
 
-    private func toolKindLabel(_ kind: AgentItemBody.ToolKind) -> String {
-        switch kind {
-        case .command: L10n.string("Command")
-        case .edit: L10n.string("Edit")
-        case .read: L10n.string("Read")
-        case .search: L10n.string("Search")
-        case .fetch: L10n.string("Fetch")
-        case .mcp: "MCP"
-        case .subagent: L10n.string("Subagent")
-        case .other: L10n.string("Tool")
-        }
-    }
-
     private func noticeIconName(_ kind: String) -> String {
         switch kind {
         case "refused": "hand.raised.slash.fill"
@@ -1100,10 +1303,24 @@ struct AgentItemRow: View {
             || (tool.cwd?.isEmpty == false)
     }
 
-    private func toolExpandLabel(_ tool: AgentItemBody.Tool) -> String {
-        if !tool.changes.isEmpty { return L10n.string("Show diff") }
-        if tool.output?.isEmpty == false { return L10n.string("Show output") }
+    private func toolDisclosureLabel(_ tool: AgentItemBody.Tool) -> String {
+        if !tool.changes.isEmpty { return L10n.string("Diff") }
+        if tool.output?.isEmpty == false { return L10n.string("Output") }
+        if tool.inputPrettyJson?.isEmpty == false { return L10n.string("Input") }
         return L10n.string("Details")
+    }
+
+    private func toolCopyableText(_ tool: AgentItemBody.Tool) -> String? {
+        if let output = tool.output, !output.isEmpty { return output }
+        if !tool.changes.isEmpty {
+            let diffs = tool.changes.compactMap { $0.diff.isEmpty ? nil : $0.diff }
+            if !diffs.isEmpty { return diffs.joined(separator: "\n") }
+        }
+        if let error = tool.error, !error.isEmpty { return error }
+        if let input = tool.inputPrettyJson, !input.isEmpty { return input }
+        if let command = tool.command, !command.isEmpty { return command }
+        if let query = tool.query, !query.isEmpty { return query }
+        return nil
     }
 
     private func changeKindColor(_ kind: String) -> Color {
@@ -1181,6 +1398,53 @@ struct AgentItemRow: View {
     }
 }
 
+/// Wrapping horizontal flow layout used for 4+ approval options (e.g. Codex).
+struct AgentFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            if currentX > 0, currentX + spacing + size.width > maxWidth {
+                currentX = 0
+                currentY += rowHeight + spacing
+                rowHeight = 0
+            }
+            if currentX > 0 { currentX += spacing }
+            currentX += size.width
+            rowHeight = max(rowHeight, size.height)
+            totalWidth = max(totalWidth, currentX)
+        }
+        return CGSize(width: min(totalWidth, maxWidth), height: currentY + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            if currentX > bounds.minX, (currentX - bounds.minX) + spacing + size.width > maxWidth {
+                currentX = bounds.minX
+                currentY += rowHeight + spacing
+                rowHeight = 0
+            }
+            if currentX > bounds.minX { currentX += spacing }
+            subview.place(at: CGPoint(x: currentX, y: currentY), anchor: .topLeading, proposal: ProposedViewSize(size))
+            currentX += size.width
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
 /// Compact pill showing an `AgentItemStateFfi`.
 struct AgentItemStateBadge: View {
     let state: AgentItemStateFfi
@@ -1204,7 +1468,7 @@ struct AgentItemStateBadge: View {
         switch state {
         case .running: .accentColor
         case .waiting: .orange
-        case .done: .green
+        case .done: .secondary
         case .failed: .red
         case .declined: .orange
         case .cancelled: .secondary
@@ -1212,7 +1476,10 @@ struct AgentItemStateBadge: View {
     }
 
     private var backgroundColor: Color {
-        foregroundColor.opacity(0.14)
+        switch state {
+        case .done: Color.primary.opacity(0.08)
+        default: foregroundColor.opacity(0.14)
+        }
     }
 }
 
@@ -1246,5 +1513,43 @@ private struct DiffLinesView: View {
         if line.hasPrefix("+") && !line.hasPrefix("+++") { return Color.green.opacity(0.10) }
         if line.hasPrefix("-") && !line.hasPrefix("---") { return Color.red.opacity(0.10) }
         return .clear
+    }
+}
+
+/// Compact quote chip displayed above a `turn` or `refused` item naming its
+/// `started_by` prompt message (`features/agents-in-chats.md`).
+struct AgentStartedByQuoteBanner: View {
+    let preview: ConversationReplyPreview
+    var onTap: (() -> Void)? = nil
+
+    var body: some View {
+        let content = HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(Color.secondary.opacity(0.55))
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(preview.name)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if !preview.text.isEmpty {
+                    Text(preview.text)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color(.tertiarySystemBackground), in: .rect(cornerRadius: 8, style: .continuous))
+
+        if let onTap {
+            Button(action: onTap) { content }
+                .buttonStyle(.plain)
+        } else {
+            content
+        }
     }
 }

@@ -8,6 +8,14 @@ nonisolated struct WelcomeBrandBoundsKey: PreferenceKey {
     }
 }
 
+nonisolated struct WelcomeActionsBoundsKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 /// First-launch and add-profile entry point. First launch presents bounded
 /// sheets; Add Profile pushes into the sheet's existing navigation stack.
 struct WelcomeView: View {
@@ -28,7 +36,9 @@ struct WelcomeView: View {
     @State private var showSignUp = false
     @State private var selectedSheetDetent = PresentationDetent.large
     // Shared by profiles on this installation; Erase App Data clears app defaults.
-    @AppStorage("welcome.hasAcceptedTerms") private var hasAcceptedTerms = false
+    @AppStorage(Self.hasAcceptedTermsStorageKey) private var hasAcceptedTerms = false
+
+    nonisolated static let hasAcceptedTermsStorageKey = "welcome.hasAcceptedTerms"
 
     let isAddingProfile: Bool
     let onSheetContentChange: (OnboardingSheetContent) -> Void
@@ -62,6 +72,13 @@ struct WelcomeView: View {
         !isAddingProfile && !hasAcceptedTerms
     }
 
+    /// Accessibility text sizes can make the agreement notice plus both buttons
+    /// taller than the viewport, so keep them inside the ScrollView there
+    /// instead of a fixed bottom inset.
+    private var placesActionsInScrollContent: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
+
     var body: some View {
         GeometryReader { geometry in
             // Match LaunchScreen's centered, half-width mark independently of the copy and actions.
@@ -80,32 +97,29 @@ struct WelcomeView: View {
                         .padding(.top, markTop)
 
                     if showsTermsAgreement {
-                        VStack(spacing: 8) {
-                            Text("Welcome to White Noise")
-                                .font(.title.bold())
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
+                        Text("Welcome to White Noise")
+                            .font(.title.bold())
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 32)
+                    }
 
-                            Text("By continuing, you agree to our [Terms of Service](https://whitenoise.chat/terms) and [Acceptable Use Policy](https://whitenoise.chat/terms#section-7).")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 16)
-                                .accessibilityIdentifier("welcome.terms")
-                        }
-                        .padding(.top, 32)
+                    if placesActionsInScrollContent {
+                        welcomeActions
+                            .padding(.top, 24)
                     }
                 }
                 .padding(.horizontal)
-                .padding(.bottom, 32)
+                .padding(.bottom, placesActionsInScrollContent ? 24 : 32)
                 .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                welcomeActions
-                    .padding(.horizontal)
-                    .padding(.bottom)
+                if !placesActionsInScrollContent {
+                    welcomeActions
+                        .padding(.horizontal)
+                        .padding(.bottom)
+                }
             }
         }
         .background(.background)
@@ -166,24 +180,30 @@ struct WelcomeView: View {
     }
 
     private var welcomeActions: some View {
-        Group {
-            if !showsTermsAgreement {
-                actionLayout {
-                    WNButton(title: "Sign In", emphasis: .secondary) { open(.signIn) }
-                        .accessibilityIdentifier("welcome.sign-in")
-                    WNButton(title: "Sign Up") { open(.signUp) }
-                        .accessibilityIdentifier("welcome.sign-up")
-                }
-            } else {
-                WNButton(title: "Agree & Continue") {
-                    hasAcceptedTerms = true
-                }
-                .accessibilityIdentifier("welcome.agree-and-continue")
+        VStack(spacing: 12) {
+            if showsTermsAgreement {
+                Text("By tapping Sign In or Sign Up, you agree to our [Terms of Service](https://whitenoise.chat/terms) and [Acceptable Use Policy](https://whitenoise.chat/terms#section-7).")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+                    .accessibilityIdentifier("welcome.terms")
+            }
+            actionLayout {
+                WNButton(title: "Sign In", emphasis: .secondary) { open(.signIn) }
+                    .accessibilityIdentifier("welcome.sign-in")
+                WNButton(title: "Sign Up") { open(.signUp) }
+                    .accessibilityIdentifier("welcome.sign-up")
             }
         }
+        .anchorPreference(key: WelcomeActionsBoundsKey.self, value: .bounds) { $0 }
     }
 
     private func open(_ route: SheetRoute) {
+        if showsTermsAgreement {
+            hasAcceptedTerms = true
+        }
         let path: ProductOnboardingPath = route == .signIn ? .import : .create
         appState.beginProductOnboarding(path)
         selectedSheetDetent = route == .signIn ? .medium : .large

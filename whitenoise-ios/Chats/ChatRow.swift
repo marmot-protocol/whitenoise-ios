@@ -25,9 +25,10 @@ struct ChatRow: View {
                 title: title,
                 pictureURL: avatarURLForDisplay,
                 loadPriority: .chatList,
-                nativeAsset: item.row.pendingConfirmation ? nil : item.avatarAsset,
+                nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
             )
+            .environment(\.requestsAvatars, !item.avatarsHeld)
             .frame(width: metrics.chatRowAvatarSize, height: metrics.chatRowAvatarSize)
             .overlay(alignment: .bottomTrailing) {
                 if item.isPinned { PinnedChatAvatarBadge() }
@@ -138,8 +139,19 @@ struct ChatRow: View {
         item.title
     }
 
+    /// An unaccepted invite keeps initials until the user taps to load its pictures in the chat.
+    private var showsAvatars: Bool {
+        appState.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: item.row.pendingConfirmation, account: appState.activeAccountRef, groupIdHex: item.id
+        )
+    }
+
+    /// Host image fetches (the rows MDK hasn't prepared) run only where MDK
+    /// would fetch the avatar itself.
+    private var fetchesAvatars: Bool { showsAvatars && !item.avatarsHeld }
+
     private var encryptedImageHashHex: String? {
-        guard !item.row.pendingConfirmation else { return nil }
+        guard fetchesAvatars else { return nil }
         if let selected = item.selectedAvatar {
             if case .encryptedGroupImage(let image, _) = selected { return image.imageHashHex }
             return nil
@@ -151,10 +163,7 @@ struct ChatRow: View {
         if encryptedImageHashHex != nil, item.selectedAvatar != nil || ContentSanitizer.imageURL(item.row.avatarUrl) == nil {
             return nil
         }
-        return Self.automaticAvatarURL(
-            item.avatarURL,
-            pendingConfirmation: item.row.pendingConfirmation
-        )
+        return fetchesAvatars ? item.avatarURL : nil
     }
 
     private var preview: ChatRowPreviewPresentation {
@@ -183,6 +192,10 @@ struct ChatRow: View {
         activeAccountIdHex: String?,
         senderName: (String) -> String
     ) -> ChatRowPreviewPresentation {
+        if case .membershipEnded = item.departureStatus,
+           let departure = departurePreview(for: item, activeAccountIdHex: activeAccountIdHex) {
+            return ChatRowPreviewPresentation(prefix: nil, body: departure)
+        }
         switch item.departureStatus {
         case .leaving:
             return ChatRowPreviewPresentation(prefix: nil, body: L10n.string("Leaving…"))
@@ -241,8 +254,46 @@ struct ChatRow: View {
         )
     }
 
-    static func automaticAvatarURL(_ url: URL?, pendingConfirmation: Bool) -> URL? {
-        pendingConfirmation ? nil : url
+    private static func departurePreview(
+        for item: ChatsListViewModel.Item,
+        activeAccountIdHex: String?
+    ) -> String? {
+        guard item.selectedPreview != .empty,
+              let latest = item.lastMessage,
+              latest.kind == MessageSemantics.kindGroupSystem,
+              let event = latest.groupSystem,
+              explainsDeparture(event, sender: latest.sender, activeAccountIdHex: activeAccountIdHex),
+              let text = item.previewText, !text.isEmpty
+        else { return nil }
+        return text
+    }
+
+    private static func explainsDeparture(
+        _ event: GroupSystemEventFfi,
+        sender: String,
+        activeAccountIdHex: String?
+    ) -> Bool {
+        let isMe = { (accountIdHex: String?) -> Bool in
+            guard let me = normalizedAccountId(activeAccountIdHex),
+                  let other = normalizedAccountId(accountIdHex)
+            else { return false }
+            return me == other
+        }
+        switch event.systemType.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "group_disbanded":
+            return true
+        case "member_removed":
+            return isMe(event.subjectAccountIdHex)
+        case "member_left":
+            return isMe(event.actorAccountIdHex ?? (sender.isEmpty ? event.subjectAccountIdHex : sender))
+        default:
+            return false
+        }
+    }
+
+    private static func normalizedAccountId(_ accountIdHex: String?) -> String? {
+        let value = accountIdHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return value.isEmpty ? nil : value
     }
 
     private var timestamp: String? {

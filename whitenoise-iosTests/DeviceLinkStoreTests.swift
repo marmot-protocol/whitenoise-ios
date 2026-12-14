@@ -18,7 +18,8 @@ struct DeviceLinkStoreTests {
 
             f.snapshots[label] = deviceLinkSnapshot(prompts: [linkPrompt("incoming", .preparing)])
             store.observe(.deviceLinkChanged(accountIdHex: id, accountLabel: label), using: f.appState)
-            try await eventually { store.presentedPromptID == "incoming" }
+            try await eventually { store.pendingPrompts.map(\.promptId) == ["incoming"] }
+            #expect(store.sheet == nil)
 
             f.roster = [linkedDevice(slot: hex("b1"), isThisDevice: true), linkedDevice(slot: hex("b2"))]
             f.closed = [
@@ -87,7 +88,8 @@ struct DeviceLinkStoreTests {
             if otherProfile {
                 #expect(store.otherProfileRequest(using: f.appState)?.promptID == "new")
             } else {
-                #expect(store.presentedPromptID == "new")
+                #expect(store.pendingPrompts.map(\.promptId) == ["new"])
+                #expect(store.sheet == nil)
                 #expect(store.prompt("old") == nil)
             }
         }
@@ -115,7 +117,8 @@ struct DeviceLinkStoreTests {
             f.snapshotRead = nil
             f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("secondary", .preparing)])
             await store.refresh(using: f.appState)
-            #expect(store.presentedPromptID == "secondary")
+            #expect(store.pendingPrompts.map(\.promptId) == ["secondary"])
+            #expect(store.sheet == nil)
             #expect(store.prompt(f.primary.label) == nil)
             #expect(!store.offersNewDeviceLink)
         }
@@ -165,7 +168,8 @@ struct DeviceLinkStoreTests {
             #expect(store.sheet == .addDevice)
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("first", .preparing)])
             await store.refresh(using: f.appState)
-            #expect(store.presentedPromptID == "first")
+            // Incoming requests never auto-replace or auto-present sheets.
+            #expect(store.sheet == .addDevice)
             store.sheetDismissed()
             await store.refresh(using: f.appState)
             #expect(store.sheet == nil)
@@ -173,14 +177,173 @@ struct DeviceLinkStoreTests {
             store.present(.approve(promptID: "first"))
             #expect(store.presentedPromptID == "first")
 
+            // An opened sheet stays visible through its outcome while MDK still lists it.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("first", .ended(reason: .timedOut)), linkPrompt("next", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.presentedPromptID == "first")
+
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("next", .preparing)])
             await store.refresh(using: f.appState)
-            store.sheetDismissed(promptID: "first")
-            #expect(store.presentedPromptID == "next")
+            // Once MDK stops listing "first", the sheet closes instead of advancing to "next",
+            // and repeated requests escalate in the banner while "next" is waiting.
+            #expect(store.sheet == nil)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .repeatedLinkRequests
+            )
             store.present(.linkThisDevice)
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("latest", .preparing)])
             await store.refresh(using: f.appState)
             #expect(store.sheet == .linkThisDevice)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func repeatedRequestWarningIsIsolatedPerAccountAndSurvivesExpiry() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+
+            // First unanswered request arrives on primary, then expires.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-1", .comparing(code: linkCode()))])
+            await store.refresh(using: f.appState)
+            #expect(store.sheet == nil)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "req-1"))
+
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-1", .ended(reason: .timedOut))])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // A second unanswered request on primary triggers the repeated-request warning.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-2", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.sheet == nil)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            // Switching to secondary must neither leak primary's warning nor wipe primary's window.
+            f.appState.activeAccountRef = f.secondary.label
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-1", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "sec-1"))
+
+            f.appState.activeAccountRef = f.primary.label
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            // Once primary's waiting request ends, the repeated-request warning clears
+            // instead of lingering and shadowing lower-priority banners (such as other profiles).
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-2", .ended(reason: .cancelled))])
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .otherProfileLinkRequest(OtherProfileLinkRequest(
+                        accountIdHex: f.secondary.accountIdHex,
+                        accountRef: f.secondary.label,
+                        promptID: "sec-1"
+                    ))
+            )
+
+            // When no other profile has a waiting request either, the banner clears completely.
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-1", .ended(reason: .timedOut))])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // A fresh request within the same window re-escalates, and erasure clears every account's history.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-3", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            store.resetForErasure()
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "req-3"))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func inactiveProfileRequestsContributeToRepeatedRequestWarningAfterSwitch() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+            await store.refresh(using: f.appState)
+
+            // While primary is active, secondary receives a request that expires before switching.
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-1", .comparing(code: linkCode()))]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-1" }
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .otherProfileLinkRequest(OtherProfileLinkRequest(
+                        accountIdHex: f.secondary.accountIdHex,
+                        accountRef: f.secondary.label,
+                        promptID: "sec-1"
+                    ))
+            )
+
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-1", .ended(reason: .timedOut))]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState) == nil }
+
+            // A second request arrives on inactive secondary; switching to secondary shows the warning.
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-2", .preparing)]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-2" }
+
+            f.appState.activeAccountRef = f.secondary.label
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            // Primary's own tracker stayed isolated from secondary's requests.
+            f.appState.activeAccountRef = f.primary.label
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .otherProfileLinkRequest(OtherProfileLinkRequest(
+                        accountIdHex: f.secondary.accountIdHex,
+                        accountRef: f.secondary.label,
+                        promptID: "sec-2"
+                    ))
+            )
+
+            // An inactive-profile request approved on another device does not trigger the warning.
+            store.resetForErasure()
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-a", .preparing)])
+            await store.refresh(using: f.appState)
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-a", .addedElsewhere(deviceLabel: "iPad", addedByLabel: "Mac"))]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState) == nil }
+
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-b", .preparing)])
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-b" }
+
+            f.appState.activeAccountRef = f.secondary.label
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "sec-b"))
         }
     }
 

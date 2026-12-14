@@ -124,7 +124,7 @@ struct ReportMessageSheet: View {
                 if canReportToDeveloper {
                     Section {
                         if reportsToGroup {
-                            Toggle("Send to White Noise", isOn: $sendsToDeveloper)
+                            WNToggle("Send to White Noise", isOn: $sendsToDeveloper)
                                 .disabled(reportIsLocked)
                         }
                     } footer: {
@@ -413,7 +413,7 @@ struct GroupModerationView: View {
                                     mediaItems: entry.mediaItems,
                                     markdownBlocks: entry.markdownBlocks,
                                     identityName: conversation.windowDisplayName,
-                                    identityAvatarAsset: { conversation.windowIdentities[$0]?.avatarAsset },
+                                    identityAvatarAsset: conversation.identityAvatarAsset(for:),
                                     onLoadMedia: documentLoader(for: entry),
                                     isBodyExpanded: expandedEntryIDs.contains(entry.id),
                                     onExpandBody: { expandedEntryIDs.insert(entry.id) }

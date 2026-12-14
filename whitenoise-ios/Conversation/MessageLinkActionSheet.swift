@@ -1,7 +1,10 @@
+import MarmotKit
 import SwiftUI
 
 struct MessageLinkActionSheet: View {
     let url: URL
+    var displayHost: MarkdownLinkDisplayHostFfi?
+    var confirmationReasons: [MarkdownLinkConfirmationReasonFfi] = []
     let onOpen: () -> Void
     let onCopy: () -> Void
     let onCancel: () -> Void
@@ -11,7 +14,13 @@ struct MessageLinkActionSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(MessageExternalLinkConfirmation.displayText(for: url))
+                Text(
+                    MessageExternalLinkConfirmation.displayText(
+                        for: url,
+                        displayHost: displayHost,
+                        reasons: confirmationReasons
+                    )
+                )
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

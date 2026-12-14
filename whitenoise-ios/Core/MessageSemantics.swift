@@ -163,16 +163,26 @@ nonisolated enum MessageSemantics {
 
     /// True for an agent's in-progress commentary remark (`["phase", "commentary"]`)
     /// carried on a kind-9 or kind-1111 message. Rendered quieter and never alerts.
+    /// Per `features/agents-in-chats.md`, a repeated `phase` tag is ignored.
     static func isAgentCommentary(tags: [MessageTagFfi]) -> Bool {
-        firstValue(of: "phase", in: tags) == "commentary"
+        singleValue(of: "phase", in: tags) == "commentary"
+    }
+
+    /// Turn identifier carried on an agent's kind-9 or kind-1111 message (`["turn", <id>]`).
+    /// Per `features/agents-in-chats.md`, a repeated `turn` tag is ignored.
+    static func agentTurnId(in tags: [MessageTagFfi]) -> String? {
+        guard let value = singleValue(of: "turn", in: tags), !value.isEmpty else { return nil }
+        return value
     }
 
     static func agentSettlesEventIds(in tags: [MessageTagFfi]) -> [String] {
-        allValues(of: "settles", in: tags).filter { !$0.isEmpty }
+        allValues(of: "settles", in: tags).filter { Hex.isLowercase32Bytes($0) }
     }
 
+    /// Provisional subagent task `item_id` tag (`["subagent", <id>]`).
+    /// Per `features/agents-in-chats.md`, a repeated optional single tag is ignored.
     static func agentSubagentTaskId(in tags: [MessageTagFfi]) -> String? {
-        guard let value = firstValue(of: "subagent", in: tags), !value.isEmpty else { return nil }
+        guard let value = singleValue(of: "subagent", in: tags), !value.isEmpty else { return nil }
         return value
     }
 
@@ -184,6 +194,18 @@ nonisolated enum MessageSemantics {
             if tag.values.count > 1 { return tag.values[1] }
         }
         return nil
+    }
+
+    /// Value of a single-cardinality tag (`tag.values[0] == name` → `tag.values[1]`,
+    /// or `""` when the tag has no second element). Returns `nil` when absent or
+    /// when the tag appears more than once, matching `features/agents-in-chats.md`.
+    static func singleValue(of name: String, in tags: [MessageTagFfi]) -> String? {
+        var found: String?
+        for tag in tags where tag.values.first == name {
+            if found != nil { return nil }
+            found = tag.values.count > 1 ? tag.values[1] : ""
+        }
+        return found
     }
 
     static func hasTag(_ name: String, in tags: [MessageTagFfi]) -> Bool {

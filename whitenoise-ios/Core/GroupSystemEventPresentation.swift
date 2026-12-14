@@ -110,8 +110,11 @@ nonisolated enum GroupSystemEventPresentation {
         )
     }
 
-    static func retentionSettingLabel(seconds: UInt64) -> String {
-        seconds == 0 ? L10n.string("Off") : retentionDurationText(seconds: seconds)
+    static func retentionSettingLabel(
+        seconds: UInt64,
+        locale: Locale = AppLanguage.currentLocale
+    ) -> String {
+        seconds == 0 ? L10n.string("Off") : retentionDurationText(seconds: seconds, locale: locale)
     }
 
     static func retentionDurationText(
@@ -281,6 +284,8 @@ nonisolated enum GroupSystemEventPresentation {
                     )
                 case "group_disbanded":
                     return groupDisbandedText(actor: resolvedActor)
+                case "group_reinitialized":
+                    return L10n.string("This chat was upgraded to post-quantum encryption")
                 default:
                     break
                 }

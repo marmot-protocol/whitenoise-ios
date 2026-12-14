@@ -1,22 +1,19 @@
-mdk-sha: 7feb6f697d18a75f5326026958ccba310ebb2f8d
+mdk-sha: 757a37eb1e06bde10802760c87320b77c330364c
 mdk-branch: canary
-mdk-tag: marmotkit-v0.22.0-rc.1
+mdk-tag: marmotkit-v0.24.0-rc.1
 channel: rc
-published-at: 2026-12-06T16:21:53Z
+published-at: 2026-12-13T16:04:50Z
 uniffi-version: 0.29.4
 features: otlp-export,product-analytics-export,app-performance-telemetry
 ios-targets: aarch64-apple-ios, aarch64-apple-ios-sim
 ios-deployment-target: 18.0
 rust-release-opt-level: 3
 rust-release-codegen-units: 1
-swiftpm-checksum: 72e72e92dae39d1fdfd16b21b107d20f0eb5f1af8bbc1302a49dfeb84b839c19
-swift-published-sha256: 19d1cb3f1792971c11e8fff61c1f492bce72f9e8d88996c70dc243789530e37b
-swift-vendored-sha256: 4a9960f142a4ac63bd011d652dab104d08f90fe3b83f0c42417b8c7d6f1c1339
+swiftpm-checksum: 382c5a6cfa6c1d3c96300feebd6e10a53766c0e2d2c89b11dca3ce675e82a3ad
+swift-published-sha256: 147169ed02bdb1f524567517e425da9e731ec2ce330c8d275613a4066f467575
+swift-vendored-sha256: 6ead8892b230cdb7f427a200f16a4931c6d32918d382f0b2aa8f4a4646e6d7c8
 distribution: static-library-and-privacy-v1
 privacy-sha256: 3759ff2493741386342599b39673989a461f491ad1fb207a7133a2b0035140f7
-rc-date: 2026-12-06
-rc-impact: minor
-rc-baseline-tag: v0.21.0
 
 Notes:
 - develop pins the latest verified RC: `just sync-rc` (scripts/sync-rc.sh).

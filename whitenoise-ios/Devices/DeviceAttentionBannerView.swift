@@ -20,6 +20,14 @@ struct DeviceAttentionBannerView: View {
             ) {
                 Button("Review", action: onOpenDevices)
             }
+        case .repeatedLinkRequests:
+            card(
+                systemImage: "exclamationmark.shield.fill", tint: .red,
+                title: Text("Repeated link requests: someone may have your key"),
+                message: Text("Only approve a link request if you started it yourself.")
+            ) {
+                Button("Review", action: onOpenDevices)
+            }
         case .linkRequest(let promptID):
             card(
                 systemImage: "laptopcomputer.and.iphone", tint: .accentColor,

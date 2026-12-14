@@ -30,11 +30,14 @@ git push -u origin fix/composer-paste   # then open a pull request into develop
 - **Target `develop`.** A pull request into `master` that pins a Release Candidate fails CI's
   "MarmotKit release channel" check; that is on purpose.
 - **Sign your commits.** Every branch in this repository requires signed commits.
-- **Run `just precommit` before you push.** It runs lint and localization catalog checks,
-  MarmotKit provenance and channel checks, and the full test suite (`scripts/test.sh`).
-  `just lint` and `just check-marmotkit` take seconds and catch most slips.
-- **`Lint result` and `Tests result` must be green.** They are the required status checks on both
-  `develop` and `master`.
+- **Run `just precommit` before you push.** Pull requests into `develop` run only fast static
+  checks on CI (`just checks`), while the full simulator test suite runs post-merge in a single
+  lane on `develop` (and on PRs into `master` or `automation/marmotkit-rc`). Running
+  `just precommit` locally — lint, localization catalogs, MarmotKit provenance & channel,
+  repository script tests, and the full test suite (`scripts/test.sh`) — is the pre-merge gate.
+  While iterating, use `just test-only <Suite...>` for fast targeted runs.
+- **`PR Checks` must be green.** It is the single required status check on both `develop` and
+  `master`.
 - **Describe the problem and the fix** in a few plain sentences: what was wrong for a person
   using the app, and why this change fixes it.
 - Keep `Shared/` extension-safe, avoid source-text assertions in tests, and follow

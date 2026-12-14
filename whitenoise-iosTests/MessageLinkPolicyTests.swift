@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import MarmotKit
 @testable import whitenoise_ios
 
 /// Tap-time routing for links inside message bubbles: in-app destinations
@@ -173,5 +174,24 @@ struct MessageLinkPolicyTests {
         ] {
             #expect(action(raw) == .blocked, "url: \(raw)")
         }
+    }
+
+    @Test func verdictPolicyOpensCleanExternalDirectlyAndConfirmsFlaggedLinks() throws {
+        let cleanURL = try #require(URL(string: "https://example.com"))
+        let host = MarkdownLinkDisplayHostFfi(ascii: "example.com", unicode: "example.com")
+
+        #expect(
+            MessageLinkPolicy.action(
+                for: cleanURL,
+                verdict: .external(url: "https://example.com", displayHost: host, confirmationReasons: [])
+            ) == .openExternalDirectly(cleanURL)
+        )
+        #expect(
+            MessageLinkPolicy.action(
+                for: cleanURL,
+                verdict: .external(url: "https://example.com", displayHost: host, confirmationReasons: [.labelNotUrl])
+            ) == .confirmExternal(cleanURL, displayHost: host, reasons: [.labelNotUrl])
+        )
+        #expect(MessageLinkPolicy.action(for: cleanURL, verdict: .inert) == .blocked)
     }
 }

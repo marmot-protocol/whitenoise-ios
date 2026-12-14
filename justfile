@@ -25,6 +25,13 @@ check-marmotkit:
     @python3 scripts/check-marmotkit-bindings.py
     @./scripts/ci/check-marmotkit-channel.sh
 
+# Fast static checks (mirrors CI's lightweight develop PR lane).
+checks:
+    @./scripts/lint.sh
+    @python3 scripts/check-marmotkit-bindings.py
+    @./scripts/ci/check-marmotkit-channel.sh
+    @python3 -m unittest discover -s scripts/tests
+
 # Lint Swift files and localization catalogs
 lint:
     @./scripts/lint.sh
@@ -34,6 +41,25 @@ autofix:
     @swiftlint lint --fix --config .swiftlint.yml || true
     @./scripts/lint.sh
 
+# Run targeted test suite(s) or function(s) during local iteration.
+# Prepends `whitenoise-iosTests/` automatically and fails loudly if 0 tests match.
+# Example: just test-only AppContainerConfigTests AppLockTests
+#          just test-only 'AppContainerConfigTests/someTestName()'
+[positional-arguments]
+test-only +TARGETS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=()
+    for target in "$@"; do
+        if [[ "$target" == whitenoise-iosTests/* ]]; then
+            args+=("-only-testing:$target")
+        else
+            args+=("-only-testing:whitenoise-iosTests/$target")
+        fi
+    done
+    ./scripts/test.sh "${args[@]}"
+
+# Run the full unit test suite (Staging scheme).
 test:
     @./scripts/test.sh
 
@@ -43,10 +69,6 @@ clean:
     @rm -rf ~/Library/Developer/Xcode/DerivedData/whitenoise-ios-*
     @echo "✓ cleaned build/ and whitenoise-ios DerivedData"
 
-# Full pre-commit gate. Runs the exact same checks CI runs.
-precommit:
-    @./scripts/lint.sh
-    @python3 scripts/check-marmotkit-bindings.py
-    @./scripts/ci/check-marmotkit-channel.sh
-    @./scripts/test.sh
-    @echo "✓ precommit passed"
+# Full local verification gate (mirrors CI's Full CI lane, cheapest-first).
+precommit: checks test
+    @echo "✓ precommit passed — ready for PR / merge."

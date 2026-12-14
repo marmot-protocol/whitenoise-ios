@@ -190,17 +190,17 @@ enum MessagePreview {
             return MessageDeletionPresentation.text(source: preview.deletionSource)
         }
         if MessageSemantics.isUnsupportedEventKind(preview.kind) { return unsupportedEventLabel }
+        if preview.kind == MessageSemantics.kindGroupSystem {
+            guard let event = preview.groupSystem else { return "" }
+            return GroupSystemEventPresentation.displayText(
+                projected: event,
+                sender: preview.sender,
+                currentAccountIdHex: systemEventNaming.currentAccountIdHex,
+                displayName: systemEventNaming.displayName
+            ) ?? ""
+        }
         if preview.sticker != nil, preview.plaintext.isEmpty { return stickerLabel }
         if !preview.plaintext.isEmpty {
-            if preview.kind == MessageSemantics.kindGroupSystem {
-                guard let event = preview.groupSystem else { return "" }
-                return GroupSystemEventPresentation.displayText(
-                    projected: event,
-                    sender: preview.sender,
-                    currentAccountIdHex: systemEventNaming.currentAccountIdHex,
-                    displayName: systemEventNaming.displayName
-                ) ?? ""
-            }
             if MessageSemantics.isTypedAgentEventKind(preview.kind) {
                 if let parsed = AgentEventPresentation.previewText(from: preview.plaintext) {
                     return parsed

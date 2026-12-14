@@ -300,7 +300,7 @@ struct MessageSemanticsTests {
 
     @Test func validThumbhashIsPreserved() throws {
         var tag = encryptedMediaTag(fileName: "a.png", plaintextByte: "33", ciphertextByte: "44")
-        tag.values.append("thumbhash Abc123+/=_-")
+        tag.values.append("thumbhash 1QcSHQRnh493V4dIh4eXh1h4kJUI")
         let record = unsignedEventRecord(
             plaintext: "",
             kind: MessageSemantics.kindChat,
@@ -312,7 +312,7 @@ struct MessageSemanticsTests {
             return
         }
 
-        #expect(info[0].thumbhash == "Abc123+/=_-")
+        #expect(info[0].thumbhash == "1QcSHQRnh493V4dIh4eXh1h4kJUI")
     }
 
     @Test func invalidThumbhashIsDroppedWithoutHidingAttachment() {

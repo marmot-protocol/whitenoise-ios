@@ -1,0 +1,50 @@
+name: Static checks
+description: Run fast static checks (MarmotKit provenance & channel, script tests, localization catalog, SwiftLint)
+
+runs:
+  using: composite
+  steps:
+    # Ordered cheapest-first, and each independent check runs even when an
+    # earlier one failed so a formatting slip never hides a channel or
+    # provenance issue.
+    - name: Verify published MarmotKit provenance
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: python3 scripts/check-marmotkit-bindings.py
+
+    - name: Check MarmotKit release channel
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: scripts/ci/check-marmotkit-channel.sh
+
+    - name: Test repository scripts
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: python3 -m unittest discover -s scripts/tests
+
+    - name: Install SwiftLint
+      id: install-swiftlint
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        # Keep in lockstep with REQUIRED_SWIFTLINT_VERSION in scripts/lint.sh.
+        SWIFTLINT_VERSION: "0.65.1"
+        # The release's published digest for portable_swiftlint.zip; update with the version.
+        SWIFTLINT_SHA256: "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0"
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/swiftlint-bin" "$RUNNER_TEMP/swiftlint"
+        curl -fsSL -o "$RUNNER_TEMP/swiftlint.zip" \
+          "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/portable_swiftlint.zip"
+        echo "${SWIFTLINT_SHA256}  $RUNNER_TEMP/swiftlint.zip" | shasum -a 256 -c -
+        unzip -o "$RUNNER_TEMP/swiftlint.zip" -d "$RUNNER_TEMP/swiftlint" >/dev/null
+        install -m 755 "$RUNNER_TEMP/swiftlint/swiftlint" "$RUNNER_TEMP/swiftlint-bin/swiftlint"
+        echo "$RUNNER_TEMP/swiftlint-bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/swiftlint-bin/swiftlint" version
+
+    - name: Run lint
+      if: ${{ !cancelled() && steps.install-swiftlint.outcome == 'success' }}
+      shell: bash
+      env:
+        CI: true
+      run: ./scripts/lint.sh

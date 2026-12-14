@@ -156,6 +156,19 @@ final class ConversationMediaDownloader {
     private let openAttachmentHandoff: OpenAttachmentHandoff
     private let acquireAttachmentPlaybackFile: AcquireAttachmentPlaybackFile
     private let locatorResolver: HostResolutionGuard.Resolver
+    private(set) var verifiedKindByPlaintextHash: [String: AttachmentKindFfi] = [:]
+    var onVerifiedKind: (@MainActor (String, AttachmentKindFfi) -> Void)?
+
+    func verifiedKind(for media: MessageMediaAttachment) -> AttachmentKindFfi? {
+        guard let hash = media.reference?.plaintextSha256.lowercased() else { return media.verifiedKind }
+        return verifiedKindByPlaintextHash[hash] ?? media.verifiedKind
+    }
+
+    private func recordVerifiedKind(_ kind: AttachmentKindFfi?, forPlaintextHash hash: String) {
+        guard let kind, kind != .unknown else { return }
+        verifiedKindByPlaintextHash[hash] = kind
+        onVerifiedKind?(hash, kind)
+    }
 
     init(
         cache: ConversationMediaCacheAccessing? = nil,
@@ -315,6 +328,12 @@ final class ConversationMediaDownloader {
                         previewByteLimit: media.previewByteLimit,
                         onLocalHit: { [recorder, cacheTicket] milliseconds in
                             recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
+                        },
+                        onVerification: { [weak self, hash = reference.plaintextSha256.lowercased()] verification in
+                            guard let kind = verification?.kind, kind != .unknown else { return }
+                            Task { @MainActor [weak self] in
+                                self?.recordVerifiedKind(kind, forPlaintextHash: hash)
+                            }
                         }
                     )
                     try Task.checkCancellation()

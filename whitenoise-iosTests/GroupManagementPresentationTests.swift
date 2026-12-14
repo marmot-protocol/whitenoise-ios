@@ -271,6 +271,71 @@ struct GroupManagementPresentationTests {
         )
     }
 
+    @Test func reinitializedGroupDisablesSendingAndExplainsSuccessorState() {
+        let awaiting = group(
+            name: "Upgrading",
+            reinitialized: true,
+            successorGroupIdHex: hex("cc"),
+            successorStatus: .awaiting
+        )
+        let notReceived = group(
+            name: "Missed Upgrade",
+            reinitialized: true,
+            successorGroupIdHex: hex("dd"),
+            successorStatus: .notReceived
+        )
+        let dismissed = group(
+            name: "Archived History",
+            reinitialized: true,
+            successorGroupIdHex: hex("ee"),
+            successorStatus: .dismissed
+        )
+
+        #expect(
+            GroupManagementPresentation.reinitializedComposerMessage(successorStatus: awaiting.successorStatus)
+                == GroupManagementPresentation.reinitializedAwaitingComposerMessage
+        )
+        #expect(
+            GroupManagementPresentation.reinitializedComposerMessage(successorStatus: notReceived.successorStatus)
+                == GroupManagementPresentation.reinitializedNotReceivedComposerMessage
+        )
+        #expect(
+            GroupManagementPresentation.reinitializedComposerMessage(successorStatus: dismissed.successorStatus)
+                == GroupManagementPresentation.reinitializedComposerMessage
+        )
+
+        let reinitState = GroupManagementStateFfi(
+            myAccountIdHex: hex("11"),
+            isSelfAdmin: true,
+            isLastAdmin: false,
+            canInvite: false,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: false,
+            leaveRequestPending: false,
+            leaveRequestedAtMs: nil,
+            leaveBlocked: false,
+            canCancelLeave: false,
+            lifecycleState: .reinitialized,
+            disbandingEnabled: false,
+            disbanding: false,
+            canEnableDisbanding: false,
+            canDisband: false,
+            hasDisbandingBlockers: false,
+            ownAccountBlocksDisbanding: false,
+            disbandingBlockers: [],
+            disbandRequest: nil,
+            memberActions: []
+        )
+        #expect(!GroupManagementPresentation.canEndGroup(state: reinitState))
+        #expect(!GroupManagementPresentation.shouldShowEndGroup(state: reinitState))
+        #expect(!GroupManagementPresentation.isActiveMember(
+            state: reinitState,
+            members: [],
+            groupMemberDetails: [],
+            myAccountId: hex("11")
+        ))
+    }
+
     @Test func failedDisbandRequestExplainsWhyItStopped() {
         let failed = group(
             name: "Not Ended",

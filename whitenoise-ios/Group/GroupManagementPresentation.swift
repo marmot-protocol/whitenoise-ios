@@ -21,6 +21,15 @@ nonisolated enum GroupManagementPresentation {
     static let leavingGroupComposerMessage = L10n.string("Leaving group…")
     static let disbandingComposerMessage = L10n.string("This group is ending. New messages are disabled.")
     static let disbandedComposerMessage = L10n.string("This group has ended. New messages are disabled.")
+    static let reinitializedAwaitingComposerMessage = L10n.string(
+        "This chat is upgrading to post-quantum encryption. Waiting for the updated chat to arrive…"
+    )
+    static let reinitializedNotReceivedComposerMessage = L10n.string(
+        "This chat upgraded to post-quantum encryption, but the updated chat didn’t arrive."
+    )
+    static let reinitializedComposerMessage = L10n.string(
+        "This chat was upgraded to post-quantum encryption. New messages are disabled here."
+    )
     static let disbandConfirmationMessage = L10n.string(
         "Everyone will be removed and the group will be permanently disbanded. No one will be able to send new messages. This can't be undone."
     )
@@ -64,8 +73,21 @@ nonisolated enum GroupManagementPresentation {
         return .none
     }
 
+    static func reinitializedComposerMessage(successorStatus: ReInitSuccessorStatusFfi?) -> String {
+        switch successorStatus {
+        case .awaiting:
+            return reinitializedAwaitingComposerMessage
+        case .notReceived:
+            return reinitializedNotReceivedComposerMessage
+        case .dismissed, nil:
+            return reinitializedComposerMessage
+        }
+    }
+
     static func canEndGroup(state: GroupManagementStateFfi?) -> Bool {
-        guard let state, state.isSelfAdmin, state.lifecycleState != .disbanded,
+        guard let state, state.isSelfAdmin,
+              state.lifecycleState != .disbanded,
+              state.lifecycleState != .reinitialized,
               !state.disbanding
         else { return false }
         return state.canDisband || state.canEnableDisbanding
@@ -75,6 +97,7 @@ nonisolated enum GroupManagementPresentation {
         guard let state else { return false }
         return state.isSelfAdmin
             && state.lifecycleState != .disbanded
+            && state.lifecycleState != .reinitialized
             && !state.disbanding
             && state.disbandRequest == nil
     }
@@ -82,6 +105,7 @@ nonisolated enum GroupManagementPresentation {
     static func disbandBlockerMessage(state: GroupManagementStateFfi?) -> String? {
         guard let state, state.isSelfAdmin, !canEndGroup(state: state),
               !state.disbanding, state.lifecycleState != .disbanded,
+              state.lifecycleState != .reinitialized,
               state.hasDisbandingBlockers || !state.disbandingBlockers.isEmpty
         else { return nil }
         let base: String
@@ -139,7 +163,9 @@ nonisolated enum GroupManagementPresentation {
         guard isActiveChatListMember(fallbackSelfMembership) else { return false }
 
         if let state {
-            return state.lifecycleState != .disbanded && !state.disbanding
+            return state.lifecycleState != .disbanded
+                && state.lifecycleState != .reinitialized
+                && !state.disbanding
                 && !state.leaveRequestPending && (
                 state.isSelfAdmin
                 || state.canLeave

@@ -88,6 +88,12 @@ struct DirectChatStarterTests {
         #expect(appState.createdChatListRow(accountRef: "account", groupIdHex: "separate-dm")?.groupIdHex == "separate-dm")
     }
 
+    @Test func aSeparateChatFoundsTheRecipientAsTheOnlyExtraAdmin() {
+        let options = DirectChatStarter.separateChatOptions(memberRef: alice)
+
+        #expect(options.initialAdmins == [alice])
+    }
+
     @Test(arguments: [false, true])
     func aFailedStartsPromptRemembersWhichRouteToRetry(startsSeparateChat: Bool) async throws {
         let appState = AppState.test()

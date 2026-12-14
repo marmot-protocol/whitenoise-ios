@@ -2,6 +2,8 @@ import Foundation
 import MarmotKit
 import OSLog
 
+// TODO(marmotkit-next-rc): Adopt batched profile refresh (MDK #4231) once it ships in the next MarmotKit RC.
+
 struct ProfileProjectionRequest: Equatable, Sendable {
     var accountIdHex: String
     var localAccountLabel: String?
@@ -26,6 +28,13 @@ struct ProfileDisplayProjection: Equatable {
 
     var hasRemoteIdentity: Bool {
         profile != nil || ContentSanitizer.displayName(projectedName) != nil
+    }
+
+    /// True only when remote metadata already carries both an identity and a
+    /// valid picture URL; name-only projections remain eligible for bounded
+    /// follow-up refreshes so avatars recovered or added later converge.
+    var hasCompleteRemoteProfile: Bool {
+        hasRemoteIdentity && avatarURL != nil
     }
 
     func updatingLocalAccountLabel(_ label: String?) -> ProfileDisplayProjection {
@@ -142,7 +151,9 @@ final class ProfileStore {
 
     nonisolated static let initialNegativeRefreshCooldown: Duration = .seconds(60)
     nonisolated static let maximumNegativeRefreshCooldown: Duration = .seconds(3_600)
+    nonisolated static let freshProfileTTL: Duration = .seconds(300)
     private nonisolated static let maximumNegativeRefreshCooldownEntries = 1_024
+    private nonisolated static let maximumFreshProfileRefreshEntries = 1_024
 
     nonisolated static func negativeRefreshCooldown(forAttempt attempt: Int) -> Duration {
         let shift = min(max(0, attempt - 1), 10)
@@ -162,6 +173,7 @@ final class ProfileStore {
     var profileProjectionCache: [String: ProfileDisplayProjection] = [:]
     var staleProfileProjectionIDs: Set<String> = []
     var negativeRefreshCooldowns: [String: NegativeRefreshState] = [:]
+    var freshProfileRefreshTimestamps: [String: ContinuousClock.Instant] = [:]
     var profileProjectionLoadTask: Task<Void, Never>?
     var profileProjectionLoadTaskID: UUID?
     var queuedProfileProjectionLoadIDs: [String] = []
@@ -315,6 +327,7 @@ final class ProfileStore {
         profileProjectionRefreshAfterLoadIDs.remove(id)
         staleProfileProjectionIDs.remove(id)
         negativeRefreshCooldowns.removeValue(forKey: id)
+        recordFreshProfileRefresh(forAccountIdHex: id)
 
         let existing = profileProjectionCache[id]
         applyProfileProjection(
@@ -384,6 +397,7 @@ final class ProfileStore {
         profileProjectionRefreshAfterLoadIDs.remove(id)
         staleProfileProjectionIDs.remove(id)
         negativeRefreshCooldowns.removeValue(forKey: id)
+        freshProfileRefreshTimestamps.removeValue(forKey: id)
         if hadProjectionWork {
             profileProjectionLoadVersions[id] = (profileProjectionLoadVersions[id] ?? 0) + 1
         }
@@ -440,7 +454,7 @@ final class ProfileStore {
         if let projection = profileProjectionCache[id] {
             if staleProfileProjectionIDs.remove(id) != nil {
                 scheduleProfileProjectionLoad(forAccountIdHex: id, refreshAfterLoad: refreshAfterLoad)
-            } else if refreshAfterLoad, !projection.hasRemoteIdentity {
+            } else if refreshAfterLoad, needsRelayRefresh(for: projection, accountIdHex: id) {
                 scheduleProfileRefresh(forAccountIdHex: id)
             }
             return projection
@@ -508,7 +522,7 @@ final class ProfileStore {
                 }
 
                 let shouldRefresh = profileProjectionRefreshAfterLoadIDs.remove(id) != nil
-                if shouldRefresh, projection?.hasRemoteIdentity != true {
+                if shouldRefresh, needsRelayRefresh(for: projection, accountIdHex: id) {
                     scheduleProfileRefresh(forAccountIdHex: id)
                 }
                 pruneProfileProjectionLoadVersionIfSettled(
@@ -571,7 +585,7 @@ final class ProfileStore {
     @discardableResult
     private func storeProfileProjection(_ projection: ProfileDisplayProjection, forAccountIdHex id: String) -> Bool {
         staleProfileProjectionIDs.remove(id)
-        if projection.hasRemoteIdentity {
+        if projection.hasCompleteRemoteProfile {
             negativeRefreshCooldowns.removeValue(forKey: id)
         }
         guard profileProjectionCache[id] != projection else {
@@ -640,6 +654,45 @@ final class ProfileStore {
         return now() < state.retryAfter
     }
 
+    func isProfileFresh(forAccountIdHex id: String) -> Bool {
+        guard let refreshedAt = freshProfileRefreshTimestamps[id] else { return false }
+        return now() < refreshedAt.advanced(by: Self.freshProfileTTL)
+    }
+
+    private func needsRelayRefresh(
+        for projection: ProfileDisplayProjection?,
+        accountIdHex id: String
+    ) -> Bool {
+        guard !isProfileFresh(forAccountIdHex: id) else { return false }
+        if projection?.hasCompleteRemoteProfile == true {
+            return true
+        }
+        return !isInNegativeRefreshCooldown(forAccountIdHex: id)
+    }
+
+    private func recordFreshProfileRefresh(forAccountIdHex id: String) {
+        let currentNow = now()
+        freshProfileRefreshTimestamps[id] = currentNow
+        pruneFreshProfileRefreshTimestampsIfNeeded(now: currentNow)
+    }
+
+    private func pruneFreshProfileRefreshTimestampsIfNeeded(now currentNow: ContinuousClock.Instant) {
+        let cap = Self.maximumFreshProfileRefreshEntries
+        guard freshProfileRefreshTimestamps.count > cap else { return }
+        freshProfileRefreshTimestamps = freshProfileRefreshTimestamps.filter {
+            currentNow < $0.value.advanced(by: Self.freshProfileTTL)
+        }
+        guard freshProfileRefreshTimestamps.count > cap else { return }
+        let overflow = freshProfileRefreshTimestamps.count - cap
+        let oldestKeys = freshProfileRefreshTimestamps
+            .sorted { $0.value < $1.value }
+            .prefix(overflow)
+            .map(\.key)
+        for key in oldestKeys {
+            freshProfileRefreshTimestamps.removeValue(forKey: key)
+        }
+    }
+
     private func recordNegativeRefreshResult(forAccountIdHex id: String) {
         let currentNow = now()
         let nextAttempts = (negativeRefreshCooldowns[id]?.failedAttempts ?? 0) + 1
@@ -669,6 +722,7 @@ final class ProfileStore {
     private func scheduleProfileRefresh(forAccountIdHex id: String) {
         guard !id.isEmpty,
               !scheduledProfileFetchIDs.contains(id),
+              !isProfileFresh(forAccountIdHex: id),
               !isInNegativeRefreshCooldown(forAccountIdHex: id)
         else { return }
         scheduledProfileFetchIDs.insert(id)
@@ -717,9 +771,11 @@ final class ProfileStore {
             activeProfileFetchID = nil
             scheduledProfileFetchIDs.remove(id)
             if outcome == .completed, !Task.isCancelled, canRefreshProfiles {
-                if profileProjectionCache[id]?.hasRemoteIdentity == true {
+                if profileProjectionCache[id]?.hasCompleteRemoteProfile == true {
                     negativeRefreshCooldowns.removeValue(forKey: id)
+                    recordFreshProfileRefresh(forAccountIdHex: id)
                 } else {
+                    freshProfileRefreshTimestamps.removeValue(forKey: id)
                     recordNegativeRefreshResult(forAccountIdHex: id)
                 }
             }
@@ -844,6 +900,7 @@ final class ProfileStore {
         profileProjectionCache.removeAll()
         staleProfileProjectionIDs.removeAll()
         negativeRefreshCooldowns.removeAll()
+        freshProfileRefreshTimestamps.removeAll()
         profileProjectionLoadVersions.removeAll()
         profileProjectionCacheNeedsReloadOnResume = false
     }
@@ -893,7 +950,7 @@ final class ProfileStore {
         }
 
         guard !Task.isCancelled else { return .cancelled }
-        if initialProjection?.hasRemoteIdentity == true {
+        if initialProjection?.hasCompleteRemoteProfile == true {
             return .completed
         }
         guard ProfileRelayDiscovery.shouldRefreshTargetRelayLists(
