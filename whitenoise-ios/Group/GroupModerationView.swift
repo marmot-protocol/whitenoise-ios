@@ -124,7 +124,7 @@ struct ReportMessageSheet: View {
                 if canReportToDeveloper {
                     Section {
                         if reportsToGroup {
-                            Toggle("Send to White Noise", isOn: $sendsToDeveloper)
+                            WNToggle("Send to White Noise", isOn: $sendsToDeveloper)
                                 .disabled(reportIsLocked)
                         }
                     } footer: {

@@ -2306,10 +2306,26 @@ nonisolated struct AgentSlashCommandCandidate: Identifiable, Equatable, Sendable
 /// Pure query/filtering/ranking engine for composer `/` slash-command autocomplete.
 nonisolated enum AgentSlashCommandQuery {
     struct Session: Equatable, Sendable {
-        /// The token text after the leading `/` (e.g. `"rev"` for `"/rev"`).
+        /// The token text after the `/` (e.g. `"rev"` for `"/rev"` or `"@Codex /rev"`).
         let query: String
-        /// UTF-16 range covering the leading `/token` (always starts at 0).
+        /// UTF-16 offset where the `/` begins (`0` for a leading `/token`, or after `<mention> `).
+        let tokenStartUTF16: Int
+        /// UTF-16 length covering the `/token` (including `/`).
         let tokenUTF16Length: Int
+        /// Lowercased 64-char hex account id when a leading agent mention precedes `/token`.
+        let addressedAgentAccountIdHex: String?
+
+        init(
+            query: String,
+            tokenStartUTF16: Int = 0,
+            tokenUTF16Length: Int,
+            addressedAgentAccountIdHex: String? = nil
+        ) {
+            self.query = query
+            self.tokenStartUTF16 = tokenStartUTF16
+            self.tokenUTF16Length = tokenUTF16Length
+            self.addressedAgentAccountIdHex = addressedAgentAccountIdHex?.lowercased()
+        }
     }
 
     struct SourceSession: Equatable, Sendable {
@@ -2318,70 +2334,205 @@ nonisolated enum AgentSlashCommandQuery {
         let commands: [AgentItemBody.SessionCommand]
     }
 
+    struct LeadingMentionCandidate: Equatable, Sendable {
+        let accountIdHex: String
+        let displayName: String
+    }
+
     struct ReplacementResult: Equatable, Sendable {
         let text: String
         let caretUTF16Location: Int
+        /// UTF-16 range in the original draft that was replaced.
+        let replacedRangeUTF16: NSRange
+        /// UTF-16 length of the replacement substring inserted at `replacedRangeUTF16.location`.
+        let replacementUTF16Length: Int
+        /// Non-nil when an explicit leading `@<displayName>` mention was inserted at offset 0
+        /// and should be bound in `ComposerMentionController`.
+        let insertedLeadingMentionDisplayName: String?
     }
 
-    /// Activates whenever `draft` starts with `/` and the caret sits inside the
-    /// leading `/token` (before any whitespace/newline). Closes once a space is typed.
-    static func active(in draft: String, selectionUTF16: NSRange? = nil) -> Session? {
-        guard draft.first == "/" else { return nil }
+    /// Cheap pre-check used by `ConversationView.onSelectionChange` to decide
+    /// whether caret updates need to be tracked for slash-command autocomplete.
+    static func mightContainActiveToken(in draft: String) -> Bool {
+        draft.first == "/" || (draft.first == "@" && draft.contains("/"))
+    }
 
-        // Find end of leading `/token` (up to first whitespace or newline).
-        let tokenEndIndex = draft.firstIndex(where: { $0.isWhitespace || $0.isNewline }) ?? draft.endIndex
-        let tokenUTF16Length = draft[..<tokenEndIndex].utf16.count
+    /// Activates whenever `draft` starts with `/token`, or starts with a leading
+    /// agent mention (`@Name /token` or `@npub1... /token`) and the caret sits
+    /// inside `/token` (before any trailing whitespace/newline). Closes once a
+    /// space is typed after the command token.
+    static func active(
+        in draft: String,
+        selectionUTF16: NSRange? = nil,
+        selectedMentions: [ComposerMentionSelection] = [],
+        leadingMentionCandidates: [LeadingMentionCandidate] = []
+    ) -> Session? {
+        if draft.first == "/" {
+            return activeSlashToken(
+                in: draft,
+                slashIndex: draft.startIndex,
+                selectionUTF16: selectionUTF16,
+                addressedAgentAccountIdHex: nil
+            )
+        }
+        guard draft.first == "@",
+              let leading = resolveLeadingMention(
+                  in: draft,
+                  selectedMentions: selectedMentions,
+                  candidates: leadingMentionCandidates
+              ) else {
+            return nil
+        }
+        // Require horizontal whitespace (no newline) between the leading mention and `/`.
+        var cursor = leading.endIndex
+        var sawSpace = false
+        while cursor < draft.endIndex {
+            let ch = draft[cursor]
+            if ch == " " || ch == "\t" {
+                sawSpace = true
+                cursor = draft.index(after: cursor)
+            } else {
+                break
+            }
+        }
+        guard sawSpace, cursor < draft.endIndex, draft[cursor] == "/" else { return nil }
+        return activeSlashToken(
+            in: draft,
+            slashIndex: cursor,
+            selectionUTF16: selectionUTF16,
+            addressedAgentAccountIdHex: leading.accountIdHex
+        )
+    }
+
+    private static func activeSlashToken(
+        in draft: String,
+        slashIndex: String.Index,
+        selectionUTF16: NSRange?,
+        addressedAgentAccountIdHex: String?
+    ) -> Session? {
+        let tokenEndIndex = draft[slashIndex...].firstIndex(where: { $0.isWhitespace || $0.isNewline })
+            ?? draft.endIndex
+        let tokenStartUTF16 = draft[..<slashIndex].utf16.count
+        let tokenUTF16Length = draft[slashIndex..<tokenEndIndex].utf16.count
         let totalUTF16 = draft.utf16.count
 
         let selection = selectionUTF16 ?? NSRange(location: totalUTF16, length: 0)
-        // Must have caret inside the leading `/token` (at or after `/`, up to tokenEnd).
-        guard selection.location >= 1,
-              selection.location + selection.length <= tokenUTF16Length
+        guard selection.location >= tokenStartUTF16 + 1,
+              selection.location + selection.length <= tokenStartUTF16 + tokenUTF16Length
         else { return nil }
 
-        let afterSlash = draft.index(after: draft.startIndex)
+        let afterSlash = draft.index(after: slashIndex)
         let query = String(draft[afterSlash..<tokenEndIndex])
-        return Session(query: query, tokenUTF16Length: tokenUTF16Length)
+        return Session(
+            query: query,
+            tokenStartUTF16: tokenStartUTF16,
+            tokenUTF16Length: tokenUTF16Length,
+            addressedAgentAccountIdHex: addressedAgentAccountIdHex
+        )
     }
 
-    /// Collects commands across all agents' current sessions, deduplicated and
-    /// ranked: exact -> prefix -> substring -> description/hint match.
-    /// Shows the agent's name only when 2+ agents advertise commands.
+    private static func resolveLeadingMention(
+        in draft: String,
+        selectedMentions: [ComposerMentionSelection],
+        candidates: [LeadingMentionCandidate]
+    ) -> (accountIdHex: String, endIndex: String.Index)? {
+        // 1. Prefer an explicit picked mention anchored at UTF-16 offset 0.
+        if let selected = selectedMentions.first(where: { $0.utf16Location == 0 }),
+           selected.utf16Length >= 0,
+           let utf16End = draft.utf16.index(
+               draft.startIndex,
+               offsetBy: selected.utf16Length,
+               limitedBy: draft.endIndex
+           ),
+           let endIndex = utf16End.samePosition(in: draft),
+           String(draft[..<endIndex]) == "@\(selected.displayName)",
+           let hex = NostrProfileReference.pubkeyHex(fromBech32: selected.npub) {
+            return (hex.lowercased(), endIndex)
+        }
+
+        // 2. Canonical `@npub1...` typed or pasted at the start of the draft.
+        if let canonical = CanonicalMentionDisplayProjection.canonicalMention(in: draft, at: draft.startIndex),
+           let hex = NostrProfileReference.pubkeyHex(fromBech32: canonical.npub) {
+            return (hex.lowercased(), canonical.endIndex)
+        }
+
+        // 3. Unambiguous free-typed `@<displayName>` followed by horizontal whitespace and `/`.
+        var matches: [(accountIdHex: String, endIndex: String.Index)] = []
+        for candidate in candidates {
+            let name = candidate.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let prefix = "@\(name)"
+            guard draft.count > prefix.count,
+                  draft.prefix(prefix.count).caseInsensitiveCompare(prefix) == .orderedSame else {
+                continue
+            }
+            let endIndex = draft.index(draft.startIndex, offsetBy: prefix.count)
+            guard endIndex < draft.endIndex, draft[endIndex] == " " || draft[endIndex] == "\t" else {
+                continue
+            }
+            matches.append((candidate.accountIdHex.lowercased(), endIndex))
+        }
+        guard !matches.isEmpty else { return nil }
+        // Keep only longest-prefix matches, and require a single distinct account id.
+        let maxLen = matches.map { draft.distance(from: draft.startIndex, to: $0.endIndex) }.max() ?? 0
+        let longest = matches.filter { draft.distance(from: draft.startIndex, to: $0.endIndex) == maxLen }
+        let uniqueAccounts = Set(longest.map(\.accountIdHex))
+        guard uniqueAccounts.count == 1, let chosen = longest.first else { return nil }
+        return chosen
+    }
+
+    /// Collects commands across agents' current sessions, keyed by `(agent, command)`
+    /// so distinct agents advertising the same command are both preserved, and ranked:
+    /// exact -> prefix -> substring -> description/hint match.
+    /// Shows the agent's name whenever 2+ agents are present (or `showsAgentName` is forced).
     static func candidates(
         from sessions: [SourceSession],
-        matching query: String
+        matching query: String,
+        addressedAgentAccountIdHex: String? = nil,
+        showsAgentName showsAgentNameOverride: Bool? = nil
     ) -> [AgentSlashCommandCandidate] {
-        let agentsWithCommands = Set(
+        let normalizedAddressed = addressedAgentAccountIdHex?.lowercased()
+        let eligibleSessions = sessions.filter { source in
+            guard !source.commands.isEmpty else { return false }
+            if let normalizedAddressed {
+                return source.agentAccountIdHex.lowercased() == normalizedAddressed
+            }
+            return true
+        }
+        guard !eligibleSessions.isEmpty else { return [] }
+
+        let allAgentsWithCommands = Set(
             sessions
                 .filter { !$0.commands.isEmpty }
                 .map { $0.agentAccountIdHex.lowercased() }
         )
-        let showsAgentName = agentsWithCommands.count >= 2
+        let showsAgentName = showsAgentNameOverride ?? (allAgentsWithCommands.count >= 2)
+        let displayLabels = agentBadgeLabels(for: sessions)
 
-        var seenNames: Set<String> = []
+        var seenKeys: Set<String> = []
         var collected: [AgentSlashCommandCandidate] = []
-        for source in sessions {
+        for source in eligibleSessions {
+            let agentKey = source.agentAccountIdHex.lowercased()
+            let badgeLabel = displayLabels[agentKey] ?? source.agentDisplayName
             for command in source.commands {
                 let trimmedName = command.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 guard !trimmedName.isEmpty else { continue }
-                let dedupKey = trimmedName.lowercased()
-                guard seenNames.insert(dedupKey).inserted else { continue }
+                let dedupKey = "\(agentKey)|\(trimmedName.lowercased())"
+                guard seenKeys.insert(dedupKey).inserted else { continue }
                 collected.append(AgentSlashCommandCandidate(
                     name: trimmedName,
                     hint: command.hint.trimmingCharacters(in: .whitespacesAndNewlines),
                     description: command.description?.trimmingCharacters(in: .whitespacesAndNewlines),
                     agentAccountIdHex: source.agentAccountIdHex,
-                    agentDisplayName: showsAgentName ? source.agentDisplayName : nil
+                    agentDisplayName: showsAgentName ? badgeLabel : nil
                 ))
             }
         }
 
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if needle.isEmpty {
-            return collected.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-            }
+            return collected.sorted(by: compareCandidates)
         }
 
         let scored: [(rank: Int, candidate: AgentSlashCommandCandidate)] = collected.compactMap { candidate in
@@ -2406,35 +2557,113 @@ nonisolated enum AgentSlashCommandQuery {
         return scored
             .sorted { lhs, rhs in
                 if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-                return lhs.candidate.name.localizedCaseInsensitiveCompare(rhs.candidate.name) == .orderedAscending
+                return compareCandidates(lhs.candidate, rhs.candidate)
             }
             .map(\.candidate)
     }
 
-    /// Replaces the leading `/token` with `/<name> `, preserving any trailing text
-    /// without duplicating an existing single space.
+    private static func compareCandidates(
+        _ lhs: AgentSlashCommandCandidate,
+        _ rhs: AgentSlashCommandCandidate
+    ) -> Bool {
+        let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+        let lhsAgent = lhs.agentDisplayName ?? ""
+        let rhsAgent = rhs.agentDisplayName ?? ""
+        let agentOrder = lhsAgent.localizedCaseInsensitiveCompare(rhsAgent)
+        if agentOrder != .orderedSame { return agentOrder == .orderedAscending }
+        return lhs.agentAccountIdHex.lowercased() < rhs.agentAccountIdHex.lowercased()
+    }
+
+    /// Disambiguates two distinct agents that happen to share the same display name
+    /// by appending an abbreviated canonical npub through `IdentityPresentation`.
+    private static func agentBadgeLabels(for sessions: [SourceSession]) -> [String: String] {
+        var nameByAgent: [String: String] = [:]
+        for source in sessions {
+            let key = source.agentAccountIdHex.lowercased()
+            if nameByAgent[key] == nil {
+                nameByAgent[key] = source.agentDisplayName
+            }
+        }
+        var countsByName: [String: Int] = [:]
+        for name in nameByAgent.values {
+            countsByName[name.lowercased(), default: 0] += 1
+        }
+        var labels: [String: String] = [:]
+        for (agentKey, name) in nameByAgent {
+            if (countsByName[name.lowercased()] ?? 0) > 1,
+               let shortNpub = IdentityPresentation.subtitleNpub(
+                   accountIdHex: agentKey,
+                   knownName: name,
+                   abbreviation: .short
+               ) {
+                labels[agentKey] = "\(name) · \(shortNpub)"
+            } else {
+                labels[agentKey] = name
+            }
+        }
+        return labels
+    }
+
+    /// Replaces the active `/token` with `/<name> ` (and prepends `@<agent> `
+    /// when `explicitAgentDisplayName` is provided and no leading mention is already
+    /// present), preserving any leading mention and trailing text without
+    /// duplicating an existing single space. If the agent's display name itself
+    /// parses as a canonical `npub` mention, inserts the selected agent's canonical
+    /// `npub` instead so `ComposerMentionCanonicalizer` cannot redirect to another account.
     static func replacing(
         session: Session,
         in draft: String,
-        with commandName: String
+        with commandName: String,
+        explicitAgentDisplayName: String? = nil,
+        explicitAgentAccountIdHex: String? = nil
     ) -> ReplacementResult {
         let cleanName = commandName.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let nsDraft = draft as NSString
-        let safeEnd = min(session.tokenUTF16Length, nsDraft.length)
+        let safeStart = min(max(0, session.tokenStartUTF16), nsDraft.length)
+        let safeEnd = min(safeStart + session.tokenUTF16Length, nsDraft.length)
+        let prefix = nsDraft.substring(to: safeStart)
         let suffix = nsDraft.substring(from: safeEnd)
+
+        let mentionPrefix: String
+        let insertedMentionName: String?
+        if session.addressedAgentAccountIdHex == nil,
+           safeStart == 0,
+           let rawAgentName = explicitAgentDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawAgentName.isEmpty {
+            let probe = "@\(rawAgentName)"
+            if NostrMentionScanner.canonicalNpub(in: probe, at: probe.startIndex) != nil {
+                if let canonical = IdentityPresentation.canonicalNpub(accountIdHex: explicitAgentAccountIdHex) {
+                    mentionPrefix = "@\(canonical) "
+                } else {
+                    mentionPrefix = ""
+                }
+                insertedMentionName = nil
+            } else {
+                mentionPrefix = "@\(rawAgentName) "
+                insertedMentionName = rawAgentName
+            }
+        } else {
+            mentionPrefix = ""
+            insertedMentionName = nil
+        }
+
         let inserted: String
         let caret: Int
         if suffix.first == " " {
-            inserted = "/\(cleanName)"
-            caret = inserted.utf16.count + 1
+            inserted = "\(mentionPrefix)/\(cleanName)"
+            caret = safeStart + inserted.utf16.count + 1
         } else {
-            inserted = "/\(cleanName) "
-            caret = inserted.utf16.count
+            inserted = "\(mentionPrefix)/\(cleanName) "
+            caret = safeStart + inserted.utf16.count
         }
         return ReplacementResult(
-            text: inserted + suffix,
-            caretUTF16Location: caret
+            text: prefix + inserted + suffix,
+            caretUTF16Location: caret,
+            replacedRangeUTF16: NSRange(location: safeStart, length: safeEnd - safeStart),
+            replacementUTF16Length: inserted.utf16.count,
+            insertedLeadingMentionDisplayName: insertedMentionName
         )
     }
 }

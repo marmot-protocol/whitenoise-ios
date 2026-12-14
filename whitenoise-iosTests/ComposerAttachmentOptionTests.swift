@@ -7,23 +7,23 @@ struct ComposerAttachmentOptionTests {
     @Test func offersEveryDestinationWhenTheDeviceAndBuildSupportThem() {
         #expect(
             ComposerAttachmentOption.available(cameraAvailable: true, gifsAvailable: true)
-                == [.camera, .photosAndVideos, .files, .gifs, .location, .contact]
+                == [.camera, .photosAndVideos, .files, .gifs, .location, .contact, .user]
         )
     }
 
     @Test func dropsCameraOnDevicesWithoutOne() {
         let options = ComposerAttachmentOption.available(cameraAvailable: false, gifsAvailable: true)
-        #expect(options == [.photosAndVideos, .files, .gifs, .location, .contact])
+        #expect(options == [.photosAndVideos, .files, .gifs, .location, .contact, .user])
     }
 
     @Test func dropsGifsWhenTheBuildHasNoSearchKey() {
         let options = ComposerAttachmentOption.available(cameraAvailable: true, gifsAvailable: false)
-        #expect(options == [.camera, .photosAndVideos, .files, .location, .contact])
+        #expect(options == [.camera, .photosAndVideos, .files, .location, .contact, .user])
     }
 
     @Test func stillOffersTheDestinationsThatNeedNoCapability() {
         let options = ComposerAttachmentOption.available(cameraAvailable: false, gifsAvailable: false)
-        #expect(options == [.photosAndVideos, .files, .location, .contact])
+        #expect(options == [.photosAndVideos, .files, .location, .contact, .user])
     }
 
     @Test func keepsOneOrderRegardlessOfWhatIsAvailable() {

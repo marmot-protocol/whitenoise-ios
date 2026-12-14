@@ -3,8 +3,13 @@ import SwiftUI
 nonisolated enum WNTogglePalette {
     static let thumb = Color.white
 
+    /// Accessible switch green for dark mode: distinct from neutral off and
+    /// disabled tracks (including on pure black) while keeping >= 3:1 contrast
+    /// against the white thumb in both normal and Increased Contrast modes.
+    private static let darkOnTint = Color(red: 44 / 255, green: 162 / 255, blue: 74 / 255)
+
     static func onTint(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color(uiColor: .systemGray) : .black
+        colorScheme == .dark ? darkOnTint : .black
     }
 }
 
