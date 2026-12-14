@@ -716,11 +716,11 @@ extension DeviceLinkStoreTests {
             try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
 
             #expect(callOrder == ["reject", "decline"])
-            #expect(answeredSignIns.count == 1)
+            try #require(answeredSignIns.count == 1)
             #expect(answeredSignIns[0].0 == f.primary.label)
             #expect(answeredSignIns[0].1 == slot)
             #expect(answeredSignIns[0].2 == .reject)
-            #expect(declinedPrompts.count == 1)
+            try #require(declinedPrompts.count == 1)
             #expect(declinedPrompts[0].0 == f.primary.label)
             #expect(declinedPrompts[0].1 == "p1")
             #expect(store.sheet == nil)
@@ -753,7 +753,7 @@ extension DeviceLinkStoreTests {
             }
 
             try await store.refuseLink(promptID: "p2", reason: .someoneAskedMe, using: f.appState)
-            #expect(answeredSignIns.count == 2)
+            try #require(answeredSignIns.count == 2)
             #expect(answeredSignIns[1].1 == slot2)
             #expect(answeredSignIns[1].2 == .reject)
             #expect(store.sheet == nil)
@@ -819,10 +819,13 @@ extension DeviceLinkStoreTests {
             store.presentPendingLinkStoppedAlert()
             #expect(!store.showsLinkStoppedAlert)
 
-            // If the user swiped the sheet down while refusal is in flight, the alert
-            // cannot rely on a future onDismiss and must surface right away.
+            // If the user swiped the sheet down while refusal is in flight, the same
+            // prompt cannot reopen or trigger a duplicate action until refusal settles,
+            // and the alert must surface right away once it finishes.
             let checkpoint = AsyncTestCheckpoint()
+            var inFlightDeclineCount = 0
             f.decline = { account, _ in
+                inFlightDeclineCount += 1
                 await checkpoint.pause()
                 f.snapshots[account] = deviceLinkSnapshot(prompts: [])
                 return deviceLinkSnapshot(prompts: [])
@@ -831,11 +834,19 @@ extension DeviceLinkStoreTests {
                 try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
             }
             await checkpoint.waitUntilPaused()
+            #expect(store.isRefusing(promptID: "p1"))
             store.sheetDismissed(promptID: "p1")
+            store.present(.approve(promptID: "p1"))
+            #expect(store.sheet == nil)
+            // Duplicate refusal or decline while in flight is ignored.
+            try await store.refuseLink(promptID: "p1", reason: .someoneAskedMe, using: f.appState)
+            try await store.decline(promptID: "p1", using: f.appState)
+            #expect(inFlightDeclineCount == 1)
             store.presentPendingLinkStoppedAlert()
             #expect(!store.showsLinkStoppedAlert)
             await checkpoint.release()
             try await refuseTask.value
+            #expect(!store.isRefusing(promptID: "p1"))
             #expect(store.showsLinkStoppedAlert)
 
             // Clearing on account switch clears any active or pending alert.

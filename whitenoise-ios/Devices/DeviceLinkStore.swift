@@ -80,7 +80,7 @@ final class DeviceLinkStore {
     /// so tearing down the approval sheet when MDK drops the prompt never swallows it.
     private(set) var showsLinkStoppedAlert = false
     private var pendingLinkStoppedAlert = false
-    private var refusingPromptID: String?
+    private var refusingPromptIDs: Set<String> = []
     private(set) var unlinkedNotice: UnlinkedNotice?
     /// Further unlinked profiles, raised one at a time after the visible notice.
     private var queuedUnlinkedAccountIDs: [String] = []
@@ -284,7 +284,14 @@ final class DeviceLinkStore {
 
     // MARK: - Sheets
 
+    func isRefusing(promptID: String) -> Bool {
+        refusingPromptIDs.contains(promptID)
+    }
+
     func present(_ sheet: Sheet) {
+        if case .approve(let promptID) = sheet, refusingPromptIDs.contains(promptID) {
+            return
+        }
         self.sheet = sheet
     }
 
@@ -311,7 +318,7 @@ final class DeviceLinkStore {
         // of opening sheets on their own; close an already-opened sheet once MDK
         // stops listing its request, without advancing to another one.
         guard let presentedPromptID else { return }
-        if presentedPromptID == refusingPromptID { return }
+        if refusingPromptIDs.contains(presentedPromptID) { return }
         if !(snapshot?.prompts ?? []).contains(where: { $0.promptId == presentedPromptID }) {
             sheet = nil
         }
@@ -523,7 +530,7 @@ final class DeviceLinkStore {
             sheet = nil
             pendingLinkStoppedAlert = false
             showsLinkStoppedAlert = false
-            refusingPromptID = nil
+            refusingPromptIDs.removeAll()
             startsLinkOnPresent = false
             pendingOwnLabel = nil
             // A new runtime for the same account keeps the roster until it's
@@ -654,6 +661,7 @@ final class DeviceLinkStore {
         promptID: String, label: String, addToAllChats: Bool, bringHistory: Bool,
         thisDeviceLabel: String? = nil, using appState: AppState
     ) async throws {
+        guard !refusingPromptIDs.contains(promptID) else { return }
         let scope = try actionScope(using: appState)
         let previousOwnLabel = pendingOwnLabel
         if let thisDeviceLabel { pendingOwnLabel = thisDeviceLabel }
@@ -695,6 +703,7 @@ final class DeviceLinkStore {
 
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
+        guard !refusingPromptIDs.contains(promptID) else { return }
         try await mutateSnapshot(using: appState) { marmot, account in
             try await self.calls.decline(marmot, account, promptID)
         }
@@ -711,15 +720,14 @@ final class DeviceLinkStore {
         reason: DeviceLinkRefusalReason,
         using appState: AppState
     ) async throws {
+        guard !refusingPromptIDs.contains(promptID) else { return }
         let scope = try actionScope(using: appState)
         let promptSlotID = prompt(promptID)?.slotIdHex.flatMap {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
         }
-        refusingPromptID = promptID
+        refusingPromptIDs.insert(promptID)
         defer {
-            if refusingPromptID == promptID {
-                refusingPromptID = nil
-            }
+            refusingPromptIDs.remove(promptID)
         }
         do {
             let next: DeviceLinkSnapshotFfi? = try await mutate(in: scope, using: appState) { marmot, account in
@@ -738,7 +746,7 @@ final class DeviceLinkStore {
             guard sameAccount(scope, using: appState) else { return }
             let wasPresentingSheet = (sheet != nil)
             pendingLinkStoppedAlert = true
-            refusingPromptID = nil
+            refusingPromptIDs.remove(promptID)
             // Keep the stale-snapshot guard: only apply the returned snapshot and
             // refresh if the runtime generation and live runtime still match.
             let isCurrentRuntime = stillIn(scope, using: appState)
@@ -754,9 +762,7 @@ final class DeviceLinkStore {
                 await refresh(using: appState)
             }
         } catch {
-            if refusingPromptID == promptID {
-                refusingPromptID = nil
-            }
+            refusingPromptIDs.remove(promptID)
             updatePromptPresentation()
             throw error
         }
