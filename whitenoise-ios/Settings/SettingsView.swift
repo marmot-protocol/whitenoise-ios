@@ -213,49 +213,22 @@ struct SettingsView: View {
                         .contentShape(.rect)
                 }
             case .switchProfile:
-                if inactiveAccounts.count == 1, let alternate = inactiveAccounts.first {
-                    Button {
-                        showAccounts = true
-                    } label: {
-                        HStack {
-                            AvatarBubble(
-                                seed: alternate.accountIdHex,
-                                title: appState.displayName(forAccountIdHex: alternate.accountIdHex),
-                                pictureURL: appState.avatarURL(forAccountIdHex: alternate.accountIdHex)
-                            )
-                            .frame(width: 32, height: 32)
+                Button {
+                    showAccounts = true
+                } label: {
+                    HStack {
+                        AccountAvatarStack(accounts: inactiveAccounts)
+                        Text("Switch Profile")
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                             .accessibilityHidden(true)
-                            Text(appState.displayName(forAccountIdHex: alternate.accountIdHex))
-                                .lineLimit(1)
-                                .layoutPriority(1)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                        }
-                        .foregroundStyle(.primary)
-                        .contentShape(.rect)
                     }
-                    .accessibilityValue(appState.shortNpub(forAccountIdHex: alternate.accountIdHex))
-                } else {
-                    Button {
-                        showAccounts = true
-                    } label: {
-                        HStack {
-                            AccountAvatarStack(accounts: inactiveAccounts)
-                            Text("Switch Profile")
-                                .lineLimit(1)
-                                .layoutPriority(1)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                        }
-                        .foregroundStyle(.primary)
-                        .contentShape(.rect)
-                    }
+                    .foregroundStyle(.primary)
+                    .contentShape(.rect)
                 }
             }
         }
