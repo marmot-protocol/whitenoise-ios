@@ -18,6 +18,9 @@ final class NavigationState {
     private(set) var pendingChatAccountRef: String?
     private(set) var pendingChatMessageIdHex: String?
     private(set) var visibleChat: VisibleChatRoute?
+    /// The route token returned by `beginViewingChat` before any in-place ReInit
+    /// successor follow, so `endViewingChat(originalRoute)` still clears `visibleChat`.
+    private var visibleChatOriginRoute: VisibleChatRoute?
     private(set) var incomingFileShare: IncomingFileShare?
     private(set) var routedIncomingFiles: [VisibleChatRoute: IncomingFileShare] = [:]
 
@@ -114,14 +117,22 @@ final class NavigationState {
         guard let activeAccountRef else { return nil }
         let route = VisibleChatRoute(accountRef: activeAccountRef, groupIdHex: groupIdHex)
         visibleChat = route
+        visibleChatOriginRoute = route
         return route
     }
 
     @MainActor
     func endViewingChat(_ route: VisibleChatRoute) {
-        if visibleChat == route {
+        if visibleChat == route || visibleChatOriginRoute == route {
             visibleChat = nil
+            visibleChatOriginRoute = nil
         }
+    }
+
+    @MainActor
+    func followReinitializedChat(from oldGroupIdHex: String, to newGroupIdHex: String) {
+        guard let current = visibleChat, current.groupIdHex == oldGroupIdHex else { return }
+        visibleChat = VisibleChatRoute(accountRef: current.accountRef, groupIdHex: newGroupIdHex)
     }
 
     func isViewingNotificationDestination(

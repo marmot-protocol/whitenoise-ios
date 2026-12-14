@@ -189,14 +189,14 @@ private struct AccountSetupRelayEntryEditor: View {
                 }
                 if showsRoles {
                     Section {
-                        Toggle(isOn: $entry.reads) {
+                        WNToggle(isOn: $entry.reads) {
                             VStack(alignment: .leading) {
                                 Text("Read")
                                 Text("Find public information on this relay.")
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
-                        Toggle(isOn: $entry.writes) {
+                        WNToggle(isOn: $entry.writes) {
                             VStack(alignment: .leading) {
                                 Text("Write")
                                 Text("Publish your public information to this relay.")

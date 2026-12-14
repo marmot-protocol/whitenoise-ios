@@ -454,6 +454,13 @@ final class ComposerModel {
             Haptics.error()
             return rejection
         }
+        if case MarmotKitError.GroupDisbanding = error {
+            let message = UserFacingError.message(for: error)
+            onError(message)
+            Haptics.warning()
+            appState.present(.warning(message))
+            return nil
+        }
         onError(UserFacingError.message(for: error))
         Haptics.error()
         appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))

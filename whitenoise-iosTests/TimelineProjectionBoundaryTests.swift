@@ -955,7 +955,14 @@ private final class DownloadMediaSpy {
             plaintext: data,
             fileName: reference.fileName,
             mediaType: reference.mediaType,
-            sizeBytes: UInt64(data.count)
+            sizeBytes: UInt64(data.count),
+            verification: AttachmentVerificationFfi(
+                kind: .unknown,
+                declaredMediaType: reference.mediaType,
+                declaredMatch: .unrecognized,
+                openClass: .document,
+                fileName: reference.fileName
+            )
         )
     }
 }

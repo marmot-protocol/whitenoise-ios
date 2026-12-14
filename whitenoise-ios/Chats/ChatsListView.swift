@@ -51,6 +51,8 @@ struct ChatsListView: View {
     @State private var showDevices = false
     /// Regular width: Settings' Share and Connect, shown in the detail column.
     @State private var showShareInDetail = false
+    /// Increments on each Settings detail selection so re-tapping Share & Connect or Devices resets its stack.
+    @State private var settingsDetailResetGeneration = 0
     @State private var showChatSyncInfo = false
     @State private var showAddProfile = false
     @State private var dismissAddProfileAfterSettingsRemoval = false
@@ -203,7 +205,18 @@ struct ChatsListView: View {
                 NavigationSplitView(columnVisibility: $splitVisibility) {
                     splitSidebar(visibleRows: visibleRows, visibleRowIds: visibleRowIds, visibleRowsKey: visibleRowsKey)
                 } detail: {
-                    splitDetail
+                    // Explicit NavigationStack so ConversationView's Chat/Group Info,
+                    // sender profiles, and Share & Connect scanned profiles can push
+                    // inside the detail column. Resetting the stack's navigation
+                    // controller pops pushed pages when switching chats or Settings
+                    // detail screens without detaching the split detail column.
+                    NavigationStack {
+                        splitDetail
+                            .background {
+                                SplitDetailNavigationStackReset(token: splitDetailIdentity)
+                                    .accessibilityHidden(true)
+                            }
+                    }
                 }
                 // The column keeps its own pushed pages (e.g. Settings sub-pages), which
                 // an identity on its content does not clear. Rebuilding the split on a
@@ -277,10 +290,13 @@ struct ChatsListView: View {
             await blockedUsers.run(using: appState, target: nil)
         }
         .task(id: BlockedAuthorsToken(
-            accountIdHexes: blockedUsers.blockedAccountIds,
+            account: appState.activeAccountRef,
+            accountIdHexes: blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
             isViewModelReady: viewModel != nil
         )) {
-            viewModel?.applyBlockedAccounts(blockedUsers.blockedAccountIds)
+            viewModel?.applyBlockedAccounts(
+                blockedUsers.blockedAccountIds(for: appState.activeAccountRef), account: appState.activeAccountRef
+            )
         }
         .task(id: subscriptionScope) {
             // Own both creation and binding here so bind() can't be skipped
@@ -469,6 +485,7 @@ struct ChatsListView: View {
             }
             .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
                 await appState.historyNotices.refresh(using: appState)
+                await appState.peerPqKeyAlerts.refresh(using: appState)
             }
             .animation(.smooth(duration: 0.2), value: appState.isConnectivityCatchUpInProgress)
             .background { keyboardShortcutButtons(rows: visibleRows) }
@@ -1392,6 +1409,7 @@ struct ChatsListView: View {
 
     /// Regular width: Settings' Devices and Share and Connect open in the detail column.
     private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
+        settingsDetailResetGeneration += 1
         switch destination {
         case .shareAndConnect:
             showDevices = false
@@ -1406,6 +1424,17 @@ struct ChatsListView: View {
     /// Share and Connect must not rebuild it, which would reset the sidebar's state.
     private var splitMode: String {
         showSettings ? "settings" : "chats"
+    }
+
+    private var splitDetailIdentity: ChatSplitDetailIdentity {
+        ChatSplitSelection.detailIdentity(
+            showDevices: showDevices,
+            showSettings: showSettings,
+            showShareInDetail: showShareInDetail,
+            activeAccountIdHex: appState.activeAccount?.accountIdHex,
+            selectedNavigationId: path.last?.navigationId,
+            settingsDetailResetGeneration: settingsDetailResetGeneration
+        )
     }
 
     /// Regular width: the detail shows Devices, Share and Connect from Settings,
@@ -2128,7 +2157,9 @@ struct ChatDestination: View {
             ChatDestinationConversation(
                 chat: item.projectedGroup,
                 title: item.title,
-                avatarAsset: item.row.pendingConfirmation ? nil : item.avatarAsset,
+                avatarAsset: appState.pendingInviteAvatarReveals.showsAvatars(
+                    pendingInvite: item.row.pendingConfirmation, account: appState.activeAccountRef, groupIdHex: item.id
+                ) ? item.avatarAsset : nil,
                 avatarSeed: item.selectedAvatar != nil ? item.avatarSeed : nil,
                 otherMember: item.directPeerAccountIdHex,
                 memberCount: item.isDirectMessage == true ? 2 : nil,

@@ -260,6 +260,12 @@ final class MediaAutoDownloadStore {
         "\(matrix.toPreference())/\(activeNetworks.map(\.rawValue).sorted().joined(separator: ","))/\(permissionRevision)"
     }
 
+    /// The revision a chat's views key automatic loads on. Accepting an invite
+    /// changes it, so the loads the invite held back run then.
+    func attachmentPolicyRevision(allowingAutomaticLoads allowed: Bool) -> String {
+        allowed ? attachmentPolicyRevision : attachmentPolicyRevision + "/held"
+    }
+
     func didApplyAttachmentPermission() {
         permissionRevision &+= 1
     }
