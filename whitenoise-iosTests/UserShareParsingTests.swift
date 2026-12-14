@@ -1,4 +1,5 @@
 import Foundation
+import MarmotKit
 import Testing
 @testable import whitenoise_ios
 
@@ -67,5 +68,31 @@ struct UserShareParsingTests {
 
         // Control-character-only name line is rejected.
         #expect(SharedUser.parse("\u{202E}\u{200B}\nnostr:\(npub)") == nil)
+    }
+
+    @Test func outgoingNameUsesOnlyPublicProfileMetadataNeverPrivateNickname() throws {
+        let npub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: validHex))
+
+        // Public profile name takes precedence when present.
+        let publicOnly = SharedUserText.outgoingName(
+            publicProfileName: "Public Alice",
+            searchProfile: nil
+        )
+        #expect(publicOnly == "Public Alice")
+
+        // When no public profile name exists (e.g. only a device-local nickname was set),
+        // fallback uses searchProfile metadata or omits the name entirely.
+        let searchProfile = UserProfileMetadataFfi(
+            name: "search-alice",
+            displayName: "Alice From Search",
+            about: nil,
+            picture: nil,
+            banner: nil,
+            nip05: nil,
+            lud16: nil
+        )
+        #expect(SharedUserText.outgoingName(publicProfileName: nil, searchProfile: searchProfile) == "Alice From Search")
+        #expect(SharedUserText.outgoingName(publicProfileName: nil, searchProfile: nil) == nil)
+        #expect(SharedUserText.value(name: nil, npub: npub) == "nostr:\(npub)")
     }
 }

@@ -88,15 +88,34 @@ nonisolated enum SharedUserText {
     static func user(from text: String) -> SharedUser? {
         SharedUser.parse(text)
     }
+
+    /// Resolves the outgoing display name strictly from public profile metadata
+    /// so device-local private nicknames are never serialized into outgoing messages.
+    static func outgoingName(
+        publicProfileName: String?,
+        searchProfile: UserProfileMetadataFfi?
+    ) -> String? {
+        if let sanitized = ContentSanitizer.displayName(publicProfileName) {
+            return sanitized
+        }
+        return IdentityPresentation.knownName(
+            profile: searchProfile,
+            projectedName: nil,
+            localAccountLabel: nil
+        )
+    }
 }
 
 /// Tappable Nostr profile card rendered inside a message bubble for shared-user messages.
+/// Uses MDK's authoritative `NativeAvatarBubble` asset (or monogram placeholder)
+/// instead of legacy remote URL fetches so conversation avatar holds and
+/// blocked-identity gates are always respected.
 struct SharedUserProfileCard: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
 
     let user: SharedUser
     let isFromMe: Bool
+    let avatarAsset: AvatarAssetFfi?
     let onOpen: () -> Void
 
     private var resolvedKnownName: String? {
@@ -128,12 +147,10 @@ struct SharedUserProfileCard: View {
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 12) {
-                AvatarBubble(
+                NativeAvatarBubble(
                     seed: user.accountIdHex,
                     title: displayTitle,
-                    pictureURL: allowsAutomaticMediaLoads
-                        ? appState.avatarURL(forAccountIdHex: user.accountIdHex)
-                        : nil
+                    asset: avatarAsset
                 )
                 .frame(width: 40, height: 40)
 
@@ -211,7 +228,10 @@ struct SharedUserPickerSheet: View {
                             guard let npub = IdentityPresentation.canonicalNpub(accountIdHex: resolved.accountIdHex) else {
                                 return
                             }
-                            let name = appState.knownDisplayName(forAccountIdHex: resolved.accountIdHex)
+                            let name = SharedUserText.outgoingName(
+                                publicProfileName: appState.knownProfileDisplayName(forAccountIdHex: resolved.accountIdHex),
+                                searchProfile: nil
+                            )
                             onSelect(name, npub)
                         }
                     )
@@ -235,12 +255,10 @@ struct SharedUserPickerSheet: View {
                             guard let npub = IdentityPresentation.canonicalNpub(accountIdHex: candidate.accountIdHex) else {
                                 return
                             }
-                            let name = appState.knownDisplayName(forAccountIdHex: candidate.accountIdHex)
-                                ?? IdentityPresentation.knownName(
-                                    profile: candidate.searchProfile,
-                                    projectedName: nil,
-                                    localAccountLabel: nil
-                                )
+                            let name = SharedUserText.outgoingName(
+                                publicProfileName: appState.knownProfileDisplayName(forAccountIdHex: candidate.accountIdHex),
+                                searchProfile: candidate.searchProfile
+                            )
                             onSelect(name, npub)
                         } label: {
                             RecipientRow(

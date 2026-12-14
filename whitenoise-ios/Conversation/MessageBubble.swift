@@ -1215,7 +1215,11 @@ struct MessageBubble: View {
                     if let location {
                         sharedLocationBody(location)
                     } else if let userCard {
-                        SharedUserProfileCard(user: userCard, isFromMe: usesSentBubbleForeground) {
+                        SharedUserProfileCard(
+                            user: userCard,
+                            isFromMe: usesSentBubbleForeground,
+                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex)
+                        ) {
                             if displaysReader {
                                 readerProfile = userCard.npub
                             } else {
