@@ -72,7 +72,8 @@ enum CustomEmojiTextComposer {
 struct CustomEmojiInlineLoader: ViewModifier {
     @Environment(\.customEmojiStore) private var store
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
-    @Environment(\.timelineRowIsVisible) private var isVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isVisible: Bool { rowVisibility?.isVisible ?? true }
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiInlineMetrics.bodyPointSize
     @ScaledMetric(relativeTo: .body) private var baselineOffset = CustomEmojiInlineMetrics.bodyBaselineOffset
