@@ -781,6 +781,7 @@ private struct ConversationComposerInputView: View {
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
     let onSend: () -> Void
+    var agentFilesInCapability: AgentItemBody.FilesInCapability? = nil
     var topAccessory: AnyView? = nil
 
     var body: some View {
@@ -809,6 +810,24 @@ private struct ConversationComposerInputView: View {
                 )
             }()
             let stripAttachments = ComposerMediaDraftPresentation.stripAttachments(from: composer.mediaDrafts)
+            let resolvedTopAccessory: AnyView? = topAccessory.map { accessory in
+                let hasNonImageAttachment = composer.mediaDrafts.contains { draft in
+                    !MediaAttachmentPolicy.canonicalMediaType(draft.mediaType).hasPrefix("image/")
+                }
+                let attachmentWarning = AgentActivityBarPresentation.attachmentWarning(
+                    filesIn: agentFilesInCapability,
+                    hasAnyAttachment: !composer.mediaDrafts.isEmpty,
+                    hasNonImageAttachment: hasNonImageAttachment
+                )
+                return AnyView(
+                    VStack(spacing: 0) {
+                        if let attachmentWarning {
+                            AgentAttachmentWarningBanner(message: attachmentWarning)
+                        }
+                        accessory
+                    }
+                )
+            }
             if composer.editSession == nil, let message = viewModel?.customEmojiSendErrorMessage {
                 CustomEmojiSendNotice(message: message) {
                     viewModel?.dismissCustomEmojiSendError()
@@ -878,7 +897,7 @@ private struct ConversationComposerInputView: View {
                         composer.setCaretLocation(nextCaret)
                     }
                 },
-                topAccessory: topAccessory,
+                topAccessory: resolvedTopAccessory,
                 submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
                 // An edit saves without the preparing attachments, so it isn't held back by them.
                 attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
@@ -2188,54 +2207,42 @@ struct ConversationView: View {
                 onUnblock: unblockConversationPeer
             )
         } else {
+            let primaryAgentParticipant = viewModel?.primaryAgentParticipant
             let agentAccessory: AnyView? = {
-                guard let viewModel, let participant = viewModel.primaryAgentParticipant else { return nil }
-                let hasNonImageAttachment = composer.mediaDrafts.contains { draft in
-                    !MediaAttachmentPolicy.canonicalMediaType(draft.mediaType).hasPrefix("image/")
-                }
-                let attachmentWarning = AgentActivityBarPresentation.attachmentWarning(
-                    filesIn: participant.filesInCapability,
-                    hasAnyAttachment: !composer.mediaDrafts.isEmpty,
-                    hasNonImageAttachment: hasNonImageAttachment
-                )
+                guard let viewModel, let participant = primaryAgentParticipant else { return nil }
                 return AnyView(
-                    VStack(spacing: 0) {
-                        if let attachmentWarning {
-                            AgentAttachmentWarningBanner(message: attachmentWarning)
-                        }
-                        AgentBottomActivityBar(
-                            participant: participant,
-                            activeSubagents: viewModel.activeRunningAgentSubagents,
-                            waitingInteractions: viewModel.allWaitingAgentInteractions,
-                            canSendMessages: viewModel.canSendMessages,
-                            showsAgentName: !viewModel.groupDisplay.isDirectMessage,
-                            agentDisplayName: { viewModel.windowDisplayName(for: $0) },
-                            onStopRunningTurn: { turn in
-                                Task {
-                                    await viewModel.sendAgentInterrupt(
-                                        agentPubkeyHex: turn.sender,
-                                        targetEventIdHex: turn.messageIdHex
-                                    )
-                                }
-                            },
-                            onTapWaiting: { waiting in
-                                if let task = waiting.parentSubagentTask {
-                                    dismissKeyboard()
-                                    agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
-                                } else {
-                                    navigateToTimelineMessage(waiting.item.messageIdHex, viewModel: viewModel)
-                                }
-                            },
-                            onOpenSubagentThread: { task in
+                    AgentBottomActivityBar(
+                        participant: participant,
+                        activeSubagents: viewModel.activeRunningAgentSubagents,
+                        waitingInteractions: viewModel.allWaitingAgentInteractions,
+                        canSendMessages: viewModel.canSendMessages,
+                        showsAgentName: !viewModel.groupDisplay.isDirectMessage,
+                        agentDisplayName: { viewModel.windowDisplayName(for: $0) },
+                        onStopRunningTurn: { turn in
+                            Task {
+                                await viewModel.sendAgentInterrupt(
+                                    agentPubkeyHex: turn.sender,
+                                    targetEventIdHex: turn.messageIdHex
+                                )
+                            }
+                        },
+                        onTapWaiting: { waiting in
+                            if let task = waiting.parentSubagentTask {
                                 dismissKeyboard()
                                 agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
-                            },
-                            onOpenSessionControls: { agentHex in
-                                dismissKeyboard()
-                                agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: agentHex)
+                            } else {
+                                navigateToTimelineMessage(waiting.item.messageIdHex, viewModel: viewModel)
                             }
-                        )
-                    }
+                        },
+                        onOpenSubagentThread: { task in
+                            dismissKeyboard()
+                            agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                        },
+                        onOpenSessionControls: { agentHex in
+                            dismissKeyboard()
+                            agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: agentHex)
+                        }
+                    )
                 )
             }()
             ConversationComposerInputView(
@@ -2277,6 +2284,7 @@ struct ConversationView: View {
                 onVoiceDragChanged: updateVoiceDrag,
                 onVoicePressEnded: endVoicePress,
                 onSend: send,
+                agentFilesInCapability: primaryAgentParticipant?.filesInCapability,
                 topAccessory: agentAccessory
             )
         }
@@ -4215,7 +4223,24 @@ struct ConversationView: View {
     }
 
     private func refreshComposerTextOverage() {
-        composer.textOverage = OutgoingSendSizePolicy.textOverage(viewModel?.preparedComposerText(composer.draft))
+        let draft = composer.draft
+        let utf8Count = draft.utf8.count
+        if utf8Count <= ContentSanitizer.maxMessageLength {
+            var atCount = 0
+            for byte in draft.utf8 where byte == 0x40 {
+                atCount += 1
+            }
+            if atCount <= (ContentSanitizer.maxMessageLength - utf8Count) / 63 {
+                if composer.textOverage != nil {
+                    composer.textOverage = nil
+                }
+                return
+            }
+        }
+        let nextOverage = OutgoingSendSizePolicy.textOverage(viewModel?.preparedComposerText(draft))
+        if composer.textOverage != nextOverage {
+            composer.textOverage = nextOverage
+        }
     }
 
     private var editSubmissionEnabled: Bool {

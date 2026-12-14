@@ -120,6 +120,26 @@ struct StickerAssetStoreTests {
 
     let wave = StickerKey(sticker("wave"))
 
+    @Test func stickerTapAppliesToOneTaskAndOneRuntimeOnly() {
+        let scope = StickerScope(accountRef: "alice", runtimeGeneration: 1)
+        let resumed = StickerScope(accountRef: "alice", runtimeGeneration: 2)
+        var request = StickerLoadRequest()
+        request.request(wave, scope: scope)
+        let first = request.sequence
+        let tapped = request.consume(wave, scope: scope, sequence: first)
+        let replay = request.consume(wave, scope: scope, sequence: first)
+        #expect(tapped)
+        #expect(!replay)
+        request.request(wave, scope: scope)
+        let second = request.sequence
+        let stale = request.consume(wave, scope: scope, sequence: first)
+        let afterResume = request.consume(wave, scope: resumed, sequence: second)
+        let afterReturn = request.consume(wave, scope: scope, sequence: second)
+        #expect(!stale)
+        #expect(!afterResume)
+        #expect(!afterReturn)
+    }
+
     @Test func loadedImagesAreCachedPerAccount() async throws {
         let harness = Harness()
         let first = try #require(await harness.store.image(for: wave))
@@ -179,6 +199,24 @@ struct StickerAssetStoreTests {
         #expect(await result == nil)
         #expect(harness.store.cached(wave) == nil)
         #expect(!harness.store.hasFailed(wave))
+    }
+
+    @Test func cachedIfSyncedReturnsWarmHitsWithoutMutatingOrCrossingScope() async throws {
+        let harness = Harness()
+        #expect(harness.store.cachedIfSynced(wave) == nil)
+
+        let loaded = try #require(await harness.store.image(for: wave))
+        #expect(harness.store.cachedIfSynced(wave)?.image === loaded.image)
+        #expect(harness.fetches.count == 1)
+
+        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 2)
+        #expect(harness.store.cachedIfSynced(wave) == nil)
+        #expect(harness.fetches.count == 1)
+
+        // Returning to the previously synced scope still sees the entry because
+        // `cachedIfSynced` never mutated or cleared the store.
+        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 1)
+        #expect(harness.store.cachedIfSynced(wave)?.image === loaded.image)
     }
 }
 
