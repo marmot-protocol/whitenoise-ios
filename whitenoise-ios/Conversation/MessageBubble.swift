@@ -710,6 +710,13 @@ struct MessageBubble: View {
         SharedLocationText.location(from: record.plaintext)
     }
 
+    private var sharedUser: SharedUser? {
+        guard debugStyle == nil, mediaItems.isEmpty, record.sticker == nil,
+              record.kind != MessageSemantics.kindPoll
+        else { return nil }
+        return SharedUserText.user(from: record.plaintext)
+    }
+
     private var remoteGiphyMedia: RemoteGiphyMedia? {
         guard debugStyle == nil, mediaItems.isEmpty else { return nil }
         return RemoteGiphyMedia.parse(wireText: record.plaintext)
@@ -835,7 +842,8 @@ struct MessageBubble: View {
     private var transcriptRow: some View {
         let giphyMedia = remoteGiphyMedia
         let location = showsStandardBody ? sharedLocation : nil
-        let previewURL = showsStandardBody && location == nil ? linkPreviewURL : nil
+        let userCard = showsStandardBody && location == nil ? sharedUser : nil
+        let previewURL = showsStandardBody && location == nil && userCard == nil ? linkPreviewURL : nil
         let presentation = BodyPresentation.resolve(
             plaintext: record.plaintext,
             hasMarkdownTokens: !record.contentTokens.blocks.isEmpty,
@@ -889,6 +897,7 @@ struct MessageBubble: View {
                         presentation: presentation,
                         remoteGiphyMedia: giphyMedia,
                         sharedLocation: location,
+                        sharedUser: userCard,
                         linkPreviewURL: previewURL
                     )
                         .alignmentGuide(.messageSurfaceBottom) { $0[.bottom] }
@@ -953,6 +962,7 @@ struct MessageBubble: View {
         presentation: BodyPresentation,
         remoteGiphyMedia: RemoteGiphyMedia?,
         sharedLocation: SharedLocation?,
+        sharedUser: SharedUser?,
         linkPreviewURL: URL?
     ) -> some View {
         if isDeleted {
@@ -1045,6 +1055,7 @@ struct MessageBubble: View {
                 textBubble(
                     presentation: presentation,
                     sharedLocation: sharedLocation,
+                    sharedUser: sharedUser,
                     linkPreviewURL: linkPreviewURL
                 )
                     .contentShape(.rect)
@@ -1053,6 +1064,7 @@ struct MessageBubble: View {
                 textBubble(
                     presentation: presentation,
                     sharedLocation: sharedLocation,
+                    sharedUser: sharedUser,
                     linkPreviewURL: linkPreviewURL
                 )
                     .opacity(status == .sending ? 0.7 : 1)
@@ -1183,9 +1195,10 @@ struct MessageBubble: View {
     private func textBubble(
         presentation: BodyPresentation,
         sharedLocation location: SharedLocation?,
+        sharedUser userCard: SharedUser? = nil,
         linkPreviewURL previewURL: URL?
     ) -> some View {
-        let fitsQuote = replyPreview != nil && showsStandardBody && location == nil && previewURL == nil
+        let fitsQuote = replyPreview != nil && showsStandardBody && location == nil && userCard == nil && previewURL == nil
         return MessageTextBubbleLayout(fitsQuote: fitsQuote, widensForReactions: presentation.widensTextForReactions) {
             VStack(alignment: .leading, spacing: 0) {
                 if let debugStyle {
@@ -1203,6 +1216,18 @@ struct MessageBubble: View {
                 } else if showsStandardBody {
                     if let location {
                         sharedLocationBody(location)
+                    } else if let userCard {
+                        SharedUserProfileCard(
+                            user: userCard,
+                            isFromMe: usesSentBubbleForeground,
+                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex)
+                        ) {
+                            if displaysReader {
+                                readerProfile = userCard.npub
+                            } else {
+                                appState.presentProfile(npub: userCard.npub)
+                            }
+                        }
                     } else {
                         if let previewURL {
                             LinkPreviewCard(url: previewURL, isFromMe: isFromMe) {

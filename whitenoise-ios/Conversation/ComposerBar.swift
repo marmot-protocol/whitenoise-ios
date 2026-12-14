@@ -325,6 +325,7 @@ struct ComposerBar: View {
     let onAttachFile: () -> Void
     let onShareLocation: () -> Void
     let onShareContact: () -> Void
+    var onShareUser: () -> Void = {}
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
     let onRemoveAudioDraft: (MediaDraftAttachment.ID) -> Void
@@ -1051,6 +1052,8 @@ struct ComposerBar: View {
             onShareLocation()
         case .contact:
             onShareContact()
+        case .user:
+            onShareUser()
         case .poll:
             onCreatePoll()
         }
