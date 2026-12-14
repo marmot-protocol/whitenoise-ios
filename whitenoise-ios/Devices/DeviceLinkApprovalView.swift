@@ -201,6 +201,15 @@ struct DeviceLinkApprovalView: View {
                 detail: missing.isEmpty ? nil : missing.joined(separator: ", "),
                 doneTitle: nil
             )
+        case .updateNewDevice, .updateThisDevice:
+            statusSection(
+                header: DeviceLinkStatusHeader(
+                    systemImage: "arrow.down.circle.fill", tint: .orange,
+                    title: L10n.string("Update Required"),
+                    message: DeviceLinkPromptPresentation.summary(prompt.state)
+                ),
+                doneTitle: nil
+            )
         case .competingRequests, .rateLimited, .tooManyDevices:
             statusSection(
                 header: DeviceLinkStatusHeader(
@@ -210,11 +219,14 @@ struct DeviceLinkApprovalView: View {
                 ),
                 doneTitle: nil
             )
-        case .ended:
+        case .ended(let reason):
             statusSection(
                 header: DeviceLinkStatusHeader(
-                    systemImage: "exclamationmark.triangle.fill", tint: .orange,
-                    title: L10n.string("Not Linked"),
+                    systemImage: reason == .answeredElsewhere ? "checkmark.circle" : "exclamationmark.triangle.fill",
+                    tint: reason == .answeredElsewhere ? .secondary : .orange,
+                    title: reason == .answeredElsewhere
+                        ? L10n.string("Answered on Another Device")
+                        : L10n.string("Not Linked"),
                     message: DeviceLinkPromptPresentation.summary(prompt.state)
                 )
             )

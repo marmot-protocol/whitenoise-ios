@@ -37,8 +37,12 @@ final class GroupDetailsViewModel {
     var memberListCopyError: String?
     private var sharedMediaVersion: AttachmentHistoryVersion?
     var sharedMediaItems: [GroupSharedMediaItem] = []
+    private(set) var sharedMediaHasMoreAttachments = false
+    private(set) var sharedMediaAuthoritativeLinkCount: Int?
     var isLoadingSharedMedia = false
     var sharedMediaError: String?
+    @ObservationIgnored private var sharedMediaLoadGeneration = 0
+    @ObservationIgnored private var sharedMediaLoadTask: Task<Void, Never>?
     var notifyMode: ChatNotifyMode = .all
     var isMuteStateLoaded = false
     var notifyModeError: String?
@@ -61,7 +65,7 @@ final class GroupDetailsViewModel {
     private let recipientDirectory = RecipientDirectory()
     var isLoadingSharedGroups: Bool { recipientDirectory.isLoading }
     var sharedGroupsLoadError: String? { recipientDirectory.loadError }
-    private var didLoadSharedMedia = false
+    private(set) var didLoadSharedMedia = false
     private var pendingLegacyAvatarClearAfterImageMutation = false
 
     // Bound by the view at the top of `body` (both @ObservationIgnored, so the
@@ -81,20 +85,33 @@ final class GroupDetailsViewModel {
         cleanupTranscriptExportFile()
     }
 
-    func invite(refs: [String], using appState: AppState) async throws {
+    func invite(_ submission: GroupInviteSubmission, using appState: AppState) async throws {
         guard let conversation, let accountRef = appState.activeAccountRef else { throw GroupDetailsActionError.noActiveAccount }
         // Throwing keeps the caller from treating a skipped invite as success
         // (the sheet would dismiss and drop the staged selection).
         guard !membershipActionInFlight else { throw GroupDetailsActionError.operationInFlight }
+        guard conversation.canInviteMembers else {
+            let error = MarmotKitError.NotGroupAdmin(groupIdHex: conversation.group.groupIdHex)
+            handleActionError(error, title: L10n.string("Invite failed"), using: appState)
+            throw error
+        }
         membershipActionInFlight = true
-        defer { membershipActionInFlight = false }
+        defer {
+            membershipActionInFlight = false
+            reconcileInviteAccess()
+        }
         do {
             appState.present(.warning(L10n.string("Inviting members…"), message: L10n.string("Publishing group update.")))
-            let result = try await performGroupChange(accountRef: accountRef, isInvite: true, using: appState) { client in
-                try await client.inviteMembersDetailed(
-                    accountRef: accountRef,
-                    groupIdHex: conversation.group.groupIdHex,
-                    memberRefs: refs
+            let result = try await performGroupChange(accountRef: accountRef, isInvite: true, using: appState) {
+                guard conversation.canInviteMembers else {
+                    throw MarmotKitError.NotGroupAdmin(groupIdHex: conversation.group.groupIdHex)
+                }
+                return try await self.marmotCalls.inviteMembers(
+                    appState,
+                    accountRef,
+                    conversation.group.groupIdHex,
+                    submission.memberRefs,
+                    submission.initialAdminRefs
                 )
             }
             conversation.applyGroupMutation(result)
@@ -110,7 +127,7 @@ final class GroupDetailsViewModel {
             } else {
                 Haptics.success()
                 appState.present(.success(
-                    L10n.plural("Invited %lld members", Int64(refs.count)),
+                    L10n.plural("Invited %lld members", Int64(submission.memberRefs.count)),
                     message: publishMessage(for: summary)
                 ))
             }
@@ -120,6 +137,14 @@ final class GroupDetailsViewModel {
             // The sheet stays open on this error, so it must name who failed too.
             throw (error as? GroupMembersUnavailableError)?.naming { appState.knownDisplayName(forAccountIdHex: $0) }
                 ?? error
+        }
+    }
+
+    /// Dismisses the add-members sheet if the viewer loses invite permission
+    /// while browsing or reviewing invitees.
+    func reconcileInviteAccess() {
+        if conversation?.canInviteMembers != true, !membershipActionInFlight {
+            showAddMembers = false
         }
     }
 
@@ -308,6 +333,8 @@ final class GroupDetailsViewModel {
             guard !Task.isCancelled, appState.activeAccountRef == account, appState.client === client else { return }
             if current.changeSince(previous: previous) != .unchanged {
                 sharedMediaItems = []
+                sharedMediaHasMoreAttachments = false
+                sharedMediaAuthoritativeLinkCount = nil
                 await loadSharedMedia(using: appState, force: true)
             }
         } catch { /* Explicit refresh exposes failures. */ }
@@ -316,25 +343,75 @@ final class GroupDetailsViewModel {
     func loadSharedMedia(using appState: AppState, force: Bool = false) async {
         guard let conversation, let accountRef = appState.activeAccountRef else { return }
         guard !membershipActionInFlight, !localResetCompleted,
-              !isLoadingSharedMedia, force || !didLoadSharedMedia else { return }
+              force || (!isLoadingSharedMedia && !didLoadSharedMedia) else { return }
+        sharedMediaLoadGeneration &+= 1
+        let generation = sharedMediaLoadGeneration
         isLoadingSharedMedia = true
         sharedMediaError = nil
-        defer { isLoadingSharedMedia = false }
+        defer {
+            if sharedMediaLoadGeneration == generation {
+                isLoadingSharedMedia = false
+            }
+        }
 
+        let capturedRuntimeGeneration = appState.runtimeGeneration
+        var capturedClient: MarmotClient?
         do {
             let client = try appState.currentMarmotClient()
-            let (items, pageVersion) = try await marmotCalls.sharedMedia(client, accountRef, conversation.group.groupIdHex)
+            capturedClient = client
+            let preview = try await marmotCalls.sharedMedia(client, accountRef, conversation.group.groupIdHex)
             try Task.checkCancellation()
-            guard appState.activeAccountRef == accountRef, appState.client === client,
+            guard sharedMediaLoadGeneration == generation,
+                  appState.runtimeGeneration == capturedRuntimeGeneration,
+                  appState.activeAccountRef == accountRef, appState.client === client,
                   !localResetCompleted, !conversation.isLocallyReset else { return }
-            sharedMediaVersion = pageVersion
-            sharedMediaItems = items
+            sharedMediaVersion = preview.version
+            sharedMediaItems = preview.items
+            sharedMediaHasMoreAttachments = preview.hasMoreAttachments
+            sharedMediaAuthoritativeLinkCount = preview.authoritativeLinkCount
             didLoadSharedMedia = true
         } catch is CancellationError {
             return
         } catch {
+            guard sharedMediaLoadGeneration == generation,
+                  appState.runtimeGeneration == capturedRuntimeGeneration,
+                  appState.activeAccountRef == accountRef,
+                  capturedClient == nil || appState.client === capturedClient else { return }
             sharedMediaError = L10n.string("Couldn't load shared media.")
         }
+    }
+
+    func observeProjectionUpdate(_ update: RuntimeProjectionUpdateFfi, using appState: AppState) {
+        guard let conversation,
+              GroupSharedMediaPresentation.invalidatesLinkSummary(
+                update,
+                accountIdHex: appState.activeAccount?.accountIdHex,
+                accountRef: appState.activeAccountRef,
+                groupIdHex: conversation.group.groupIdHex
+              ) else { return }
+        invalidateLinkSummary(using: appState)
+    }
+
+    func invalidateLinkSummary(using appState: AppState) {
+        guard !localResetCompleted, let conversation, !conversation.isLocallyReset,
+              appState.activeAccountRef != nil else { return }
+        let shouldReload = isLoadingSharedMedia || (
+            didLoadSharedMedia && GroupSharedMediaPresentation.needsLinkScan(
+                items: sharedMediaItems,
+                hasMoreAttachments: sharedMediaHasMoreAttachments
+            )
+        )
+        guard shouldReload else { return }
+        sharedMediaLoadTask?.cancel()
+        sharedMediaLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.loadSharedMedia(using: appState, force: true)
+        }
+    }
+
+    func cancelSharedMediaLoad() {
+        sharedMediaLoadTask?.cancel()
+        sharedMediaLoadTask = nil
     }
 
     func updateGroupImage(
@@ -489,6 +566,7 @@ final class GroupDetailsViewModel {
             await refreshGroupManagementAndNotify()
             await refreshVisibleDebugState(using: appState)
             await conversation.refreshTimelineWindowAfterLocalPrune()
+            invalidateLinkSummary(using: appState)
             Haptics.success()
             appState.present(.success(
                 L10n.string("Disappearing messages updated"),
@@ -821,7 +899,13 @@ final class GroupDetailsViewModel {
             _ = try await marmotCalls.forgetGroupLocal(lease.client, accountRef, groupId)
             localResetCompleted = true
             appState.conversationDraftStore.finishGroupReset(accountRef: accountRef, groupIdHex: groupId, succeeded: true)
+            sharedMediaLoadGeneration &+= 1
+            cancelSharedMediaLoad()
+            sharedMediaVersion = nil
             sharedMediaItems = []
+            sharedMediaHasMoreAttachments = false
+            sharedMediaAuthoritativeLinkCount = nil
+            didLoadSharedMedia = false
             cleanupTranscriptExportFile()
             let cacheCleared = await marmotCalls.clearResetMedia()
             guard appState.activeAccountRef == accountRef, appState.runtimeGeneration == runtimeGeneration else { return }

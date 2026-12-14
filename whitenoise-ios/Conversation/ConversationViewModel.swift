@@ -232,6 +232,8 @@ final class ConversationViewModel {
     let recovery = GroupRecoveryModel()
 
     private(set) var group: AppGroupRecordFfi
+    /// Whether the live block list has loaded (`applyBlockedAuthors`).
+    private var blockListLoaded = false
     private(set) var leaveRequestPending: Bool
     private(set) var members: [AppGroupMemberRecordFfi] = []
     private(set) var groupMemberDetails: [GroupMemberDetailsFfi] = []
@@ -281,6 +283,8 @@ final class ConversationViewModel {
     var suppressesInitialUnreadDivider = false
     var visibleUnreadDividerID: String? { suppressesInitialUnreadDivider ? nil : initialWindowUnreadMessageId }
     private(set) var initialWindowUnreadMessageId: String?
+    /// Observed token bumped when the conversation's read anchor advances.
+    private(set) var readAnchorGeneration = 0
     enum WindowRuntime: Equatable { case ready(Int), failed(Int) }
     private(set) var windowRuntime: WindowRuntime?
     private(set) var conversationWindow: ConversationWindowSnapshotFfi?
@@ -455,6 +459,9 @@ final class ConversationViewModel {
             timelineStore?.historyOrderKey(forMessageIdHex: messageIdHex)
         },
         onChatListRowUpdated: onChatListRowUpdated,
+        onReadBoundaryChanged: { [weak self] in
+            self?.readAnchorGeneration &+= 1
+        },
         sleep: readMarkerSleep,
         markRead: readMarkerMarkRead
     )
@@ -647,8 +654,13 @@ final class ConversationViewModel {
         conversationWindow.map { $0.header.lifecycle == .disbanded } ?? (group.disbanded || managementState?.lifecycleState == .disbanded)
     }
 
+    var isGroupReinitialized: Bool {
+        conversationWindow.map { $0.header.lifecycle == .reinitialized }
+            ?? (group.reinitialized || managementState?.lifecycleState == .reinitialized)
+    }
+
     var isGroupDisbandingOrDisbanded: Bool {
-        isGroupDisbanding || isGroupDisbanded
+        isGroupDisbanding || isGroupDisbanded || isGroupReinitialized
     }
 
     var isGroupUnrecoverable: Bool {
@@ -765,6 +777,13 @@ final class ConversationViewModel {
     var inactiveGroupMessage: String? {
         guard !canSendMessages else { return nil }
         if !timelineStore.canStageOutgoingMessage { return L10n.string("Waiting for pending messages to resolve.") }
+        if isGroupReinitialized {
+            let effectiveStatus: ReInitSuccessorStatusFfi? =
+                recovery.reinitSuccessorNotReceived ? .notReceived : group.successorStatus
+            return GroupManagementPresentation.reinitializedComposerMessage(
+                successorStatus: effectiveStatus
+            )
+        }
         if isGroupDisbanded {
             return GroupManagementPresentation.disbandedComposerMessage
         }
@@ -852,6 +871,50 @@ final class ConversationViewModel {
         conversationWindow?.pendingConfirmation ?? group.pendingConfirmation
     }
 
+    /// An unaccepted invite shows initials until the user taps to load its
+    /// avatars and group image, for the same reason media waits.
+    var showsAvatars: Bool {
+        appState?.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: hasPendingInvite, account: appState?.activeAccountRef, groupIdHex: group.groupIdHex
+        ) ?? !hasPendingInvite
+    }
+
+    /// Whether the header offers a tap to load: avatars are held and the chat
+    /// or someone in it has a picture.
+    var offersAvatarReveal: Bool {
+        !showsAvatars && (conversationWindow?.header.avatarAsset != nil || group.imageHashHex != nil
+            || windowIdentities.values.contains { $0.avatarAsset != nil })
+    }
+
+    /// MDK holds the avatars of a chat this account left or was removed from,
+    /// or whose picture is a blocked peer's, until the host asks for them. The
+    /// app never asks: those chats show only pictures MDK already stored.
+    /// Until the block list and the window's header say whose picture this
+    /// is, it waits too.
+    var avatarsHeld: Bool {
+        if group.selfMembership != .member || !blockListLoaded { return true }
+        guard let selected = conversationWindow?.header.selected else { return true }
+        return SelectedChatPresentation.avatarPeer(for: selected).map(timelineStore.isBlockedAuthor) ?? false
+    }
+
+    /// Whether host image fetches may run: a held chat's pictures come only from MDK's store.
+    var fetchesAvatars: Bool { showsAvatars && !avatarsHeld }
+
+    /// Whether the host may fetch the picture of `accountId` (a pubkey hex,
+    /// such as `memberIdHex`) here; never a blocked person's.
+    func fetchesAvatar(for accountId: String) -> Bool {
+        fetchesAvatars && !timelineStore.isBlockedAuthor(accountId)
+    }
+
+    func revealAvatars() {
+        appState?.pendingInviteAvatarReveals.reveal(account: appState?.activeAccountRef, groupIdHex: group.groupIdHex)
+    }
+
+    func identityAvatarAsset(for accountId: String) -> AvatarAssetFfi? {
+        guard showsAvatars, !timelineStore.isBlockedAuthor(accountId) else { return nil }
+        return windowIdentities[accountId]?.avatarAsset
+    }
+
     var inviterAccountIdHex: String? {
         ConversationInvitePresentation.normalizedInviterAccountId(group.welcomerAccountIdHex)
     }
@@ -928,7 +991,7 @@ final class ConversationViewModel {
     }
 
     func windowAvatarURL(for accountId: String) -> URL? {
-        guard !hasPendingInvite else { return nil }
+        guard fetchesAvatar(for: accountId) else { return nil }
         guard conversationWindow != nil else { return appState?.avatarURL(forAccountIdHex: accountId) }
         if case .remoteImage(let url, _) = windowIdentities[accountId]?.avatar { return ContentSanitizer.imageURL(url) }
         return nil
@@ -942,14 +1005,14 @@ final class ConversationViewModel {
     }
 
     var selectedAvatarURL: URL? {
-        guard !hasPendingInvite else { return nil }
+        guard fetchesAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return appState.flatMap { GroupDisplay.avatarURL(for: groupDisplay, appState: $0) } }
         if case .remoteImage(let url, _) = avatar { return ContentSanitizer.imageURL(url) }
         return nil
     }
 
     var selectedImageHash: String? {
-        guard !hasPendingInvite else { return nil }
+        guard fetchesAvatars else { return nil }
         guard let avatar = conversationWindow?.header.selected.avatar else { return group.imageHashHex }
         if case .encryptedGroupImage(let image, _) = avatar { return image.imageHashHex }
         return nil
@@ -985,8 +1048,11 @@ final class ConversationViewModel {
     /// Withhold rows authored by people this account blocks. Driven by the
     /// live block-list subscription the conversation screen owns, so the
     /// timeline reacts to a block or unblock without a stored copy of the list.
-    func applyBlockedAuthors(_ accountIdHexes: Set<String>) {
-        timelineStore.setBlockedAuthorIds(accountIdHexes)
+    /// `nil` while the block list hasn't loaded: nothing is hidden yet, but
+    /// avatars wait (`avatarsHeld`).
+    func applyBlockedAuthors(_ accountIdHexes: Set<String>?) {
+        if blockListLoaded != (accountIdHexes != nil) { blockListLoaded = accountIdHexes != nil }
+        timelineStore.setBlockedAuthorIds(accountIdHexes ?? [])
     }
 
     func record(for messageIdHex: String) -> AppMessageRecordFfi? {
@@ -1142,12 +1208,27 @@ final class ConversationViewModel {
             messages: messages, captions: captions, allowsEmptyWindow: allowsEmptyWindow)
     }
 
+    private(set) var verifiedMediaKindsByHash: [String: AttachmentKindFfi] = [:]
+
     func mediaItems(for item: TimelineItem) -> [MessageMediaAttachment] {
-        timelineStore.mediaItems(for: item)
+        applyingVerifiedKinds(to: timelineStore.mediaItems(for: item))
     }
 
     func mediaItems(for record: AppMessageRecordFfi) -> [MessageMediaAttachment] {
-        timelineStore.mediaItems(for: record)
+        applyingVerifiedKinds(to: timelineStore.mediaItems(for: record))
+    }
+
+    private func applyingVerifiedKinds(to items: [MessageMediaAttachment]) -> [MessageMediaAttachment] {
+        guard !verifiedMediaKindsByHash.isEmpty else { return items }
+        return items.map { item in
+            guard item.verifiedKind == nil,
+                  let hash = item.reference?.plaintextSha256.lowercased(),
+                  let verified = verifiedMediaKindsByHash[hash]
+            else { return item }
+            var updated = item
+            updated.verifiedKind = verified
+            return updated
+        }
     }
 
     // Timeline drive points — forwarded to `timelineStore`.
@@ -1281,6 +1362,9 @@ final class ConversationViewModel {
         composer.onError = { [weak self] message in self?.error = message }
         timelineStore.onAgentProjectionUpdated = { [weak self] in
             self?.reconcileAgentInteractions()
+        }
+        mediaDownloader.onVerifiedKind = { [weak self] hash, kind in
+            self?.verifiedMediaKindsByHash[hash] = kind
         }
     }
 
@@ -1438,6 +1522,44 @@ final class ConversationViewModel {
     func markConversationReadThroughTail() {
         guard let record = newestTailWatermarkCandidate() else { return }
         readMarker.advanceWatermark(to: record, isDeleted: false)
+    }
+
+    /// Unread messages in the loaded timeline that mention the active user,
+    /// ordered oldest-first past the current read anchor.
+    func unreadMentionMessageIDs(excluding visitedMessageIDs: Set<String>) -> [String] {
+        _ = timelineProjectionGeneration
+        _ = readAnchorGeneration
+        let readBoundary = readMarker.readBoundary
+        let readState = conversationWindow?.readState
+        let firstUnreadMessageIdHex = readState?.firstUnreadMessageIdHex ?? initialWindowUnreadMessageId
+        let candidates = timelineStore.timeline.compactMap { item -> UnreadMentionProjection.Candidate? in
+            guard case .message(let record, _) = item.kind else { return nil }
+            let mentionedIds = (!timelineStore.markdownProjections.isTruncated(for: item)
+                ? timelineStore.markdownProjections.mentionedAccountIds(for: item)
+                : nil) ?? UnreadMentionProjection.mentionedAccountIds(in: record.contentTokens)
+            return UnreadMentionProjection.Candidate(
+                messageIdHex: record.messageIdHex,
+                isFromMe: MessageOwnership.isMine(direction: record.direction, sender: record.sender, myAccountId: myAccountId),
+                isDeleted: isDeleted(record.messageIdHex),
+                isReadableMessage: ConversationReadMarker.canAdvanceWatermark(kind: record.kind, tags: record.tags),
+                mentionedAccountIds: mentionedIds,
+                orderKey: timelineStore.historyOrderKey(forMessageIdHex: record.messageIdHex)
+            )
+        }
+        return UnreadMentionProjection.unreadMentionMessageIDs(
+            in: candidates,
+            myAccountIdHex: myAccountId,
+            readBoundary: readBoundary,
+            readAnchorMessageIdHex: readState?.lastReadMessageIdHex,
+            firstUnreadMessageIdHex: firstUnreadMessageIdHex,
+            unplacedFirstUnreadOrderKey: readBoundary.unplacedSavedMarker?.firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
+            firstUnreadOrderKey: firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
+            hasMoreAfter: conversationWindow?.hasMoreAfter ?? false,
+            hasKnownUnreadMessages: (readState?.unreadCount ?? 0) > 0 || (readState?.unreadMentionCount ?? 0) > 0,
+            visitedMessageIDs: visitedMessageIDs
+        )
     }
 
     func flushPendingReadMarksIfNeeded() {
@@ -2650,23 +2772,43 @@ final class ConversationViewModel {
         )
     }
 
+    func agentSlashCommandSessionToken(
+        for draft: String,
+        selectionUTF16: NSRange?
+    ) -> String? {
+        let sources = eligibleAgentSlashCommandSources()
+        guard let session = activeAgentSlashCommandSession(
+            for: draft,
+            selectionUTF16: selectionUTF16,
+            sources: sources
+        ) else {
+            return nil
+        }
+        let account = appState?.activeAccountRef ?? ""
+        let addressed = session.addressedAgentAccountIdHex ?? ""
+        return "\(account)|\(group.groupIdHex)|\(addressed)|/\(session.query)"
+    }
+
     func agentSlashCommandCandidates(
         for draft: String,
         selectionUTF16: NSRange?
     ) -> [AgentSlashCommandCandidate] {
-        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+        let sources = eligibleAgentSlashCommandSources()
+        guard !sources.isEmpty,
+              let session = activeAgentSlashCommandSession(
+                  for: draft,
+                  selectionUTF16: selectionUTF16,
+                  sources: sources
+              ) else {
             return []
         }
-        let sources: [AgentSlashCommandQuery.SourceSession] = latestAgentSessions.compactMap { proj in
-            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
-            return AgentSlashCommandQuery.SourceSession(
-                agentAccountIdHex: proj.sender,
-                agentDisplayName: windowDisplayName(for: proj.sender),
-                commands: body.commands
-            )
-        }
-        guard !sources.isEmpty else { return [] }
-        return AgentSlashCommandQuery.candidates(from: sources, matching: session.query)
+        let multiAgent = isMultiAgentChat(sources: sources)
+        return AgentSlashCommandQuery.candidates(
+            from: sources,
+            matching: session.query,
+            addressedAgentAccountIdHex: session.addressedAgentAccountIdHex,
+            showsAgentName: multiAgent
+        )
     }
 
     func applyAgentSlashCommand(
@@ -2674,16 +2816,157 @@ final class ConversationViewModel {
         to draft: inout String,
         selectionUTF16: NSRange?
     ) -> Int? {
-        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+        let sources = eligibleAgentSlashCommandSources()
+        guard let session = activeAgentSlashCommandSession(
+            for: draft,
+            selectionUTF16: selectionUTF16,
+            sources: sources
+        ) else {
             return nil
         }
+        let candidateKey = candidate.agentAccountIdHex.lowercased()
+        // Reject stale candidate taps if the leading mention addresses a different agent
+        // or the agent is no longer eligible in this conversation.
+        if let addressed = session.addressedAgentAccountIdHex, addressed != candidateKey {
+            return nil
+        }
+        guard let matchedSource = sources.first(where: { $0.agentAccountIdHex.lowercased() == candidateKey }) else {
+            return nil
+        }
+
+        let explicitDisplayName: String? = if session.addressedAgentAccountIdHex == nil,
+                                              isMultiAgentChat(sources: sources) {
+            matchedSource.agentDisplayName
+        } else {
+            nil
+        }
+
+        let oldDraft = draft
         let result = AgentSlashCommandQuery.replacing(
             session: session,
-            in: draft,
-            with: candidate.name
+            in: oldDraft,
+            with: candidate.name,
+            explicitAgentDisplayName: explicitDisplayName,
+            explicitAgentAccountIdHex: candidate.agentAccountIdHex
         )
         draft = result.text
+
+        let candidateNpub = IdentityPresentation.canonicalNpub(accountIdHex: candidate.agentAccountIdHex) ?? ""
+        var leadingMention: (displayName: String, npub: String)?
+        if let insertedName = result.insertedLeadingMentionDisplayName, !candidateNpub.isEmpty {
+            leadingMention = (insertedName, candidateNpub)
+        } else if session.addressedAgentAccountIdHex == candidateKey,
+                  !candidateNpub.isEmpty,
+                  !mentionController.selectedMentions.contains(where: { $0.utf16Location == 0 }),
+                  NostrMentionScanner.canonicalNpub(in: result.text, at: result.text.startIndex) == nil {
+            // If the user free-typed `@DisplayName /cmd` (any casing) without picking from
+            // the `@` menu, bind that exact leading token to the selected agent's npub so
+            // ComposerMentionCanonicalizer serializes it reliably on send.
+            let nsResult = result.text as NSString
+            let safeStart = min(max(0, session.tokenStartUTF16), nsResult.length)
+            let leadingSlice = nsResult.substring(to: safeStart)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if leadingSlice.hasPrefix("@") {
+                let typedName = String(leadingSlice.dropFirst())
+                if !typedName.isEmpty {
+                    leadingMention = (typedName, candidateNpub)
+                }
+            }
+        }
+        mentionController.applyProgrammaticReplacement(
+            replacedRangeUTF16: result.replacedRangeUTF16,
+            replacementUTF16Length: result.replacementUTF16Length,
+            leadingMention: leadingMention,
+            from: oldDraft,
+            to: result.text
+        )
         return result.caretUTF16Location
+    }
+
+    private func activeAgentSlashCommandSession(
+        for draft: String,
+        selectionUTF16: NSRange?,
+        sources: [AgentSlashCommandQuery.SourceSession]
+    ) -> AgentSlashCommandQuery.Session? {
+        guard AgentSlashCommandQuery.mightContainActiveToken(in: draft) else { return nil }
+        let selectedMentions = mentionController.captureDraftState(for: draft).selectedMentions
+        var leadingCandidates: [AgentSlashCommandQuery.LeadingMentionCandidate] = []
+        var seenAccounts: Set<String> = []
+        for source in sources {
+            let key = source.agentAccountIdHex.lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(accountIdHex: key, displayName: source.agentDisplayName))
+            }
+        }
+        // Include non-agent members as well so free-typing `@Human /cmd` resolves
+        // to that member and returns no agent commands instead of falling back.
+        for member in groupMemberDetails where !member.isSelf {
+            let key = GroupMemberDetailsPresentation.profileAccountIdHex(for: member).lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(
+                    accountIdHex: key,
+                    displayName: windowDisplayName(for: key)
+                ))
+            }
+        }
+        for member in members where !member.local {
+            let key = (member.account ?? member.memberIdHex).lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(
+                    accountIdHex: key,
+                    displayName: windowDisplayName(for: key)
+                ))
+            }
+        }
+        return AgentSlashCommandQuery.active(
+            in: draft,
+            selectionUTF16: selectionUTF16,
+            selectedMentions: selectedMentions,
+            leadingMentionCandidates: leadingCandidates
+        )
+    }
+
+    private func eligibleAgentSlashCommandSources() -> [AgentSlashCommandQuery.SourceSession] {
+        let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
+        return latestAgentSessions.compactMap { proj in
+            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
+            let senderKey = proj.sender.lowercased()
+            if enforceRoster, !rosterIds.contains(senderKey) { return nil }
+            return AgentSlashCommandQuery.SourceSession(
+                agentAccountIdHex: proj.sender,
+                agentDisplayName: windowDisplayName(for: proj.sender),
+                commands: body.commands
+            )
+        }
+    }
+
+    private func currentNonLocalMemberAccountIds() -> Set<String> {
+        if !groupMemberDetails.isEmpty {
+            return Set(
+                groupMemberDetails
+                    .filter { !$0.isSelf }
+                    .map { GroupMemberDetailsPresentation.profileAccountIdHex(for: $0).lowercased() }
+            )
+        }
+        return Set(
+            members
+                .filter { !$0.local }
+                .map { ($0.account ?? $0.memberIdHex).lowercased() }
+        )
+    }
+
+    private func isMultiAgentChat(sources: [AgentSlashCommandQuery.SourceSession]) -> Bool {
+        var agentIds = Set(sources.map { $0.agentAccountIdHex.lowercased() })
+        let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
+        for participant in agentChatParticipants {
+            let key = participant.agentAccountIdHex.lowercased()
+            if !enforceRoster || rosterIds.contains(key) {
+                agentIds.insert(key)
+            }
+        }
+        return agentIds.count >= 2
     }
 
     var latestAgentSessions: [AgentItemProjection] {
@@ -3045,19 +3328,32 @@ final class ConversationViewModel {
         }
     }
 
+    /// An invite the user hasn't accepted never loads media on its own: the
+    /// sender picked the host, so a fetch would reveal the user's address and
+    /// hand the sender's bytes to the decoders before they agreed to the chat.
+    var allowsAutomaticMediaLoads: Bool { !hasPendingInvite }
+
     func data(for media: MessageMediaAttachment) async throws -> Data {
-        try await mediaDownloader.data(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard media.demand.isUserInitiated || allowsAutomaticMediaLoads else { throw AttachmentReadError.unavailable }
+        var media = media
+        // An image read without a tap stops at the size the composer decodes, so
+        // a sender can't push an oversized file into memory and the decoder.
+        if media.demand == .automatic, media.isImage, media.previewByteLimit == nil {
+            media.previewByteLimit = MediaDraftProcessor.maxImageSourceBytes
+        }
+        return try await mediaDownloader.data(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     func admitAutomaticAttachment(for media: MessageMediaAttachment) async -> Int? {
-        await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard allowsAutomaticMediaLoads else { return nil }
+        return await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     /// Requests the images in rows just beyond the viewport under the same
     /// automatic policy a visible row uses, so they are held by the time the
     /// reader reaches them.
     func prefetchMedia(nearVisibleRowKeys visibleRowKeys: Set<String>) {
-        guard MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else {
+        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else {
             mediaPrefetcher.update(candidates: [])
             return
         }
@@ -3093,7 +3389,8 @@ final class ConversationViewModel {
     }
 
     func playbackFileURL(for media: MessageMediaAttachment) async throws -> URL {
-        try await mediaDownloader.playbackFileURL(for: media, groupIdHex: group.groupIdHex, appState: appState)
+        guard media.demand.isUserInitiated || allowsAutomaticMediaLoads else { throw AttachmentReadError.unavailable }
+        return try await mediaDownloader.playbackFileURL(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
     /// The account, runtime and chat custom emoji images belong to; nil once
@@ -3423,6 +3720,7 @@ final class ConversationViewModel {
         let previousAdmins = Set(group.admins)
         let wasDisbanding = group.disbanding
         let wasDisbanded = group.disbanded
+        let previousGroupID = group.groupIdHex
         let needsTimelineRefresh = Self.groupSnapshotNeedsTimelineTailRefresh(
             previousName: previousName,
             previousArchived: wasArchived,
@@ -3435,6 +3733,7 @@ final class ConversationViewModel {
         applyGroupMlsTrackedChanges {
             group = record
         }
+        followSuccessorIfNeeded(from: previousGroupID, to: record)
 
         if needsTimelineRefresh {
             scheduleTimelineTailRefresh()
@@ -3579,9 +3878,32 @@ final class ConversationViewModel {
     }
 
     func applyGroupRecord(_ record: AppGroupRecordFfi) {
+        let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: record.leaveRequestPending)
         applyGroupMlsTrackedChanges {
             group = record
+        }
+        followSuccessorIfNeeded(from: previousGroupID, to: record)
+    }
+
+    private func followSuccessorIfNeeded(from previousGroupID: String, to record: AppGroupRecordFfi) {
+        if record.groupIdHex != previousGroupID {
+            if let myAccountId {
+                ChatMuteStore.migrateGroup(
+                    accountIdHex: myAccountId,
+                    from: previousGroupID,
+                    to: record.groupIdHex
+                )
+            }
+            if let appState, appState.visibleChat?.groupIdHex == previousGroupID {
+                appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
+            }
+        } else if record.reinitialized, let successorID = record.successorGroupIdHex, let myAccountId {
+            ChatMuteStore.copyGroup(
+                accountIdHex: myAccountId,
+                from: record.groupIdHex,
+                to: successorID
+            )
         }
     }
 
@@ -3684,8 +4006,10 @@ final class ConversationViewModel {
         if announceRosterChanges && membersChanged {
             appState?.present(.success(L10n.string("Group membership updated")))
         }
+        let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: details.group.leaveRequestPending)
         group = details.group
+        followSuccessorIfNeeded(from: previousGroupID, to: details.group)
         groupMemberDetails = details.members
         managementState = state
         members = nextMembers
@@ -3841,6 +4165,14 @@ final class ConversationViewModel {
                 appState.present(UserFacingError.toast(
                     title: L10n.string("Couldn't confirm invitation"),
                     error: error
+                ))
+                return nil
+            } catch MarmotKitError.PeerPqKeyUnconfirmed {
+                await appState.peerPqKeyAlerts.refresh(using: appState)
+                Haptics.error()
+                appState.present(UserFacingError.toast(
+                    title: L10n.string("Security key needs confirmation"),
+                    error: MarmotKitError.PeerPqKeyUnconfirmed
                 ))
                 return nil
             } catch MarmotKitError.GroupInviteNotPending {

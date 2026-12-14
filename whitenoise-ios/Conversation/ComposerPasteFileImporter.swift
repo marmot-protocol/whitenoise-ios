@@ -406,27 +406,37 @@ nonisolated enum ComposerPasteFileImporter {
     /// Single-resume gate guarding an `NSItemProvider` completion against task
     /// cancellation.
     private final class TransferGate: Sendable {
-        private let progress = Mutex<Progress?>(nil)
-        private let finished = Mutex(false)
+        private let state = Mutex<(progress: Progress?, finished: Bool, cancelled: Bool)>((nil, false, false))
+
+        var isCancelled: Bool {
+            state.withLock { $0.cancelled }
+        }
 
         func setProgress(_ value: Progress) {
-            let alreadyFinished = finished.withLock { $0 }
-            if alreadyFinished {
-                value.cancel()
-                return
+            let shouldCancel = state.withLock { current -> Bool in
+                if current.finished || current.cancelled {
+                    return true
+                }
+                current.progress = value
+                return false
             }
-            progress.withLock { $0 = value }
+            if shouldCancel {
+                value.cancel()
+            }
         }
 
         func cancel() {
-            let current = progress.withLock { $0 }
+            let current = state.withLock { current -> Progress? in
+                current.cancelled = true
+                return current.progress
+            }
             current?.cancel()
         }
 
         func claimFinish() -> Bool {
-            finished.withLock { value in
-                guard !value else { return false }
-                value = true
+            state.withLock { current in
+                guard !current.finished else { return false }
+                current.finished = true
                 return true
             }
         }
@@ -555,8 +565,10 @@ nonisolated enum ComposerPasteFileImporter {
                     suggestedName: item.suggestedName,
                     stagingDirectory: stagingDirectory
                 )
-            } catch let failure as MediaFileUploadFailure where failure == .sourceUnavailable {
-                guard let fallbackTextTypeIdentifier else { throw failure }
+            } catch let error where (error as? MediaFileUploadFailure) == .sourceUnavailable || error is CocoaError {
+                guard let fallbackTextTypeIdentifier else {
+                    throw (error as? MediaFileUploadFailure) ?? MediaFileUploadFailure.sourceUnavailable
+                }
                 return try await loadFile(
                     provider: item.provider,
                     typeIdentifier: fallbackTextTypeIdentifier
@@ -604,7 +616,7 @@ nonisolated enum ComposerPasteFileImporter {
                     forTypeIdentifier: typeIdentifier
                 ) { tempURL, error in
                     guard gate.claimFinish() else { return }
-                    if Task.isCancelled {
+                    if gate.isCancelled {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
@@ -697,7 +709,19 @@ nonisolated enum ComposerPasteFileImporter {
             throw MediaDraftProcessor.Failure.unsupportedAttachment
         }
         let candidateFileName = suggestedName ?? sourceURL.lastPathComponent
-        let resolvedTypeIdentifier = values.contentType?.identifier ?? typeIdentifier
+        let sourceTypeIdentifier = values.contentType?.identifier
+        let resolvedTypeIdentifier: String?
+        if let sourceTypeIdentifier,
+           let sourceType = UTType(sourceTypeIdentifier),
+           sourceType != .data,
+           sourceType != .item,
+           sourceType != .content,
+           !sourceType.isDynamic
+        {
+            resolvedTypeIdentifier = sourceTypeIdentifier
+        } else {
+            resolvedTypeIdentifier = typeIdentifier ?? sourceTypeIdentifier
+        }
         let kind = MediaDraftProcessor.kind(
             for: resolvedTypeIdentifier,
             fileName: candidateFileName

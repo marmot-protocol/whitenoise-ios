@@ -7,6 +7,13 @@ import Testing
 /// any call at any point; a call the test didn't set records an issue.
 @MainActor
 final class GroupDetailsMarmotDouble {
+    var inviteMembers: @MainActor (
+        _ accountRef: String, _ groupIdHex: String, _ memberRefs: [String], _ initialAdminRefs: [String]
+    ) async throws -> GroupInviteResultFfi = { _, _, _, _ in
+        Issue.record("unexpected group invite")
+        throw CancellationError()
+    }
+
     var updateGroupProfile: @MainActor (
         _ accountRef: String, _ groupIdHex: String, _ name: String, _ description: String
     ) async throws -> SendSummaryFfi = { _, _, _, _ in
@@ -45,6 +52,9 @@ final class GroupDetailsMarmotDouble {
         Issue.record("unexpected shared media read")
         return []
     }
+
+    /// Optional full preview override when a test needs pagination or link-count metadata.
+    var sharedMediaPreview: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> GroupSharedMediaPreview)?
 
     var setGroupArchived: @MainActor (
         _ accountRef: String, _ groupIdHex: String, _ archived: Bool
@@ -100,6 +110,9 @@ final class GroupDetailsMarmotDouble {
 @MainActor
 func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewModel {
     GroupDetailsViewModel(marmotCalls: GroupDetailsMarmotCalls(
+        inviteMembers: { _, accountRef, groupIdHex, memberRefs, initialAdminRefs in
+            try await marmot.inviteMembers(accountRef, groupIdHex, memberRefs, initialAdminRefs)
+        },
         updateGroupProfile: { _, accountRef, groupIdHex, name, description in
             try await marmot.updateGroupProfile(accountRef, groupIdHex, name, description)
         },
@@ -116,7 +129,15 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
             try await marmot.updateMessageRetention(accountRef, groupIdHex, disappearingMessageSecs)
         },
         sharedMedia: { _, accountRef, groupIdHex in
-            (GroupSharedMediaPresentation.items(from: try await marmot.sharedMedia(accountRef, groupIdHex)), nil)
+            if let override = marmot.sharedMediaPreview {
+                return try await override(accountRef, groupIdHex)
+            }
+            return GroupSharedMediaPreview(
+                items: GroupSharedMediaPresentation.items(from: try await marmot.sharedMedia(accountRef, groupIdHex)),
+                version: nil,
+                hasMoreAttachments: false,
+                authoritativeLinkCount: 0
+            )
         },
         setGroupArchived: { _, accountRef, groupIdHex, archived in
             try await marmot.setGroupArchived(accountRef, groupIdHex, archived)

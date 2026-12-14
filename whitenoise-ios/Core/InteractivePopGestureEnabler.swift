@@ -46,6 +46,7 @@ final class InteractivePopGestureController: NSObject, UIGestureRecognizerDelega
     var onFinish: (Int, Bool) -> Void
 
     private weak var navigationController: UINavigationController?
+    private weak var ownerViewController: UIViewController?
     private weak var originalDelegate: (any UIGestureRecognizerDelegate)?
     private weak var trackedRecognizer: UIGestureRecognizer?
     private var activeEpoch: Int?
@@ -59,13 +60,14 @@ final class InteractivePopGestureController: NSObject, UIGestureRecognizerDelega
         self.onFinish = onFinish
     }
 
-    func adopt(_ controller: UINavigationController?) {
+    func adopt(_ controller: UINavigationController?, owner: UIViewController? = nil) {
         guard let controller,
               let recognizer = controller.interactivePopGestureRecognizer
         else { return }
         if let trackedRecognizer, trackedRecognizer !== recognizer {
             restore()
         }
+        ownerViewController = owner
         if recognizer.delegate !== self {
             navigationController = controller
             originalDelegate = recognizer.delegate
@@ -88,18 +90,28 @@ final class InteractivePopGestureController: NSObject, UIGestureRecognizerDelega
         }
         trackedRecognizer = nil
         navigationController = nil
+        ownerViewController = nil
         originalDelegate = nil
         activeEpoch = nil
         isAwaitingTransition = false
     }
 
-    func gestureRecognizerShouldBegin(_: UIGestureRecognizer) -> Bool {
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
         guard let navigationController else { return false }
         let shouldBegin = InteractivePopGesturePolicy.shouldBegin(
             stackDepth: navigationController.viewControllers.count,
             isTransitioning: navigationController.transitionCoordinator != nil
         )
-        guard shouldBegin, let epoch = onBegin() else { return false }
+        guard shouldBegin else { return false }
+
+        // A child screen pushed above our owner (e.g. Chat Info or Profile) uses the
+        // same stack recognizer. Let UIKit pop that child without triggering the
+        // owner's pop callbacks, which would permanently mark the owner as popped.
+        if let ownerViewController, navigationController.topViewController !== ownerViewController {
+            return originalDelegate?.gestureRecognizerShouldBegin?(recognizer) ?? true
+        }
+
+        guard let epoch = onBegin() else { return false }
         activeEpoch = epoch
         isAwaitingTransition = true
         return true
@@ -157,7 +169,8 @@ final class InteractivePopGestureAttachmentView: UIView {
 
     func resolveNavigationController() {
         guard window != nil else { return }
-        controller?.adopt(enclosingNavigationController())
+        let context = enclosingNavigationContext()
+        controller?.adopt(context?.navigationController, owner: context?.hostViewController)
     }
 }
 
@@ -165,10 +178,21 @@ extension UIView {
     /// Walks the responder chain rather than the view tree: a SwiftUI-hosted
     /// view has no `UIViewController` ancestor of its own to ask.
     func enclosingNavigationController() -> UINavigationController? {
+        enclosingNavigationContext()?.navigationController
+    }
+
+    /// Returns the enclosing `UINavigationController` together with the direct
+    /// stack entry (`UIViewController`) hosting this view.
+    func enclosingNavigationContext() -> (navigationController: UINavigationController, hostViewController: UIViewController)? {
         var responder: UIResponder? = next
         while let current = responder {
-            if let navigationController = (current as? UIViewController)?.navigationController {
-                return navigationController
+            if let viewController = current as? UIViewController,
+               let navigationController = viewController.navigationController {
+                var stackEntry = viewController
+                while let parent = stackEntry.parent, parent !== navigationController {
+                    stackEntry = parent
+                }
+                return (navigationController, stackEntry)
             }
             responder = current.next
         }

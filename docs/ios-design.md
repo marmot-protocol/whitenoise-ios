@@ -121,6 +121,10 @@ content cards, and media thumbnails retain their own presentation.
 - At regular width the chat list is the sidebar of a `NavigationSplitView` and the
   selected conversation fills the detail column. At compact width (iPhone, narrow
   Split View, Slide Over) the list stays a single `NavigationStack`, as on iPhone.
+- The detail column wraps its root screen in a `NavigationStack` that resets
+  pushed pages when the selected detail identity changes, so Chat Info, Group
+  Info, sender profiles, and Share & Connect's scanned profiles push within the
+  detail column and clear cleanly when switching chats or Settings detail screens.
 - The selection is the chat list's navigation path. Both layouts read it, so a
   width change keeps the open conversation. An account switch clears it, and a
   left or deleted chat removes it.

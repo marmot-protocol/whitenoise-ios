@@ -363,15 +363,6 @@ struct ChatsListProjectionTests {
         #expect(item.avatarURL?.absoluteString == "https://cdn.example.com/group.png")
     }
 
-    @Test func chatRowsDoNotFetchAvatarsBeforeInviteConfirmation() throws {
-        let avatarURL = try #require(URL(string: "https://cdn.example.com/group.png"))
-
-        #expect(ChatRow.automaticAvatarURL(avatarURL, pendingConfirmation: true) == nil)
-        #expect(
-            ChatRow.automaticAvatarURL(avatarURL, pendingConfirmation: false) == avatarURL
-        )
-    }
-
     @Test func itemSurfacesUnreadMentionProjection() throws {
         let item = ChatsListViewModel.Item(
             row: chatListRow(

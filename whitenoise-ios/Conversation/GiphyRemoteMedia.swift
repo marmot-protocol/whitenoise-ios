@@ -526,6 +526,7 @@ struct RemoteGiphyMediaView: View {
     @State private var playback: GiphyPlaybackSession?
     @State private var displayGeometry: StableGiphyDisplayGeometry
     @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
 
     init(media: RemoteGiphyMedia, mayLoadAutomatically: Bool) {
         self.media = media
@@ -535,8 +536,12 @@ struct RemoteGiphyMediaView: View {
         )
     }
 
+    private var loadsAutomatically: Bool {
+        allowsAutomaticMediaLoads && (mayLoadAutomatically || loadingStore.automaticallyLoads)
+    }
+
     private var shouldLoad: Bool {
-        mayLoadAutomatically || loadingStore.automaticallyLoads || loadRequested
+        loadsAutomatically || loadRequested
     }
 
     var body: some View {
@@ -557,7 +562,7 @@ struct RemoteGiphyMediaView: View {
                 TimelineSearchText(media.displayedCredit, keepsMatchVisible: true)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if !mayLoadAutomatically && !loadingStore.automaticallyLoads && playback != nil {
+                if !loadsAutomatically && playback != nil {
                     Image(systemName: "hand.tap")
                         .accessibilityHidden(true)
                 }

@@ -32,6 +32,9 @@ struct ComposerInputChromeTests {
         #expect(!ComposerVoiceChromePresentation.showsStop(isActive: false, isLocked: true))
         #expect(!ComposerVoiceChromePresentation.showsStop(isActive: true, isLocked: false))
         #expect(ComposerVoiceChromePresentation.showsStop(isActive: true, isLocked: true))
+        #expect(!ComposerVoiceChromePresentation.showsReview(isActive: false, isLocked: true))
+        #expect(!ComposerVoiceChromePresentation.showsReview(isActive: true, isLocked: false))
+        #expect(ComposerVoiceChromePresentation.showsReview(isActive: true, isLocked: true))
     }
 
     /// A draft that fills mid-hold must not swap out the view carrying the hold.

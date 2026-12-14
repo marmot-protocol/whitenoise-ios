@@ -490,6 +490,169 @@ struct ComposerFilePasteTests {
         #expect(try remainingItems(in: stagingRoot).isEmpty)
     }
 
+    @Test func stagesExtensionlessAndUnknownExtensionTempFilesUsingAdvertisedTypeIdentifier() async throws {
+        let workDir = try makeTemporaryDirectory()
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        // 1. Extensionless temp file returned for com.adobe.pdf has contentType public.data,
+        // which must NOT shadow the explicit com.adobe.pdf type identifier.
+        let pdfBytes = Data("%PDF-1.4\n%%EOF\n".utf8)
+        let extensionlessPDF = workDir.appendingPathComponent("tmp123")
+        try pdfBytes.write(to: extensionlessPDF)
+        let pdfProvider = NSItemProvider()
+        pdfProvider.suggestedName = "Report.v2"
+        pdfProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.pdf.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(extensionlessPDF, false, nil)
+            return nil
+        }
+
+        // 2. Temp file with unknown ".v2" extension returned for public.comma-separated-text
+        // has a dynamic UTType (dyn.*), which must NOT shadow the CSV type identifier.
+        let csvBytes = Data("col1,col2\n1,2\n".utf8)
+        let dynamicExtCSV = workDir.appendingPathComponent("export.v2")
+        try csvBytes.write(to: dynamicExtCSV)
+        let csvProvider = NSItemProvider()
+        csvProvider.suggestedName = "export.v2"
+        csvProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.commaSeparatedText.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(dynamicExtCSV, false, nil)
+            return nil
+        }
+
+        let staging = await ComposerPasteFileImporter.stageFiles(
+            [
+                ComposerPastedFileItem(
+                    provider: pdfProvider,
+                    classification: .supportedFile(typeIdentifier: UTType.pdf.identifier, kind: .document),
+                    suggestedName: "Report.v2"
+                ),
+                ComposerPastedFileItem(
+                    provider: csvProvider,
+                    classification: .supportedFile(typeIdentifier: UTType.commaSeparatedText.identifier, kind: .document),
+                    suggestedName: "export.v2"
+                ),
+            ],
+            maxFiles: 10,
+            stagingRoot: stagingRoot
+        )
+        let stagingDir = try #require(staging.stagingDirectory)
+        defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
+        #expect(staging.firstFailure == nil)
+        #expect(staging.stagedURLs.count == 2)
+
+        let preparedPDF = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[0])
+        #expect(preparedPDF.mediaType == "application/pdf")
+        #expect(preparedPDF.fileName == "Report.v2.pdf")
+        #expect(preparedPDF.data == pdfBytes)
+
+        let preparedCSV = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[1])
+        #expect(preparedCSV.mediaType == "text/csv")
+        #expect(preparedCSV.fileName == "export.v2.csv")
+        #expect(preparedCSV.data == csvBytes)
+    }
+
+    @Test func fallsBackToTextRepresentationWhenFileURLPointsToUnreadableFile() async throws {
+        let workDir = try makeTemporaryDirectory()
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let missingURL = workDir.appendingPathComponent("missing-notes.txt")
+        let fallbackBody = Data("Fallback plain text body".utf8)
+        let provider = NSItemProvider()
+        provider.suggestedName = "notes.txt"
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .all) { completion in
+            completion(Data(missingURL.absoluteString.utf8), nil)
+            return nil
+        }
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
+            completion(fallbackBody, nil)
+            return nil
+        }
+
+        let staging = await ComposerPasteFileImporter.stageFiles(
+            [
+                ComposerPastedFileItem(
+                    provider: provider,
+                    classification: .fileURL(fallbackTextTypeIdentifier: UTType.utf8PlainText.identifier),
+                    suggestedName: "notes.txt"
+                ),
+            ],
+            maxFiles: 10,
+            stagingRoot: stagingRoot
+        )
+        let stagingDir = try #require(staging.stagingDirectory)
+        defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
+        #expect(staging.firstFailure == nil)
+        #expect(staging.stagedURLs.count == 1)
+
+        let prepared = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[0])
+        #expect(prepared.mediaType == "text/plain")
+        #expect(prepared.fileName == "notes.txt")
+        #expect(prepared.data == fallbackBody)
+    }
+
+    @Test func cancelledTransferDropsLateCompletionOnBackgroundThreadWithoutStaging() async throws {
+        let workDir = try makeTemporaryDirectory()
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let pdfURL = workDir.appendingPathComponent("late.pdf")
+        try Data("%PDF-1.4\n%%EOF\n".utf8).write(to: pdfURL)
+
+        let started = TestLatch()
+        let cancelled = TestLatch()
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(
+            forTypeIdentifier: UTType.pdf.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            let progress = Progress(totalUnitCount: 100)
+            progress.cancellationHandler = {
+                cancelled.signal()
+                // Simulate a provider that ignores cancellation and still delivers a file URL on a background queue.
+                DispatchQueue.global().async {
+                    completion(pdfURL, false, nil)
+                }
+            }
+            started.signal()
+            return progress
+        }
+
+        let importTask = Task {
+            await ComposerPasteFileImporter.stageFiles(
+                [
+                    ComposerPastedFileItem(
+                        provider: provider,
+                        classification: .supportedFile(typeIdentifier: UTType.pdf.identifier, kind: .document),
+                        suggestedName: "late.pdf"
+                    ),
+                ],
+                maxFiles: 10,
+                stagingRoot: stagingRoot
+            )
+        }
+        try await started.wait()
+        importTask.cancel()
+        try await cancelled.wait()
+
+        let result = await importTask.value
+        #expect(result.stagingDirectory == nil)
+        #expect(result.stagedURLs.isEmpty)
+        #expect(try remainingItems(in: stagingRoot).isEmpty)
+    }
+
     @MainActor
     @Test func imagePasteTextViewRoutesRichTextImagesNotesFileAndInsertsSeparateCaptionAtCursor() async throws {
         let workDir = try makeTemporaryDirectory()

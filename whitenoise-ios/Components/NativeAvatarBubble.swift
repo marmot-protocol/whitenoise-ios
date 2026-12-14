@@ -1,9 +1,16 @@
 import SwiftUI
 import MarmotKit
 
+extension EnvironmentValues {
+    /// False where MDK holds a chat's avatars (an ended membership, a blocked
+    /// peer): a request would have MDK fetch them, so show only stored bytes.
+    @Entry var requestsAvatars = true
+}
+
 /// Pixels are transient UI state; MDK owns source selection, acquisition and storage.
 struct NativeAvatarBubble: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.requestsAvatars) private var requestsAvatars
     let seed: String
     let title: String
     let asset: AvatarAssetFfi?
@@ -18,6 +25,7 @@ struct NativeAvatarBubble: View {
         let runtimeReady: Bool
         let erasureGeneration: Int
         let maxPixelSize: Int
+        let requestsAssets: Bool
     }
 
     private struct Rendered {
@@ -31,7 +39,8 @@ struct NativeAvatarBubble: View {
         Request(account: appState.activeAccountRef, generation: appState.runtimeGeneration,
                 asset: asset, erasing: appState.isErasingAppData || AvatarCacheErasure.isInProgress,
                 runtimeReady: appState.canUseRuntimeForLocalForegroundWork,
-                erasureGeneration: AvatarCacheErasure.generation, maxPixelSize: maxPixelSize)
+                erasureGeneration: AvatarCacheErasure.generation, maxPixelSize: maxPixelSize,
+                requestsAssets: requestsAvatars)
     }
 
     var body: some View {
@@ -74,6 +83,7 @@ struct NativeAvatarBubble: View {
         generation: Int,
         maxPixelSize: Int,
         cache: NativeAvatarImageCache? = nil,
+        requestsAssets: Bool = true,
         requestAssets: (String, [String]) async throws -> [AvatarAssetFfi],
         readAssets: (String, [String], UInt64) async throws -> [AvatarBytesFfi],
         decodeImage: (Data, Int) async -> UIImage? = { data, maxPixelSize in
@@ -93,12 +103,15 @@ struct NativeAvatarBubble: View {
            ) {
             return LoadResult(reference: reference, revision: asset.contentRevision, image: image)
         }
-        // Register visible demand only. Acquisition completes through projection updates.
-        let assets = try await requestAssets(account, [asset.target])
-        try Task.checkCancellation()
-        guard isCurrent(),
-              let available = assets.first,
-              available.availability == .ready || available.availability == .stale,
+        var available = asset
+        if requestsAssets {
+            // Register visible demand only. Acquisition completes through projection updates.
+            let assets = try await requestAssets(account, [asset.target])
+            try Task.checkCancellation()
+            guard isCurrent(), let first = assets.first else { return nil }
+            available = first
+        }
+        guard available.availability == .ready || available.availability == .stale,
               let reference = available.reference
         else { return nil }
         if let image = cache.image(
@@ -138,6 +151,7 @@ struct NativeAvatarBubble: View {
                 account: account,
                 generation: current.generation,
                 maxPixelSize: current.maxPixelSize,
+                requestsAssets: current.requestsAssets,
                 requestAssets: { accountRef, targets in
                     let client = try appState.currentMarmotClient()
                     return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)

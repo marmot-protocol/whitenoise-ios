@@ -113,11 +113,11 @@ nonisolated enum MarkdownPlainText {
                 break
             case .emph(let children), .strong(let children), .strikethrough(let children):
                 appendInlines(children, to: &state, depth: depth + 1)
-            case .link(_, _, let children, _):
+            case .link(_, _, let children, _, _):
                 appendInlines(children, to: &state, depth: depth + 1)
             case .image(_, _, let alt, _):
                 appendInlines(alt, to: &state, depth: depth + 1)
-            case .autolink(let url, _, _):
+            case .autolink(let url, _, _, _):
                 state.append(url)
             case .timestamp(let unixSeconds, let style):
                 // One-line surfaces are not refreshed while visible.

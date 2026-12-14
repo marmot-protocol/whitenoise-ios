@@ -43,6 +43,9 @@ struct ProfileContentView: View {
     var profileOverride: UserProfileMetadataFfi?
     var isSearchPreview = false
     var showsMessageAction = true
+    /// False when opened from an unaccepted invite whose pictures the user
+    /// hasn't loaded: the inviter chose who appears there.
+    var allowsRemoteAvatars = true
     var onFollowChanged: ((Bool) -> Void)?
     var onOpenConversation: ((String) -> Void)?
 
@@ -56,6 +59,30 @@ struct ProfileContentView: View {
     var body: some View {
         List {
             headerSection
+
+            if let hex = model.hex {
+                let keyAlerts = appState.peerPqKeyAlerts.alerts(forPeerAccountIdHex: hex)
+                if !keyAlerts.isEmpty {
+                    Section("Security Alert") {
+                        ForEach(keyAlerts, id: \.self) { alert in
+                            let alertID = PeerPqKeyAlertPresentation.alertID(alert)
+                            PeerPqKeyAlertBanner(
+                                alert: alert,
+                                peerName: title,
+                                isBusy: appState.peerPqKeyAlerts.busyAlertIDs.contains(alertID),
+                                onConfirm: {
+                                    Task { _ = await appState.peerPqKeyAlerts.confirm(alert, using: appState) }
+                                },
+                                onDismiss: {
+                                    Task { _ = await appState.peerPqKeyAlerts.dismiss(alert, using: appState) }
+                                }
+                            )
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+            }
 
             if let prompt = model.startPrompt {
                 StartChatPromptSection(
@@ -83,6 +110,7 @@ struct ProfileContentView: View {
                 using: appState,
                 refreshProfile: !isSearchPreview
             )
+            await appState.peerPqKeyAlerts.refresh(using: appState)
         }
         .task(id: "\(model.hex ?? "")/\(declaredNip05 ?? "")") { await model.verifyDeclaredNip05(declaredNip05) }
         .task(id: blockSubscriptionKey) {
@@ -163,8 +191,16 @@ struct ProfileContentView: View {
         .listRowInsets(EdgeInsets())
     }
 
+    /// A blocked person's picture is never fetched, so wait for this account's
+    /// block list to say.
     private var profilePictureURL: URL? {
-        ContentSanitizer.imageURL(effectiveProfile?.picture)
+        guard allowsRemoteAvatars, let hex = model.hex else { return nil }
+        if isBlockablePeer {
+            guard let blocked = blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
+                  !blocked.contains(hex.lowercased())
+            else { return nil }
+        }
+        return ContentSanitizer.imageURL(effectiveProfile?.picture)
     }
 
     private var profileAvatar: some View {

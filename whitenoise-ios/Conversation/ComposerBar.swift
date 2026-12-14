@@ -82,6 +82,10 @@ nonisolated enum ComposerVoiceChromePresentation {
         isActive && isLocked
     }
 
+    static func showsReview(isActive: Bool, isLocked: Bool) -> Bool {
+        isActive && isLocked
+    }
+
     /// The send button never replaces the mic mid-hold: the mic carries the
     /// hold's gesture, so its release must still reach the recorder.
     static func showsSend(hasSendableContent: Bool, isActive: Bool) -> Bool {
@@ -300,6 +304,7 @@ struct ComposerBar: View {
     var onSelectionChange: (NSRange) -> Void = { _ in }
     var caretOverride: (id: Int, location: Int)? = nil
     let mentionCandidates: [ComposerMentionCandidate]
+    var slashCommandSessionToken: String? = nil
     var slashCommandCandidates: [AgentSlashCommandCandidate] = []
     var onSlashCommandSelect: (AgentSlashCommandCandidate) -> Void = { _ in }
     var topAccessory: AnyView? = nil
@@ -324,6 +329,7 @@ struct ComposerBar: View {
     let onAttachFile: () -> Void
     let onShareLocation: () -> Void
     let onShareContact: () -> Void
+    var onShareUser: () -> Void = {}
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
     var onPasteFiles: (([ComposerPastedFileItem]) -> Void)? = nil
@@ -332,6 +338,7 @@ struct ComposerBar: View {
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelReply: () -> Void
     let onCancelVoiceRecording: () -> Void
+    var onReviewVoiceRecording: () -> Void = {}
     let onStopVoiceRecording: () -> Void
     let onVoicePressBegan: () -> Void
     let onVoiceDragChanged: (CGSize) -> Void
@@ -375,7 +382,8 @@ struct ComposerBar: View {
     private var inputEnabled: Bool { disabledMessage == nil }
 
     private var activeSlashCommandToken: String? {
-        AgentSlashCommandQuery.active(in: draft, selectionUTF16: draftSelectionUTF16).map { "/\($0.query)" }
+        slashCommandSessionToken
+            ?? AgentSlashCommandQuery.active(in: draft, selectionUTF16: draftSelectionUTF16).map { "/\($0.query)" }
     }
 
     private var visibleSlashCommandCandidates: [AgentSlashCommandCandidate] {
@@ -844,18 +852,33 @@ struct ComposerBar: View {
             isLocked: voiceRecordingLocked
         ) {
             let appearance = ComposerSendButtonAppearance.colorScheme(colorScheme)
-            Button(action: onStopVoiceRecording) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: inlineSendIconSize, weight: .semibold))
-                    .foregroundStyle(appearance.symbol.color)
-                    .frame(width: inlineSendSize, height: inlineSendSize)
-                    .background(Circle().fill(appearance.fill.color))
-                    .frame(width: controlSize, height: controlSize)
-                    .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                Button(action: onReviewVoiceRecording) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: inlineSendIconSize * 0.82, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: inlineSendSize, height: inlineSendSize)
+                        .background(Circle().fill(Color.primary.opacity(0.10)))
+                        .frame(width: controlSize, height: controlSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.string("Stop"))
+                .accessibilityShowsLargeContentViewer()
+
+                Button(action: onStopVoiceRecording) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: inlineSendIconSize, weight: .semibold))
+                        .foregroundStyle(appearance.symbol.color)
+                        .frame(width: inlineSendSize, height: inlineSendSize)
+                        .background(Circle().fill(appearance.fill.color))
+                        .frame(width: controlSize, height: controlSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(submissionAccessibilityLabel)
+                .accessibilityShowsLargeContentViewer()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(submissionAccessibilityLabel)
-            .accessibilityShowsLargeContentViewer()
         } else if showsSend {
             sendButton
                 .transition(.scale(scale: 0.88).combined(with: .opacity))
@@ -1051,6 +1074,8 @@ struct ComposerBar: View {
             onShareLocation()
         case .contact:
             onShareContact()
+        case .user:
+            onShareUser()
         case .poll:
             onCreatePoll()
         }
@@ -1234,7 +1259,7 @@ private struct ComposerAudioDraftInput: View {
         .onDisappear {
             stopPlayback()
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Voice message")
     }
 
