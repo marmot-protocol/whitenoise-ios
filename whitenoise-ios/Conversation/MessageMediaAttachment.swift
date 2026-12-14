@@ -1081,7 +1081,14 @@ nonisolated enum MediaDraftProcessor {
     static func preparedVoiceAttachment(from recording: VoiceRecordingResult) async throws -> MediaDraftAttachment {
         try await Task.detached(priority: .userInitiated) { () throws -> MediaDraftAttachment in
             defer { try? FileManager.default.removeItem(at: recording.url) }
+            try Task.checkCancellation()
+            guard recording.durationSeconds.isFinite, recording.durationSeconds > 0 else {
+                throw Failure.encodingFailed
+            }
             let data = try Data(contentsOf: recording.url)
+            guard !data.isEmpty else {
+                throw Failure.encodingFailed
+            }
             guard data.count <= maxAttachmentBytes else {
                 throw Failure.attachmentTooLarge(data.count)
             }

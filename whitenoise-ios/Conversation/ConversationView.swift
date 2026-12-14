@@ -730,7 +730,15 @@ final class ConversationComposerState {
     // conversation timeline.
     @ObservationIgnored let voiceRecorder = VoiceMessageRecorder()
     @ObservationIgnored var voiceBaseline: ComposerHoldSnapshot?
+    @ObservationIgnored var voicePreparationGeneration: UInt64 = 0
+    @ObservationIgnored var voicePreparationTask: Task<Void, Never>?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
+
+    func retireVoicePreparation() {
+        voicePreparationGeneration &+= 1
+        voicePreparationTask?.cancel()
+        voicePreparationTask = nil
+    }
     @ObservationIgnored var fileProductTicket: ProductAnalyticsRecorder.Ticket?
     @ObservationIgnored var isInputFocused = false
     @ObservationIgnored var focusSuspendedForActions = false
@@ -762,6 +770,7 @@ private struct ConversationComposerInputView: View {
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelVoiceRecording: () -> Void
+    let onReviewVoiceRecording: () -> Void
     let onStopVoiceRecording: () -> Void
     let onVoicePressBegan: () -> Void
     let onVoiceDragChanged: (CGSize) -> Void
@@ -874,6 +883,7 @@ private struct ConversationComposerInputView: View {
                 onPreviewPreparedMedia: onPreviewPreparedMedia,
                 onCancelReply: { viewModel?.restoreReplyTarget(messageIdHex: nil) },
                 onCancelVoiceRecording: onCancelVoiceRecording,
+                onReviewVoiceRecording: onReviewVoiceRecording,
                 onStopVoiceRecording: onStopVoiceRecording,
                 onVoicePressBegan: onVoicePressBegan,
                 onVoiceDragChanged: onVoiceDragChanged,
@@ -2020,6 +2030,7 @@ struct ConversationView: View {
                     appState.endViewingChat(visibleChatRoute)
                 }
                 composer.voiceRecorder.cancelIfActive()
+                composer.retireVoicePreparation()
                 composer.dictation.cancel()
                 composer.dictationInstallWatch?.cancel()
                 composer.dictationInstallWatch = nil
@@ -2182,6 +2193,7 @@ struct ConversationView: View {
                 onRemoveMediaDraft: removeMediaDraft,
                 onPreviewPreparedMedia: previewPreparedMedia,
                 onCancelVoiceRecording: cancelVoiceRecording,
+                onReviewVoiceRecording: reviewLockedVoiceRecording,
                 onStopVoiceRecording: stopLockedVoiceRecording,
                 onVoicePressBegan: beginVoicePress,
                 onVoiceDragChanged: updateVoiceDrag,
@@ -4954,6 +4966,7 @@ struct ConversationView: View {
     private func beginVoicePress() {
         guard !composer.dictation.isActive else { return }
         guard canBeginMediaSelection() else { return }
+        composer.retireVoicePreparation()
         composer.voiceBaseline = composerHoldSnapshot
         composer.voiceRecorder.beginPress { error in
             appState.present(UserFacingError.toast(title: L10n.string("Couldn't record audio"), error: error))
@@ -4976,6 +4989,12 @@ struct ConversationView: View {
         addVoiceRecording(result, sendsWhenReady: true)
     }
 
+    private func reviewLockedVoiceRecording() {
+        guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
+        dismissKeyboard()
+        addVoiceRecording(result, sendsWhenReady: false)
+    }
+
     private func stopLockedVoiceRecording() {
         guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
         dismissKeyboard()
@@ -4985,34 +5004,69 @@ struct ConversationView: View {
     private func cancelVoiceRecording() {
         let shouldDismissKeyboard = composer.voiceRecorder.hasStartedRecording
         composer.voiceRecorder.cancel()
+        composer.retireVoicePreparation()
         if shouldDismissKeyboard {
             dismissKeyboard()
         }
     }
 
+    private var currentVoicePreparationOrigin: VoiceRecordingPreparationOrigin {
+        VoiceRecordingPreparationOrigin(
+            accountRef: appState.activeAccountRef,
+            groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
+            runtimeGeneration: appState.runtimeGeneration
+        )
+    }
+
     /// A finished hold sends its recording, like dictation, unless something
-    /// else changed the composer meanwhile; then it waits there as a draft.
+    /// else changed the composer meanwhile; a locked Stop stages the recording
+    /// into the existing playable audio draft for review before sending.
     private func addVoiceRecording(_ result: VoiceRecordingResult, sendsWhenReady: Bool = false) {
+        composer.retireVoicePreparation()
+        let generation = composer.voicePreparationGeneration
         let baseline = composer.voiceBaseline
+        let origin = currentVoicePreparationOrigin
         let finishPreparing = beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
+        composer.voicePreparationTask = Task { @MainActor in
+            defer {
+                finishPreparing()
+                if composer.voicePreparationGeneration == generation {
+                    composer.voicePreparationTask = nil
+                }
+            }
             do {
+                guard !Task.isCancelled else {
+                    try? FileManager.default.removeItem(at: result.url)
+                    return
+                }
                 let attachment = try await MediaDraftProcessor.preparedVoiceAttachment(from: result)
                 // Released before the send below, which would otherwise wait on this file.
                 finishPreparing()
-                let sends = sendsWhenReady && ComposerDictationPresentation.sendsOnFinish(
+                let disposition = VoiceRecordingPreparationPolicy.disposition(
+                    sendsWhenReady: sendsWhenReady,
                     isEditing: composer.editSession != nil,
+                    originAtStart: origin,
+                    originNow: currentVoicePreparationOrigin,
                     composerAtHoldStart: baseline,
-                    composerNow: composerHoldSnapshot
+                    composerNow: composerHoldSnapshot,
+                    tokenMatches: !Task.isCancelled && composer.voicePreparationGeneration == generation
                 )
-                let appended = try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "")
-                if sends, appended {
-                    send()
+                switch disposition {
+                case .discardStale:
+                    return
+                case .stageForReview:
+                    _ = try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "")
+                case .stageAndSend:
+                    if try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "") {
+                        send()
+                    }
                 }
             } catch is CancellationError {
+                try? FileManager.default.removeItem(at: result.url)
                 return
             } catch {
+                guard composer.voicePreparationGeneration == generation,
+                      currentVoicePreparationOrigin == origin else { return }
                 appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
             }
         }
@@ -5082,6 +5136,7 @@ struct ConversationView: View {
     }
 
     private func removeMediaDraft(_ id: MediaDraftAttachment.ID) {
+        composer.retireVoicePreparation()
         composer.mediaDrafts.removeAll { $0.id == id }
     }
 

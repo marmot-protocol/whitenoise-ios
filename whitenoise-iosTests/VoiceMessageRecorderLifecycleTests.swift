@@ -128,6 +128,98 @@ struct VoiceMessageRecorderLifecycleTests {
         #expect(weakRecorder == nil)
     }
 
+    @Test func lockedReviewStagesWithoutAutoSendAndRetiresStalePreparationAcrossOriginChanges() {
+        let origin = VoiceRecordingPreparationOrigin(
+            accountRef: "alice",
+            groupIdHex: "group-1",
+            runtimeGeneration: 1
+        )
+        let hold = ComposerHoldSnapshot(draft: "", attachmentIDs: [], replyTargetMessageIdHex: "msg-1")
+
+        // Review action (`sendsWhenReady: false`) stages into playable draft without sending.
+        #expect(VoiceRecordingPreparationPolicy.disposition(
+            sendsWhenReady: false,
+            isEditing: false,
+            originAtStart: origin,
+            originNow: origin,
+            composerAtHoldStart: hold,
+            composerNow: hold,
+            tokenMatches: true
+        ) == .stageForReview)
+
+        // Quick-send (`sendsWhenReady: true`) still sends when composer & origin are unchanged.
+        #expect(VoiceRecordingPreparationPolicy.disposition(
+            sendsWhenReady: true,
+            isEditing: false,
+            originAtStart: origin,
+            originNow: origin,
+            composerAtHoldStart: hold,
+            composerNow: hold,
+            tokenMatches: true
+        ) == .stageAndSend)
+
+        // Reply-target change during quick-send falls back to staging for review instead of auto-sending.
+        let changedReply = ComposerHoldSnapshot(draft: "", attachmentIDs: [], replyTargetMessageIdHex: "msg-2")
+        #expect(VoiceRecordingPreparationPolicy.disposition(
+            sendsWhenReady: true,
+            isEditing: false,
+            originAtStart: origin,
+            originNow: origin,
+            composerAtHoldStart: hold,
+            composerNow: changedReply,
+            tokenMatches: true
+        ) == .stageForReview)
+
+        // Switching chat, account, or runtime retires stale work.
+        let differentChat = VoiceRecordingPreparationOrigin(
+            accountRef: "alice", groupIdHex: "group-2", runtimeGeneration: 1
+        )
+        let differentAccount = VoiceRecordingPreparationOrigin(
+            accountRef: "bob", groupIdHex: "group-1", runtimeGeneration: 1
+        )
+        let differentRuntime = VoiceRecordingPreparationOrigin(
+            accountRef: "alice", groupIdHex: "group-1", runtimeGeneration: 2
+        )
+        for changed in [differentChat, differentAccount, differentRuntime] {
+            #expect(VoiceRecordingPreparationPolicy.disposition(
+                sendsWhenReady: false,
+                isEditing: false,
+                originAtStart: origin,
+                originNow: changed,
+                composerAtHoldStart: hold,
+                composerNow: hold,
+                tokenMatches: true
+            ) == .discardStale)
+        }
+
+        // Cancelled / superseded preparation token retires stale work.
+        #expect(VoiceRecordingPreparationPolicy.disposition(
+            sendsWhenReady: false,
+            isEditing: false,
+            originAtStart: origin,
+            originNow: origin,
+            composerAtHoldStart: hold,
+            composerNow: hold,
+            tokenMatches: false
+        ) == .discardStale)
+    }
+
+    @Test func emptyVoiceTakeCleansUpFileAndFailsPreparationEarly() async throws {
+        let emptyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("empty-voice-\(UUID().uuidString).m4a")
+        try Data().write(to: emptyURL)
+        let result = VoiceRecordingResult(
+            url: emptyURL,
+            fileName: emptyURL.lastPathComponent,
+            durationSeconds: 1.5,
+            waveformSamples: [0.2]
+        )
+        await #expect(throws: MediaDraftProcessor.Failure.self) {
+            _ = try await MediaDraftProcessor.preparedVoiceAttachment(from: result)
+        }
+        #expect(!FileManager.default.fileExists(atPath: emptyURL.path))
+    }
+
     @Test func cancelIfActiveStopsPendingPressBeforeRecorderStarts() {
         let recorder = VoiceMessageRecorder()
 
