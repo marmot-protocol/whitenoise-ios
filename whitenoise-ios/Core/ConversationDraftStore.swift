@@ -579,6 +579,7 @@ final class ConversationDraftStore {
                 resetWaiters.removeValue(forKey: key)?.forEach { $0.resume() }
             }
         }
+        var attemptedSelection: SelectedMessageDraftFfi?
         do {
             // No runtime lease: a suspension that closes the runtime fails the
             // copy, and the attachment is sent as before.
@@ -586,6 +587,7 @@ final class ConversationDraftStore {
             let selected: SelectedMessageDraftFfi
             if let cached = selections[key] { selected = cached }
             else { selected = try await client.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex) }
+            attemptedSelection = selected
             let staged = try await stageIntoDraft(client, key.accountRef, selected.revision, attachment,
                                                   sources.urls[0].path, control)
             selections[key] = staged
@@ -596,10 +598,18 @@ final class ConversationDraftStore {
             }
             // A write that waited saves next, on the new revision.
         } catch MarmotKitError.MessageDraftRevisionConflict {
-            // The draft was cleared or sent during the copy, which discards it.
-            // Drop any cached selection that matches the rejected copy so later
-            // writes re-select a fresh revision from MDK.
-            selections[key] = nil
+            // The draft changed during the copy, so the staged file was
+            // rejected. Preserve the pre-conflict baseline so the next save
+            // reconciles against what this composer saw instead of blindly
+            // overwriting a competing edit.
+            if let selected = attemptedSelection {
+                if pendingConflictBases.index(forKey: key) == nil {
+                    pendingConflictBases.updateValue(selected.draft, forKey: key)
+                }
+                if selections[key]?.revision === selected.revision {
+                    selections[key] = nil
+                }
+            }
             return
         } catch {
             if !control.isCancelled() { Self.logger.error("Failed to keep a large attachment in the composer draft") }
@@ -610,7 +620,8 @@ final class ConversationDraftStore {
         let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
         // Live metadata must not advance the write token behind an unchanged composer.
         // Hydration, successful writes and explicit conflict resolution adopt revisions.
-        guard selections[key] == nil, pendingWrites[key] == nil, activeWrites[key, default: 0] == 0,
+        guard selections[key] == nil, pendingConflictBases.index(forKey: key) == nil,
+              pendingWrites[key] == nil, activeWrites[key, default: 0] == 0,
               !sendingKeys.contains(key), !conflictedKeys.contains(key) else { return }
         selections[key] = selection
     }
@@ -650,6 +661,7 @@ final class ConversationDraftStore {
             } else {
                 pendingWrites[key] = nil
                 saveTasks.removeValue(forKey: key)?.cancel()
+                stageLargeAttachments([], key: key)
                 summaries[key] = Self.summary(for: fresh)
                 generation &+= 1
                 shouldFlushLocal = false
@@ -1131,6 +1143,7 @@ final class ConversationDraftStore {
         try checkSuspension()
         let loaded = try await readSelectedDraft(client, key.accountRef, selected)
         selections[key] = selected
+        pendingConflictBases.removeValue(forKey: key)
         return (loaded, pendingWrites[key].flatMap { $0.keepsSavedFiles ? $0 : nil })
     }
 
@@ -1257,6 +1270,7 @@ final class ConversationDraftStore {
         let keys = Set(summaries.keys.filter { $0.accountRef == accountRef })
             .union(pendingWrites.keys.filter { $0.accountRef == accountRef })
             .union(selections.keys.filter { $0.accountRef == accountRef })
+            .union(pendingConflictBases.keys.filter { $0.accountRef == accountRef })
             .union(pendingSendHandoffs.keys.filter { $0.accountRef == accountRef })
         guard !keys.isEmpty else { return }
         for key in keys {
@@ -1402,7 +1416,7 @@ final class ConversationDraftStore {
                 pendingConflictBases.removeValue(forKey: key)
                 selections[key] = saved
                 if pendingWrites[key]?.revision == pending.revision {
-                    if case .save(let snapshot) = pending.operation, !pending.keepsSavedFiles {
+                    if client == nil, case .save(let snapshot) = pending.operation, !pending.keepsSavedFiles {
                         let heldAfterSave = MessageDraftAttachmentInputs.fileBackedIDs(in: saved)
                         if snapshot.mediaAttachments.contains(where: {
                             MessageDraftAttachmentInputs.needsStaging($0) && !heldAfterSave.contains($0.id)
