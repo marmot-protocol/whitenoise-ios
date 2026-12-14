@@ -497,6 +497,53 @@ final class ComposerMentionController {
         draft = updated
     }
 
+    /// Updates stored mention ranges deterministically for a programmatic range
+    /// replacement (such as slash-command insertion), preserving trailing bindings
+    /// even when prepending a duplicate display name.
+    func applyProgrammaticReplacement(
+        replacedRangeUTF16: NSRange,
+        replacementUTF16Length: Int,
+        leadingMention: (displayName: String, npub: String)?,
+        from oldDraft: String,
+        to updatedDraft: String
+    ) {
+        synchronizeSelections(with: oldDraft)
+        let replaceStart = replacedRangeUTF16.location
+        let replaceEnd = replacedRangeUTF16.location + replacedRangeUTF16.length
+        let delta = replacementUTF16Length - replacedRangeUTF16.length
+
+        var updated: [ComposerMentionSelection] = []
+        for var selection in selectedMentions {
+            let selStart = selection.utf16Location
+            let selEnd = selection.utf16Location + selection.utf16Length
+            if selEnd <= replaceStart {
+                updated.append(selection)
+            } else if selStart >= replaceEnd {
+                selection.utf16Location += delta
+                updated.append(selection)
+            }
+        }
+
+        if let leadingMention, !leadingMention.npub.isEmpty {
+            let token = "@\(leadingMention.displayName)"
+            if updatedDraft.hasPrefix(token) {
+                let length = token.utf16.count
+                updated.removeAll {
+                    max(0, $0.utf16Location) < min(length, $0.utf16Location + $0.utf16Length)
+                }
+                updated.append(ComposerMentionSelection(
+                    utf16Location: 0,
+                    utf16Length: length,
+                    displayName: leadingMention.displayName,
+                    npub: leadingMention.npub
+                ))
+            }
+        }
+
+        selectedMentions = updated
+        observedDraft = updatedDraft
+    }
+
     func clearSelections() {
         selectedMentions = []
         observedDraft = nil

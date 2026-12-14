@@ -2729,23 +2729,43 @@ final class ConversationViewModel {
         )
     }
 
+    func agentSlashCommandSessionToken(
+        for draft: String,
+        selectionUTF16: NSRange?
+    ) -> String? {
+        let sources = eligibleAgentSlashCommandSources()
+        guard let session = activeAgentSlashCommandSession(
+            for: draft,
+            selectionUTF16: selectionUTF16,
+            sources: sources
+        ) else {
+            return nil
+        }
+        let account = appState?.activeAccountRef ?? ""
+        let addressed = session.addressedAgentAccountIdHex ?? ""
+        return "\(account)|\(group.groupIdHex)|\(addressed)|/\(session.query)"
+    }
+
     func agentSlashCommandCandidates(
         for draft: String,
         selectionUTF16: NSRange?
     ) -> [AgentSlashCommandCandidate] {
-        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+        let sources = eligibleAgentSlashCommandSources()
+        guard !sources.isEmpty,
+              let session = activeAgentSlashCommandSession(
+                  for: draft,
+                  selectionUTF16: selectionUTF16,
+                  sources: sources
+              ) else {
             return []
         }
-        let sources: [AgentSlashCommandQuery.SourceSession] = latestAgentSessions.compactMap { proj in
-            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
-            return AgentSlashCommandQuery.SourceSession(
-                agentAccountIdHex: proj.sender,
-                agentDisplayName: windowDisplayName(for: proj.sender),
-                commands: body.commands
-            )
-        }
-        guard !sources.isEmpty else { return [] }
-        return AgentSlashCommandQuery.candidates(from: sources, matching: session.query)
+        let multiAgent = isMultiAgentChat(sources: sources)
+        return AgentSlashCommandQuery.candidates(
+            from: sources,
+            matching: session.query,
+            addressedAgentAccountIdHex: session.addressedAgentAccountIdHex,
+            showsAgentName: multiAgent
+        )
     }
 
     func applyAgentSlashCommand(
@@ -2753,16 +2773,157 @@ final class ConversationViewModel {
         to draft: inout String,
         selectionUTF16: NSRange?
     ) -> Int? {
-        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+        let sources = eligibleAgentSlashCommandSources()
+        guard let session = activeAgentSlashCommandSession(
+            for: draft,
+            selectionUTF16: selectionUTF16,
+            sources: sources
+        ) else {
             return nil
         }
+        let candidateKey = candidate.agentAccountIdHex.lowercased()
+        // Reject stale candidate taps if the leading mention addresses a different agent
+        // or the agent is no longer eligible in this conversation.
+        if let addressed = session.addressedAgentAccountIdHex, addressed != candidateKey {
+            return nil
+        }
+        guard let matchedSource = sources.first(where: { $0.agentAccountIdHex.lowercased() == candidateKey }) else {
+            return nil
+        }
+
+        let explicitDisplayName: String? = if session.addressedAgentAccountIdHex == nil,
+                                              isMultiAgentChat(sources: sources) {
+            matchedSource.agentDisplayName
+        } else {
+            nil
+        }
+
+        let oldDraft = draft
         let result = AgentSlashCommandQuery.replacing(
             session: session,
-            in: draft,
-            with: candidate.name
+            in: oldDraft,
+            with: candidate.name,
+            explicitAgentDisplayName: explicitDisplayName,
+            explicitAgentAccountIdHex: candidate.agentAccountIdHex
         )
         draft = result.text
+
+        let candidateNpub = IdentityPresentation.canonicalNpub(accountIdHex: candidate.agentAccountIdHex) ?? ""
+        var leadingMention: (displayName: String, npub: String)?
+        if let insertedName = result.insertedLeadingMentionDisplayName, !candidateNpub.isEmpty {
+            leadingMention = (insertedName, candidateNpub)
+        } else if session.addressedAgentAccountIdHex == candidateKey,
+                  !candidateNpub.isEmpty,
+                  !mentionController.selectedMentions.contains(where: { $0.utf16Location == 0 }),
+                  NostrMentionScanner.canonicalNpub(in: result.text, at: result.text.startIndex) == nil {
+            // If the user free-typed `@DisplayName /cmd` (any casing) without picking from
+            // the `@` menu, bind that exact leading token to the selected agent's npub so
+            // ComposerMentionCanonicalizer serializes it reliably on send.
+            let nsResult = result.text as NSString
+            let safeStart = min(max(0, session.tokenStartUTF16), nsResult.length)
+            let leadingSlice = nsResult.substring(to: safeStart)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if leadingSlice.hasPrefix("@") {
+                let typedName = String(leadingSlice.dropFirst())
+                if !typedName.isEmpty {
+                    leadingMention = (typedName, candidateNpub)
+                }
+            }
+        }
+        mentionController.applyProgrammaticReplacement(
+            replacedRangeUTF16: result.replacedRangeUTF16,
+            replacementUTF16Length: result.replacementUTF16Length,
+            leadingMention: leadingMention,
+            from: oldDraft,
+            to: result.text
+        )
         return result.caretUTF16Location
+    }
+
+    private func activeAgentSlashCommandSession(
+        for draft: String,
+        selectionUTF16: NSRange?,
+        sources: [AgentSlashCommandQuery.SourceSession]
+    ) -> AgentSlashCommandQuery.Session? {
+        guard AgentSlashCommandQuery.mightContainActiveToken(in: draft) else { return nil }
+        let selectedMentions = mentionController.captureDraftState(for: draft).selectedMentions
+        var leadingCandidates: [AgentSlashCommandQuery.LeadingMentionCandidate] = []
+        var seenAccounts: Set<String> = []
+        for source in sources {
+            let key = source.agentAccountIdHex.lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(accountIdHex: key, displayName: source.agentDisplayName))
+            }
+        }
+        // Include non-agent members as well so free-typing `@Human /cmd` resolves
+        // to that member and returns no agent commands instead of falling back.
+        for member in groupMemberDetails where !member.isSelf {
+            let key = GroupMemberDetailsPresentation.profileAccountIdHex(for: member).lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(
+                    accountIdHex: key,
+                    displayName: windowDisplayName(for: key)
+                ))
+            }
+        }
+        for member in members where !member.local {
+            let key = (member.account ?? member.memberIdHex).lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(
+                    accountIdHex: key,
+                    displayName: windowDisplayName(for: key)
+                ))
+            }
+        }
+        return AgentSlashCommandQuery.active(
+            in: draft,
+            selectionUTF16: selectionUTF16,
+            selectedMentions: selectedMentions,
+            leadingMentionCandidates: leadingCandidates
+        )
+    }
+
+    private func eligibleAgentSlashCommandSources() -> [AgentSlashCommandQuery.SourceSession] {
+        let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
+        return latestAgentSessions.compactMap { proj in
+            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
+            let senderKey = proj.sender.lowercased()
+            if enforceRoster, !rosterIds.contains(senderKey) { return nil }
+            return AgentSlashCommandQuery.SourceSession(
+                agentAccountIdHex: proj.sender,
+                agentDisplayName: windowDisplayName(for: proj.sender),
+                commands: body.commands
+            )
+        }
+    }
+
+    private func currentNonLocalMemberAccountIds() -> Set<String> {
+        if !groupMemberDetails.isEmpty {
+            return Set(
+                groupMemberDetails
+                    .filter { !$0.isSelf }
+                    .map { GroupMemberDetailsPresentation.profileAccountIdHex(for: $0).lowercased() }
+            )
+        }
+        return Set(
+            members
+                .filter { !$0.local }
+                .map { ($0.account ?? $0.memberIdHex).lowercased() }
+        )
+    }
+
+    private func isMultiAgentChat(sources: [AgentSlashCommandQuery.SourceSession]) -> Bool {
+        var agentIds = Set(sources.map { $0.agentAccountIdHex.lowercased() })
+        let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
+        for participant in agentChatParticipants {
+            let key = participant.agentAccountIdHex.lowercased()
+            if !enforceRoster || rosterIds.contains(key) {
+                agentIds.insert(key)
+            }
+        }
+        return agentIds.count >= 2
     }
 
     var latestAgentSessions: [AgentItemProjection] {
