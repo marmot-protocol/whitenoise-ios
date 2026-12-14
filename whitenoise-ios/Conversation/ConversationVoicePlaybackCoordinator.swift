@@ -186,6 +186,7 @@ final class ConversationVoicePlaybackCoordinator {
 
     @ObservationIgnored private var scope: VoicePlaybackScope?
     @ObservationIgnored private var playbackToken: UInt64 = 0
+    @ObservationIgnored private var activeAttachmentGeneration: UInt64 = 0
     @ObservationIgnored private var activePlayer: (any VoiceNoteAudioPlaying)?
     @ObservationIgnored private var activeAttachment: MessageMediaAttachment?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -281,9 +282,11 @@ final class ConversationVoicePlaybackCoordinator {
         isRetained: @escaping (MessageMediaAttachment) async -> Bool
     ) async {
         guard let attachment = activeAttachment, attachment.localData == nil else { return }
-        let token = playbackToken
+        // Fence by active-attachment identity (not playbackToken) so pausing or resuming
+        // while the lookup is in flight cannot bypass stopping a removed download.
+        let generation = activeAttachmentGeneration
         let retained = await isRetained(attachment)
-        guard playbackToken == token else { return }
+        guard activeAttachmentGeneration == generation else { return }
         if !retained {
             stop()
         }
@@ -340,6 +343,7 @@ final class ConversationVoicePlaybackCoordinator {
         activePlayer?.stop()
         activePlayer = nil
         activeAttachment = nil
+        activeAttachmentGeneration &+= 1
         activeKey = nil
         isPlaying = false
         isLoading = false
@@ -367,6 +371,7 @@ final class ConversationVoicePlaybackCoordinator {
         let token = playbackToken
         activeKey = key
         activeAttachment = item
+        activeAttachmentGeneration &+= 1
         isLoading = true
         failedKeys.remove(key)
 
@@ -459,9 +464,11 @@ final class ConversationVoicePlaybackCoordinator {
         expectedScope: VoicePlaybackScope?,
         successfully: Bool
     ) {
+        // `pause()` and `stop()` both bump `playbackToken`, so a matching token
+        // guarantees this run was neither paused nor stopped even if the progress
+        // loop observed `!player.isPlaying` right before `onNaturalFinish` fired.
         guard isCurrent(token: token, scope: expectedScope),
-              activeKey == completedKey,
-              isPlaying
+              activeKey == completedKey
         else { return }
 
         progressTask?.cancel()
@@ -469,6 +476,7 @@ final class ConversationVoicePlaybackCoordinator {
         activePlayer?.onNaturalFinish = nil
         activePlayer = nil
         activeAttachment = nil
+        activeAttachmentGeneration &+= 1
         isPlaying = false
         releaseActiveAudioSession()
 
@@ -530,6 +538,7 @@ final class ConversationVoicePlaybackCoordinator {
         activePlayer?.stop()
         activePlayer = nil
         activeAttachment = nil
+        activeAttachmentGeneration &+= 1
         isPlaying = false
         isLoading = false
         if demand.failureOffersRetry {

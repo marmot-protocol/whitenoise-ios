@@ -477,4 +477,62 @@ struct ConversationVoicePlaybackCoordinatorTests {
         #expect(!coordinator.isPlaying)
         #expect(coordinator.activeKey == nil)
     }
+
+    @Test func naturalFinishStillChainsAfterProgressLoopObservesStopAndRemovedDownloadSurvivesPause() async throws {
+        var createdPlayers: [FakeVoiceNotePlayer] = []
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in
+                let player = FakeVoiceNotePlayer(duration: 4.0)
+                createdPlayers.append(player)
+                return player
+            },
+            acquireSession: { nil },
+            releaseSession: { _ in }
+        )
+
+        let item1 = makeAudioItem(id: "a1", localData: nil)
+        let item2 = makeAudioItem(id: "a2", localData: nil)
+        let key1 = VoicePlaybackItemKey(messageIdHex: "m1", attachmentID: "a1")
+        let key2 = VoicePlaybackItemKey(messageIdHex: "m2", attachmentID: "a2")
+        let loader = ConversationMediaLoader { _ in Data([0x01]) }
+        let scope = VoicePlaybackScope(accountRef: "alice", groupIdHex: "g1", runtimeGeneration: 1)
+        coordinator.configure(
+            scope: scope,
+            currentScope: { scope },
+            nextTarget: { completed in
+                completed == key1 ? VoicePlaybackAutoplayTarget(key: key2, item: item2, loader: loader) : nil
+            }
+        )
+
+        // 1. Progress loop sees !player.isPlaying before onNaturalFinish arrives; finish still chains to key2.
+        coordinator.togglePlayback(key: key1, item: item1, loader: loader)
+        try await eventually { coordinator.isPlaying(key1) }
+        createdPlayers[0].currentTime = 4.0
+        createdPlayers[0].isPlaying = false
+        try await eventually { !coordinator.isPlaying }
+        #expect(coordinator.activeKey == key1)
+
+        createdPlayers[0].simulateNaturalFinish(successfully: true)
+        try await eventually { coordinator.isPlaying(key2) }
+        #expect(createdPlayers.count == 2)
+
+        // 2. Pausing while a download-removal lookup is in flight still stops and clears the removed player.
+        let entered = TestLatch()
+        let release = TestLatch()
+        let checkTask = Task {
+            await coordinator.reconcileActiveAttachmentAvailability { _ in
+                entered.signal()
+                try? await release.wait()
+                return false
+            }
+        }
+        try await entered.wait()
+        coordinator.pause()
+        #expect(coordinator.activeKey == key2)
+        release.signal()
+        await checkTask.value
+
+        #expect(!coordinator.isPlaying)
+        #expect(coordinator.activeKey == nil)
+    }
 }
