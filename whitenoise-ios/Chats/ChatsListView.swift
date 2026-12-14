@@ -804,6 +804,13 @@ struct ChatsListView: View {
                         appState.clearPendingChat()
                         return
                     }
+                    // Let the pop-to-root reset commit before attempting the next push so
+                    // SwiftUI does not coalesce `path = []` and `path = [target]` in one turn.
+                    do {
+                        try await Task.sleep(for: PendingChatNavigationCoordinator.postUnwindConfirmationDelay)
+                    } catch {
+                        return
+                    }
                 }
             }
         case .expire(let request):
