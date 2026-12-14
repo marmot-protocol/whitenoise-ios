@@ -32,35 +32,52 @@ nonisolated enum SharedMediaLibraryPresentation {
         var items: [GroupSharedMediaItem]
     }
 
+    private struct MonthFormatterKey: Hashable, Sendable {
+        let calendar: Calendar
+        let locale: Locale
+    }
+
+    private static let monthFormatters = BoundedFormatterCache<MonthFormatterKey, DateFormatter>(maxEntries: 8)
+
+    private static func monthTitle(for date: Date, key: MonthFormatterKey) -> String {
+        monthFormatters.withFormatter(for: key) {
+            let formatter = DateFormatter()
+            formatter.calendar = key.calendar
+            formatter.timeZone = key.calendar.timeZone
+            formatter.locale = key.locale
+            formatter.setLocalizedDateFormatFromTemplate("MMMM y")
+            return formatter
+        } use: { formatter in
+            formatter.string(from: date)
+        }
+    }
+
     /// Contiguous month sections preserve MDK order even when display dates move backward.
     static func monthSections(
         _ items: [GroupSharedMediaItem],
         calendar: Calendar = .current,
         locale: Locale = AppLanguage.currentLocale
     ) -> [MonthSection] {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate("MMMM y")
-
+        let calendar = calendar == .autoupdatingCurrent ? Calendar.current : calendar
+        let formatterKey = MonthFormatterKey(
+            calendar: calendar,
+            locale: locale == .autoupdatingCurrent ? .current : locale
+        )
         var sections: [MonthSection] = []
         var previousKey: String?
         for item in items {
+            let date = item.timestamp > 0 ? Date(timeIntervalSince1970: TimeInterval(item.timestamp)) : nil
             let key: String
-            let title: String
-            if item.timestamp > 0 {
-                let date = Date(timeIntervalSince1970: TimeInterval(item.timestamp))
+            if let date {
                 let components = calendar.dateComponents([.year, .month], from: date)
                 key = "\(components.year ?? 0)-\(components.month ?? 0)"
-                title = formatter.string(from: date)
             } else {
                 key = "undated"
-                title = L10n.string("Recent")
             }
             if previousKey == key, !sections.isEmpty {
                 sections[sections.count - 1].items.append(item)
             } else {
+                let title = date.map { monthTitle(for: $0, key: formatterKey) } ?? L10n.string("Recent")
                 sections.append(MonthSection(id: "\(key):\(item.id)", title: title, items: [item]))
                 previousKey = key
             }

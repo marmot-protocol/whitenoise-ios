@@ -34,7 +34,7 @@ struct GroupMemberOrderingTests {
         let anna = member("44")
         let names = ["11": "Zed", "22": "Boss", "33": "zoe", "44": "Anna"]
 
-        let ordered = GroupMemberOrdering.ordered([zoe, anna, admin, you], namesByMemberId: names)
+        let ordered = GroupMemberOrdering.ordered([zoe, anna, admin, you], foldedNamesByMemberId: names.mapValues(GroupMemberOrdering.folded))
 
         #expect(ordered.map(\.memberIdHex) == [you, admin, anna, zoe].map(\.memberIdHex))
     }
@@ -44,19 +44,23 @@ struct GroupMemberOrderingTests {
         let two = member("11")
         let names = ["11": "Same", "22": "Same"]
 
-        let ordered = GroupMemberOrdering.ordered([one, two], namesByMemberId: names)
+        let ordered = GroupMemberOrdering.ordered([one, two], foldedNamesByMemberId: names.mapValues(GroupMemberOrdering.folded))
 
         #expect(ordered.map(\.memberIdHex) == [two, one].map(\.memberIdHex))
     }
 
+    @MainActor
     @Test func filtersByNameCaseInsensitivelyAndByNpubPrefix() {
         let anna = member("11", npub: "npub1anna")
         let zoe = member("22", npub: "npub1zoe")
         let names = ["11": "Anna Ström", "22": "Zoe"]
 
-        let byName = GroupMemberOrdering.filtered([anna, zoe], query: "  ström", namesByMemberId: names)
-        let byNpub = GroupMemberOrdering.filtered([anna, zoe], query: "npub1z", namesByMemberId: names)
-        let all = GroupMemberOrdering.filtered([anna, zoe], query: "  ", namesByMemberId: names)
+        let projection = GroupMemberListProjectionCache().projection(members: [anna, zoe], profileGeneration: 1) {
+            names[$0.memberIdHex] ?? ""
+        }
+        let byName = projection.filtered(query: "  STROM")
+        let byNpub = projection.filtered(query: "NPUB1Z")
+        let all = projection.filtered(query: "  ")
 
         #expect(byName.map(\.memberIdHex) == ["11"])
         #expect(byNpub.map(\.memberIdHex) == ["22"])
@@ -96,11 +100,7 @@ struct GroupMemberOrderingTests {
             profileGeneration: 3,
             resolveName: resolve
         )
-        let filtered = GroupMemberOrdering.filtered(
-            first.orderedMembers,
-            query: "ann",
-            namesByMemberId: first.namesByMemberId
-        )
+        let filtered = first.filtered(query: "ann")
         #expect(filtered.map(\.memberIdHex) == ["11"])
         let second = cache.projection(
             members: members,

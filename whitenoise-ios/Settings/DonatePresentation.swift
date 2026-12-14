@@ -49,18 +49,37 @@ nonisolated enum DonatePresentation {
         return .valid(cents)
     }
 
+    private struct AmountFormatterKey: Hashable, Sendable {
+        let locale: Locale
+        let wholeDollars: Bool
+    }
+
+    private static let amountFormatters = BoundedFormatterCache<AmountFormatterKey, NumberFormatter>()
+
     static func formattedAmount(
         cents: Int,
         locale: Locale = .autoupdatingCurrent
     ) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .currency
-        formatter.currencyCode = "USD"
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = cents.isMultiple(of: 100) ? 0 : 2
+        let wholeDollars = cents.isMultiple(of: 100)
+        let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+        let key = AmountFormatterKey(
+            locale: locale,
+            wholeDollars: wholeDollars
+        )
         let amount = Decimal(cents) / 100
-        return formatter.string(from: NSDecimalNumber(decimal: amount)) ?? "$\(amount)"
+        let number = NSDecimalNumber(decimal: amount)
+        let formatted = amountFormatters.withFormatter(for: key) {
+            let formatter = NumberFormatter()
+            formatter.locale = locale
+            formatter.numberStyle = .currency
+            formatter.currencyCode = "USD"
+            formatter.minimumFractionDigits = 0
+            formatter.maximumFractionDigits = wholeDollars ? 0 : 2
+            return formatter
+        } use: { formatter in
+            formatter.string(from: number)
+        }
+        return formatted ?? "$\(amount)"
     }
 
     private static func parseCents(_ parts: (whole: String, fraction: String)) -> Int? {
