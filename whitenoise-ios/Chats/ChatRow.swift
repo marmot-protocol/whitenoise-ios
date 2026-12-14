@@ -43,14 +43,14 @@ struct ChatRow: View {
                     titleCluster
                     timestampText
                 } else {
-                    HStack(spacing: 5) {
+                    ChatRowLine {
                         titleCluster
-                        Spacer(minLength: 8)
+                        Spacer(minLength: ChatRowLine.minimumGap)
                         timestampText
                     }
                 }
 
-                HStack(alignment: .top, spacing: 5) {
+                ChatRowLine(alignment: .top) {
                     previewText
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -58,7 +58,7 @@ struct ChatRow: View {
                             dynamicTypeSize.isAccessibilitySize ? nil : metrics.chatRowPreviewLineLimit
                         )
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: ChatRowLine.minimumGap)
                     switch status {
                     case .invitation:
                         ChatInviteBadge()
@@ -143,9 +143,10 @@ struct ChatRow: View {
 
     /// An unaccepted invite keeps initials until the user taps to load its pictures in the chat.
     private var showsAvatars: Bool {
-        appState.pendingInviteAvatarReveals.showsAvatars(
-            pendingInvite: item.row.pendingConfirmation, account: appState.activeAccountRef, groupIdHex: item.id
-        )
+        !item.row.pendingConfirmation
+            || appState.pendingInviteAvatarReveals.showsAvatars(
+                pendingInvite: true, account: appState.activeAccountRef, groupIdHex: item.id
+            )
     }
 
     /// Host image fetches (the rows MDK hasn't prepared) run only where MDK
@@ -177,6 +178,7 @@ struct ChatRow: View {
     }
 
     private var previewText: Text {
+        let preview = self.preview
         var body = Text(verbatim: preview.body)
         if let symbolName = preview.systemImageName {
             body = Text(Image(systemName: symbolName)) + Text(verbatim: " ") + body
@@ -243,9 +245,8 @@ struct ChatRow: View {
                 : ChatRowPreviewPresentation(prefix: L10n.string("You"), body: body, systemImageName: symbolName)
         }
         if item.isDirectMessage == false, !body.isEmpty {
-            let projectedName = ContentSanitizer.displayName(latest.senderDisplayName)
-            let fallbackName = ContentSanitizer.displayName(senderName(latest.sender))
-            if let name = projectedName ?? fallbackName {
+            if let name = ContentSanitizer.displayName(latest.senderDisplayName)
+                ?? ContentSanitizer.displayName(senderName(latest.sender)) {
                 return ChatRowPreviewPresentation(prefix: name, body: body, systemImageName: symbolName)
             }
         }
@@ -303,6 +304,69 @@ struct ChatRow: View {
         return RelativeTime.chatList(Date(timeIntervalSince1970: TimeInterval(latest.timelineAt)))
     }
 
+}
+
+/// A chat line has flexible text, a spacer and an optional trailing label.
+/// When both labels have ample room, measure the text only at its final width.
+private struct ChatRowLine: Layout {
+    var alignment: VerticalAlignment = .center
+    private let spacing: CGFloat = 5
+    static let minimumGap: CGFloat = 8
+
+    private var stack: AnyLayout { AnyLayout(HStackLayout(alignment: alignment, spacing: spacing)) }
+
+    static var layoutProperties: LayoutProperties {
+        var properties = LayoutProperties()
+        properties.stackOrientation = .horizontal
+        return properties
+    }
+
+    func makeCache(subviews: Subviews) -> AnyLayout.Cache {
+        stack.makeCache(subviews: subviews)
+    }
+
+    func updateCache(_ cache: inout AnyLayout.Cache, subviews: Subviews) {
+        stack.updateCache(&cache, subviews: subviews)
+    }
+
+    private func measure(
+        _ width: CGFloat?, subviews: Subviews
+    ) -> (leading: CGFloat, height: CGFloat)? {
+        guard (2...3).contains(subviews.count), let width, width.isFinite else { return nil }
+        let hasLabel = subviews.count == 3
+        let label = hasLabel ? subviews[2].sizeThatFits(.unspecified) : .zero
+        let available = width - (hasLabel ? 2 : 1) * spacing - Self.minimumGap
+        // Leave compression and truncation to HStack when labels compete for space.
+        guard available >= 2 * label.width else { return nil }
+        let leading = available - label.width
+        let text = subviews[0].sizeThatFits(.init(width: leading, height: nil))
+        guard text.width <= leading else { return nil }
+        return (leading, max(text.height, label.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout AnyLayout.Cache) -> CGSize {
+        guard let width = proposal.width, let line = measure(width, subviews: subviews) else {
+            return stack.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache)
+        }
+        return CGSize(width: width, height: line.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout AnyLayout.Cache) {
+        guard let line = measure(proposal.width, subviews: subviews) else {
+            stack.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &cache)
+            return
+        }
+        let center = alignment == .center
+        let y = center ? bounds.midY : bounds.minY
+        subviews[0].place(at: .init(x: bounds.minX, y: y), anchor: center ? .leading : .topLeading,
+                          proposal: .init(width: line.leading, height: nil))
+        subviews[1].place(at: .init(x: bounds.minX + line.leading + spacing, y: y),
+                          anchor: .leading, proposal: .init(width: Self.minimumGap, height: 0))
+        if subviews.count == 3 {
+            subviews[2].place(at: .init(x: bounds.maxX, y: y), anchor: center ? .trailing : .topTrailing,
+                              proposal: .unspecified)
+        }
+    }
 }
 
 nonisolated struct ChatRowPreviewPresentation: Equatable {
@@ -382,33 +446,41 @@ struct AvatarBubble: View {
     }
 
     var body: some View {
+        let remoteOwner = pictureURL == nil ? nil : resolvedRemoteOwner
+        let localImage = remoteOwner == nil ? pictureImage : nil
         Circle()
-            .fill(WNIdentityPalette.avatarBackground(for: seed))
+            .fill(localImage == nil ? WNIdentityPalette.avatarBackground(for: seed) : .clear)
             .overlay {
-                initialsView
-                if let pictureURL, let owner = resolvedRemoteOwner {
-                    AvatarRemoteImage(
-                        url: pictureURL,
-                        owner: owner
+                if localImage != nil || placeholderSystemImage != nil {
+                    AvatarBubbleAlternateContent(
+                        localImage: localImage,
+                        placeholderSystemImage: placeholderSystemImage
                     )
-                } else if let pictureImage {
-                    opaqueAvatarImage(pictureImage)
+                } else {
+                    WNAvatarMonogramView(name: title)
+                        .foregroundStyle(.white)
+                }
+                if let pictureURL, let owner = remoteOwner {
+                    AvatarRemoteImage(url: pictureURL, owner: owner)
                 }
             }
             .clipShape(Circle())
     }
+}
 
-    private func opaqueAvatarImage(_ image: UIImage) -> some View {
-        ZStack {
+private struct AvatarBubbleAlternateContent: View {
+    let localImage: UIImage?
+    let placeholderSystemImage: String?
+
+    var body: some View {
+        if let localImage {
             Color(uiColor: .systemBackground)
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-        }
-    }
-
-    @ViewBuilder private var initialsView: some View {
-        if let placeholderSystemImage {
+                .overlay {
+                    Image(uiImage: localImage)
+                        .resizable()
+                        .scaledToFill()
+                }
+        } else if let placeholderSystemImage {
             GeometryReader { geometry in
                 let diameter = min(geometry.size.width, geometry.size.height)
                 Image(systemName: placeholderSystemImage)
@@ -416,9 +488,6 @@ struct AvatarBubble: View {
                     .foregroundStyle(.white)
                     .frame(width: geometry.size.width, height: geometry.size.height)
             }
-        } else {
-            WNAvatarMonogramView(name: title)
-                .foregroundStyle(.white)
         }
     }
 }
@@ -446,7 +515,12 @@ struct GroupAvatarBubble: View {
 
     var body: some View {
         if usesNativeAsset {
-            NativeAvatarBubble(seed: seed, title: title, asset: nativeAsset, maxPixelSize: nativeMaxPixelSize)
+            if let nativeAsset {
+                NativeAvatarBubble(seed: seed, title: title, asset: nativeAsset, maxPixelSize: nativeMaxPixelSize)
+            } else {
+                // A prepared placeholder has no asset to request or read.
+                AvatarBubble(seed: seed, title: title)
+            }
         } else {
             legacyBody
         }
