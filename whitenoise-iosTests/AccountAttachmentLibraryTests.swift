@@ -1,0 +1,391 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import whitenoise_ios
+@testable import MarmotKit
+
+@MainActor
+struct AccountAttachmentLibraryTests {
+    @Test func mapsSharedEntriesAcrossChatsAndKeepsIdenticalFilesDistinct() {
+        let emoji = makeEntry(
+            groupID: "group-a",
+            messageID: "msg-emoji",
+            slot: 0,
+            fileName: "smile.png",
+            mediaType: "image/png",
+            category: .image,
+            role: .inlineEmoji,
+            timestamp: 300
+        )
+        let first = makeEntry(
+            groupID: "group-a",
+            messageID: "msg-1",
+            slot: 1,
+            fileName: "report.pdf",
+            mediaType: "application/pdf",
+            category: .file,
+            timestamp: 200,
+            metadataLimited: false
+        )
+        let second = makeEntry(
+            groupID: "group-b",
+            messageID: "msg-1",
+            slot: 1,
+            fileName: "report.pdf",
+            mediaType: "application/pdf",
+            category: .file,
+            timestamp: 100,
+            metadataLimited: true
+        )
+
+        let items = AccountAttachmentLibraryPresentation.items(from: [emoji, first, second])
+
+        #expect(items.count == 2)
+        #expect(items.map(\.id) == ["group-a:msg-1:1", "group-b:msg-1:1"])
+        #expect(Set(items.map(\.attachment.id)).count == 2)
+        #expect(items.map(\.groupIdHex) == ["group-a", "group-b"])
+        #expect(items.map(\.metadataLimited) == [false, true])
+        #expect(items.first?.attachment.localTarget == AttachmentLocalTargetFfi(
+            messageIdHex: "msg-1",
+            sourceMessageIdHex: "src-msg-1",
+            attachmentIndex: 1
+        ))
+    }
+
+    @Test func filtersByCategoryAndFilenameSearch() {
+        let photo = makeEntry(
+            groupID: "group-a",
+            messageID: "m1",
+            slot: 0,
+            fileName: "vacation.jpg",
+            mediaType: "image/jpeg",
+            category: .image,
+            timestamp: 300
+        )
+        let doc = makeEntry(
+            groupID: "group-b",
+            messageID: "m2",
+            slot: 0,
+            fileName: "Invoice-2026.pdf",
+            mediaType: "application/pdf",
+            category: .file,
+            timestamp: 200
+        )
+        let audio = makeEntry(
+            groupID: "group-a",
+            messageID: "m3",
+            slot: 0,
+            fileName: "note.m4a",
+            mediaType: "audio/mp4",
+            category: .audio,
+            timestamp: 100
+        )
+        let items = AccountAttachmentLibraryPresentation.items(from: [photo, doc, audio])
+
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .all, searchText: "").count == 3)
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .media, searchText: "").map(\.messageIdHex) == ["m1"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .files, searchText: "").map(\.messageIdHex) == ["m2"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .audio, searchText: "").map(\.messageIdHex) == ["m3"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .all, searchText: "invoice").map(\.messageIdHex) == ["m2"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .media, searchText: "invoice").isEmpty)
+    }
+
+    @Test func paginatesAcrossMultiplePagesAndRespectsBoundedFilteredHops() async {
+        let page0 = [makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "a.jpg", mediaType: "image/jpeg", category: .image, timestamp: 300)]
+        let page1 = [makeEntry(groupID: "g1", messageID: "m2", slot: 0, fileName: "b.jpg", mediaType: "image/jpeg", category: .image, timestamp: 200)]
+        let page2 = [makeEntry(groupID: "g2", messageID: "m3", slot: 0, fileName: "c.jpg", mediaType: "image/jpeg", category: .image, timestamp: 100)]
+        let page3 = [makeEntry(groupID: "g2", messageID: "m4", slot: 0, fileName: "spec.pdf", mediaType: "application/pdf", category: .file, timestamp: 50)]
+
+        let recorder = PageRecorder(responses: [
+            .page(entries: page0, version: version(1), nextCursor: cursor("c1"), nextExpiry: nil),
+            .page(entries: page1, version: version(1), nextCursor: cursor("c2"), nextExpiry: nil),
+            .page(entries: page2, version: version(1), nextCursor: cursor("c3"), nextExpiry: nil),
+            .page(entries: page3, version: version(1), nextCursor: nil, nextExpiry: nil),
+        ])
+        let model = AccountAttachmentLibraryModel(pageLimit: 1, maxFilteredPageHops: 1)
+        model.category = .files
+        let scope = AccountAttachmentScope(account: "acc-1", accountID: "id-1", runtimeGeneration: 1)
+
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+
+        // Stopped after initial page + 1 bounded hop (2 reads), leaving more history available.
+        #expect(recorder.pageReadCount == 2)
+        #expect(model.items.count == 2)
+        #expect(model.filteredItems.isEmpty)
+        #expect(model.hasMore)
+
+        // Explicit Load more continues from cursor "c2" and reaches page 3's PDF.
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nextPage: true)
+
+        #expect(recorder.pageReadCount == 4)
+        #expect(recorder.recordedCursors == [nil, "c1", "c2", "c3"])
+        #expect(model.filteredItems.map(\.attachment.fileName) == ["spec.pdf"])
+        #expect(!model.hasMore)
+    }
+
+    @Test func handlesVersionAdditionsRestartRequiredAndExpiryInvalidation() async {
+        let initial = [makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "first.pdf", mediaType: "application/pdf", category: .file, timestamp: 100)]
+        let reloaded = [makeEntry(groupID: "g1", messageID: "m2", slot: 0, fileName: "after-delete.pdf", mediaType: "application/pdf", category: .file, timestamp: 200)]
+        let afterExpiry = [makeEntry(groupID: "g1", messageID: "m3", slot: 0, fileName: "after-expiry.pdf", mediaType: "application/pdf", category: .file, timestamp: 300)]
+
+        let recorder = PageRecorder(
+            responses: [
+                .page(entries: initial, version: version(1), nextCursor: nil, nextExpiry: 500),
+                .page(entries: reloaded, version: version(2), nextCursor: nil, nextExpiry: 600),
+                .page(entries: afterExpiry, version: version(3), nextCursor: nil, nextExpiry: nil),
+            ],
+            versionReads: [version(1), version(10), version(20)],
+            versionComparator: { current, previous in
+                if current == previous { return .unchanged }
+                if current == 10 { return .additions }
+                return .restartRequired
+            }
+        )
+        let model = AccountAttachmentLibraryModel()
+        let scope = AccountAttachmentScope(account: "acc-1", accountID: "id-1", runtimeGeneration: 1)
+
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        #expect(model.items.map(\.messageIdHex) == ["m1"])
+        #expect(!model.hasNewAttachments)
+
+        // Unchanged version
+        await model.refreshVersion(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nowSeconds: 400)
+        #expect(!model.hasNewAttachments)
+        #expect(recorder.pageReadCount == 1)
+
+        // Additions set banner without discarding loaded pages
+        await model.refreshVersion(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nowSeconds: 410)
+        #expect(model.hasNewAttachments)
+        #expect(model.items.map(\.messageIdHex) == ["m1"])
+        #expect(recorder.pageReadCount == 1)
+
+        // Restart required discards pages and reloads from head
+        await model.refreshVersion(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nowSeconds: 420)
+        #expect(!model.hasNewAttachments)
+        #expect(model.items.map(\.messageIdHex) == ["m2"])
+        #expect(recorder.pageReadCount == 2)
+
+        // Reaching nextExpiry (600) forces reload even without polling version
+        await model.refreshVersion(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nowSeconds: 600)
+        #expect(model.items.map(\.messageIdHex) == ["m3"])
+        #expect(recorder.pageReadCount == 3)
+    }
+
+    @Test func recoversFromCursorMismatchByRestartingFromHeadOnce() async {
+        let initial = [makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "a.pdf", mediaType: "application/pdf", category: .file, timestamp: 100)]
+        let fresh = [makeEntry(groupID: "g1", messageID: "m2", slot: 0, fileName: "b.pdf", mediaType: "application/pdf", category: .file, timestamp: 200)]
+
+        let recorder = PageRecorder(responses: [
+            .page(entries: initial, version: version(1), nextCursor: cursor("stale-cursor"), nextExpiry: nil),
+            .cursorMismatch,
+            .page(entries: fresh, version: version(2), nextCursor: nil, nextExpiry: nil),
+        ])
+        let model = AccountAttachmentLibraryModel()
+        let scope = AccountAttachmentScope(account: "acc-1", accountID: "id-1", runtimeGeneration: 1)
+
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        #expect(model.items.map(\.messageIdHex) == ["m1"])
+
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nextPage: true)
+
+        #expect(recorder.recordedCursors == [nil, "stale-cursor", nil])
+        #expect(model.items.map(\.messageIdHex) == ["m2"])
+        #expect(model.loadError == nil)
+    }
+
+    @Test func discardsStaleAccountResultsAndResetsFiltersAcrossAccountSwitch() async throws {
+        let gate = TestLatch()
+        let entered = TestLatch()
+        let accountAEntry = makeEntry(groupID: "group-a", messageID: "m-a", slot: 0, fileName: "secret-a.pdf", mediaType: "application/pdf", category: .file, timestamp: 100)
+        let accountBEntry = makeEntry(groupID: "group-b", messageID: "m-b", slot: 0, fileName: "public-b.pdf", mediaType: "application/pdf", category: .file, timestamp: 200)
+
+        let recorder = PageRecorder(
+            responses: [
+                .page(entries: [accountAEntry], version: version(1), nextCursor: nil, nextExpiry: nil),
+                .page(entries: [accountBEntry], version: version(1), nextCursor: nil, nextExpiry: nil),
+            ],
+            pauseFirstPage: (entered: entered, release: gate)
+        )
+        let model = AccountAttachmentLibraryModel()
+        let scopeA = AccountAttachmentScope(account: "acc-a", accountID: "id-a", runtimeGeneration: 1)
+        let scopeB = AccountAttachmentScope(account: "acc-b", accountID: "id-b", runtimeGeneration: 2)
+
+        model.searchText = "secret"
+        let firstTask = Task {
+            await model.selectGroupFilter(
+                "group-a",
+                scope: scopeA,
+                ownerScope: scopeA,
+                hasActiveAccount: true,
+                clientProvider: { recorder.client }
+            )
+        }
+        try await entered.wait()
+
+        // Switch to account B while account A's query is still in flight.
+        await model.load(scope: scopeB, ownerScope: scopeB, hasActiveAccount: true, clientProvider: { recorder.client })
+        gate.signal()
+        await firstTask.value
+
+        #expect(model.scope == scopeB)
+        #expect(model.selectedGroupIdHex == nil)
+        #expect(model.searchText.isEmpty)
+        #expect(model.items.map(\.groupIdHex) == ["group-b"])
+        #expect(model.groupIdByAttachmentID.values.allSatisfy { $0 == "group-b" })
+        #expect(recorder.recordedQueries.last?.groups.isEmpty == true)
+    }
+
+    @Test func sameAccountRuntimeRestartPreservesFiltersWhileReloading() async {
+        let first = makeEntry(groupID: "group-a", messageID: "m1", slot: 0, fileName: "invoice.pdf", mediaType: "application/pdf", category: .file, timestamp: 100)
+        let second = makeEntry(groupID: "group-a", messageID: "m2", slot: 0, fileName: "invoice-2.pdf", mediaType: "application/pdf", category: .file, timestamp: 200)
+
+        let recorder = PageRecorder(responses: [
+            .page(entries: [first], version: version(1), nextCursor: nil, nextExpiry: nil),
+            .page(entries: [second], version: version(2), nextCursor: nil, nextExpiry: nil),
+        ])
+        let model = AccountAttachmentLibraryModel()
+        let gen1 = AccountAttachmentScope(account: "acc-a", accountID: "id-a", runtimeGeneration: 1)
+        let gen2 = AccountAttachmentScope(account: "acc-a", accountID: "id-a", runtimeGeneration: 2)
+
+        model.searchText = "invoice"
+        await model.selectGroupFilter(
+            "group-a",
+            scope: gen1,
+            ownerScope: gen1,
+            hasActiveAccount: true,
+            clientProvider: { recorder.client }
+        )
+        #expect(model.items.map(\.messageIdHex) == ["m1"])
+
+        // Background suspend (nil scope, active account still signed in) then resume on gen2.
+        await model.load(scope: nil, ownerScope: nil, hasActiveAccount: true, clientProvider: { recorder.client })
+        await model.load(scope: gen2, ownerScope: gen2, hasActiveAccount: true, clientProvider: { recorder.client })
+
+        #expect(model.selectedGroupIdHex == "group-a")
+        #expect(model.searchText == "invoice")
+        #expect(recorder.recordedQueries.last?.groups == ["group-a"])
+        #expect(model.items.map(\.messageIdHex) == ["m2"])
+    }
+}
+
+// MARK: - Fixtures
+
+private func version(_ value: Int) -> AccountAttachmentHistoryClient.VersionBox {
+    AccountAttachmentHistoryClient.VersionBox(raw: value)
+}
+
+private func cursor(_ value: String) -> AccountAttachmentHistoryClient.CursorBox {
+    AccountAttachmentHistoryClient.CursorBox(raw: value)
+}
+
+private func makeEntry(
+    groupID: String,
+    messageID: String,
+    slot: UInt32,
+    fileName: String,
+    mediaType: String,
+    category: AttachmentCategoryFfi,
+    role: AttachmentRoleFfi = .shared,
+    timestamp: UInt64,
+    metadataLimited: Bool = false
+) -> AccountAttachmentEntryFfi {
+    let hashSeed = String("\(groupID):\(messageID):\(slot)".utf8.reduce(0) { $0 &+ UInt64($1) }, radix: 16)
+    let hash = String(repeating: "0", count: max(0, 64 - hashSeed.count)) + hashSeed
+    let reference = MediaAttachmentReferenceFfi(
+        locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://example.com/media/\(messageID)")],
+        ciphertextSha256: String(repeating: "1", count: 64),
+        plaintextSha256: hash,
+        nonceHex: String(repeating: "2", count: 24),
+        fileName: fileName,
+        mediaType: mediaType,
+        version: .v1,
+        sourceEpoch: 1,
+        dim: nil,
+        thumbhash: nil
+    )
+    let entry = AttachmentEntryFfi(
+        messageIdHex: messageID,
+        sourceMessageIdHex: "src-\(messageID)",
+        sender: String(repeating: "aa", count: 32),
+        timelineAt: timestamp,
+        receivedAt: timestamp,
+        sourceEpoch: 1,
+        category: category,
+        role: role,
+        attachment: .accepted(attachmentIndex: slot, reference: reference)
+    )
+    return AccountAttachmentEntryFfi(
+        metadataLimited: metadataLimited,
+        groupIdHex: groupID,
+        entry: entry
+    )
+}
+
+private final class PageRecorder: Sendable {
+    private struct State: Sendable {
+        var responses: [AccountAttachmentHistoryClient.PageRead]
+        var versionReads: [AccountAttachmentHistoryClient.VersionBox]
+        var didPause = false
+        var pageReadCount = 0
+        var recordedCursors: [String?] = []
+        var recordedQueries: [AccountAttachmentQueryFfi] = []
+    }
+
+    private let state: Mutex<State>
+    private let versionComparator: @Sendable (Int, Int) -> AttachmentHistoryChangeFfi
+    private let pauseFirstPage: (entered: TestLatch, release: TestLatch)?
+
+    var pageReadCount: Int { state.withLock { $0.pageReadCount } }
+    var recordedCursors: [String?] { state.withLock { $0.recordedCursors } }
+    var recordedQueries: [AccountAttachmentQueryFfi] { state.withLock { $0.recordedQueries } }
+
+    init(
+        responses: [AccountAttachmentHistoryClient.PageRead],
+        versionReads: [AccountAttachmentHistoryClient.VersionBox] = [],
+        versionComparator: @escaping @Sendable (Int, Int) -> AttachmentHistoryChangeFfi = { current, previous in
+            current == previous ? .unchanged : .restartRequired
+        },
+        pauseFirstPage: (entered: TestLatch, release: TestLatch)? = nil
+    ) {
+        self.state = Mutex(State(responses: responses, versionReads: versionReads))
+        self.versionComparator = versionComparator
+        self.pauseFirstPage = pauseFirstPage
+    }
+
+    var client: AccountAttachmentHistoryClient {
+        AccountAttachmentHistoryClient(
+            readPage: { _, query, _, cursorBox in
+                let (response, shouldPause): (
+                    AccountAttachmentHistoryClient.PageRead,
+                    (entered: TestLatch, release: TestLatch)?
+                ) = self.state.withLock { state in
+                    state.pageReadCount += 1
+                    state.recordedCursors.append(cursorBox?.raw as? String)
+                    state.recordedQueries.append(query)
+                    let next = state.responses.isEmpty ? .invalidQuery : state.responses.removeFirst()
+                    if !state.didPause, let pause = self.pauseFirstPage {
+                        state.didPause = true
+                        return (next, pause)
+                    }
+                    return (next, nil)
+                }
+                if let shouldPause {
+                    shouldPause.entered.signal()
+                    try await shouldPause.release.wait()
+                }
+                return response
+            },
+            readVersion: { _ in
+                self.state.withLock { state in
+                    state.versionReads.isEmpty ? version(1) : state.versionReads.removeFirst()
+                }
+            },
+            compareVersion: { current, previous in
+                guard let curr = current.raw as? Int, let prev = previous.raw as? Int else {
+                    return .restartRequired
+                }
+                return self.versionComparator(curr, prev)
+            }
+        )
+    }
+}

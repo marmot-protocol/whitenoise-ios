@@ -23,7 +23,7 @@ struct ChatsListView: View {
 
     private var canPresentDiagnostics: Bool {
         appState.diagnosticsConsent.canPresent(
-            chatsVisible: chatsVisible && path.isEmpty && !showSettings,
+            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showMediaLibrary,
             anotherSheetVisible: showNewChat || secondarySheetVisible || showBulkLeaveConfirmation
                 || appState.erasureState.shouldPresentRecovery(
                     runtimeReady: appState.canUseRuntimeForLocalForegroundWork
@@ -49,6 +49,7 @@ struct ChatsListView: View {
     @State private var showNewChat = false
     @State private var showSettings = false
     @State private var showDevices = false
+    @State private var showMediaLibrary = false
     /// Regular width: Settings' Share and Connect, shown in the detail column.
     @State private var showShareInDetail = false
     @State private var showChatSyncInfo = false
@@ -217,6 +218,9 @@ struct ChatsListView: View {
                         }
                         .navigationDestination(isPresented: $showDevices) {
                             LinkedDevicesView()
+                        }
+                        .navigationDestination(isPresented: $showMediaLibrary) {
+                            AccountMediaLibraryView(chatsViewModel: viewModel)
                         }
                         .navigationDestination(isPresented: $showSettings) {
                             settingsScreen
@@ -457,7 +461,10 @@ struct ChatsListView: View {
                     if let banner = deviceBanner {
                         DeviceAttentionBannerView(
                             banner: banner,
-                            onOpenDevices: { showDevices = true },
+                            onOpenDevices: {
+                                showMediaLibrary = false
+                                showDevices = true
+                            },
                             onShowChatSyncInfo: { showChatSyncInfo = true }
                         )
                         .padding(.horizontal, 16)
@@ -649,6 +656,7 @@ struct ChatsListView: View {
         showAddProfile = false
         showSettings = false
         showDevices = false
+        showMediaLibrary = false
         showChatSyncInfo = false
         exitSearch()
         scope = .active
@@ -743,6 +751,14 @@ struct ChatsListView: View {
                     Label(scope.title, systemImage: scope.systemImage)
                         .tag(scope)
                 }
+            }
+            Divider()
+            Button {
+                showDevices = false
+                showShareInDetail = false
+                showMediaLibrary = true
+            } label: {
+                Label("Media & Files", systemImage: "photo.on.rectangle.angled")
             }
         } label: {
             if scope == .active {
@@ -1062,7 +1078,10 @@ struct ChatsListView: View {
                 }
             } actions: {
                 WNButton(title: "Why Aren’t My Chats Here?", size: .compact) { showChatSyncInfo = true }
-                Button("Devices") { showDevices = true }
+                Button("Devices") {
+                    showMediaLibrary = false
+                    showDevices = true
+                }
                     .buttonStyle(.bordered)
             }
         } else {
@@ -1325,6 +1344,7 @@ struct ChatsListView: View {
         exitSearch()
         // Replace rather than append: one selected chat, and the split detail shows it.
         showDevices = false
+        showMediaLibrary = false
         showShareInDetail = false
         path = [
             ChatNavigationTarget(
@@ -1396,6 +1416,7 @@ struct ChatsListView: View {
 
     /// Regular width: Settings' Devices and Share and Connect open in the detail column.
     private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
+        showMediaLibrary = false
         switch destination {
         case .shareAndConnect:
             showDevices = false
@@ -1418,6 +1439,8 @@ struct ChatsListView: View {
     @ViewBuilder private var splitDetail: some View {
         if showDevices {
             LinkedDevicesView()
+        } else if showMediaLibrary {
+            AccountMediaLibraryView(chatsViewModel: viewModel)
         } else if showSettings, showShareInDetail, let active = appState.activeAccount {
             ShareAndConnectView(accountIdHex: active.accountIdHex)
         } else if !showSettings, let target = path.last {
@@ -1583,6 +1606,7 @@ struct ChatsListView: View {
         if viewModel == nil {
             viewModel = ChatsListViewModel(appState: appState)
         }
+        showMediaLibrary = false
         showSettings = true
     }
 
