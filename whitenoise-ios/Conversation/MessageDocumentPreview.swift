@@ -152,10 +152,18 @@ nonisolated struct MarkdownDocumentPreview: Equatable, Sendable {
     }
 }
 
-nonisolated struct SharedContactPreview: Equatable {
+nonisolated struct SharedContactPreview: Equatable, Sendable {
     let name: String?
     let emails: [String]
     let phones: [String]
+
+    var primaryPhone: String? { phones.first }
+    var primaryEmail: String? { emails.first }
+
+    /// Concise contact lines shown inside the inline bubble row (first phone, then first email).
+    var summaryLines: [String] {
+        [primaryPhone, primaryEmail].compactMap { $0 }
+    }
 
     init?(data: Data) {
         guard data.count <= DocumentPreviewFormat.contact.byteLimit,
@@ -166,6 +174,62 @@ nonisolated struct SharedContactPreview: Equatable {
         emails = contact.emailAddresses.compactMap { ContentSanitizer.compactSingleLine($0.value as String, maxLength: 320) }
         phones = contact.phoneNumbers.compactMap { ContentSanitizer.compactSingleLine($0.value.stringValue, maxLength: 64) }
         guard name != nil || !emails.isEmpty || !phones.isEmpty else { return nil }
+    }
+
+    /// Fallback parser matching Android's `parseSharedContactFromText` heuristic for
+    /// contact-share captions when vCard bytes are unavailable or malformed.
+    /// Requires at least one phone or email so an external `.vcf` with an ordinary
+    /// text caption keeps its plain file-row rendering.
+    init?(caption: String) {
+        guard caption.count <= 4_096 else { return nil }
+        let lines = caption
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty, lines.count <= 12 else { return nil }
+
+        var parsedName: String?
+        var parsedPhones: [String] = []
+        var parsedEmails: [String] = []
+
+        for line in lines {
+            if line.contains("@"), !line.contains(where: \.isWhitespace) {
+                if parsedEmails.count < 5,
+                   let clean = ContentSanitizer.compactSingleLine(line, maxLength: 320) {
+                    parsedEmails.append(clean)
+                }
+            } else if Self.looksLikePhoneNumber(line) {
+                if parsedPhones.count < 5,
+                   let clean = ContentSanitizer.compactSingleLine(line, maxLength: 64) {
+                    parsedPhones.append(clean)
+                }
+            } else if parsedName == nil {
+                parsedName = ContentSanitizer.compactSingleLine(line, maxLength: 128)
+            }
+        }
+
+        guard !parsedPhones.isEmpty || !parsedEmails.isEmpty else { return nil }
+        self.name = parsedName
+        self.emails = parsedEmails
+        self.phones = parsedPhones
+    }
+
+    private static func looksLikePhoneNumber(_ line: String) -> Bool {
+        guard !line.isEmpty, line.count <= 64 else { return false }
+        var digits = 0
+        for scalar in line.unicodeScalars {
+            if scalar.value >= 0x30 && scalar.value <= 0x39 {
+                digits += 1
+            } else if scalar == "+" || scalar == "-" || scalar == " " || scalar == "(" || scalar == ")" || scalar == "." {
+                continue
+            } else {
+                return false
+            }
+        }
+        if line.hasPrefix("+") {
+            return digits >= 3
+        }
+        return digits >= 6
     }
 }
 
@@ -635,11 +699,11 @@ struct MessageDocumentPreviewSheet: View {
                 case .contact(let contact):
                     List {
                         if let name = contact.name { Text(verbatim: name).font(.headline) }
-                        ForEach(Array(contact.emails.enumerated()), id: \.offset) { _, value in
-                            Label { Text(verbatim: value) } icon: { Image(systemName: "envelope") }
-                        }
                         ForEach(Array(contact.phones.enumerated()), id: \.offset) { _, value in
                             Label { Text(verbatim: value) } icon: { Image(systemName: "phone") }
+                        }
+                        ForEach(Array(contact.emails.enumerated()), id: \.offset) { _, value in
+                            Label { Text(verbatim: value) } icon: { Image(systemName: "envelope") }
                         }
                     }
                 }
