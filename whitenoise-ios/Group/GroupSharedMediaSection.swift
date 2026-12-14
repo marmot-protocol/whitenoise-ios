@@ -219,22 +219,6 @@ nonisolated struct GroupSharedMediaThumbnailLoadGate: Equatable {
     }
 }
 
-/// Routes shared-media thumbnail loads so videos always enforce the bounded
-/// preview limit instead of pulling uncapped 512 MiB blobs into RAM.
-nonisolated enum GroupSharedMediaThumbnailLoader {
-    @MainActor
-    static func loadData(
-        for item: MessageMediaAttachment,
-        demand: AttachmentDemand,
-        using loader: ConversationMediaLoader
-    ) async throws -> Data {
-        if item.isVideo {
-            return try await loader.videoPreviewData(for: item, demand: demand)
-        }
-        return try await loader.data(for: item, demand: demand)
-    }
-}
-
 struct GroupSharedMediaThumbnail: View {
     let item: MessageMediaAttachment
     let onLoadMedia: ConversationMediaLoader
@@ -245,7 +229,6 @@ struct GroupSharedMediaThumbnail: View {
     @State private var thumbnail: UIImage?
     @State private var loads = GroupSharedMediaThumbnailLoadGate()
     @State private var didFail = false
-    @State private var overPreviewLimit = false
     @State private var awaitingManualDownload = false
 
     private let pointSize: CGFloat = 120
@@ -255,7 +238,7 @@ struct GroupSharedMediaThumbnail: View {
     }
 
     private var canOpenGallery: Bool {
-        thumbnail != nil || (item.isVideo && overPreviewLimit)
+        item.isVideo || thumbnail != nil
     }
 
     var body: some View {
@@ -286,6 +269,13 @@ struct GroupSharedMediaThumbnail: View {
                                 height: geometry.size.height
                             )
                             .clipped()
+                    } else if item.isVideo {
+                        MessageMediaPlaceholderBackground(
+                            thumbhash: item.reference?.thumbhash ?? item.thumbhash,
+                            fallbackSystemName: "play.rectangle",
+                            width: geometry.size.width,
+                            height: geometry.size.height
+                        )
                     } else if loads.isLoading {
                         ProgressView()
                             .controlSize(.small)
@@ -296,7 +286,7 @@ struct GroupSharedMediaThumbnail: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if item.isVideo, thumbnail != nil || overPreviewLimit {
+                    if item.isVideo {
                         Image(systemName: "play.fill")
                             .font(.headline)
                             .foregroundStyle(.white)
@@ -322,9 +312,18 @@ struct GroupSharedMediaThumbnail: View {
             thumbnail = poster
         }
         .task(id: [item.id, MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)]) {
-            guard !restoreCachedThumbnail() else { return }
+            let hasCached = restoreCachedThumbnail()
+            if item.isVideo {
+                _ = await onLoadMedia.prefetchVideo(
+                    item,
+                    isVisible: true,
+                    allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.video)
+                )
+                return
+            }
+            guard !hasCached else { return }
             let autoDownloadAllowed = allowsAutomaticMediaLoads
-                && MediaAutoDownloadStore.shared.shouldAutoDownload(item.isVideo ? .video : .image)
+                && MediaAutoDownloadStore.shared.shouldAutoDownload(.image)
             guard let demand = GroupSharedMediaThumbnailDemand.onAppear(autoDownloadAllowed: autoDownloadAllowed) else {
                 awaitingManualDownload = !didFail
                 return
@@ -349,10 +348,7 @@ struct GroupSharedMediaThumbnail: View {
             return true
         }
         if item.isVideo,
-           let cached = MessageVideoThumbnailDecoder.cachedThumbnail(
-            for: cacheKey,
-            maxPixelSize: maxPixelSize
-           ) ?? MessageVideoThumbnailDecoder.cachedThumbnail(
+           let cached = item.thumbnail ?? MessageVideoThumbnailDecoder.cachedThumbnail(
             for: MessageVideoThumbnailPresentation.cacheKey(for: item),
             maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
            )
@@ -367,6 +363,7 @@ struct GroupSharedMediaThumbnail: View {
 
     @MainActor
     private func load(demand: AttachmentDemand) async {
+        guard item.isImage else { return }
         if demand != .retry, restoreCachedThumbnail() { return }
         let maxPixelSize = maxThumbnailPixelSize
         let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)
@@ -375,57 +372,27 @@ struct GroupSharedMediaThumbnail: View {
         // automatic transfer instead of being dropped behind it.
         let load = loads.begin()
         didFail = false
-        overPreviewLimit = false
         awaitingManualDownload = false
         defer { loads.finish(load) }
         do {
-            let producerEpoch = MessageMediaCache.currentProducerEpoch()
-            let data = try await GroupSharedMediaThumbnailLoader.loadData(
-                for: item,
-                demand: demand,
-                using: onLoadMedia
-            )
+            let data = try await onLoadMedia.data(for: item, demand: demand)
             guard !Task.isCancelled, loads.owns(load) else { return }
-            if item.isImage {
-                guard let decoded = await MessageMediaThumbnailDecoder.image(
-                    data: data,
-                    maxPixelSize: maxPixelSize,
-                    scale: displayScale
-                ) else {
-                    if loads.owns(load) { didFail = demand.failureOffersRetry }
-                    return
-                }
-                guard loads.owns(load) else { return }
-                MessageMediaThumbnailDecoder.store(
-                    decoded,
-                    sourceData: data,
-                    for: cacheKey,
-                    maxPixelSize: maxPixelSize
-                )
-                thumbnail = decoded
-            } else if item.isVideo,
-                      let url = await MediaPlaybackFileStore.fileURL(for: item, data: data, producerEpoch: producerEpoch),
-                      let decoded = await MessageVideoThumbnailDecoder.thumbnail(
-                        url: url,
-                        maxPixelSize: maxPixelSize,
-                        scale: displayScale
-                      ),
-                      loads.owns(load)
-            {
-                MessageVideoThumbnailDecoder.store(
-                    decoded,
-                    for: cacheKey,
-                    maxPixelSize: maxPixelSize
-                )
-                thumbnail = decoded
-            } else if loads.owns(load) {
-                didFail = demand.failureOffersRetry
+            guard let decoded = await MessageMediaThumbnailDecoder.image(
+                data: data,
+                maxPixelSize: maxPixelSize,
+                scale: displayScale
+            ) else {
+                if loads.owns(load) { didFail = demand.failureOffersRetry }
+                return
             }
-        } catch AttachmentReadError.previewLimitExceeded {
-            if loads.owns(load), item.isVideo {
-                overPreviewLimit = true
-                didFail = false
-            }
+            guard loads.owns(load) else { return }
+            MessageMediaThumbnailDecoder.store(
+                decoded,
+                sourceData: data,
+                for: cacheKey,
+                maxPixelSize: maxPixelSize
+            )
+            thumbnail = decoded
         } catch is CancellationError {
             return
         } catch {

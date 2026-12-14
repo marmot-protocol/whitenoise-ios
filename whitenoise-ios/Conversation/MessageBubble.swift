@@ -118,11 +118,13 @@ final class ConversationMediaLoader {
         return url
     }
 
-    func videoPreviewData(for media: MessageMediaAttachment, demand: AttachmentDemand = .automatic) async throws -> Data {
-        var preview = media
-        // Larger movies can supply their poster from the file opened for playback.
-        preview.previewByteLimit = 32 * 1024 * 1024
-        return try await data(for: preview, demand: demand)
+    /// Admits a visible video slot under the automatic download policy without
+    /// reading container bytes into host memory or parsing them with AVFoundation.
+    @discardableResult
+    func prefetchVideo(_ media: MessageMediaAttachment, isVisible: Bool, allowed: Bool,
+                       alreadyAdmitted: Bool = false) async -> Int? {
+        guard media.isVideo, isVisible, allowed, !alreadyAdmitted else { return nil }
+        return await admitAutomaticAttachment(media)
     }
 
     /// A file for the share sheet. MDK's handoff lease when it has a source slot for
@@ -3044,7 +3046,7 @@ private struct MessageMediaTile: View {
     }
 }
 
-private struct MessageMediaPlaceholderBackground: View {
+struct MessageMediaPlaceholderBackground: View {
     let thumbhash: String?
     let fallbackSystemName: String?
     let width: CGFloat
@@ -3111,7 +3113,7 @@ private struct MessageReplyMediaThumbnail: View {
                     .scaledToFill()
             } else if item.isImage || item.isVideo {
                 MessageMediaPlaceholderBackground(
-                    thumbhash: item.reference?.thumbhash,
+                    thumbhash: item.reference?.thumbhash ?? item.thumbhash,
                     fallbackSystemName: item.isVideo ? "play.rectangle" : "photo",
                     width: side,
                     height: side
@@ -3188,36 +3190,19 @@ private struct MessageReplyMediaThumbnail: View {
 
         guard item.isVideo else { return }
         let cacheKey = MessageVideoThumbnailPresentation.cacheKey(for: item)
-        let cached = MessageVideoThumbnailDecoder.cachedThumbnail(for: cacheKey, maxPixelSize: maxPixelSize)
-            ?? MessageVideoThumbnailDecoder.cachedThumbnail(for: cacheKey, maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize)
-        if let cached {
+        if let cached = MessageVideoThumbnailDecoder.cachedThumbnail(
+            for: cacheKey,
+            maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
+        ) {
             image = cached
             loadedItemID = item.id
             return
         }
-        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.video) else { return }
-        let producerEpoch = MessageMediaCache.currentProducerEpoch()
-        let revision = AttachmentPresentationState.shared.revision
-        guard let data = try? await onLoadMedia.videoPreviewData(for: item), !Task.isCancelled,
-              revision == AttachmentPresentationState.shared.revision else { return }
-        guard let url = await MediaPlaybackFileStore.fileURL(
-            for: item,
-            data: data,
-            producerEpoch: producerEpoch
-        ), !Task.isCancelled else { return }
-        guard let thumbnail = await MessageVideoThumbnailDecoder.thumbnail(
-            url: url,
-            maxPixelSize: maxPixelSize,
-            scale: displayScale
-        ), !Task.isCancelled, producerEpoch == MessageMediaCache.currentProducerEpoch(),
-           revision == AttachmentPresentationState.shared.revision else { return }
-        MessageVideoThumbnailDecoder.store(
-            thumbnail,
-            for: cacheKey,
-            maxPixelSize: maxPixelSize
+        _ = await onLoadMedia.prefetchVideo(
+            item,
+            isVisible: isTimelineRowVisible,
+            allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.video)
         )
-        image = thumbnail
-        loadedItemID = item.id
     }
 
     private func mediaData() async -> Data? {
@@ -3345,26 +3330,15 @@ private struct MessageVideoAttachmentView: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @State private var previewThumbnail: UIImage?
     @State private var localDuration: Double?
-    @State private var lastRead: (request: TimelineMediaTaskID, overPreviewLimit: Bool)?
-    @Environment(\.displayScale) private var displayScale
+    @State private var lastAdmittedRequest: TimelineMediaTaskID?
     @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
-
-    private func maxThumbnailPixelSize(scale: CGFloat) -> Int {
-        max(1, Int(ceil(max(width, height) * scale)))
-    }
 
     private var thumbnailCacheKey: String {
         MessageVideoThumbnailPresentation.cacheKey(for: item)
     }
 
     private var displayThumbnail: UIImage? {
-        item.thumbnail
-            ?? previewThumbnail
-            ?? MessageVideoThumbnailDecoder.cachedThumbnail(
-                for: thumbnailCacheKey,
-                maxPixelSize: maxThumbnailPixelSize(scale: displayScale)
-            )
-            ?? playedPoster
+        item.thumbnail ?? previewThumbnail ?? playedPoster
     }
 
     private var playedPoster: UIImage? {
@@ -3372,15 +3346,15 @@ private struct MessageVideoAttachmentView: View {
             maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize)
     }
 
-    private struct PreviewRequest: Equatable {
-        let media: TimelineMediaTaskID
-        let showsDuration: Bool
-    }
-
-    private var previewRequest: PreviewRequest {
-        PreviewRequest(media: TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
-            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads), source: AttachmentHandoffSource(item)),
-            showsDuration: showsBadges && showsDuration)
+    private var previewRequest: TimelineMediaTaskID {
+        TimelineMediaTaskID(
+            contentID: item.id,
+            isVisible: isTimelineRowVisible,
+            policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(
+                allowingAutomaticLoads: allowsAutomaticMediaLoads
+            ),
+            source: AttachmentHandoffSource(item)
+        )
     }
 
     var body: some View {
@@ -3391,7 +3365,7 @@ private struct MessageVideoAttachmentView: View {
                     .frame(width: width, height: height)
                     .clipped()
             } else {
-                MessageMediaPlaceholderBackground(thumbhash: item.reference?.thumbhash,
+                MessageMediaPlaceholderBackground(thumbhash: item.reference?.thumbhash ?? item.thumbhash,
                     fallbackSystemName: "play.rectangle", width: width, height: height, usesSentBubbleColors: isFromMe)
             }
             if showsBadges {
@@ -3415,67 +3389,16 @@ private struct MessageVideoAttachmentView: View {
             localDuration = MessageVideoThumbnailDecoder.duration(for: thumbnailCacheKey)
         }
         .task(id: previewRequest) {
-            let request = previewRequest.media
-            guard request.isVisible, allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.video),
-                  lastRead?.request != request || lastRead?.overPreviewLimit != true else { return }
-            let needsPoster = displayThumbnail == nil
-            let needsDuration = previewRequest.showsDuration && item.durationSeconds == nil
-                && localDuration == nil && MessageVideoThumbnailDecoder.duration(for: thumbnailCacheKey) == nil
-            guard needsPoster || needsDuration else {
-                // Metadata can come from identical bytes in another message. Admit this
-                // slot under the Videos preference without decoding the movie again.
-                guard lastRead?.request != request, await onLoadMedia.admitAutomaticAttachment(item) != nil, !Task.isCancelled else { return }
-                // A local hash overlay can disappear independently of this request.
-                if item.localData == nil { lastRead = (request, false) }
-                return
-            }
-            let epoch = MessageMediaCache.currentProducerEpoch()
-            let data: Data
-            do {
-                data = try await onLoadMedia.videoPreviewData(for: item)
-            } catch AttachmentReadError.previewLimitExceeded(let size) {
-                // An unknown size can become available later. Known oversize files get a poster on playback.
-                if size != nil, item.localData == nil, !Task.isCancelled { lastRead = (request, true) }
-                return
-            } catch { return }
-            guard !Task.isCancelled else { return }
-            if item.localData == nil { lastRead = (request, false) }
-            guard let url = await MediaPlaybackFileStore.fileURL(for: item, data: data, producerEpoch: epoch),
-                  !Task.isCancelled else { return }
-            if needsDuration {
-                let time = try? await AVURLAsset(url: url).load(.duration)
-                guard !Task.isCancelled else { return }
-                if let seconds = time?.seconds, seconds.isFinite, seconds > 0 {
-                    localDuration = seconds
-                    MessageVideoThumbnailDecoder.store(duration: seconds, for: thumbnailCacheKey)
-                }
-            }
-            if needsPoster { await loadPreviewThumbnail(from: url, scale: displayScale) }
+            let request = previewRequest
+            guard await onLoadMedia.prefetchVideo(
+                item,
+                isVisible: request.isVisible,
+                allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.video),
+                alreadyAdmitted: lastAdmittedRequest == request
+            ) != nil, !Task.isCancelled else { return }
+            // A local hash overlay can disappear independently of this request.
+            if item.localData == nil { lastAdmittedRequest = request }
         }
-    }
-
-    private func loadPreviewThumbnail(from url: URL, scale: CGFloat) async {
-        guard item.thumbnail == nil, previewThumbnail == nil else { return }
-        if let cached = MessageVideoThumbnailDecoder.cachedThumbnail(
-            for: thumbnailCacheKey,
-            maxPixelSize: maxThumbnailPixelSize(scale: scale)
-        ) {
-            previewThumbnail = cached
-            return
-        }
-        let result = await MessageVideoThumbnailDecoder.thumbnail(
-            url: url,
-            maxPixelSize: maxThumbnailPixelSize(scale: scale),
-            scale: scale
-        )
-        guard !Task.isCancelled else { return }
-        guard let thumbnail = result else { return }
-        previewThumbnail = thumbnail
-        MessageVideoThumbnailDecoder.store(
-            thumbnail,
-            for: thumbnailCacheKey,
-            maxPixelSize: maxThumbnailPixelSize(scale: scale)
-        )
     }
 }
 
@@ -4497,10 +4420,27 @@ private enum MediaFullscreenDismiss {
 }
 
 nonisolated enum MessageMediaFullscreenGalleryPresentation {
-    static func videoDemand(onSelection: AttachmentDemand, waitForPlay: Bool, playRequest: Int,
-                            handledRequest: Int, afterFailure: Bool) -> AttachmentDemand? {
+    static func videoDemand(onSelection: AttachmentDemand, waitForPlay: Bool, resumeConfirmed: Bool = false,
+                            playRequest: Int, handledRequest: Int, afterFailure: Bool) -> AttachmentDemand? {
         if playRequest != handledRequest { return .userTap(afterFailure: afterFailure) }
-        return waitForPlay && playRequest == 0 ? nil : onSelection
+        if waitForPlay && playRequest == 0 { return nil }
+        // Never hand an unplayed received video container to AVPlayer on a passive swipe.
+        return onSelection.isUserInitiated || resumeConfirmed ? onSelection : nil
+    }
+
+    /// Determines whether Save/Share/Forward can be enabled for a passively selected
+    /// video without constructing `AVPlayer` or reading container bytes into RAM.
+    @MainActor
+    static func prepareVideoExportWithoutPlayer(
+        item: MessageMediaAttachment,
+        initialMediaData: Data?,
+        waitForPlay: Bool,
+        using loader: ConversationMediaLoader
+    ) async -> (ready: Bool, data: Data?) {
+        guard !waitForPlay else { return (false, nil) }
+        if let initialMediaData { return (true, initialMediaData) }
+        guard await loader.admitAutomaticAttachment(item) != nil else { return (false, nil) }
+        return (true, nil)
     }
 
     @MainActor static func prepareVideo(_ player: AVPlayer, demand: AttachmentDemand, resumeConfirmed: Bool = false) {
@@ -4750,7 +4690,7 @@ struct MessageMediaFullscreenGalleryView: View {
             item: source,
             isSelected: item.id == selectedItemID,
             initialImageData: preparedMedia.flatMap { item.canUseBytesPrepared(for: $0.item) ? $0.data : nil } ?? gallery.initialData(for: source),
-            selectionDemand: gallery.transcriptCaptions == nil ? .explicit
+            selectionDemand: gallery.transcriptCaptions == nil && !item.isVideo ? .explicit
                 : selection.demand(for: item.id, allowsOpeningDemand: !restored && transcriptHistory?.allowsOpeningDemand != false),
             waitsForRestoredPlay: restored && item.id == selection.openingID,
             resumeConfirmedVideo: selection.resumingVideoID == item.id,
@@ -5066,12 +5006,20 @@ private struct MessageMediaFullscreenVideoPage: View {
     @Environment(\.displayScale) private var displayScale
 
     @State private var videoAspectRatio: CGFloat?
+    @State private var thumbhashPlaceholder: UIImage?
     @State private var playRequest = 0
     @State private var handledPlayRequest = 0
     @State private var player: AVPlayer?
     @State private var audioSession = ObservableVideoPlaybackAudioSession()
     @State private var isLoading = false
     @State private var didFail = false
+
+    private var playedPoster: UIImage? {
+        MessageVideoThumbnailDecoder.cachedThumbnail(
+            for: MessageVideoThumbnailPresentation.cacheKey(for: item),
+            maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -5098,8 +5046,8 @@ private struct MessageMediaFullscreenVideoPage: View {
                 } else {
                     VideoPlayer(player: player).ignoresSafeArea()
                 }
-            } else if let thumbnail = item.thumbnail {
-                Image(uiImage: thumbnail)
+            } else if let preview = item.thumbnail ?? playedPoster ?? thumbhashPlaceholder {
+                Image(uiImage: preview)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -5130,14 +5078,37 @@ private struct MessageMediaFullscreenVideoPage: View {
             }
         }
         .contentShape(Rectangle())
+        .task(id: item.reference?.thumbhash ?? item.thumbhash) {
+            thumbhashPlaceholder = nil
+            guard let thumbhash = item.reference?.thumbhash ?? item.thumbhash else { return }
+            let decoded = await ThumbHashImageCache.shared.image(for: thumbhash)
+            guard !Task.isCancelled else { return }
+            thumbhashPlaceholder = decoded
+        }
         .task(id: isSelected ? playRequest : nil) {
             guard isSelected else {
                 releasePlayback()
                 return
             }
-            guard let demand = MessageMediaFullscreenGalleryPresentation.videoDemand(onSelection: selectionDemand,
-                waitForPlay: waitsForRestoredPlay, playRequest: playRequest, handledRequest: handledPlayRequest,
-                afterFailure: didFail) else { return }
+            guard let demand = MessageMediaFullscreenGalleryPresentation.videoDemand(
+                onSelection: selectionDemand,
+                waitForPlay: waitsForRestoredPlay,
+                resumeConfirmed: resumeConfirmedVideo,
+                playRequest: playRequest,
+                handledRequest: handledPlayRequest,
+                afterFailure: didFail
+            ) else {
+                let prepared = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+                    item: item,
+                    initialMediaData: initialMediaData,
+                    waitForPlay: waitsForRestoredPlay,
+                    using: onLoadMedia
+                )
+                if prepared.ready, !Task.isCancelled, isSelected {
+                    onData(prepared.data)
+                }
+                return
+            }
             handledPlayRequest = playRequest
             await loadVideo(demand: demand)
         }
@@ -5177,10 +5148,8 @@ private struct MessageMediaFullscreenVideoPage: View {
             MessageMediaFullscreenGalleryPresentation.prepareVideo(next, demand: demand, resumeConfirmed: resumeConfirmedVideo)
             pendingVideo?.observe(next)
             audioSession.attach(to: next)
-            if isTranscriptMediaSheet {
-                isLoading = false
-                await MessageVideoThumbnailDecoder.cachePlayedPreview(for: item, url: url, scale: displayScale)
-            }
+            isLoading = false
+            await MessageVideoThumbnailDecoder.cachePlayedPreview(for: item, url: url, scale: displayScale)
         } catch {
             guard !Task.isCancelled, isSelected else { return }
             productOutcome = .failure

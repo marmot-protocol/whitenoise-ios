@@ -370,6 +370,8 @@ struct GroupDetailsView: View {
             try await viewModel.data(for: media)
         } playbackFileURL: { media in
             try await viewModel.playbackFileURL(for: media)
+        } admitAutomaticAttachment: { media in
+            await viewModel.admitAutomaticAttachment(for: media)
         }
     }
 
