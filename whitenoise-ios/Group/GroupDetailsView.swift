@@ -226,7 +226,7 @@ struct GroupDetailsView: View {
         .sheet(isPresented: $model.showAddMembers) {
             AddMembersSheet(
                 normalize: { try await appState.currentMarmotClient().normalizeMemberRef(memberRef: $0) },
-                onSubmit: { refs in try await model.invite(refs: refs, using: appState) },
+                onSubmit: { submission in try await model.invite(submission, using: appState) },
                 excludedAccountIds: AddMembersPresentation.excludedInviteAccountIds(
                     activeAccountIdHex: appState.activeAccount?.accountIdHex,
                     members: viewModel.members,
@@ -236,6 +236,9 @@ struct GroupDetailsView: View {
             )
             .groupChangeAdvisoryAlert(model.advisoryPrompter)
             .appAppearance()
+        }
+        .onChange(of: viewModel.canInviteMembers) { _, _ in
+            model.reconcileInviteAccess()
         }
         .onChange(of: model.canEditRetention) { _, _ in
             model.reconcileRetentionEditorAccess()
