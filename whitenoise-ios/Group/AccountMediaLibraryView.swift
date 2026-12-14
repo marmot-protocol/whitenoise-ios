@@ -8,11 +8,12 @@ struct AccountMediaLibraryView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     var chatsViewModel: ChatsListViewModel?
+    @Binding var selectedMessageTarget: ChatsListView.ChatNavigationTarget?
 
     @State private var model = AccountAttachmentLibraryModel()
     @State private var downloader = ConversationMediaDownloader()
+    @State private var filterChats: [ChatsListViewModel.Item] = []
     @State private var gallery: MessageMediaGallery?
-    @State private var selectedMessageTarget: ChatsListView.ChatNavigationTarget?
     @State private var loadingFileID: String?
     @State private var fileShareControl: MediaFileTransferControlFfi?
     @State private var fileShare: AttachmentShareFile?
@@ -68,7 +69,8 @@ struct AccountMediaLibraryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $model.searchText, prompt: "Search files")
         .toolbar {
-            if let chats = chatsViewModel?.items, !chats.isEmpty {
+            let chats = effectiveFilterChats
+            if !chats.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     chatFilterMenu(chats: chats)
                 }
@@ -97,6 +99,9 @@ struct AccountMediaLibraryView: View {
         }
         .task(id: availability) {
             downloader.resume()
+            if scope != nil, let chatsViewModel {
+                filterChats = await chatsViewModel.allChatFilterItems()
+            }
             await model.load(using: appState)
             guard scope != nil else { return }
             while !Task.isCancelled {
@@ -106,12 +111,20 @@ struct AccountMediaLibraryView: View {
         }
         .onChange(of: appState.activeAccountRef) { _, _ in
             selectedMessageTarget = nil
+            filterChats = []
             gallery = nil
             fileShare = nil
             cancelPendingFileShare()
             Task {
                 await downloader.stopAndDrain()
                 downloader.resume()
+            }
+        }
+        .onChange(of: model.visualItems.map(\.attachment.id)) { _, validAttachmentIDs in
+            guard let current = gallery else { return }
+            let validSet = Set(validAttachmentIDs)
+            if current.items.contains(where: { !validSet.contains($0.id) }) {
+                gallery = nil
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppLanguage.didChangeNotification)) { _ in
@@ -174,14 +187,31 @@ struct AccountMediaLibraryView: View {
                 appState: appState,
                 control: control
             )
+        } admitAutomaticAttachment: { media in
+            guard let item = model.itemByAttachmentID[media.id], !item.metadataLimited else {
+                return nil
+            }
+            return await downloader.admitAutomaticAttachment(
+                for: media,
+                groupIdHex: item.groupIdHex,
+                appState: appState
+            )
         }
     }
 
     // MARK: - Chat filter
 
+    private var effectiveFilterChats: [ChatsListViewModel.Item] {
+        filterChats.isEmpty ? (chatsViewModel?.items ?? []) : filterChats
+    }
+
+    private func chatTitle(for groupIdHex: String) -> String? {
+        filterChats.first(where: { $0.id == groupIdHex })?.title
+            ?? chatsViewModel?.item(groupIdHex: groupIdHex)?.title
+    }
+
     private func chatFilterMenu(chats: [ChatsListViewModel.Item]) -> some View {
-        let selectedTitle = model.selectedGroupIdHex
-            .flatMap { chatsViewModel?.item(groupIdHex: $0)?.title }
+        let selectedTitle = model.selectedGroupIdHex.flatMap { chatTitle(for: $0) }
         return Menu {
             Button {
                 Task { await model.selectGroupFilter(nil, using: appState) }
@@ -334,7 +364,7 @@ struct AccountMediaLibraryView: View {
 
     private func attachmentRow(_ item: AccountAttachmentItem) -> some View {
         let title = AccountAttachmentLibraryPresentation.rowTitle(for: item)
-        let chatTitle = chatsViewModel?.item(groupIdHex: item.groupIdHex)?.title
+        let chatTitle = chatTitle(for: item.groupIdHex)
         let subtitle = AccountAttachmentLibraryPresentation.subtitle(for: item, chatTitle: chatTitle)
         return HStack(spacing: 12) {
             Button {

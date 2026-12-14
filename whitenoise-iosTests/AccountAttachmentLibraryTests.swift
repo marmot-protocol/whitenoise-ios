@@ -266,6 +266,59 @@ struct AccountAttachmentLibraryTests {
         #expect(recorder.recordedQueries.last?.groups == ["group-a"])
         #expect(model.items.map(\.messageIdHex) == ["m2"])
     }
+
+    @Test func filterChangeDuringSameOwnerReadPauseInvalidatesPagesAndReloadsOnResume() async {
+        let groupAItem = makeEntry(
+            groupID: "group-a",
+            messageID: "m1",
+            slot: 0,
+            fileName: "alpha.pdf",
+            mediaType: "application/pdf",
+            category: .file,
+            timestamp: 100
+        )
+        let groupBItem = makeEntry(
+            groupID: "group-b",
+            messageID: "m2",
+            slot: 0,
+            fileName: "beta.mp4",
+            mediaType: "video/mp4",
+            category: .video,
+            timestamp: 200,
+            metadataLimited: true
+        )
+
+        let recorder = PageRecorder(responses: [
+            .page(entries: [groupAItem], version: version(1), nextCursor: nil, nextExpiry: nil),
+            .page(entries: [groupBItem], version: version(2), nextCursor: nil, nextExpiry: nil),
+        ])
+        let model = AccountAttachmentLibraryModel()
+        let scope = AccountAttachmentScope(account: "acc-a", accountID: "id-a", runtimeGeneration: 1)
+
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        #expect(model.items.map(\.groupIdHex) == ["group-a"])
+
+        // Runtime reads become temporarily unavailable (same owner scope, readable == nil)
+        // while the user changes the chat filter to group-b.
+        await model.selectGroupFilter(
+            "group-b",
+            scope: nil,
+            ownerScope: scope,
+            hasActiveAccount: true,
+            clientProvider: { recorder.client }
+        )
+        #expect(model.selectedGroupIdHex == "group-b")
+        #expect(model.items.isEmpty)
+
+        // When reads resume with a normal load (force: false), the new filter must be fetched.
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        #expect(recorder.recordedQueries.count == 2)
+        #expect(recorder.recordedQueries.last?.groups == ["group-b"])
+        #expect(model.items.map(\.groupIdHex) == ["group-b"])
+        let loaded = model.items.first
+        #expect(loaded != nil)
+        #expect(loaded.flatMap { model.itemByAttachmentID[$0.attachment.id]?.metadataLimited } == true)
+    }
 }
 
 // MARK: - Fixtures

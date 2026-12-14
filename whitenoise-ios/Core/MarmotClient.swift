@@ -810,8 +810,25 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.downloadMedia(accountRef: accountRef, groupIdHex: groupIdHex, reference: reference)
     }
 
-    func inviteMembersDetailed(accountRef: String, groupIdHex: String, memberRefs: [String]) async throws -> GroupInviteResultFfi {
-        try await marmot.inviteMembersDetailed(accountRef: accountRef, groupIdHex: groupIdHex, memberRefs: memberRefs)
+    func inviteMembersDetailed(
+        accountRef: String,
+        groupIdHex: String,
+        memberRefs: [String],
+        initialAdminRefs: [String] = []
+    ) async throws -> GroupInviteResultFfi {
+        if initialAdminRefs.isEmpty {
+            return try await marmot.inviteMembersDetailed(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                memberRefs: memberRefs
+            )
+        }
+        return try await marmot.inviteMembersDetailedWithInitialAdmins(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            memberRefs: memberRefs,
+            initialAdminRefs: initialAdminRefs
+        )
     }
 
     func acceptGroupInvite(accountRef: String, groupIdHex: String) async throws -> AppGroupRecordFfi {

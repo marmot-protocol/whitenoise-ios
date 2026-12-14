@@ -50,8 +50,11 @@ struct ChatsListView: View {
     @State private var showSettings = false
     @State private var showDevices = false
     @State private var showMediaLibrary = false
+    @State private var mediaLibrarySelectedTarget: ChatNavigationTarget?
     /// Regular width: Settings' Share and Connect, shown in the detail column.
     @State private var showShareInDetail = false
+    /// Increments on each Settings detail selection so re-tapping Share & Connect or Devices resets its stack.
+    @State private var settingsDetailResetGeneration = 0
     @State private var showChatSyncInfo = false
     @State private var showAddProfile = false
     @State private var dismissAddProfileAfterSettingsRemoval = false
@@ -186,8 +189,9 @@ struct ChatsListView: View {
 
 
     var body: some View {
+        let activeSpeechChat = showMediaLibrary ? mediaLibrarySelectedTarget : path.last
         liveList.modifier(ConversationSpeechSession(speech: conversationSpeech,
-            route: SpeechRoute(chat: path.last, settings: showSettings, account: appState.activeAccountRef,
+            route: SpeechRoute(chat: activeSpeechChat, settings: showSettings, account: appState.activeAccountRef,
                                generation: appState.runtimeGeneration)))
     }
 
@@ -204,7 +208,18 @@ struct ChatsListView: View {
                 NavigationSplitView(columnVisibility: $splitVisibility) {
                     splitSidebar(visibleRows: visibleRows, visibleRowIds: visibleRowIds, visibleRowsKey: visibleRowsKey)
                 } detail: {
-                    splitDetail
+                    // Explicit NavigationStack so ConversationView's Chat/Group Info,
+                    // sender profiles, and Share & Connect scanned profiles can push
+                    // inside the detail column. Resetting the stack's navigation
+                    // controller pops pushed pages when switching chats or Settings
+                    // detail screens without detaching the split detail column.
+                    NavigationStack {
+                        splitDetail
+                            .background {
+                                SplitDetailNavigationStackReset(token: splitDetailIdentity)
+                                    .accessibilityHidden(true)
+                            }
+                    }
                 }
                 // The column keeps its own pushed pages (e.g. Settings sub-pages), which
                 // an identity on its content does not clear. Rebuilding the split on a
@@ -220,7 +235,10 @@ struct ChatsListView: View {
                             LinkedDevicesView()
                         }
                         .navigationDestination(isPresented: $showMediaLibrary) {
-                            AccountMediaLibraryView(chatsViewModel: viewModel)
+                            AccountMediaLibraryView(
+                                chatsViewModel: viewModel,
+                                selectedMessageTarget: $mediaLibrarySelectedTarget
+                            )
                         }
                         .navigationDestination(isPresented: $showSettings) {
                             settingsScreen
@@ -237,7 +255,13 @@ struct ChatsListView: View {
             endSelectionMode()
             // A conversation from the previous account must not stay in the detail column.
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
+            mediaLibrarySelectedTarget = nil
             readerPlace = nil
+        }
+        .onChange(of: showMediaLibrary) { _, isOpen in
+            if !isOpen {
+                mediaLibrarySelectedTarget = nil
+            }
         }
         .onChange(of: sizeClass) { _, _ in
             // Width changes can make the stored chat restorable (e.g. after a compact start).
@@ -756,6 +780,7 @@ struct ChatsListView: View {
             Button {
                 showDevices = false
                 showShareInDetail = false
+                mediaLibrarySelectedTarget = nil
                 showMediaLibrary = true
             } label: {
                 Label("Media & Files", systemImage: "photo.on.rectangle.angled")
@@ -1417,6 +1442,7 @@ struct ChatsListView: View {
     /// Regular width: Settings' Devices and Share and Connect open in the detail column.
     private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
         showMediaLibrary = false
+        settingsDetailResetGeneration += 1
         switch destination {
         case .shareAndConnect:
             showDevices = false
@@ -1433,6 +1459,18 @@ struct ChatsListView: View {
         showSettings ? "settings" : "chats"
     }
 
+    private var splitDetailIdentity: ChatSplitDetailIdentity {
+        ChatSplitSelection.detailIdentity(
+            showDevices: showDevices,
+            showMediaLibrary: showMediaLibrary,
+            showSettings: showSettings,
+            showShareInDetail: showShareInDetail,
+            activeAccountIdHex: appState.activeAccount?.accountIdHex,
+            selectedNavigationId: path.last?.navigationId,
+            settingsDetailResetGeneration: settingsDetailResetGeneration
+        )
+    }
+
     /// Regular width: the detail shows Devices, Share and Connect from Settings,
     /// or the selected chat. Other Settings pages push within the sidebar. Back
     /// clears the chat and reveals the sidebar, so a hidden sidebar is never left without a way back.
@@ -1440,7 +1478,10 @@ struct ChatsListView: View {
         if showDevices {
             LinkedDevicesView()
         } else if showMediaLibrary {
-            AccountMediaLibraryView(chatsViewModel: viewModel)
+            AccountMediaLibraryView(
+                chatsViewModel: viewModel,
+                selectedMessageTarget: $mediaLibrarySelectedTarget
+            )
         } else if showSettings, showShareInDetail, let active = appState.activeAccount {
             ShareAndConnectView(accountIdHex: active.accountIdHex)
         } else if !showSettings, let target = path.last {

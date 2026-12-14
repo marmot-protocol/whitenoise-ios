@@ -244,4 +244,47 @@ struct InteractivePopGestureEnablerTests {
         #expect(outcomes.count == 1)
         #expect(outcomes.first?.0 == 1)
     }
+
+    @Test func swipingBackFromAPushedChildAllowsThePopWithoutNotifyingTheUnderlyingOwner() throws {
+        let (window, navigation, conversation) = try makeStack()
+        defer { window.isHidden = true }
+
+        var state = InteractivePopTransitionState()
+        var begins = 0
+        var outcomes: [(Int, Bool)] = []
+        let controller = InteractivePopGestureController(
+            onBegin: {
+                begins += 1
+                return state.begin(isComposerFocused: false)
+            },
+            onFinish: { epoch, isCancelled in
+                outcomes.append((epoch, isCancelled))
+                _ = state.finish(epoch: epoch, isCancelled: isCancelled)
+            }
+        )
+        attach(controller, to: conversation, in: window)
+
+        // Push Chat Info / Profile above the conversation with a visible nav bar.
+        let details = UIViewController()
+        navigation.setNavigationBarHidden(false, animated: false)
+        navigation.pushViewController(details, animated: false)
+        window.layoutIfNeeded()
+
+        let recognizer = try #require(navigation.interactivePopGestureRecognizer)
+        #expect(controller.gestureRecognizerShouldBegin(recognizer))
+        #expect(begins == 0)
+        #expect(!state.isNavigating)
+        controller.completeTransition(isCancelled: false)
+        #expect(outcomes.isEmpty)
+        #expect(!state.isNavigating)
+
+        // Once back on the conversation itself, swiping back begins its pop normally.
+        navigation.popViewController(animated: false)
+        navigation.setNavigationBarHidden(true, animated: false)
+        window.layoutIfNeeded()
+
+        #expect(controller.gestureRecognizerShouldBegin(recognizer))
+        #expect(begins == 1)
+        #expect(state.isNavigating)
+    }
 }

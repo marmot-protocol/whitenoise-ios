@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import MarmotKit
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -649,23 +650,148 @@ struct MediaAcquisitionIntentTests {
         #expect(finalEntries == [publishedURL.lastPathComponent])
     }
 
-    @Test func sharedMediaThumbnailVideoLoadsApplyVideoPreviewByteLimit() async throws {
-        var recorded: [(mediaType: String, demand: AttachmentDemand, limit: Int?)] = []
-        let loader = ConversationMediaLoader { item in
-            recorded.append((item.mediaType, item.demand, item.previewByteLimit))
-            return Data([1, 2, 3])
-        }
+    @Test func automaticVideoPrefetchAdmitsSlotWithoutReadingBytesOrOpeningPlaybackFile() async throws {
+        var byteReads = 0
+        var playbackFileOpens = 0
+        var admittedIDs: [String] = []
+        let loader = ConversationMediaLoader(
+            { _ in
+                byteReads += 1
+                return Data([1, 2, 3])
+            },
+            playbackFileURL: { _ in
+                playbackFileOpens += 1
+                return FileManager.default.temporaryDirectory.appendingPathComponent("should-not-open.mp4")
+            },
+            admitAutomaticAttachment: { item in
+                admittedIDs.append(item.id)
+                return 4_096
+            }
+        )
         let video = attachment("video/mp4")
         let image = attachment("image/jpeg")
 
-        _ = try await GroupSharedMediaThumbnailLoader.loadData(for: video, demand: .automatic, using: loader)
-        _ = try await GroupSharedMediaThumbnailLoader.loadData(for: video, demand: .explicit, using: loader)
-        _ = try await GroupSharedMediaThumbnailLoader.loadData(for: image, demand: .explicit, using: loader)
+        // Hidden, disallowed, already-admitted, and non-video requests must not admit or read bytes.
+        #expect(await loader.prefetchVideo(video, isVisible: false, allowed: true) == nil)
+        #expect(await loader.prefetchVideo(video, isVisible: true, allowed: false) == nil)
+        #expect(await loader.prefetchVideo(video, isVisible: true, allowed: true, alreadyAdmitted: true) == nil)
+        #expect(await loader.prefetchVideo(image, isVisible: true, allowed: true) == nil)
+        #expect(admittedIDs.isEmpty)
 
-        #expect(recorded.count == 3)
-        #expect(recorded[0].demand == .automatic && recorded[0].limit != nil)
-        #expect(recorded[1].demand == .explicit && recorded[1].limit != nil)
-        #expect(recorded[2].demand == .explicit && recorded[2].limit == nil)
+        // Visible, policy-allowed video prefetches bytes through MDK without reading bytes into Swift
+        // memory or creating a playback file for AVFoundation container parsing.
+        #expect(await loader.prefetchVideo(video, isVisible: true, allowed: true) == 4_096)
+        #expect(admittedIDs == [video.id])
+        #expect(byteReads == 0)
+        #expect(playbackFileOpens == 0)
+    }
+
+    @Test func hostedVideoViewsPrefetchWithoutReadingBytesOrParsingContainersBeforeTap() async throws {
+        var byteReads = 0
+        var playbackFileOpens = 0
+        var admittedIDs: Set<String> = []
+        let loader = ConversationMediaLoader(
+            { _ in
+                byteReads += 1
+                return Data([1, 2, 3])
+            },
+            playbackFileURL: { _ in
+                playbackFileOpens += 1
+                return FileManager.default.temporaryDirectory.appendingPathComponent("should-not-open.mp4")
+            },
+            admitAutomaticAttachment: { item in
+                admittedIDs.insert(item.id)
+                return 4_096
+            }
+        )
+
+        let timelineVideo = MessageMediaAttachment(
+            id: "hosted-timeline-video-\(UUID().uuidString)",
+            reference: nil,
+            fileName: "timeline.mp4",
+            mediaType: "video/mp4",
+            dim: "320x240",
+            localData: nil,
+            durationSeconds: 12
+        )
+        let replyVideo = MessageMediaAttachment(
+            id: "hosted-reply-video-\(UUID().uuidString)",
+            reference: nil,
+            fileName: "reply.mp4",
+            mediaType: "video/mp4",
+            dim: "320x240",
+            localData: nil
+        )
+        let sharedVideo = MessageMediaAttachment(
+            id: "hosted-shared-video-\(UUID().uuidString)",
+            reference: nil,
+            fileName: "shared.mp4",
+            mediaType: "video/mp4",
+            dim: "320x240",
+            localData: nil
+        )
+
+        let record = AppMessageRecordFfi(
+            messageIdHex: "video-msg",
+            direction: "received",
+            groupIdHex: "group",
+            sender: "peer",
+            plaintext: "",
+            contentTokens: .emptyDocument,
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 1,
+            receivedAt: 1
+        )
+        let reply = ConversationReplyPreview(
+            name: "Peer",
+            text: "Video",
+            media: replyVideo
+        )
+        let state = AppState.test()
+        let host = UIHostingController(
+            rootView: VStack {
+                MessageBubble(
+                    record: record,
+                    status: .received,
+                    replyPreview: reply,
+                    mediaItems: [timelineVideo],
+                    onLoadMedia: loader
+                )
+                GroupSharedMediaThumbnail(
+                    item: sharedVideo,
+                    onLoadMedia: loader,
+                    onOpen: { _ in }
+                )
+                .frame(width: 120, height: 120)
+            }
+            .environment(\.allowsAutomaticMediaLoads, true)
+            .environment(\.timelineRowIsVisible, true)
+            .environment(state)
+        )
+
+        try await withHostedWindow(host) { window in
+            window.layoutIfNeeded()
+            if MediaAutoDownloadStore.shared.shouldAutoDownload(.video) {
+                try await eventually {
+                    admittedIDs.isSuperset(of: [timelineVideo.id, replyVideo.id, sharedVideo.id])
+                }
+            } else {
+                await Task.yield()
+                await Task.yield()
+            }
+        }
+
+        #expect(byteReads == 0)
+        #expect(playbackFileOpens == 0)
+        for video in [timelineVideo, replyVideo, sharedVideo] {
+            let key = MessageVideoThumbnailPresentation.cacheKey(for: video)
+            #expect(MessageVideoThumbnailDecoder.cachedThumbnail(
+                for: key,
+                maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
+            ) == nil)
+            #expect(MessageVideoThumbnailDecoder.duration(for: key) == nil)
+        }
     }
 }
 

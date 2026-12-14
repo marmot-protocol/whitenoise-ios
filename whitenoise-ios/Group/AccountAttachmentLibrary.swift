@@ -299,6 +299,7 @@ final class AccountAttachmentLibraryModel {
     private(set) var visualItems: [AccountAttachmentItem] = []
     private(set) var visualMonthSections: [SharedMediaLibraryPresentation.MonthSection] = []
     private(set) var itemByID: [String: AccountAttachmentItem] = [:]
+    private(set) var itemByAttachmentID: [String: AccountAttachmentItem] = [:]
     private(set) var groupIdByAttachmentID: [String: String] = [:]
 
     var category: AccountAttachmentCategory = .all {
@@ -326,6 +327,7 @@ final class AccountAttachmentLibraryModel {
     private var cursor: AccountAttachmentHistoryClient.CursorBox?
     private var canLoadMore = true
     private var didLoad = false
+    private var loadedQuery: AccountAttachmentQueryFfi?
     private var generation = 0
     private var filterOwnerAccount: String?
     private let pageLimit: UInt32
@@ -409,7 +411,11 @@ final class AccountAttachmentLibraryModel {
     ) async {
         guard let newScope else {
             if let ownerScope, scope == ownerScope {
-                if isLoading {
+                if force || loadedQuery != currentQuery {
+                    generation &+= 1
+                    isLoading = false
+                    resetPages()
+                } else if isLoading {
                     generation &+= 1
                     isLoading = false
                 }
@@ -441,9 +447,10 @@ final class AccountAttachmentLibraryModel {
             resetPages()
         }
 
-        guard !isLoading || force, force || nextPage || !didLoad else { return }
+        let queryChanged = loadedQuery != nil && loadedQuery != currentQuery
+        guard !isLoading || force || queryChanged, force || nextPage || !didLoad || queryChanged else { return }
         guard !nextPage || hasMore else { return }
-        if force {
+        if force || queryChanged {
             generation &+= 1
             resetPages()
         }
@@ -473,6 +480,7 @@ final class AccountAttachmentLibraryModel {
                 cursor = pageNextCursor
                 canLoadMore = pageNextCursor != nil
                 nextExpiry = Self.earliestExpiry(nextExpiry, pageNextExpiry)
+                loadedQuery = query
                 didLoad = true
                 recomputeDerivedPresentation()
 
@@ -626,12 +634,14 @@ final class AccountAttachmentLibraryModel {
         visualItems = []
         visualMonthSections = []
         itemByID = [:]
+        itemByAttachmentID = [:]
         groupIdByAttachmentID = [:]
         baseline = nil
         cursor = nil
         canLoadMore = true
         nextExpiry = nil
         hasNewAttachments = false
+        loadedQuery = nil
         didLoad = false
     }
 
@@ -645,13 +655,17 @@ final class AccountAttachmentLibraryModel {
         visualMonthSections = AccountAttachmentLibraryPresentation.monthSections(visualItems)
         var byID: [String: AccountAttachmentItem] = [:]
         byID.reserveCapacity(items.count)
+        var byAttachmentID: [String: AccountAttachmentItem] = [:]
+        byAttachmentID.reserveCapacity(items.count)
         var groupByAttachment: [String: String] = [:]
         groupByAttachment.reserveCapacity(items.count)
         for item in items {
             byID[item.id] = item
+            byAttachmentID[item.attachment.id] = item
             groupByAttachment[item.attachment.id] = item.groupIdHex
         }
         itemByID = byID
+        itemByAttachmentID = byAttachmentID
         groupIdByAttachmentID = groupByAttachment
     }
 
