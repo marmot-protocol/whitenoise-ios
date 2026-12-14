@@ -14,6 +14,7 @@ nonisolated enum ComposerAttachmentOption: String, CaseIterable, Hashable {
     case customEmoji
     case location
     case contact
+    case user
     case poll
 
     static func available(cameraAvailable: Bool, gifsAvailable: Bool, pollsAvailable: Bool = false,
@@ -56,6 +57,7 @@ nonisolated enum ComposerAttachmentOption: String, CaseIterable, Hashable {
         case .customEmoji: "Custom Emoji"
         case .location: "Location"
         case .contact: "Contact"
+        case .user: "User"
         case .poll: "Poll"
         }
     }
@@ -70,6 +72,7 @@ nonisolated enum ComposerAttachmentOption: String, CaseIterable, Hashable {
         case .customEmoji: "face.smiling"
         case .location: "location"
         case .contact: "person.crop.circle"
+        case .user: "person.text.rectangle"
         case .poll: "chart.bar.xaxis"
         }
     }

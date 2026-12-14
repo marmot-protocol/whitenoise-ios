@@ -720,6 +720,7 @@ final class ConversationComposerState {
     var showLocationPicker = false
     var showPollComposer = false
     var showContactPicker = false
+    var showUserPicker = false
     var showGiphySearch = false
     var showStickerPicker = false
     var customEmojiPicker: CustomEmojiPicker?
@@ -755,6 +756,7 @@ private struct ConversationComposerInputView: View {
     let onAttachFile: () -> Void
     let onShareLocation: () -> Void
     let onShareContact: () -> Void
+    let onShareUser: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
@@ -856,6 +858,7 @@ private struct ConversationComposerInputView: View {
                 onAttachFile: onAttachFile,
                 onShareLocation: onShareLocation,
                 onShareContact: onShareContact,
+                onShareUser: onShareUser,
                 onSearchGIFs: onSearchGIFs,
                 onPasteImage: onPasteImage,
                 onRemoveAudioDraft: onRemoveMediaDraft,
@@ -967,6 +970,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
     let onApplyMediaSelection: (ComposerMediaSelection, Set<MediaDraftAttachment.ID>) -> Void
     let onAdmitSendOrWarn: () -> Bool
     let onSendSharedLocation: (Double, Double) -> Void
+    let onSendSharedUser: (String?, String) -> Void
     let onAddContactCard: (CNContact) -> Void
     let onSendGiphyResult: (GiphySearchResult) -> Void
     let onRequestComposerFocus: () -> Void
@@ -1024,6 +1028,17 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                         onSendSharedLocation(coordinate.latitude, coordinate.longitude)
                     },
                     onCancel: { composer.showLocationPicker = false }
+                )
+                .appAppearance()
+            }
+            .sheet(isPresented: $composer.showUserPicker) {
+                SharedUserPickerSheet(
+                    onSelect: { name, npub in
+                        guard onAdmitSendOrWarn() else { return }
+                        composer.showUserPicker = false
+                        onSendSharedUser(name, npub)
+                    },
+                    onCancel: { composer.showUserPicker = false }
                 )
                 .appAppearance()
             }
@@ -1784,6 +1799,7 @@ struct ConversationView: View {
                 onApplyMediaSelection: applyComposerMediaSelection,
                 onAdmitSendOrWarn: admitSendOrWarn,
                 onSendSharedLocation: sendSharedLocation,
+                onSendSharedUser: sendSharedUser,
                 onAddContactCard: addContactCard,
                 onSendGiphyResult: sendGiphyResult,
                 onRequestComposerFocus: requestComposerFocus,
@@ -2144,6 +2160,7 @@ struct ConversationView: View {
                 onAttachFile: openFileImporter,
                 onShareLocation: openLocationPicker,
                 onShareContact: openContactPicker,
+                onShareUser: openUserPicker,
                 onSearchGIFs: openGiphySearch,
                 onPasteImage: pasteImage,
                 onRemoveMediaDraft: removeMediaDraft,
@@ -4241,6 +4258,7 @@ struct ConversationView: View {
         composer.showLocationPicker = false
         composer.showPollComposer = false
         composer.showContactPicker = false
+        composer.showUserPicker = false
         composer.showGiphySearch = false
         dismissKeyboard()
     }
@@ -4429,6 +4447,12 @@ struct ConversationView: View {
         composer.showContactPicker = true
     }
 
+    private func openUserPicker() {
+        guard composer.editSession == nil else { return }
+        guard admitSendOrWarn() else { return }
+        composer.showUserPicker = true
+    }
+
     private func openGiphySearch() {
         guard composer.editSession == nil else { return }
         guard admitSendOrWarn() else { return }
@@ -4453,6 +4477,12 @@ struct ConversationView: View {
     private func sendSharedLocation(latitude: Double, longitude: Double) {
         guard let viewModel, viewModel.canSendMessages else { return }
         let text = SharedLocationText.value(latitude: latitude, longitude: longitude)
+        Task { await viewModel.sendPreparedComposerText(text) }
+    }
+
+    private func sendSharedUser(name: String?, npub: String) {
+        guard let viewModel, viewModel.canSendMessages,
+              let text = SharedUserText.value(name: name, npub: npub) else { return }
         Task { await viewModel.sendPreparedComposerText(text) }
     }
 

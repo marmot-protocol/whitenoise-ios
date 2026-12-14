@@ -212,6 +212,6 @@ struct CustomEmojiSendingTests {
         #expect(!ComposerAttachmentOption.available(cameraAvailable: true, gifsAvailable: true).contains(.customEmoji))
         let options = ComposerAttachmentOption.available(cameraAvailable: true, gifsAvailable: true,
                                                          pollsAvailable: true, customEmojiAvailable: true)
-        #expect(options == [.camera, .photosAndVideos, .files, .gifs, .customEmoji, .location, .contact, .poll])
+        #expect(options == [.camera, .photosAndVideos, .files, .gifs, .customEmoji, .location, .contact, .user, .poll])
     }
 }
