@@ -649,8 +649,13 @@ final class ConversationViewModel {
         conversationWindow.map { $0.header.lifecycle == .disbanded } ?? (group.disbanded || managementState?.lifecycleState == .disbanded)
     }
 
+    var isGroupReinitialized: Bool {
+        conversationWindow.map { $0.header.lifecycle == .reinitialized }
+            ?? (group.reinitialized || managementState?.lifecycleState == .reinitialized)
+    }
+
     var isGroupDisbandingOrDisbanded: Bool {
-        isGroupDisbanding || isGroupDisbanded
+        isGroupDisbanding || isGroupDisbanded || isGroupReinitialized
     }
 
     var isGroupUnrecoverable: Bool {
@@ -767,6 +772,13 @@ final class ConversationViewModel {
     var inactiveGroupMessage: String? {
         guard !canSendMessages else { return nil }
         if !timelineStore.canStageOutgoingMessage { return L10n.string("Waiting for pending messages to resolve.") }
+        if isGroupReinitialized {
+            let effectiveStatus: ReInitSuccessorStatusFfi? =
+                recovery.reinitSuccessorNotReceived ? .notReceived : group.successorStatus
+            return GroupManagementPresentation.reinitializedComposerMessage(
+                successorStatus: effectiveStatus
+            )
+        }
         if isGroupDisbanded {
             return GroupManagementPresentation.disbandedComposerMessage
         }
@@ -1191,12 +1203,27 @@ final class ConversationViewModel {
             messages: messages, captions: captions, allowsEmptyWindow: allowsEmptyWindow)
     }
 
+    private(set) var verifiedMediaKindsByHash: [String: AttachmentKindFfi] = [:]
+
     func mediaItems(for item: TimelineItem) -> [MessageMediaAttachment] {
-        timelineStore.mediaItems(for: item)
+        applyingVerifiedKinds(to: timelineStore.mediaItems(for: item))
     }
 
     func mediaItems(for record: AppMessageRecordFfi) -> [MessageMediaAttachment] {
-        timelineStore.mediaItems(for: record)
+        applyingVerifiedKinds(to: timelineStore.mediaItems(for: record))
+    }
+
+    private func applyingVerifiedKinds(to items: [MessageMediaAttachment]) -> [MessageMediaAttachment] {
+        guard !verifiedMediaKindsByHash.isEmpty else { return items }
+        return items.map { item in
+            guard item.verifiedKind == nil,
+                  let hash = item.reference?.plaintextSha256.lowercased(),
+                  let verified = verifiedMediaKindsByHash[hash]
+            else { return item }
+            var updated = item
+            updated.verifiedKind = verified
+            return updated
+        }
     }
 
     // Timeline drive points — forwarded to `timelineStore`.
@@ -1330,6 +1357,9 @@ final class ConversationViewModel {
         composer.onError = { [weak self] message in self?.error = message }
         timelineStore.onAgentProjectionUpdated = { [weak self] in
             self?.reconcileAgentInteractions()
+        }
+        mediaDownloader.onVerifiedKind = { [weak self] hash, kind in
+            self?.verifiedMediaKindsByHash[hash] = kind
         }
     }
 
@@ -3486,6 +3516,7 @@ final class ConversationViewModel {
         let previousAdmins = Set(group.admins)
         let wasDisbanding = group.disbanding
         let wasDisbanded = group.disbanded
+        let previousGroupID = group.groupIdHex
         let needsTimelineRefresh = Self.groupSnapshotNeedsTimelineTailRefresh(
             previousName: previousName,
             previousArchived: wasArchived,
@@ -3498,6 +3529,7 @@ final class ConversationViewModel {
         applyGroupMlsTrackedChanges {
             group = record
         }
+        followSuccessorIfNeeded(from: previousGroupID, to: record)
 
         if needsTimelineRefresh {
             scheduleTimelineTailRefresh()
@@ -3642,9 +3674,32 @@ final class ConversationViewModel {
     }
 
     func applyGroupRecord(_ record: AppGroupRecordFfi) {
+        let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: record.leaveRequestPending)
         applyGroupMlsTrackedChanges {
             group = record
+        }
+        followSuccessorIfNeeded(from: previousGroupID, to: record)
+    }
+
+    private func followSuccessorIfNeeded(from previousGroupID: String, to record: AppGroupRecordFfi) {
+        if record.groupIdHex != previousGroupID {
+            if let myAccountId {
+                ChatMuteStore.migrateGroup(
+                    accountIdHex: myAccountId,
+                    from: previousGroupID,
+                    to: record.groupIdHex
+                )
+            }
+            if let appState, appState.visibleChat?.groupIdHex == previousGroupID {
+                appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
+            }
+        } else if record.reinitialized, let successorID = record.successorGroupIdHex, let myAccountId {
+            ChatMuteStore.copyGroup(
+                accountIdHex: myAccountId,
+                from: record.groupIdHex,
+                to: successorID
+            )
         }
     }
 
@@ -3747,8 +3802,10 @@ final class ConversationViewModel {
         if announceRosterChanges && membersChanged {
             appState?.present(.success(L10n.string("Group membership updated")))
         }
+        let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: details.group.leaveRequestPending)
         group = details.group
+        followSuccessorIfNeeded(from: previousGroupID, to: details.group)
         groupMemberDetails = details.members
         managementState = state
         members = nextMembers
@@ -3904,6 +3961,14 @@ final class ConversationViewModel {
                 appState.present(UserFacingError.toast(
                     title: L10n.string("Couldn't confirm invitation"),
                     error: error
+                ))
+                return nil
+            } catch MarmotKitError.PeerPqKeyUnconfirmed {
+                await appState.peerPqKeyAlerts.refresh(using: appState)
+                Haptics.error()
+                appState.present(UserFacingError.toast(
+                    title: L10n.string("Security key needs confirmation"),
+                    error: MarmotKitError.PeerPqKeyUnconfirmed
                 ))
                 return nil
             } catch MarmotKitError.GroupInviteNotPending {

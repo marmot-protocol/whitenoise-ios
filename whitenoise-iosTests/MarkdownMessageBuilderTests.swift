@@ -51,7 +51,7 @@ struct MarkdownMessageBuilderTests {
         let destination = "https://example.org/" + String(repeating: "x", count: 100)
         let source = String(repeating: "[Map](\(destination)) ", count: 80)
         let links: [MarkdownInlineFfi] = Array(repeating: .link(dest: destination, title: nil, children: [.text(content: "Map")],
-                                                               classification: .web), count: 80)
+                                                               classification: .web, verdict: externalLinkVerdict(destination)), count: 80)
         let row = record(plaintext: source, tokens: doc([para(links)]))
         let projection = MessageMarkdownDisplayProjection.build(for: row, mentionDisplayName: nil)
         let blocks = try #require(projection.blocks)
@@ -77,7 +77,8 @@ struct MarkdownMessageBuilderTests {
                     dest: destination,
                     title: nil,
                     children: [.text(content: "👍")],
-                    classification: .web
+                    classification: .web,
+                    verdict: externalLinkVerdict(destination)
                 ),
             ]),
         ])
@@ -286,7 +287,8 @@ struct MarkdownMessageBuilderTests {
 
     @Test func httpsLinkGetsLinkAttributeAndUnderline() throws {
         let attributed = try firstParagraph(doc([para([
-            .link(dest: "https://example.com/x", title: nil, children: [.text(content: "label")], classification: .web)
+            .link(dest: "https://example.com/x", title: nil, children: [.text(content: "label")], classification: .web,
+                  verdict: externalLinkVerdict("https://example.com/x"))
         ])]))
 
         let run = try #require(attributed.runs.first)
@@ -298,7 +300,7 @@ struct MarkdownMessageBuilderTests {
     @Test func dangerousLinkSchemesRenderAsPlainText() throws {
         for dest in ["javascript:alert(1)", "data:text/html,<b>x</b>", "file:///etc/passwd", "ftp://host/x"] {
             let attributed = try firstParagraph(doc([para([
-                .link(dest: dest, title: nil, children: [.text(content: "label")], classification: .dangerous)
+                .link(dest: dest, title: nil, children: [.text(content: "label")], classification: .dangerous, verdict: .inert)
             ])]))
 
             #expect(String(attributed.characters) == "label", "dest: \(dest)")
@@ -315,44 +317,94 @@ struct MarkdownMessageBuilderTests {
         let dest = "https://example.com/?key=nsec1" + String(repeating: "q", count: 58)
         for classification in [MarkdownLinkDestinationKindFfi.sensitive, .unknown, .relative, .dangerous] {
             for inline in [
-                MarkdownInlineFfi.link(dest: dest, title: nil, children: [.text(content: "label")], classification: classification),
+                MarkdownInlineFfi.link(dest: dest, title: nil, children: [.text(content: "label")], classification: classification, verdict: .inert),
                 .image(dest: dest, title: nil, alt: [.text(content: "label")], classification: classification),
-                .autolink(url: dest, kind: .uri, classification: classification),
+                .autolink(url: dest, kind: .uri, classification: classification, verdict: .inert),
             ] {
                 let attributed = try firstParagraph(doc([para([inline])]))
                 #expect(attributed.runs.allSatisfy { $0.link == nil }, "\(classification) \(inline)")
             }
         }
         let web = try firstParagraph(doc([para([
-            .link(dest: dest, title: nil, children: [.text(content: "label")], classification: .web)
+            .link(dest: dest, title: nil, children: [.text(content: "label")], classification: .web,
+                  verdict: externalLinkVerdict(dest))
         ])]))
         #expect(web.runs.first?.link == URL(string: dest))
         // MDK doesn't list the staging deep-link scheme, so it arrives unknown;
         // the app's own schemes are the one unknown family that still links.
         let staging = "marmot-staging://chat/" + String(repeating: "a", count: 64)
         let deepLink = try firstParagraph(doc([para([
-            .link(dest: staging, title: nil, children: [.text(content: "chat")], classification: .unknown)
+            .link(dest: staging, title: nil, children: [.text(content: "chat")], classification: .unknown,
+                  verdict: .inApp(url: staging))
         ])]))
         #expect(deepLink.runs.first?.link == URL(string: staging))
     }
 
     @Test func autolinksLinkifyAndEmailSynthesizesMailto() throws {
         let uri = try firstParagraph(doc([para([
-            .autolink(url: "https://example.com", kind: .uri, classification: .web)
+            .autolink(url: "https://example.com", kind: .uri, classification: .web,
+                      verdict: externalLinkVerdict("https://example.com"))
         ])]))
         #expect(try #require(uri.runs.first).link == URL(string: "https://example.com"))
 
         let email = try firstParagraph(doc([para([
-            .autolink(url: "a@b.com", kind: .email, classification: .contact)
+            .autolink(url: "a@b.com", kind: .email, classification: .contact,
+                      verdict: externalLinkVerdict("mailto:a@b.com", host: "b.com"))
         ])]))
         #expect(String(email.characters) == "a@b.com")
         #expect(try #require(email.runs.first).link == URL(string: "mailto:a@b.com"))
 
         let www = try firstParagraph(doc([para([
-            .autolink(url: "www.example.com/path", kind: .www, classification: .web)
+            .autolink(url: "www.example.com/path", kind: .www, classification: .web,
+                      verdict: externalLinkVerdict("https://www.example.com/path"))
         ])]))
         #expect(String(www.characters) == "www.example.com/path")
         #expect(try #require(www.runs.first).link == URL(string: "https://www.example.com/path"))
+    }
+
+    @Test func linkVerdictsAreCollectedAndConfirmationShowsHostAndReasons() throws {
+        let urlString = "https://xn--bcher-kva.example/path"
+        let document = doc([para([
+            .autolink(
+                url: urlString,
+                kind: .uri,
+                classification: .web,
+                verdict: .external(
+                    url: urlString,
+                    displayHost: MarkdownLinkDisplayHostFfi(ascii: "xn--bcher-kva.example", unicode: "bücher.example"),
+                    confirmationReasons: [.internationalizedHost]
+                )
+            ),
+            .link(
+                dest: urlString,
+                title: nil,
+                children: [.text(content: "Click here")],
+                classification: .web,
+                verdict: .external(
+                    url: urlString,
+                    displayHost: MarkdownLinkDisplayHostFfi(ascii: "xn--bcher-kva.example", unicode: "bücher.example"),
+                    confirmationReasons: [.labelNotUrl, .internationalizedHost]
+                )
+            ),
+        ])])
+
+        let verdicts = MarkdownMessageBuilder.linkVerdicts(in: document)
+        let url = try #require(URL(string: urlString))
+        guard case .external(_, let host, let reasons) = verdicts[url] else {
+            Issue.record("Expected external verdict for \(urlString)")
+            return
+        }
+        #expect(reasons.contains(.internationalizedHost))
+        #expect(reasons.contains(.labelNotUrl))
+
+        let display = MessageExternalLinkConfirmation.displayText(
+            for: url,
+            displayHost: host,
+            reasons: reasons
+        )
+        #expect(display.contains("bücher.example"))
+        #expect(display.contains("xn--bcher-kva.example"))
+        #expect(display.contains(MessageExternalLinkConfirmation.reasonDescription(.labelNotUrl)))
     }
 
     @Test func nostrProfileEntitiesLinkAndOthersStayInert() throws {
@@ -530,7 +582,7 @@ struct MarkdownMessageBuilderTests {
         let attributed = try firstParagraph(doc([para([
             .link(dest: "https://outer.com", title: nil, children: [
                 .image(dest: "https://inner.com/i.png", title: nil, alt: [.text(content: "a")], classification: .web)
-            ], classification: .web)
+            ], classification: .web, verdict: externalLinkVerdict("https://outer.com"))
         ])]))
 
         #expect(try #require(attributed.runs.first).link == URL(string: "https://outer.com"))
@@ -820,7 +872,8 @@ struct MarkdownMessageBuilderTests {
                 .text(content: "Hello "),
                 .strong(children: [.text(content: "world")]),
                 .text(content: ", see "),
-                .link(dest: "https://example.com", title: nil, children: [.text(content: "this")], classification: .web),
+                .link(dest: "https://example.com", title: nil, children: [.text(content: "this")], classification: .web,
+                      verdict: externalLinkVerdict("https://example.com")),
             ]),
             .codeBlock(kind: .fenced, info: "swift", content: "print(1)\n"),
             .thematicBreak,

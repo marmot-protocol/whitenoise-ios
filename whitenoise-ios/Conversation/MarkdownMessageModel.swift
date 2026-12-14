@@ -387,6 +387,87 @@ enum MarkdownMessageBuilder {
         return "\(clean.prefix(8))…\(clean.suffix(4))"
     }
 
+    /// Resolves MDK's single link-safety verdict (`MarkdownLinkVerdictFfi`) into
+    /// a tappable URL, or `nil` when MDK judged the link inert. Preserves the
+    /// app's own staging interop scheme (`marmot-staging:`) when MDK returns
+    /// `.inert` for an unlisted app scheme.
+    static func allowedLinkURL(verdict: MarkdownLinkVerdictFfi, fallbackDest: String? = nil) -> URL? {
+        switch verdict {
+        case .inert:
+            if let fallbackDest,
+               let url = allowedLinkURL(fallbackDest),
+               DeepLink.isKnownInteropScheme(url.scheme) {
+                return url
+            }
+            return nil
+        case .inApp(let url), .external(let url, _, _):
+            return URL(string: url)
+        }
+    }
+
+    /// Collects MDK's link-safety verdicts keyed by destination URL for a parsed
+    /// document. When the same URL appears multiple times, confirmation reasons
+    /// are unioned so a benign autolink never suppresses a warning on a labeled link.
+    static func linkVerdicts(in document: MarkdownDocumentFfi) -> [URL: MarkdownLinkVerdictFfi] {
+        var verdicts: [URL: MarkdownLinkVerdictFfi] = [:]
+        func walkBlocks(_ blocks: [MarkdownBlockFfi], depth: Int) {
+            guard depth < maxRenderDepth else { return }
+            for block in blocks {
+                switch block {
+                case .paragraph(let inlines), .heading(_, let inlines):
+                    walkInlines(inlines, depth: depth + 1)
+                case .blockQuote(let inner, _):
+                    walkBlocks(inner, depth: depth + 1)
+                case .listBlock(_, _, let items):
+                    for item in items { walkBlocks(item.blocks, depth: depth + 1) }
+                case .table(_, let header, let rows):
+                    for cell in header { walkInlines(cell.inlines, depth: depth + 1) }
+                    for row in rows {
+                        for cell in row { walkInlines(cell.inlines, depth: depth + 1) }
+                    }
+                case .details(let summary, _, let inner, _):
+                    walkInlines(summary, depth: depth + 1)
+                    walkBlocks(inner, depth: depth + 1)
+                case .codeBlock, .thematicBreak, .mathBlock:
+                    break
+                }
+            }
+        }
+        func walkInlines(_ inlines: [MarkdownInlineFfi], depth: Int) {
+            guard depth < maxRenderDepth else { return }
+            for inline in inlines {
+                switch inline {
+                case .link(_, _, let children, _, let verdict):
+                    record(verdict)
+                    walkInlines(children, depth: depth + 1)
+                case .autolink(_, _, _, let verdict):
+                    record(verdict)
+                case .emph(let children), .strong(let children), .strikethrough(let children):
+                    walkInlines(children, depth: depth + 1)
+                case .image(_, _, let alt, _):
+                    walkInlines(alt, depth: depth + 1)
+                case .text, .code, .math, .softBreak, .hardBreak, .nostrMention, .nostrUri, .timestamp:
+                    break
+                }
+            }
+        }
+        func record(_ verdict: MarkdownLinkVerdictFfi) {
+            guard let url = allowedLinkURL(verdict: verdict) else { return }
+            if case .external(let raw, let host, let reasons) = verdict,
+               case .external(_, let existingHost, let existingReasons) = verdicts[url] {
+                var merged = existingReasons
+                for reason in reasons where !merged.contains(reason) {
+                    merged.append(reason)
+                }
+                verdicts[url] = .external(url: raw, displayHost: existingHost ?? host, confirmationReasons: merged)
+            } else if verdicts[url] == nil {
+                verdicts[url] = verdict
+            }
+        }
+        walkBlocks(document.blocks, depth: 0)
+        return verdicts
+    }
+
     /// MDK's classification of a link destination is advice the renderer must
     /// enforce, ahead of the scheme allowlist. Dangerous (javascript:, data:,
     /// file:…), sensitive (nsec, ncryptsec) and relative destinations never
@@ -726,9 +807,9 @@ enum MarkdownMessageBuilder {
                 nested.strikethrough = true
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted
 
-            case .link(let dest, _, let children, let classification):
+            case .link(let dest, _, let children, _, let verdict):
                 var nested = context
-                if context.link == nil, let url = allowedLinkURL(dest, classification: classification) {
+                if context.link == nil, let url = allowedLinkURL(verdict: verdict, fallbackDest: dest) {
                     nested.link = url
                 }
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted
@@ -737,9 +818,8 @@ enum MarkdownMessageBuilder {
                 emitted = appendImage(dest: dest, classification: classification, alt: alt, to: &out, context: context,
                                       budget: &budget, depth: depth) || emitted
 
-            case .autolink(let url, let kind, let classification):
-                emitted = appendAutolink(url, kind: kind, classification: classification, to: &out, context: context,
-                                         budget: &budget) || emitted
+            case .autolink(let url, _, _, let verdict):
+                emitted = appendAutolink(url, verdict: verdict, to: &out, context: context, budget: &budget) || emitted
 
             case .nostrMention(let entity):
                 emitted = appendNostrEntity(entity, prefix: "@", to: &out, context: context, budget: &budget) || emitted
@@ -782,24 +862,14 @@ enum MarkdownMessageBuilder {
     @discardableResult
     private static func appendAutolink(
         _ url: String,
-        kind: MarkdownAutolinkKindFfi,
-        classification: MarkdownLinkDestinationKindFfi,
+        verdict: MarkdownLinkVerdictFfi,
         to out: inout AttributedString,
         context: InlineContext,
         budget: inout Budget
     ) -> Bool {
         var nested = context
         if context.link == nil {
-            let dest: String
-            switch kind {
-            case .email:
-                dest = url.lowercased().hasPrefix("mailto:") ? url : "mailto:\(url)"
-            case .uri:
-                dest = url
-            case .www:
-                dest = "https://\(url)"
-            }
-            nested.link = allowedLinkURL(dest, classification: classification)
+            nested.link = allowedLinkURL(verdict: verdict)
         }
         return append(url, to: &out, context: nested, budget: &budget)
     }

@@ -158,6 +158,12 @@ struct UserFacingError: Equatable {
             return L10n.string("The group's last change hasn't reached all of its relays yet. Try again in a moment.")
         case .GroupCommitPending:
             return L10n.string("The group's last change is still being sent. Try again once it goes through.")
+        case .GroupDisbanding:
+            return L10n.string("This chat is updating or ending. Try sending again in a moment.")
+        case .PeerPqKeyUnconfirmed:
+            return L10n.string("Confirm this contact’s security key change before accepting this invitation.")
+        case .ExternalSignerUnanswered:
+            return L10n.string("Your external signer didn’t answer in time. Check your signer app and try again.")
         case .NoUsableRelay:
             return L10n.string("None of this chat's relays can be used, so nothing was sent.")
         case .ReactionNotFound:

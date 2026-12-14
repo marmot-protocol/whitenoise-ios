@@ -772,10 +772,13 @@ final class DeviceLinkStore {
         }
     }
 
-    /// Discards this device's stalled device-group copy, publishes a fresh
+    /// Discards this device's hidden device-group copy, publishes a fresh
     /// KeyPackage and opens Link to Another Device, ready for a new
-    /// compared-code link. Keeps chats and keys.
-    func resetForRepair(using appState: AppState) async throws {
+    /// compared-code link. Keeps chats and keys. Returns a typed outcome so a
+    /// succeeded reset whose KeyPackage rotation failed is never misreported as
+    /// an unclear reset.
+    @discardableResult
+    func resetForRepair(using appState: AppState) async throws -> DeviceGroupResetResult {
         let scope = try actionScope(using: appState)
         // One lease and one account: the KeyPackage goes out for the profile
         // that was reset, even if the user switches profiles meanwhile.
@@ -788,12 +791,15 @@ final class DeviceLinkStore {
                 return (next, Error?.some(error))
             }
         }
-        guard stillIn(scope, using: appState) else { return }
+        guard stillIn(scope, using: appState) else { return .success }
         // The reset stands even if publishing the KeyPackage fails; show it, then report.
         apply(next)
         await refresh(.devices, using: appState)
-        if let rotationError { throw rotationError }
-        guard stillIn(scope, using: appState) else { return }
+        if let rotationError {
+            return .resetSucceededRotationFailed(UserFacingError.message(for: rotationError))
+        }
+        guard stillIn(scope, using: appState) else { return .success }
         present(.linkThisDevice)
+        return .success
     }
 }

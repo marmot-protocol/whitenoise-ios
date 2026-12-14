@@ -918,6 +918,48 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.sweepExpiredRetention(accountRef: accountRef, nowMs: nowMs)
     }
 
+    func nextRetentionSweepDue(
+        accountRef: String,
+        nowMs: UInt64
+    ) async throws -> RetentionSweepDueFfi {
+        try await marmot.nextRetentionSweepDue(accountRef: accountRef, nowMs: nowMs)
+    }
+
+    func dismissReinitSuccessorNotice(
+        accountRef: String,
+        groupIdHex: String
+    ) async throws {
+        try await marmot.dismissReinitSuccessorNotice(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
+    func peerPqKeyAlerts(accountRef: String) async throws -> [PeerPqKeyAlertFfi] {
+        try await marmot.peerPqKeyAlerts(accountRef: accountRef)
+    }
+
+    func confirmPeerPqKey(
+        accountRef: String,
+        peerAccountIdHex: String,
+        observedPqKeyHashHex: String?
+    ) async throws {
+        try await marmot.confirmPeerPqKey(
+            accountRef: accountRef,
+            peerAccountIdHex: peerAccountIdHex,
+            observedPqKeyHashHex: observedPqKeyHashHex
+        )
+    }
+
+    func dismissPeerPqKeyAlert(
+        accountRef: String,
+        peerAccountIdHex: String,
+        observedPqKeyHashHex: String?
+    ) async throws {
+        try await marmot.dismissPeerPqKeyAlert(
+            accountRef: accountRef,
+            peerAccountIdHex: peerAccountIdHex,
+            observedPqKeyHashHex: observedPqKeyHashHex
+        )
+    }
+
     func leaveGroup(accountRef: String, groupIdHex: String) async throws -> SendSummaryFfi {
         try await marmot.leaveGroup(accountRef: accountRef, groupIdHex: groupIdHex)
     }
