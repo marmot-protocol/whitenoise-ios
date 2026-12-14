@@ -1,4 +1,5 @@
 import Foundation
+import MarmotKit
 import Testing
 @testable import whitenoise_ios
 
@@ -45,15 +46,37 @@ private final class FakeVoiceNotePlayer: VoiceNoteAudioPlaying {
 
 @MainActor
 struct ConversationVoicePlaybackCoordinatorTests {
-    private func makeAudioItem(id: String, fileName: String = "voice.m4a") -> MessageMediaAttachment {
+    private func makeAudioItem(
+        id: String,
+        fileName: String = "voice.m4a",
+        localData: Data? = Data([0x01, 0x02, 0x03])
+    ) -> MessageMediaAttachment {
         MessageMediaAttachment(
             id: id,
             reference: nil,
             fileName: fileName,
             mediaType: "audio/mp4",
             dim: nil,
-            localData: Data([0x01, 0x02, 0x03]),
+            localData: localData,
             durationSeconds: 4.0
+        )
+    }
+
+    private func makeRecord(
+        id: String,
+        kind: UInt64 = MessageSemantics.kindChat,
+        tags: [MessageTagFfi] = []
+    ) -> AppMessageRecordFfi {
+        AppMessageRecordFfi(
+            messageIdHex: id,
+            direction: "received",
+            groupIdHex: String(repeating: "aa", count: 32),
+            sender: String(repeating: "11", count: 32),
+            plaintext: "",
+            kind: kind,
+            tags: tags,
+            recordedAt: 1,
+            receivedAt: 1
         )
     }
 
@@ -203,15 +226,212 @@ struct ConversationVoicePlaybackCoordinatorTests {
         #expect(!coordinator.isPlaying)
         #expect(coordinator.activeKey == nil)
 
-        // 4. Unavailable source on next note fails and stops instead of skipping to key3.
+        // 4. Unavailable source on automatic handoff stops cleanly without marking
+        // the next item failed (no Retry escalation) and without skipping to key3.
         nextMap[key1] = VoicePlaybackAutoplayTarget(key: key2, item: item2, loader: failingLoader)
         coordinator.togglePlayback(key: key1, item: item1, loader: okLoader)
         try await eventually { coordinator.isPlaying(key1) }
         let playerForUnavailableTest = try #require(createdPlayers.last)
         playerForUnavailableTest.simulateNaturalFinish(successfully: true)
-        try await eventually { coordinator.didFail(key2) }
-        #expect(!coordinator.isPlaying)
+        try await eventually { !coordinator.isPlaying && !coordinator.isLoading && coordinator.activeKey == nil }
+        #expect(!coordinator.didFail(key2))
         #expect(!coordinator.isPlaying(key3))
+    }
+
+    @Test func productionRowProjectionChainsConsecutiveKind9VoiceNotesAndStopsAtText() {
+        let voice1Record = makeRecord(id: "v1", kind: MessageSemantics.kindChat)
+        let systemRecord = makeRecord(id: "sys", kind: MessageSemantics.kindGroupSystem)
+        let voice2Record = makeRecord(id: "v2", kind: MessageSemantics.kindChat)
+        let textRecord = makeRecord(id: "txt", kind: MessageSemantics.kindChat)
+        let voice3Record = makeRecord(id: "v3", kind: MessageSemantics.kindChat)
+
+        let rows: [VoiceAutoplayRow] = [
+            VoiceNoteAutoplayPolicy.row(
+                for: voice1Record,
+                status: .sent,
+                isDeleted: false,
+                isHidden: false,
+                isBlockedAuthor: false,
+                mediaItems: [makeAudioItem(id: "a1")]
+            ).row,
+            VoiceNoteAutoplayPolicy.row(
+                for: systemRecord,
+                status: .sent,
+                isDeleted: false,
+                isHidden: false,
+                isBlockedAuthor: false,
+                mediaItems: []
+            ).row,
+            VoiceNoteAutoplayPolicy.row(
+                for: voice2Record,
+                status: .sent,
+                isDeleted: false,
+                isHidden: false,
+                isBlockedAuthor: false,
+                mediaItems: [makeAudioItem(id: "a2")]
+            ).row,
+            VoiceNoteAutoplayPolicy.row(
+                for: textRecord,
+                status: .sent,
+                isDeleted: false,
+                isHidden: false,
+                isBlockedAuthor: false,
+                mediaItems: []
+            ).row,
+            VoiceNoteAutoplayPolicy.row(
+                for: voice3Record,
+                status: .sent,
+                isDeleted: false,
+                isHidden: false,
+                isBlockedAuthor: false,
+                mediaItems: [makeAudioItem(id: "a3")]
+            ).row,
+        ]
+
+        #expect(
+            VoiceNoteAutoplayPolicy.nextTarget(
+                after: VoicePlaybackItemKey(messageIdHex: "v1", attachmentID: "a1"),
+                in: rows
+            ) == VoicePlaybackItemKey(messageIdHex: "v2", attachmentID: "a2")
+        )
+        #expect(
+            VoiceNoteAutoplayPolicy.nextTarget(
+                after: VoicePlaybackItemKey(messageIdHex: "v2", attachmentID: "a2"),
+                in: rows
+            ) == nil
+        )
+    }
+
+    @Test func autoplayHandoffUsesAutomaticDemandToHonorAudioDownloadPolicy() async throws {
+        var createdPlayers: [FakeVoiceNotePlayer] = []
+        var recordedDemands: [AttachmentDemand] = []
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in
+                let player = FakeVoiceNotePlayer()
+                createdPlayers.append(player)
+                return player
+            },
+            acquireSession: { nil },
+            releaseSession: { _ in }
+        )
+
+        let item1 = makeAudioItem(id: "a1")
+        let item2 = makeAudioItem(id: "a2")
+        let key1 = VoicePlaybackItemKey(messageIdHex: "m1", attachmentID: "a1")
+        let key2 = VoicePlaybackItemKey(messageIdHex: "m2", attachmentID: "a2")
+        let loader = ConversationMediaLoader { media in
+            recordedDemands.append(media.demand)
+            return Data([0x01])
+        }
+        let scope = VoicePlaybackScope(accountRef: "alice", groupIdHex: "g1", runtimeGeneration: 1)
+        coordinator.configure(
+            scope: scope,
+            currentScope: { scope },
+            nextTarget: { completed in
+                completed == key1 ? VoicePlaybackAutoplayTarget(key: key2, item: item2, loader: loader) : nil
+            }
+        )
+
+        coordinator.togglePlayback(key: key1, item: item1, loader: loader)
+        try await eventually { coordinator.isPlaying(key1) }
+        createdPlayers[0].simulateNaturalFinish(successfully: true)
+        try await eventually { coordinator.isPlaying(key2) }
+
+        #expect(recordedDemands == [.explicit, .automatic])
+    }
+
+    @Test func audioInterruptionPreservesPlayerPositionWithoutTriggeringAutoplay() async throws {
+        var createdPlayers: [FakeVoiceNotePlayer] = []
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in
+                let player = FakeVoiceNotePlayer(duration: 10.0)
+                createdPlayers.append(player)
+                return player
+            },
+            acquireSession: { nil },
+            releaseSession: { _ in }
+        )
+
+        let item1 = makeAudioItem(id: "a1")
+        let item2 = makeAudioItem(id: "a2")
+        let key1 = VoicePlaybackItemKey(messageIdHex: "m1", attachmentID: "a1")
+        let key2 = VoicePlaybackItemKey(messageIdHex: "m2", attachmentID: "a2")
+        let loader = ConversationMediaLoader { _ in Data([0x01]) }
+        let scope = VoicePlaybackScope(accountRef: "alice", groupIdHex: "g1", runtimeGeneration: 1)
+        coordinator.configure(
+            scope: scope,
+            currentScope: { scope },
+            nextTarget: { completed in
+                completed == key1 ? VoicePlaybackAutoplayTarget(key: key2, item: item2, loader: loader) : nil
+            }
+        )
+
+        coordinator.togglePlayback(key: key1, item: item1, loader: loader)
+        try await eventually { coordinator.isPlaying(key1) }
+
+        // Simulate audio-session interruption near the end (99.8%) without natural finish.
+        createdPlayers[0].currentTime = 9.98
+        createdPlayers[0].isPlaying = false
+        try await eventually { !coordinator.isPlaying }
+
+        // Player and active key stay preserved for resume; autoplay does NOT trigger.
+        #expect(coordinator.activeKey == key1)
+        #expect(createdPlayers.count == 1)
+        #expect(!coordinator.isPlaying(key2))
+
+        // Tapping Play resumes the exact same player instead of creating a new one from 0.
+        coordinator.togglePlayback(key: key1, item: item1, loader: loader)
+        #expect(coordinator.isPlaying(key1))
+        #expect(createdPlayers.count == 1)
+        #expect(createdPlayers[0].playCalls == 2)
+    }
+
+    @Test func teardownReleasesViewCallbacksAndRemovedDownloadStopsPlayback() async throws {
+        final class Anchor {}
+
+        var createdPlayers: [FakeVoiceNotePlayer] = []
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in
+                let player = FakeVoiceNotePlayer()
+                createdPlayers.append(player)
+                return player
+            },
+            acquireSession: { nil },
+            releaseSession: { _ in }
+        )
+
+        weak var weakAnchor: Anchor?
+        do {
+            let anchor = Anchor()
+            weakAnchor = anchor
+            let scope = VoicePlaybackScope(accountRef: "alice", groupIdHex: "g1", runtimeGeneration: 1)
+            coordinator.configure(
+                scope: scope,
+                currentScope: { _ = anchor; return scope },
+                nextTarget: { _ in _ = anchor; return nil }
+            )
+        }
+        #expect(weakAnchor != nil)
+
+        // Start playback of a remote-backed attachment (localData == nil).
+        let remoteItem = makeAudioItem(id: "remote-a1", localData: nil)
+        let key = VoicePlaybackItemKey(messageIdHex: "m1", attachmentID: "remote-a1")
+        let loader = ConversationMediaLoader { _ in Data([0x01]) }
+        coordinator.togglePlayback(key: key, item: remoteItem, loader: loader)
+        try await eventually { coordinator.isPlaying(key) }
+
+        // Still retained -> keeps playing.
+        await coordinator.reconcileActiveAttachmentAvailability { _ in true }
+        #expect(coordinator.isPlaying(key))
+
+        // Removed download -> stops playback immediately.
+        await coordinator.reconcileActiveAttachmentAvailability { _ in false }
+        #expect(!coordinator.isPlaying)
+        #expect(coordinator.activeKey == nil)
+
+        // Teardown releases view-bound callback closures.
+        coordinator.teardown()
+        #expect(weakAnchor == nil)
     }
 
     @Test func switchingAccountOrChatCancelsPlaybackAndIgnoresLateCallback() async throws {

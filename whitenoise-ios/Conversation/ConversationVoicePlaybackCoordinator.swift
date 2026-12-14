@@ -44,6 +44,31 @@ nonisolated enum VoiceNoteAutoplayPolicy {
             && !MessageMediaUploadPresentation.isUploading(item, status: status)
     }
 
+    /// Projects a timeline message record into an autoplay row.
+    /// Ordinary chat activity (kind-9 messages, polls, thread replies) stays in
+    /// the content projection so consecutive voice notes chain and non-voice
+    /// messages break the chain; deleted/hidden/blocked/non-chat rows are skipped.
+    static func row(
+        for record: AppMessageRecordFfi,
+        status: MessageStatus,
+        isDeleted: Bool,
+        isHidden: Bool,
+        isBlockedAuthor: Bool,
+        mediaItems: [MessageMediaAttachment]
+    ) -> (row: VoiceAutoplayRow, eligibleAudio: [MessageMediaAttachment]) {
+        if isDeleted || isHidden || isBlockedAuthor || !MessageSemantics.isChatActivity(record) {
+            return (VoiceAutoplayRow(messageIdHex: record.messageIdHex, kind: .skippable), [])
+        }
+        let eligible = mediaItems.filter { isEligibleAudio($0, status: status) }
+        return (
+            VoiceAutoplayRow(
+                messageIdHex: record.messageIdHex,
+                kind: .content(audioAttachmentIDs: eligible.map(\.id))
+            ),
+            eligible
+        )
+    }
+
     static func nextTarget(
         after completed: VoicePlaybackItemKey,
         in rows: [VoiceAutoplayRow]
@@ -162,6 +187,7 @@ final class ConversationVoicePlaybackCoordinator {
     @ObservationIgnored private var scope: VoicePlaybackScope?
     @ObservationIgnored private var playbackToken: UInt64 = 0
     @ObservationIgnored private var activePlayer: (any VoiceNoteAudioPlaying)?
+    @ObservationIgnored private var activeAttachment: MessageMediaAttachment?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var audioSessionLease: VoiceAudioSession.Lease?
@@ -249,6 +275,20 @@ final class ConversationVoicePlaybackCoordinator {
         stop()
     }
 
+    /// Revalidates that the active MDK-backed attachment is still retained locally
+    /// (for example after "Remove download" in Message Info) and stops playback if removed.
+    func reconcileActiveAttachmentAvailability(
+        isRetained: @escaping (MessageMediaAttachment) async -> Bool
+    ) async {
+        guard let attachment = activeAttachment, attachment.localData == nil else { return }
+        let token = playbackToken
+        let retained = await isRetained(attachment)
+        guard playbackToken == token else { return }
+        if !retained {
+            stop()
+        }
+    }
+
     func togglePlayback(
         key: VoicePlaybackItemKey,
         item: MessageMediaAttachment,
@@ -299,10 +339,20 @@ final class ConversationVoicePlaybackCoordinator {
         activePlayer?.onNaturalFinish = nil
         activePlayer?.stop()
         activePlayer = nil
+        activeAttachment = nil
         activeKey = nil
         isPlaying = false
         isLoading = false
         releaseActiveAudioSession()
+    }
+
+    /// Stops playback and clears view-bound callbacks so leaving a conversation
+    /// cannot retain the view or its timeline state.
+    func teardown() {
+        stop()
+        currentScopeProvider = nil
+        nextTargetResolver = nil
+        onMetadataResolved = nil
     }
 
     private func startLoadingAndPlaying(
@@ -316,6 +366,7 @@ final class ConversationVoicePlaybackCoordinator {
         scope = startingScope
         let token = playbackToken
         activeKey = key
+        activeAttachment = item
         isLoading = true
         failedKeys.remove(key)
 
@@ -346,10 +397,10 @@ final class ConversationVoicePlaybackCoordinator {
                 }
                 self.onMetadataResolved?(key, item, data, player.duration)
                 self.activePlayer = player
-                self.beginPlaying(player, key: key, token: token, scope: startingScope)
+                self.beginPlaying(player, key: key, token: token, scope: startingScope, demand: demand)
             } catch {
                 if Task.isCancelled || !self.isCurrent(token: token, scope: startingScope) { return }
-                self.failPlayback(for: key, token: token)
+                self.failPlayback(for: key, token: token, demand: demand)
             }
         }
     }
@@ -358,14 +409,15 @@ final class ConversationVoicePlaybackCoordinator {
         let startingScope = currentScopeProvider?() ?? scope
         playbackToken &+= 1
         let token = playbackToken
-        beginPlaying(player, key: key, token: token, scope: startingScope)
+        beginPlaying(player, key: key, token: token, scope: startingScope, demand: .explicit)
     }
 
     private func beginPlaying(
         _ player: any VoiceNoteAudioPlaying,
         key: VoicePlaybackItemKey,
         token: UInt64,
-        scope expectedScope: VoicePlaybackScope?
+        scope expectedScope: VoicePlaybackScope?,
+        demand: AttachmentDemand
     ) {
         guard isCurrent(token: token, scope: expectedScope) else {
             player.stop()
@@ -375,7 +427,7 @@ final class ConversationVoicePlaybackCoordinator {
             releaseActiveAudioSession()
             audioSessionLease = try acquireSession()
         } catch {
-            failPlayback(for: key, token: token)
+            failPlayback(for: key, token: token, demand: demand)
             return
         }
 
@@ -392,7 +444,7 @@ final class ConversationVoicePlaybackCoordinator {
             )
         }
         guard player.play() else {
-            failPlayback(for: key, token: token)
+            failPlayback(for: key, token: token, demand: demand)
             return
         }
         player.rate = currentSpeed
@@ -416,6 +468,7 @@ final class ConversationVoicePlaybackCoordinator {
         progressTask = nil
         activePlayer?.onNaturalFinish = nil
         activePlayer = nil
+        activeAttachment = nil
         isPlaying = false
         releaseActiveAudioSession()
 
@@ -433,11 +486,13 @@ final class ConversationVoicePlaybackCoordinator {
             return
         }
 
+        // Autoplay handoffs must honor MDK's automatic audio download policy
+        // rather than escalating to an explicit download job.
         startLoadingAndPlaying(
             key: nextTarget.key,
             item: nextTarget.item,
             loader: nextTarget.loader,
-            demand: .explicit
+            demand: .automatic
         )
     }
 
@@ -456,29 +511,32 @@ final class ConversationVoicePlaybackCoordinator {
                 let nextProgress = min(1, max(0, CGFloat(player.currentTime / duration)))
                 self.progressByKey[key] = nextProgress
                 if !player.isPlaying {
-                    // Fallback if AVAudioPlayer finished between ticks before delegate delivery.
-                    self.handleNaturalCompletion(
-                        token: token,
-                        completedKey: key,
-                        expectedScope: expectedScope,
-                        successfully: nextProgress >= 0.995
-                    )
+                    // Interrupted or externally paused playback retains the player and position
+                    // so the user can resume. Autoplay chains only from `onNaturalFinish`.
+                    self.isPlaying = false
+                    self.progressTask = nil
+                    self.releaseActiveAudioSession()
                     return
                 }
             }
         }
     }
 
-    private func failPlayback(for key: VoicePlaybackItemKey, token: UInt64) {
+    private func failPlayback(for key: VoicePlaybackItemKey, token: UInt64, demand: AttachmentDemand) {
         guard playbackToken == token else { return }
         progressTask?.cancel()
         progressTask = nil
         activePlayer?.onNaturalFinish = nil
         activePlayer?.stop()
         activePlayer = nil
+        activeAttachment = nil
         isPlaying = false
         isLoading = false
-        failedKeys.insert(key)
+        if demand.failureOffersRetry {
+            failedKeys.insert(key)
+        } else {
+            activeKey = nil
+        }
         releaseActiveAudioSession()
     }
 

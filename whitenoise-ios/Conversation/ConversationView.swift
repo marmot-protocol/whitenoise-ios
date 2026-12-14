@@ -1554,9 +1554,15 @@ struct ConversationView: View {
             }
             .environment(\.mediaOpenIntent, mediaOpenIntent)
             .environment(\.voicePlaybackCoordinator, voicePlayback)
+            .onAppear {
+                configureVoicePlayback()
+            }
+            .onChange(of: AttachmentPresentationState.shared.revision) { _, _ in
+                Task { await revalidateActiveVoiceAttachment() }
+            }
             .onDisappear {
                 mediaOpenIntent.invalidate()
-                voicePlayback.stop()
+                voicePlayback.teardown()
             }
             .sheet(item: $transcriptMedia, onDismiss: { mediaOpenIntent.invalidate() }) { session in
                 if let viewModel {
@@ -5836,6 +5842,24 @@ struct ConversationView: View {
         voicePlayback.reconcilePresentMessages(present)
     }
 
+    private func revalidateActiveVoiceAttachment() async {
+        let groupID = chat.groupIdHex
+        await voicePlayback.reconcileActiveAttachmentAvailability { [weak appState] attachment in
+            guard let appState,
+                  let account = appState.activeAccountRef,
+                  let target = attachment.localTarget,
+                  let client = try? appState.currentMarmotClient() else {
+                return false
+            }
+            let assets = try? await client.marmot.attachmentLocalAssets(
+                accountRef: account,
+                groupIdHex: groupID,
+                targets: [target]
+            )
+            return assets?.first?.reference != nil
+        }
+    }
+
     private func nextVoiceAutoplayTarget(after completed: VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget? {
         guard let model = viewModel else { return nil }
         var attachmentLookup: [VoicePlaybackItemKey: MessageMediaAttachment] = [:]
@@ -5844,27 +5868,24 @@ struct ConversationView: View {
             case .systemEvent:
                 return VoiceAutoplayRow(messageIdHex: row.id, kind: .skippable)
             case .message(let record, let status):
-                if model.isDeleted(record.messageIdHex)
-                    || model.timelineStore.isHidden(record.messageIdHex)
-                    || model.timelineStore.isBlockedAuthor(record.sender)
-                    || MessageSemantics.isChatActivity(record) {
-                    return VoiceAutoplayRow(messageIdHex: record.messageIdHex, kind: .skippable)
-                }
-                let audioItems = model.mediaItems(for: row).filter {
-                    VoiceNoteAutoplayPolicy.isEligibleAudio($0, status: status)
-                }
-                for audioItem in audioItems {
+                let projected = VoiceNoteAutoplayPolicy.row(
+                    for: record,
+                    status: status,
+                    isDeleted: model.isDeleted(record.messageIdHex),
+                    isHidden: model.timelineStore.isHidden(record.messageIdHex),
+                    isBlockedAuthor: model.timelineStore.isBlockedAuthor(record.sender),
+                    mediaItems: model.mediaItems(for: row)
+                )
+                for audioItem in projected.eligibleAudio {
                     attachmentLookup[VoicePlaybackItemKey(messageIdHex: record.messageIdHex, attachmentID: audioItem.id)] = audioItem
                 }
-                return VoiceAutoplayRow(
-                    messageIdHex: record.messageIdHex,
-                    kind: .content(audioAttachmentIDs: audioItems.map(\.id))
-                )
+                return projected.row
             }
         }
         guard let nextKey = VoiceNoteAutoplayPolicy.nextTarget(after: completed, in: rows),
               let nextItem = attachmentLookup[nextKey]
         else { return nil }
+        guard model.allowsAutomaticMediaLoads || nextItem.localData != nil else { return nil }
         return VoicePlaybackAutoplayTarget(
             key: nextKey,
             item: nextItem,
