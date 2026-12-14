@@ -131,6 +131,8 @@ final class RecipientDirectory {
     private(set) var isLoading = false
     private(set) var loadError: String?
     private(set) var searchFieldsByAccountId: [String: RecipientSearch.MatchFields] = [:]
+    private(set) var candidatesVersion = 0
+    private(set) var searchFieldsVersion = 0
     private var loadedAccountRef: String?
     private var loadedAdminMetadata = false
     private var loadTask: Task<Void, Never>?
@@ -265,6 +267,7 @@ final class RecipientDirectory {
             ) else { return }
             snapshots = loaded
             candidates = derived
+            candidatesVersion &+= 1
             loadedAccountRef = accountRef
             loadedAdminMetadata = includeAdminMetadata
             refreshSearchFields(using: appState)
@@ -294,8 +297,14 @@ final class RecipientDirectory {
         loadAccountRef = nil
         isLoading = false
         snapshots = []
-        candidates = []
-        searchFieldsByAccountId = [:]
+        if !candidates.isEmpty {
+            candidates = []
+            candidatesVersion &+= 1
+        }
+        if !searchFieldsByAccountId.isEmpty {
+            searchFieldsByAccountId = [:]
+            searchFieldsVersion &+= 1
+        }
         loadedAccountRef = nil
         loadedAdminMetadata = false
         loadError = nil
@@ -305,7 +314,7 @@ final class RecipientDirectory {
     /// path. Screens refresh this once when the profile generation changes;
     /// each keystroke then performs only pure dictionary reads.
     func refreshSearchFields(using appState: AppState) {
-        searchFieldsByAccountId = Dictionary(uniqueKeysWithValues: candidates.map { candidate in
+        let next = Dictionary(uniqueKeysWithValues: candidates.map { candidate in
             (
                 candidate.accountIdHex,
                 RecipientSearch.MatchFields(
@@ -317,6 +326,10 @@ final class RecipientDirectory {
                 )
             )
         })
+        if next != searchFieldsByAccountId {
+            searchFieldsByAccountId = next
+            searchFieldsVersion &+= 1
+        }
     }
 
     func matchFields(for candidate: RecipientCandidate) -> RecipientSearch.MatchFields {

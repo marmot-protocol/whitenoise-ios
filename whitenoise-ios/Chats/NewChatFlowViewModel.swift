@@ -45,6 +45,8 @@ final class NewChatFlowViewModel {
     ) async throws -> DetailedGroupCreationResultFfi
 
     @ObservationIgnored private let keyPackagePrewarmer = MemberKeyPackagePrewarmer()
+    @ObservationIgnored private let messageBrowseCache = RecipientBrowseCache()
+    @ObservationIgnored private let groupBrowseCache = RecipientBrowseCache()
     @ObservationIgnored private let findExistingDirectChat: FindExistingDirectChat
     @ObservationIgnored private let createGroupOperation: CreateGroup
 
@@ -92,6 +94,24 @@ final class NewChatFlowViewModel {
     func excludedAccountIds(using appState: AppState) -> Set<String> {
         AddMembersPresentation.excludedNewChatAccountIds(
             activeAccountIdHex: appState.activeAccount?.accountIdHex
+        )
+    }
+
+    func messageBrowseResults(using appState: AppState) -> [RecipientCandidate] {
+        messageBrowseCache.results(
+            directory: directory,
+            query: messageQuery.text,
+            excludedAccountIds: excludedAccountIds(using: appState),
+            userSearch: messageUserSearch
+        )
+    }
+
+    func groupBrowseResults(using appState: AppState) -> [RecipientCandidate] {
+        groupBrowseCache.results(
+            directory: directory,
+            query: groupQuery.text,
+            excludedAccountIds: excludedAccountIds(using: appState),
+            userSearch: groupUserSearch
         )
     }
 
