@@ -140,7 +140,10 @@ extension AppState {
     func performNotificationAction(
         _ operation: NotificationActionOperation,
         backgroundBatchCutoff: ContinuousClock.Instant? = nil,
-        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode = {
+            NotificationPreviewStore.mode()
+        }
     ) async {
         guard !blocksAccountWork else { return }
         switch operation {
@@ -195,6 +198,111 @@ extension AppState {
                 body: notice.message,
                 route: route
             )
+        case .react(let route, let expectedAccountIdHex, let messageIdHex, let emoji):
+            guard !isAccountUnlinked(
+                accountIdHex: expectedAccountIdHex,
+                accountRef: route.accountRef
+            ) else { return }
+            guard let safeEmoji = NotificationQuickReactionStore.validatedEmoji(emoji) else {
+                return
+            }
+            guard notificationPreviewMode().revealsMessageContent else {
+                await notifications.presentNotificationActionFailure(
+                    title: L10n.string("Couldn't react"),
+                    body: L10n.string("Open the chat to react."),
+                    route: route
+                )
+                return
+            }
+            await runNotificationAction(
+                route: route,
+                failureTitle: L10n.string("Couldn't react"),
+                backgroundBatchCutoff: backgroundBatchCutoff,
+                now: now
+            ) { [notifications] client, markSucceeded in
+                let accounts = try await client.listAccounts()
+                guard let account = accounts.first(where: { $0.label == route.accountRef }) else {
+                    notifications.removeDeliveredNotification(identifier: route.notificationKey)
+                    markSucceeded()
+                    return
+                }
+                if let expectedAccountIdHex,
+                   !expectedAccountIdHex.isEmpty,
+                   account.accountIdHex.caseInsensitiveCompare(expectedAccountIdHex) != .orderedSame {
+                    notifications.removeDeliveredNotification(identifier: route.notificationKey)
+                    markSucceeded()
+                    return
+                }
+                guard !self.isAccountUnlinked(
+                    accountIdHex: account.accountIdHex,
+                    accountRef: route.accountRef
+                ) else {
+                    notifications.removeDeliveredNotification(identifier: route.notificationKey)
+                    markSucceeded()
+                    return
+                }
+                guard let row = try await client.chatListRow(
+                    accountRef: route.accountRef,
+                    groupIdHex: route.groupIdHex
+                ), NotificationReactionEligibility.isChatEligible(row) else {
+                    throw NotificationActionError.targetUnavailable
+                }
+                let blockedUsers = (try? await Task.detached(priority: .userInitiated) { [marmot = client.marmot] in
+                    try marmot.getBlockedUsers(accountRef: route.accountRef)
+                }.value) ?? []
+                let blockedSenders = Set(blockedUsers.map { $0.publicKey.lowercased() })
+                let nowSeconds = UInt64(max(0, Date().timeIntervalSince1970))
+                guard let target = try await client.findTimelineMessage(
+                    accountRef: route.accountRef,
+                    groupIdHex: route.groupIdHex,
+                    messageIdHex: messageIdHex
+                ), NotificationReactionEligibility.isMessageEligible(
+                    target,
+                    nowSeconds: nowSeconds,
+                    blockedSenders: blockedSenders
+                ) else {
+                    throw NotificationActionError.targetUnavailable
+                }
+                let existingReactions = try await client.messageReactions(
+                    accountRef: route.accountRef,
+                    groupIdHex: route.groupIdHex,
+                    messageIdHex: messageIdHex
+                )
+                if !NotificationReactionEligibility.alreadyReacted(
+                    existingReactions,
+                    accountIdHex: account.accountIdHex,
+                    emoji: safeEmoji
+                ) {
+                    _ = try await client.reactToMessage(
+                        accountRef: route.accountRef,
+                        groupIdHex: route.groupIdHex,
+                        targetMessageId: messageIdHex,
+                        emoji: safeEmoji
+                    )
+                }
+                markSucceeded()
+                // Acknowledging a message with a reaction implies it was read.
+                // Best-effort follow-up so a delivered reaction is never reported failed.
+                _ = try? await client.initializeChatReadState(
+                    accountRef: route.accountRef,
+                    groupIdHex: route.groupIdHex
+                )
+                let results = await client.markTimelineMessagesRead(
+                    accountRef: route.accountRef,
+                    groupIdHex: route.groupIdHex,
+                    messageIdHexes: [messageIdHex]
+                )
+                if results.contains(where: \.succeeded) {
+                    await notifications.reconcileDeliveredNotificationsAfterRead(
+                        accountRef: route.accountRef,
+                        groupIdHex: route.groupIdHex,
+                        readMessageIdHexes: [messageIdHex],
+                        conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
+                    )
+                }
+                notifications.removeDeliveredNotification(identifier: route.notificationKey)
+                await self.refreshAccountUnreadSummaries(using: client)
+            }
         case .markRead(let route, let messageIdHex):
             await runNotificationAction(
                 route: route,

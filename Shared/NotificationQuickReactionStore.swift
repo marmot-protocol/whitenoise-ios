@@ -1,0 +1,82 @@
+import Foundation
+
+/// Per-device notification quick-reaction emoji.
+///
+/// Mirrors the first eligible standard Unicode emoji from the user's quick-reaction
+/// settings into the shared App Group suite so both the main app and the
+/// Notification Service Extension bind the same reaction emoji onto delivered
+/// message notifications.
+nonisolated enum NotificationQuickReactionStore {
+    static let storageKey = "notifications.quickReactionEmoji"
+    static let defaultEmoji = "❤️"
+
+    static var defaults: UserDefaults? {
+        UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
+    }
+
+    /// Validates a single standard Unicode emoji for notification quick-react.
+    /// Rejects empty strings and NIP-30 `:shortcode:` custom emoji tokens
+    /// (which require media upload and cannot be sent via plain `reactToMessage`).
+    static func validatedEmoji(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix(":"), trimmed.hasSuffix(":"), trimmed.count >= 3 {
+            return nil
+        }
+        let sanitized = ContentSanitizer.reactionEmoji(trimmed)
+        guard !sanitized.isEmpty else { return nil }
+        if sanitized.hasPrefix(":"), sanitized.hasSuffix(":"), sanitized.count >= 3 {
+            return nil
+        }
+        return sanitized
+    }
+
+    /// Picks the first eligible standard Unicode emoji from quick-reaction choices,
+    /// falling back to `defaultEmoji`.
+    static func eligibleEmoji(from choices: [String]) -> String {
+        for raw in choices {
+            if let valid = validatedEmoji(raw) {
+                return valid
+            }
+        }
+        return defaultEmoji
+    }
+
+    /// Compares two reaction emojis ignoring text/emoji variation selectors,
+    /// matching `QuickReactionChoices` and Android duplicate-reaction detection.
+    static func sameEmoji(_ lhs: String, _ rhs: String) -> Bool {
+        normalizedIdentity(lhs) == normalizedIdentity(rhs)
+    }
+
+    static func emoji(defaults: UserDefaults) -> String {
+        validatedEmoji(defaults.string(forKey: storageKey)) ?? defaultEmoji
+    }
+
+    static func emoji() -> String {
+        guard let defaults else { return defaultEmoji }
+        return emoji(defaults: defaults)
+    }
+
+    @discardableResult
+    static func setEmoji(from choices: [String], defaults: UserDefaults) -> String {
+        let resolved = eligibleEmoji(from: choices)
+        HostSettingsSaveTiming.measure { defaults.set(resolved, forKey: storageKey) }
+        return resolved
+    }
+
+    @discardableResult
+    static func setEmoji(from choices: [String]) -> String {
+        let resolved = eligibleEmoji(from: choices)
+        guard let defaults else { return resolved }
+        HostSettingsSaveTiming.measure { defaults.set(resolved, forKey: storageKey) }
+        return resolved
+    }
+
+    private static func normalizedIdentity(_ emoji: String) -> String {
+        emoji.unicodeScalars
+            .filter { $0.value != 0xFE0E && $0.value != 0xFE0F }
+            .map(String.init)
+            .joined()
+    }
+}

@@ -118,7 +118,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func registerNotificationCategories() {
         let centerReference = centerReference
-        let categories = Mutex<Set<UNNotificationCategory>>([Self.messageNotificationCategory()])
+        let quickReactionEmoji = appState?.notificationQuickReactionEmoji
+            ?? NotificationQuickReactionStore.emoji()
+        let categories = Mutex<Set<UNNotificationCategory>>([
+            Self.messageNotificationCategory(),
+            Self.messageWithReactionNotificationCategory(emoji: quickReactionEmoji),
+        ])
         centerMutationQueue.async {
             categories.withLock { centerReference.value.setNotificationCategories($0) }
         }
@@ -140,6 +145,36 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         return UNNotificationCategory(
             identifier: NotificationActionCategory.message,
             actions: [reply, markRead],
+            intentIdentifiers: [],
+            options: []
+        )
+    }
+
+    static func messageWithReactionNotificationCategory(
+        emoji: String = NotificationQuickReactionStore.defaultEmoji
+    ) -> UNNotificationCategory {
+        let safeEmoji = NotificationQuickReactionStore.validatedEmoji(emoji)
+            ?? NotificationQuickReactionStore.defaultEmoji
+        let reply = UNTextInputNotificationAction(
+            identifier: NotificationActionCategory.replyActionIdentifier,
+            title: L10n.string("Reply"),
+            options: [],
+            textInputButtonTitle: L10n.string("Send"),
+            textInputPlaceholder: L10n.string("Message")
+        )
+        let react = UNNotificationAction(
+            identifier: NotificationActionCategory.reactActionIdentifier,
+            title: L10n.formatted("React %@", safeEmoji),
+            options: [.authenticationRequired]
+        )
+        let markRead = UNNotificationAction(
+            identifier: NotificationActionCategory.markReadActionIdentifier,
+            title: L10n.string("Mark as read"),
+            options: []
+        )
+        return UNNotificationCategory(
+            identifier: NotificationActionCategory.messageWithReaction,
+            actions: [reply, react, markRead],
             intentIdentifiers: [],
             options: []
         )
@@ -289,6 +324,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
         let previewMode = NotificationPreviewStore.mode()
+        let quickReactionEmoji = appState?.notificationQuickReactionEmoji
+            ?? NotificationQuickReactionStore.emoji()
         guard var presentation = LocalNotificationProjection.makePresentation(
             for: update,
             nickname: { ownerAccountIdHex, contactAccountIdHex in
@@ -298,7 +335,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
                 )
             },
             knownName: { knownNames[$0] },
-            previewMode: previewMode
+            previewMode: previewMode,
+            quickReactionEmoji: quickReactionEmoji
         ) else {
             return
         }
@@ -428,13 +466,16 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
+        let userInfo = response.notification.request.content.userInfo
         guard let route = LocalNotificationProjection.route(
-            from: response.notification.request.content.userInfo
+            from: userInfo
         ) else { return }
         guard let operation = NotificationActionRouting.operation(
             actionIdentifier: response.actionIdentifier,
             userText: (response as? UNTextInputNotificationResponse)?.userText,
-            route: route
+            route: route,
+            accountIdHex: LocalNotificationProjection.accountIdHex(from: userInfo),
+            reactionEmoji: LocalNotificationProjection.quickReactionEmoji(from: userInfo)
         ) else { return }
         await dispatchActionResponse(operation)
     }
@@ -443,7 +484,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         switch operation {
         case .openChat(let route):
             handle(route: route)
-        case .reply, .rejectedReply, .markRead:
+        case .reply, .rejectedReply, .react, .markRead:
             // Await completion: returning from the async delegate method ends
             // the system's response-handling grace period.
             await performOrBufferAction(operation)
@@ -799,7 +840,7 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
         self.init(
             identifier: request.identifier,
             route: route,
-            isMessageNotification: content.categoryIdentifier == NotificationActionCategory.message,
+            isMessageNotification: NotificationActionCategory.isMessageCategory(content.categoryIdentifier),
             isActionFailure: LocalNotificationProjection.isActionFailure(from: content.userInfo),
             accountIdHex: LocalNotificationProjection.accountIdHex(from: content.userInfo),
             accountRef: content.userInfo[LocalNotificationProjection.accountRefKey] as? String

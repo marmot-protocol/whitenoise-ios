@@ -6,18 +6,28 @@ import MarmotKit
 /// content stamp the same category; only the main app registers the actions.
 nonisolated enum NotificationActionCategory {
     static let message = "dm_message_actions"
+    static let messageWithReaction = "dm_message_actions_react"
     static let replyActionIdentifier = "dm_action_reply"
+    static let reactActionIdentifier = "dm_action_react"
     static let markReadActionIdentifier = "dm_action_mark_read"
 
-    /// Both actions need a concrete message target — reply publishes into the
-    /// notified conversation and mark-read advances the read marker past the
-    /// notified message — so invites and summary presentations stay
-    /// action-free.
-    static func identifier(trigger: NotificationTriggerFfi, messageIdHex: String?) -> String? {
+    static func isMessageCategory(_ identifier: String) -> Bool {
+        identifier == message || identifier == messageWithReaction
+    }
+
+    /// Actions need a concrete message target — reply publishes into the
+    /// notified conversation, react acknowledges the notified message, and
+    /// mark-read advances the read marker past it — so invites and summary
+    /// presentations stay action-free.
+    static func identifier(
+        trigger: NotificationTriggerFfi,
+        messageIdHex: String?,
+        allowsQuickReaction: Bool = false
+    ) -> String? {
         switch trigger {
         case .newMessage:
             guard let messageIdHex, !messageIdHex.isEmpty else { return nil }
-            return message
+            return allowsQuickReaction ? messageWithReaction : message
         case .groupInvite, .removedFromGroup, .madeAdmin, .removedAsAdmin:
             return nil
         }

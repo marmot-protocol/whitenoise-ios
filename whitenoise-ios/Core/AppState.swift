@@ -374,16 +374,33 @@ final class AppState {
         )
     }
 
+    var notificationQuickReactionEmoji: String {
+        NotificationQuickReactionStore.eligibleEmoji(from: quickReactions)
+    }
+
     func addRecentReaction(_ emoji: String) {
         var list = recentReactions.filter { $0 != emoji }
         list.insert(emoji, at: 0)
         recentReactions = Array(list.prefix(12))
         preferenceDefaults.set(recentReactions, forKey: Self.recentReactionsKey)
+        if customizedQuickReactions == nil {
+            syncNotificationQuickReaction(reregisterCategories: true)
+        }
     }
 
     func setQuickReactions(_ choices: [String]) {
         let normalized = QuickReactionPreferences.save(choices, to: preferenceDefaults)
         customizedQuickReactions = normalized
+        syncNotificationQuickReaction(reregisterCategories: true)
+    }
+
+    private func syncNotificationQuickReaction(reregisterCategories: Bool) {
+        if preferenceDefaults === UserDefaults.standard {
+            NotificationQuickReactionStore.setEmoji(from: quickReactions)
+        }
+        if reregisterCategories {
+            notifications.registerNotificationCategories()
+        }
     }
 
     func resetQuickReactions() {
@@ -815,6 +832,7 @@ final class AppState {
         self.recentReactions = preferenceDefaults.stringArray(forKey: Self.recentReactionsKey)
             ?? Self.defaultReactions
         self.customizedQuickReactions = QuickReactionPreferences.load(from: preferenceDefaults)
+        self.syncNotificationQuickReaction(reregisterCategories: false)
         self.profileStore.appState = self
         self.runtimeLifecycle.configure(appState: self)
         self.conversationDraftStore.configure(persistence: self)

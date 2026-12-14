@@ -54,7 +54,8 @@ nonisolated enum NotificationPresentationPolicy {
         mentionsBreakThroughMute: Bool = false,
         nickname: (String, String) -> String? = { _, _ in nil },
         knownName: (String) -> String? = { _ in nil },
-        previewMode: NotificationPreviewMode = .senderAndMessage
+        previewMode: NotificationPreviewMode = .senderAndMessage,
+        quickReactionEmoji: String? = nil
     ) -> NotificationServiceRenderDecision {
         switch collection.status {
         case .newData:
@@ -84,7 +85,8 @@ nonisolated enum NotificationPresentationPolicy {
                       for: primaryUpdate,
                       nickname: nickname,
                       knownName: knownName,
-                      previewMode: previewMode
+                      previewMode: previewMode,
+                      quickReactionEmoji: quickReactionEmoji
                   )
             else {
                 return .fallback
@@ -95,7 +97,8 @@ nonisolated enum NotificationPresentationPolicy {
                     from: Array(allowedUpdates.dropFirst()),
                     nickname: nickname,
                     knownName: knownName,
-                    previewMode: previewMode
+                    previewMode: previewMode,
+                    quickReactionEmoji: quickReactionEmoji
                 )
             )
         case .noData, .failed:
@@ -154,7 +157,8 @@ nonisolated enum NotificationPresentationPolicy {
         from additionalUpdates: [NotificationUpdateFfi],
         nickname: (String, String) -> String? = { _, _ in nil },
         knownName: (String) -> String? = { _ in nil },
-        previewMode: NotificationPreviewMode = .senderAndMessage
+        previewMode: NotificationPreviewMode = .senderAndMessage,
+        quickReactionEmoji: String? = nil
     ) -> [LocalNotificationPresentation] {
         guard additionalUpdates.count > maxAdditionalPresentations + 1 else {
             return additionalUpdates.compactMap {
@@ -162,7 +166,8 @@ nonisolated enum NotificationPresentationPolicy {
                     for: $0,
                     nickname: nickname,
                     knownName: knownName,
-                    previewMode: previewMode
+                    previewMode: previewMode,
+                    quickReactionEmoji: quickReactionEmoji
                 )
             }
         }
@@ -174,7 +179,8 @@ nonisolated enum NotificationPresentationPolicy {
                 for: $0,
                 nickname: nickname,
                 knownName: knownName,
-                previewMode: previewMode
+                previewMode: previewMode,
+                quickReactionEmoji: quickReactionEmoji
             )
         }
             + overflowSummaryPresentations(

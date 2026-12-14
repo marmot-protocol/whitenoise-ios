@@ -58,6 +58,7 @@ nonisolated enum LocalNotificationProjection {
     static let messageIdHexKey = "dm_message_id_hex"
     static let isMentionKey = "dm_is_mention"
     static let accountIdHexKey = "dm_account_id_hex"
+    static let quickReactionEmojiKey = "dm_quick_reaction_emoji"
     static let deliveryDispositionKey = "dm_delivery_disposition"
     static let quietDisposition = "quiet"
     static let fallbackDisposition = "fallback"
@@ -84,7 +85,8 @@ nonisolated enum LocalNotificationProjection {
         for update: NotificationUpdateFfi,
         nickname: (String, String) -> String? = { _, _ in nil },
         knownName: (String) -> String? = { _ in nil },
-        previewMode: NotificationPreviewMode = .senderAndMessage
+        previewMode: NotificationPreviewMode = .senderAndMessage,
+        quickReactionEmoji: String? = nil
     ) -> LocalNotificationPresentation? {
         guard !update.isFromSelf else { return nil }
 
@@ -128,6 +130,29 @@ nonisolated enum LocalNotificationProjection {
             )
             : genericContentText()
 
+        // Quick-react is offered only on non-reaction messages when the active
+        // preview policy reveals message content, binding the exact emoji shown
+        // at delivery so later quick-reaction edits never change what a delivered
+        // notification sends.
+        let boundQuickReactionEmoji: String? = if update.trigger == .newMessage,
+                                                   let messageIdHex = update.messageIdHex,
+                                                   !messageIdHex.isEmpty,
+                                                   update.reactionEmoji == nil,
+                                                   previewMode.revealsMessageContent
+        {
+            NotificationQuickReactionStore.validatedEmoji(quickReactionEmoji)
+        } else {
+            nil
+        }
+
+        var extraUserInfo: [String: String] = [
+            isMentionKey: update.isMention ? "1" : "0",
+            accountIdHexKey: update.accountIdHex,
+        ]
+        if let boundQuickReactionEmoji {
+            extraUserInfo[quickReactionEmojiKey] = boundQuickReactionEmoji
+        }
+
         return LocalNotificationPresentation(
             identifier: route.notificationKey,
             threadIdentifier: threadIdentifier(for: update),
@@ -136,15 +161,13 @@ nonisolated enum LocalNotificationProjection {
             route: route,
             timestamp: Date(timeIntervalSince1970: TimeInterval(update.timestampMs) / 1000),
             userInfo: userInfo(for: route).merging(
-                [
-                    isMentionKey: update.isMention ? "1" : "0",
-                    accountIdHexKey: update.accountIdHex,
-                ],
+                extraUserInfo,
                 uniquingKeysWith: { _, new in new }
             ),
             categoryIdentifier: NotificationActionCategory.identifier(
                 trigger: update.trigger,
-                messageIdHex: update.messageIdHex
+                messageIdHex: update.messageIdHex,
+                allowsQuickReaction: boundQuickReactionEmoji != nil
             ),
             // Dropping the sender fields is what keeps the generic mode out of
             // the communication intent: the decorator returns the content
@@ -200,6 +223,10 @@ nonisolated enum LocalNotificationProjection {
     static func accountIdHex(from userInfo: [AnyHashable: Any]) -> String? {
         guard let value = stringValue(userInfo[accountIdHexKey]), !value.isEmpty else { return nil }
         return value
+    }
+
+    static func quickReactionEmoji(from userInfo: [AnyHashable: Any]) -> String? {
+        NotificationQuickReactionStore.validatedEmoji(stringValue(userInfo[quickReactionEmojiKey]))
     }
 
     static func isQuietOrFallback(from userInfo: [AnyHashable: Any]) -> Bool {

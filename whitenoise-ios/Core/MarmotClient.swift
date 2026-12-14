@@ -605,6 +605,56 @@ nonisolated final class MarmotClient: Sendable {
         }.value
     }
 
+    func findTimelineMessage(
+        accountRef: String,
+        groupIdHex: String,
+        messageIdHex: String,
+        pageSize: UInt32 = 100,
+        maxPages: Int = 5
+    ) async throws -> TimelineMessageRecordFfi? {
+        let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return nil }
+        return try await Task.detached(priority: .userInitiated) { [marmot, accountRef, groupIdHex] in
+            var before: UInt64?
+            var beforeMessageId: String?
+            for _ in 0..<maxPages {
+                try Task.checkCancellation()
+                let page = try marmot.timelineMessages(
+                    accountRef: accountRef,
+                    query: TimelineMessageQueryFfi(
+                        groupIdHex: groupIdHex,
+                        search: nil,
+                        sender: nil,
+                        since: nil,
+                        until: nil,
+                        cursorGroupId: nil,
+                        before: before,
+                        beforeMessageId: beforeMessageId,
+                        after: nil,
+                        afterMessageId: nil,
+                        limit: pageSize
+                    )
+                )
+                if let match = page.messages.reversed().first(where: {
+                    $0.messageIdHex.caseInsensitiveCompare(targetId) == .orderedSame
+                }) {
+                    return match
+                }
+                guard page.hasMoreBefore, let oldest = page.messages.first else {
+                    return nil
+                }
+                let nextBefore = oldest.timelineAt
+                let nextBeforeMessageId = oldest.messageIdHex
+                if before == nextBefore, beforeMessageId == nextBeforeMessageId {
+                    return nil
+                }
+                before = nextBefore
+                beforeMessageId = nextBeforeMessageId
+            }
+            return nil
+        }.value
+    }
+
     /// Materializes a live timeline subscription snapshot off the main actor.
     /// `TimelineMessagesSubscription.snapshot()` is a synchronous UniFFI call,
     /// so callers on MainActor must await this wrapper before applying the page.
