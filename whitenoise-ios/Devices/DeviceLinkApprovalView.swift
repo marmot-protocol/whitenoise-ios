@@ -31,6 +31,9 @@ struct DeviceLinkApprovalView: View {
             runtimeGeneration: appState.runtimeGeneration
         )
     }
+    private var confirmationKey: DeviceLinkConfirmationKey {
+        DeviceLinkConfirmationKey(scope: approvalScope, isOnCall: callMonitor.isOnCall)
+    }
     private var isAuthenticating: Bool {
         authenticatingScope == approvalScope
     }
@@ -321,24 +324,28 @@ struct DeviceLinkApprovalView: View {
                 .foregroundStyle(.orange)
             }
         }
-        .task(id: approvalScope) {
-            let capturedScope = approvalScope
-            // A section that reappears or switches scope waits the full delay again.
+        .onChange(of: callMonitor.isOnCall) { _, isOnCall in
+            gateState.handleCallStateChange(isOnCall: isOnCall, for: approvalScope)
+        }
+        .task(id: confirmationKey) {
+            let capturedKey = confirmationKey
+            // A section that reappears, switches scope, or changes call state waits the matching delay.
             gateState.clearConfirmationUnlock()
             do {
-                try await Task.sleep(for: DeviceLinkOwnershipPolicy.confirmationDelay)
+                try await Task.sleep(for: DeviceLinkOwnershipPolicy.confirmationDelay(isOnCall: capturedKey.isOnCall))
             } catch {
                 return
             }
             guard !Task.isCancelled else { return }
-            gateState.unlockConfirmation(capturedScope: capturedScope, currentScope: approvalScope)
+            gateState.unlockConfirmation(capturedKey: capturedKey, currentKey: confirmationKey)
         }
         Section {
             VStack(spacing: 12) {
                 WNButton(title: "The New Device Is With Me", size: .standard) {
+                    guard gateState.isConfirmationUnlocked(for: confirmationKey) else { return }
                     gateState.setOwnershipAnswer(.newDeviceIsWithMe, for: approvalScope)
                 }
-                .disabled(!gateState.isConfirmationUnlocked(for: approvalScope))
+                .disabled(!gateState.isConfirmationUnlocked(for: confirmationKey))
                 WNButton(title: "I Didn’t Start This", emphasis: .destructive, size: .standard) {
                     refuseLink()
                 }
@@ -370,6 +377,7 @@ struct DeviceLinkApprovalView: View {
         }
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets())
+        .disabled(busy)
     }
 
     private func resetForScopeChange(to nextScope: DeviceLinkApprovalScope) {
@@ -390,6 +398,7 @@ struct DeviceLinkApprovalView: View {
     }
 
     private func authenticate() {
+        guard !busy else { return }
         let capturedScope = approvalScope
         guard authenticatingScope != capturedScope else { return }
         authTask?.cancel()

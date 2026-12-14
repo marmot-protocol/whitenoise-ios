@@ -21,17 +21,22 @@ struct DeviceLinkOwnershipPolicyTests {
         #expect(DeviceLinkOwnershipPolicy.revealsCode(answer: .newDeviceIsWithMe, authenticated: true))
     }
 
-    @Test func theConfirmationDelayIsNotZero() {
-        #expect(DeviceLinkOwnershipPolicy.confirmationDelay > .zero)
+    @Test func confirmationDelayUsesThreeSecondsOffCallAndTenSecondsOnCall() {
+        let offCallDelay = DeviceLinkOwnershipPolicy.confirmationDelay(isOnCall: false)
+        let onCallDelay = DeviceLinkOwnershipPolicy.confirmationDelay(isOnCall: true)
+        #expect(offCallDelay == .seconds(3))
+        #expect(onCallDelay == .seconds(10))
+        #expect(onCallDelay > offCallDelay)
     }
 
     @Test func scopeChangeInvalidatesOwnershipAuthAndDelays() {
         let initial = DeviceLinkApprovalScope(promptID: "p1", accountRef: "alice", runtimeGeneration: 1)
+        let initialConfirmationKey = DeviceLinkConfirmationKey(scope: initial, isOnCall: false)
         let codeKey = DeviceLinkApprovalCodeKey(scope: initial, codeKey: "🍎🍐🍊🍋🍌🍉🍇")
         var state = DeviceLinkApprovalGateState()
 
         state.reset(to: initial)
-        state.unlockConfirmation(capturedScope: initial, currentScope: initial)
+        state.unlockConfirmation(capturedKey: initialConfirmationKey, currentKey: initialConfirmationKey)
         state.setOwnershipAnswer(.newDeviceIsWithMe, for: initial)
         let needsPasscodeError = state.applyAuthenticationResult(
             .succeeded, capturedScope: initial, currentScope: initial
@@ -39,7 +44,7 @@ struct DeviceLinkOwnershipPolicyTests {
         #expect(!needsPasscodeError)
         state.markLinkReady(capturedKey: codeKey, currentKey: codeKey)
 
-        #expect(state.isConfirmationUnlocked(for: initial))
+        #expect(state.isConfirmationUnlocked(for: initialConfirmationKey))
         #expect(state.revealsCode(for: initial))
         #expect(state.isLinkReady(for: codeKey))
 
@@ -50,19 +55,20 @@ struct DeviceLinkOwnershipPolicyTests {
         ]
 
         for next in changedScopes {
+            let nextConfirmationKey = DeviceLinkConfirmationKey(scope: next, isOnCall: false)
             let nextCodeKey = DeviceLinkApprovalCodeKey(scope: next, codeKey: codeKey.codeKey)
             // Even before reset(to:) runs, reads for any other scope fail closed.
             #expect(state.ownershipAnswer(for: next) == nil)
             #expect(!state.isAuthenticated(for: next))
             #expect(!state.revealsCode(for: next))
-            #expect(!state.isConfirmationUnlocked(for: next))
+            #expect(!state.isConfirmationUnlocked(for: nextConfirmationKey))
             #expect(!state.isLinkReady(for: nextCodeKey))
 
             var resetCopy = state
             resetCopy.reset(to: next)
             #expect(resetCopy.ownershipAnswer(for: initial) == nil)
             #expect(!resetCopy.revealsCode(for: initial))
-            #expect(!resetCopy.isConfirmationUnlocked(for: initial))
+            #expect(!resetCopy.isConfirmationUnlocked(for: initialConfirmationKey))
             #expect(!resetCopy.isLinkReady(for: codeKey))
         }
     }
@@ -117,14 +123,65 @@ struct DeviceLinkOwnershipPolicyTests {
         #expect(!state.revealsCode(for: scope))
     }
 
+    @Test func midPromptCallReLocksUnlockedConfirmationAndRequiresOnCallCooldown() {
+        let scope = DeviceLinkApprovalScope(promptID: "p1", accountRef: "alice", runtimeGeneration: 1)
+        let offCallKey = DeviceLinkConfirmationKey(scope: scope, isOnCall: false)
+        let onCallKey = DeviceLinkConfirmationKey(scope: scope, isOnCall: true)
+        var state = DeviceLinkApprovalGateState()
+        state.reset(to: scope)
+
+        // User was not on a call, so the 3-second cooldown unlocks confirmation.
+        state.unlockConfirmation(capturedKey: offCallKey, currentKey: offCallKey)
+        #expect(state.isConfirmationUnlocked(for: offCallKey))
+
+        // A call starts while still on the ownership step: reads fail closed immediately
+        // even before handleCallStateChange clears the prior non-call unlock.
+        #expect(!state.isConfirmationUnlocked(for: onCallKey))
+
+        state.handleCallStateChange(isOnCall: true, for: scope)
+        #expect(!state.isConfirmationUnlocked(for: onCallKey))
+        #expect(!state.isConfirmationUnlocked(for: offCallKey))
+
+        // A stale 3-second completion cannot unlock while on a call.
+        state.unlockConfirmation(capturedKey: offCallKey, currentKey: onCallKey)
+        #expect(!state.isConfirmationUnlocked(for: onCallKey))
+
+        // Completing the 10-second on-call cooldown unlocks confirmation, and
+        // redundant active-call updates do not re-lock it.
+        state.unlockConfirmation(capturedKey: onCallKey, currentKey: onCallKey)
+        #expect(state.isConfirmationUnlocked(for: onCallKey))
+        state.handleCallStateChange(isOnCall: true, for: scope)
+        #expect(state.isConfirmationUnlocked(for: onCallKey))
+    }
+
+    @Test func callStartingDuringCountdownRejectsStaleNonCallCompletion() {
+        let scope = DeviceLinkApprovalScope(promptID: "p1", accountRef: "alice", runtimeGeneration: 1)
+        let offCallKey = DeviceLinkConfirmationKey(scope: scope, isOnCall: false)
+        let onCallKey = DeviceLinkConfirmationKey(scope: scope, isOnCall: true)
+        var state = DeviceLinkApprovalGateState()
+        state.reset(to: scope)
+
+        // Call begins before the 3-second timer completes.
+        state.handleCallStateChange(isOnCall: true, for: scope)
+        state.unlockConfirmation(capturedKey: offCallKey, currentKey: onCallKey)
+        #expect(!state.isConfirmationUnlocked(for: onCallKey))
+        #expect(!state.isConfirmationUnlocked(for: offCallKey))
+
+        // Only the 10-second on-call completion unlocks the button.
+        state.unlockConfirmation(capturedKey: onCallKey, currentKey: onCallKey)
+        #expect(state.isConfirmationUnlocked(for: onCallKey))
+    }
+
     @Test func delayCompletionsRejectStaleScopeOrChangedCode() {
         let first = DeviceLinkApprovalScope(promptID: "p1", accountRef: "alice", runtimeGeneration: 1)
         let second = DeviceLinkApprovalScope(promptID: "p2", accountRef: "alice", runtimeGeneration: 1)
+        let firstConfirmationKey = DeviceLinkConfirmationKey(scope: first, isOnCall: false)
+        let secondConfirmationKey = DeviceLinkConfirmationKey(scope: second, isOnCall: false)
         var state = DeviceLinkApprovalGateState()
         state.reset(to: second)
 
-        state.unlockConfirmation(capturedScope: first, currentScope: second)
-        #expect(!state.isConfirmationUnlocked(for: second))
+        state.unlockConfirmation(capturedKey: firstConfirmationKey, currentKey: secondConfirmationKey)
+        #expect(!state.isConfirmationUnlocked(for: secondConfirmationKey))
 
         let codeA = DeviceLinkApprovalCodeKey(scope: second, codeKey: "🍎🍐🍊🍋🍌🍉🍇")
         let codeB = DeviceLinkApprovalCodeKey(scope: second, codeKey: "🐶🐱🐭🐹🐰🦊🐻")
