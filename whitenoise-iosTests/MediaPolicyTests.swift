@@ -75,13 +75,17 @@ struct MediaAutoDownloadMatrixTests {
 
         let store = MediaAutoDownloadStore(defaults: defaults)
         store.setActiveAccount("aaaa")
+        let original = store.attachmentPolicyRevision
         store.setLevel(.never, for: .image)
         #expect(store.matrix.level(for: .image) == .never)
+        let restricted = store.attachmentPolicyRevision
+        #expect(restricted != original)
 
         // A different account starts from defaults; switching back restores
         // the first account's choice.
         store.setActiveAccount("bbbb")
         #expect(store.matrix.level(for: .image) == .wifiAndCellular)
+        #expect(store.attachmentPolicyRevision != restricted)
         store.setActiveAccount("aaaa")
         #expect(store.matrix.level(for: .image) == .never)
     }

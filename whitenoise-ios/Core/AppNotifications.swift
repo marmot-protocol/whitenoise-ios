@@ -289,12 +289,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
         let previewMode = NotificationPreviewStore.mode()
+        let contactNicknames = ContactNicknameStore.nicknamesByKey()
         guard var presentation = LocalNotificationProjection.makePresentation(
             for: update,
             nickname: { ownerAccountIdHex, contactAccountIdHex in
                 ContactNicknameStore.nickname(
                     ownerAccountIdHex: ownerAccountIdHex,
-                    contactAccountIdHex: contactAccountIdHex
+                    contactAccountIdHex: contactAccountIdHex,
+                    in: contactNicknames
                 )
             },
             knownName: { knownNames[$0] },

@@ -191,6 +191,11 @@ final class MediaAutoDownloadStore {
     /// both when offline and on interface types the matrix doesn't model.
     var isOnline: Bool { connectivity.isOnline }
     private(set) var permissionRevision: UInt64 = 0
+    private var baseAttachmentPolicyRevision: String
+    var attachmentPolicyRevision: String {
+        lockdownMode.isEnabled ? baseAttachmentPolicyRevision + "/lockdown" : baseAttachmentPolicyRevision
+    }
+    private var heldAttachmentPolicyRevision: String
     private let defaults: UserDefaults
     private let lockdownMode: LockdownModeStore
     private let onPolicyChange: @MainActor () -> Void
@@ -210,9 +215,13 @@ final class MediaAutoDownloadStore {
     func setActiveAccount(_ accountIdHex: String?) {
         guard self.accountIdHex != accountIdHex else { return }
         self.accountIdHex = accountIdHex
-        matrix = MediaAutoDownloadMatrix.fromPreference(
+        let nextMatrix = MediaAutoDownloadMatrix.fromPreference(
             defaults.string(forKey: Self.storageKey(accountIdHex: accountIdHex))
         ) ?? .defaultMatrix
+        if matrix != nextMatrix {
+            matrix = nextMatrix
+            updateAttachmentPolicyRevision()
+        }
     }
 
     init(
@@ -223,8 +232,16 @@ final class MediaAutoDownloadStore {
         self.defaults = defaults
         self.lockdownMode = lockdownMode
         self.onPolicyChange = onPolicyChange
-        self.matrix = MediaAutoDownloadMatrix.fromPreference(defaults.string(forKey: Self.storageKey))
+        let initialMatrix = MediaAutoDownloadMatrix.fromPreference(defaults.string(forKey: Self.storageKey))
             ?? .defaultMatrix
+        self.matrix = initialMatrix
+        let initialRevision = Self.makeAttachmentPolicyRevision(
+            matrix: initialMatrix,
+            activeNetworks: [],
+            permissionRevision: 0
+        )
+        self.baseAttachmentPolicyRevision = initialRevision
+        self.heldAttachmentPolicyRevision = initialRevision + "/held"
         let generations = Mutex<UInt64>(0)
         monitor.pathUpdateHandler = { [weak self] path in
             let generation = generations.withLock { value in
@@ -257,34 +274,59 @@ final class MediaAutoDownloadStore {
         case .restored:
             NotificationCenter.default.post(name: Self.connectivityRestored, object: nil)
         }
+        updateAttachmentPolicyRevision()
         onPolicyChange()
     }
 
     func setLevel(_ level: MediaAutoDownloadLevel, for type: MediaAutoDownloadType) {
-        matrix = matrix.setting(type, to: level)
+        let nextMatrix = matrix.setting(type, to: level)
+        if matrix != nextMatrix {
+            matrix = nextMatrix
+            updateAttachmentPolicyRevision()
+        }
         HostSettingsSaveTiming.measure { defaults.set(matrix.toPreference(), forKey: Self.storageKey(accountIdHex: accountIdHex)) }
         self.onPolicyChange()
     }
 
     func resetToDefaults() {
-        matrix = .defaultMatrix
+        if matrix != .defaultMatrix {
+            matrix = .defaultMatrix
+            updateAttachmentPolicyRevision()
+        }
         HostSettingsSaveTiming.measure { defaults.removeObject(forKey: Self.storageKey(accountIdHex: accountIdHex)) }
         self.onPolicyChange()
     }
 
-    var attachmentPolicyRevision: String {
-        let lockdownSuffix = lockdownMode.isEnabled ? "/lockdown" : ""
-        return "\(matrix.toPreference())/\(activeNetworks.map(\.rawValue).sorted().joined(separator: ","))/\(permissionRevision)\(lockdownSuffix)"
+    private static func makeAttachmentPolicyRevision(
+        matrix: MediaAutoDownloadMatrix,
+        activeNetworks: Set<MediaAutoDownloadNetwork>,
+        permissionRevision: UInt64
+    ) -> String {
+        "\(matrix.toPreference())/\(activeNetworks.map(\.rawValue).sorted().joined(separator: ","))/\(permissionRevision)"
+    }
+
+    private func updateAttachmentPolicyRevision() {
+        let next = Self.makeAttachmentPolicyRevision(
+            matrix: matrix,
+            activeNetworks: activeNetworks,
+            permissionRevision: permissionRevision
+        )
+        if baseAttachmentPolicyRevision != next {
+            baseAttachmentPolicyRevision = next
+            heldAttachmentPolicyRevision = next + "/held"
+        }
     }
 
     /// The revision a chat's views key automatic loads on. Accepting an invite
     /// changes it, so the loads the invite held back run then.
     func attachmentPolicyRevision(allowingAutomaticLoads allowed: Bool) -> String {
-        allowed ? attachmentPolicyRevision : attachmentPolicyRevision + "/held"
+        if allowed { return attachmentPolicyRevision }
+        return lockdownMode.isEnabled ? attachmentPolicyRevision + "/held" : heldAttachmentPolicyRevision
     }
 
     func didApplyAttachmentPermission() {
         permissionRevision &+= 1
+        updateAttachmentPolicyRevision()
     }
 
     func attachmentPermission(accountID: String) -> AttachmentAutomaticPermissionFfi {

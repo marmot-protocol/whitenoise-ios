@@ -444,9 +444,7 @@ final class AppState {
     /// Optional local-auth gate and app-switcher privacy shield. UI-only:
     /// runtime suspend/resume stays independent of the lock state.
     let appLock = AppLockController()
-    /// Profile projection cache + hydration/refresh queues. `profileRefreshGeneration`
-    /// stays on AppState (below) as the observed token; the store reads/bumps it
-    /// through its back-reference so SwiftUI observation is unchanged.
+    /// Tracks profile reads by account and publishes a generation for bulk consumers.
     @ObservationIgnored let profileStore = ProfileStore()
     @ObservationIgnored private var recentDirectChatPeers = RecentDirectChatPeerStore()
     @ObservationIgnored private var recentCreatedChatRows = RecentCreatedChatRowStore()
@@ -2009,12 +2007,18 @@ final class AppState {
         guard pendingAccountSetup === setupAtReadStart, signInAttempts.revision == attemptRevision else { return }
         // Stage the usable accounts; neither guess readiness nor synthesize missing checkpoints.
         readyAccounts.removeAll { isUnfinishedSignUpAccount($0.accountIdHex) }
-        accountStore.accounts = readyAccounts
+        if accountStore.accounts != readyAccounts {
+            accountStore.accounts = readyAccounts
+        }
         if let activeAccountRef, !readyAccounts.contains(where: { $0.label == activeAccountRef }) {
             self.activeAccountRef = nil
         }
-        accountSetupSnapshots = unfinished
-        onboardingRecoveryAccounts = recoveryAccounts
+        if accountSetupSnapshots != unfinished {
+            accountSetupSnapshots = unfinished
+        }
+        if onboardingRecoveryAccounts != recoveryAccounts {
+            onboardingRecoveryAccounts = recoveryAccounts
+        }
         sweepUnlinkedNotifications(in: localAccounts)
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
