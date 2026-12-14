@@ -177,6 +177,31 @@ struct NotificationActionRoutingTests {
 
         NotificationQuickReactionStore.setEmoji(from: [":custom:", "🚀", "🔥"], defaults: suite)
         #expect(NotificationQuickReactionStore.emoji(defaults: suite) == "🚀")
+        NotificationQuickReactionStore.setEmoji(from: ["🔥"], defaults: suite)
+        #expect(NotificationQuickReactionStore.emoji(defaults: suite) == "🔥")
+        #expect(NotificationQuickReactionStore.registeredEmojis(defaults: suite) == [
+            "🔥",
+            "🚀",
+            NotificationQuickReactionStore.defaultEmoji,
+        ])
+    }
+
+    @Test func accountEligibilityRejectsUnlinkedAndSignedOutSummaries() {
+        let active = AccountSummaryFfi(
+            label: "a", accountIdHex: "11", localSigning: true, externalSigning: false,
+            signedOut: false, running: true, unlinked: false
+        )
+        let unlinked = AccountSummaryFfi(
+            label: "a", accountIdHex: "11", localSigning: true, externalSigning: false,
+            signedOut: false, running: false, unlinked: true
+        )
+        let signedOut = AccountSummaryFfi(
+            label: "a", accountIdHex: "11", localSigning: true, externalSigning: false,
+            signedOut: true, running: false, unlinked: false
+        )
+        #expect(NotificationReactionEligibility.isAccountEligible(active))
+        #expect(!NotificationReactionEligibility.isAccountEligible(unlinked))
+        #expect(!NotificationReactionEligibility.isAccountEligible(signedOut))
     }
 
     @Test func reactRefusesPreviewRestrictedPolicyWithoutStartingRuntime() async throws {
@@ -447,19 +472,22 @@ struct NotificationActionCategoryTests {
     }
 
     @Test func registeredQuickReactionCategoryRequiresAuthenticationAndBindsEmojiTitle() {
-        let category = AppNotifications.messageWithReactionNotificationCategory(emoji: "🔥")
-        #expect(category.identifier == NotificationActionCategory.messageWithReaction)
-        #expect(category.actions.map(\.identifier) == [
+        let fireCategory = AppNotifications.messageWithReactionNotificationCategory(emoji: "🔥")
+        let heartCategory = AppNotifications.messageWithReactionNotificationCategory(emoji: "❤️")
+        #expect(fireCategory.identifier == NotificationActionCategory.messageWithReaction(emoji: "🔥"))
+        #expect(fireCategory.identifier != heartCategory.identifier)
+        #expect(fireCategory.actions.map(\.identifier) == [
             NotificationActionCategory.replyActionIdentifier,
             NotificationActionCategory.reactActionIdentifier,
             NotificationActionCategory.markReadActionIdentifier,
         ])
-        let reactAction = category.actions[1]
+        let reactAction = fireCategory.actions[1]
         #expect(reactAction.title == L10n.formatted("React %@", "🔥"))
         #expect(reactAction.options.contains(.authenticationRequired))
         #expect(!reactAction.options.contains(.foreground))
         #expect(NotificationActionCategory.isMessageCategory(NotificationActionCategory.message))
-        #expect(NotificationActionCategory.isMessageCategory(NotificationActionCategory.messageWithReaction))
+        #expect(NotificationActionCategory.isMessageCategory(fireCategory.identifier))
+        #expect(NotificationActionCategory.isMessageCategory(heartCategory.identifier))
     }
 
     @Test func projectionBindsQuickReactionOnlyForRevealedNonReactionMessages() throws {
@@ -468,7 +496,7 @@ struct NotificationActionCategoryTests {
             previewMode: .senderAndMessage,
             quickReactionEmoji: "🔥"
         ))
-        #expect(revealed.categoryIdentifier == NotificationActionCategory.messageWithReaction)
+        #expect(revealed.categoryIdentifier == NotificationActionCategory.messageWithReaction(emoji: "🔥"))
         #expect(LocalNotificationProjection.quickReactionEmoji(from: revealed.userInfo) == "🔥")
 
         let senderOnly = try #require(LocalNotificationProjection.makePresentation(
@@ -521,6 +549,31 @@ struct NotificationActionCategoryTests {
         ))
         #expect(reactionPresentation.categoryIdentifier == NotificationActionCategory.message)
         #expect(LocalNotificationProjection.quickReactionEmoji(from: reactionPresentation.userInfo) == nil)
+    }
+
+    @Test func foregroundBatchSummaryDowngradesQuickReactionCategoryAndStripsEmoji() throws {
+        var batch = ForegroundNotificationBatch()
+        let first = try #require(LocalNotificationProjection.makePresentation(
+            for: actionTestUpdate(messageIdHex: "message-1", previewText: "First"),
+            previewMode: .senderAndMessage,
+            quickReactionEmoji: "🔥"
+        ))
+        var secondUpdate = actionTestUpdate(messageIdHex: "message-2", previewText: "Second")
+        secondUpdate.notificationKey = "notif-b"
+        secondUpdate.timestampMs += 500
+        let second = try #require(LocalNotificationProjection.makePresentation(
+            for: secondUpdate,
+            previewMode: .senderAndMessage,
+            quickReactionEmoji: "🔥"
+        ))
+
+        let singlePlan = batch.schedule(first, now: 10, previewMode: .senderAndMessage)
+        #expect(singlePlan.presentation.categoryIdentifier == NotificationActionCategory.messageWithReaction(emoji: "🔥"))
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: singlePlan.presentation.userInfo) == "🔥")
+
+        let summaryPlan = batch.schedule(second, now: 10.5, previewMode: .senderAndMessage)
+        #expect(summaryPlan.presentation.categoryIdentifier == NotificationActionCategory.message)
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: summaryPlan.presentation.userInfo) == nil)
     }
 }
 

@@ -233,11 +233,19 @@ extension AppState {
                     markSucceeded()
                     return
                 }
-                guard !self.isAccountUnlinked(
-                    accountIdHex: account.accountIdHex,
-                    accountRef: route.accountRef
-                ) else {
+                guard NotificationReactionEligibility.isAccountEligible(account),
+                      !self.isAccountUnlinked(
+                          accountIdHex: account.accountIdHex,
+                          accountRef: route.accountRef
+                      )
+                else {
                     notifications.removeDeliveredNotification(identifier: route.notificationKey)
+                    if account.unlinked {
+                        await notifications.removeNotifications(
+                            forAccountIdHexes: [account.accountIdHex.lowercased()],
+                            accountRefs: [route.accountRef]
+                        )
+                    }
                     markSucceeded()
                     return
                 }

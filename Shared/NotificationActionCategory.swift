@@ -6,13 +6,22 @@ import MarmotKit
 /// content stamp the same category; only the main app registers the actions.
 nonisolated enum NotificationActionCategory {
     static let message = "dm_message_actions"
-    static let messageWithReaction = "dm_message_actions_react"
+    static let messageWithReactionPrefix = "dm_message_actions_react_"
     static let replyActionIdentifier = "dm_action_reply"
     static let reactActionIdentifier = "dm_action_react"
     static let markReadActionIdentifier = "dm_action_mark_read"
 
-    static func isMessageCategory(_ identifier: String) -> Bool {
-        identifier == message || identifier == messageWithReaction
+    /// Stable, emoji-specific category identifier so changing quick-reaction
+    /// settings later never mutates the `React %@` title on already-delivered
+    /// notifications in Notification Center.
+    static func messageWithReaction(emoji: String) -> String {
+        let hex = emoji.utf8.map { String(format: "%02x", $0) }.joined()
+        return "\(messageWithReactionPrefix)\(hex)"
+    }
+
+    static func isMessageCategory(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier == message || identifier.hasPrefix(messageWithReactionPrefix)
     }
 
     /// Actions need a concrete message target — reply publishes into the
@@ -22,12 +31,15 @@ nonisolated enum NotificationActionCategory {
     static func identifier(
         trigger: NotificationTriggerFfi,
         messageIdHex: String?,
-        allowsQuickReaction: Bool = false
+        quickReactionEmoji: String? = nil
     ) -> String? {
         switch trigger {
         case .newMessage:
             guard let messageIdHex, !messageIdHex.isEmpty else { return nil }
-            return allowsQuickReaction ? messageWithReaction : message
+            if let quickReactionEmoji, !quickReactionEmoji.isEmpty {
+                return messageWithReaction(emoji: quickReactionEmoji)
+            }
+            return message
         case .groupInvite, .removedFromGroup, .madeAdmin, .removedAsAdmin:
             return nil
         }

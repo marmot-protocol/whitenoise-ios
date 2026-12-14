@@ -118,12 +118,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func registerNotificationCategories() {
         let centerReference = centerReference
-        let quickReactionEmoji = appState?.notificationQuickReactionEmoji
-            ?? NotificationQuickReactionStore.emoji()
-        let categories = Mutex<Set<UNNotificationCategory>>([
-            Self.messageNotificationCategory(),
-            Self.messageWithReactionNotificationCategory(emoji: quickReactionEmoji),
-        ])
+        let emojis = NotificationQuickReactionStore.registeredEmojis(
+            current: appState?.notificationQuickReactionEmoji
+        )
+        var categorySet: Set<UNNotificationCategory> = [Self.messageNotificationCategory()]
+        for emoji in emojis {
+            categorySet.insert(Self.messageWithReactionNotificationCategory(emoji: emoji))
+        }
+        let categories = Mutex<Set<UNNotificationCategory>>(categorySet)
         centerMutationQueue.async {
             categories.withLock { centerReference.value.setNotificationCategories($0) }
         }
@@ -173,7 +175,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             options: []
         )
         return UNNotificationCategory(
-            identifier: NotificationActionCategory.messageWithReaction,
+            identifier: NotificationActionCategory.messageWithReaction(emoji: safeEmoji),
             actions: [reply, react, markRead],
             intentIdentifiers: [],
             options: []

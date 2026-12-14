@@ -167,7 +167,7 @@ nonisolated enum LocalNotificationProjection {
             categoryIdentifier: NotificationActionCategory.identifier(
                 trigger: update.trigger,
                 messageIdHex: update.messageIdHex,
-                allowsQuickReaction: boundQuickReactionEmoji != nil
+                quickReactionEmoji: boundQuickReactionEmoji
             ),
             // Dropping the sender fields is what keeps the generic mode out of
             // the communication intent: the decorator returns the content

@@ -61,6 +61,10 @@ nonisolated enum NotificationActionRouting {
 /// or non-writable chat targets from receiving reactions, and detects already-
 /// owned reactions for idempotent repeat handling across cold launches.
 nonisolated enum NotificationReactionEligibility {
+    static func isAccountEligible(_ account: AccountSummaryFfi) -> Bool {
+        !account.unlinked && !account.signedOut
+    }
+
     static func isChatEligible(_ row: ChatListRowFfi) -> Bool {
         !row.pendingConfirmation
             && row.selfMembership == .member

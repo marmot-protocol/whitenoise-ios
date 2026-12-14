@@ -8,7 +8,9 @@ import Foundation
 /// message notifications.
 nonisolated enum NotificationQuickReactionStore {
     static let storageKey = "notifications.quickReactionEmoji"
+    static let registeredEmojisStorageKey = "notifications.registeredQuickReactionEmojis"
     static let defaultEmoji = "❤️"
+    static let maxRetainedRegisteredEmojis = 12
 
     static var defaults: UserDefaults? {
         UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
@@ -58,10 +60,44 @@ nonisolated enum NotificationQuickReactionStore {
         return emoji(defaults: defaults)
     }
 
+    /// Bounded set of recently used notification quick-reaction emojis whose
+    /// `UNNotificationCategory` registrations stay active so older delivered
+    /// notifications keep their exact `React %@` title after settings change.
+    static func registeredEmojis(
+        current: String? = nil,
+        defaults: UserDefaults
+    ) -> [String] {
+        var ordered: [String] = []
+        let candidates = [current, emoji(defaults: defaults)]
+            + (defaults.stringArray(forKey: registeredEmojisStorageKey) ?? [])
+            + [defaultEmoji]
+        for raw in candidates {
+            guard let valid = validatedEmoji(raw), !ordered.contains(valid) else { continue }
+            ordered.append(valid)
+            if ordered.count >= maxRetainedRegisteredEmojis {
+                break
+            }
+        }
+        return ordered
+    }
+
+    static func registeredEmojis(current: String? = nil) -> [String] {
+        guard let defaults else {
+            return validatedEmoji(current).map {
+                $0 == defaultEmoji ? [$0] : [$0, defaultEmoji]
+            } ?? [defaultEmoji]
+        }
+        return registeredEmojis(current: current, defaults: defaults)
+    }
+
     @discardableResult
     static func setEmoji(from choices: [String], defaults: UserDefaults) -> String {
         let resolved = eligibleEmoji(from: choices)
-        HostSettingsSaveTiming.measure { defaults.set(resolved, forKey: storageKey) }
+        let retained = registeredEmojis(current: resolved, defaults: defaults)
+        HostSettingsSaveTiming.measure {
+            defaults.set(resolved, forKey: storageKey)
+            defaults.set(retained, forKey: registeredEmojisStorageKey)
+        }
         return resolved
     }
 
@@ -69,8 +105,7 @@ nonisolated enum NotificationQuickReactionStore {
     static func setEmoji(from choices: [String]) -> String {
         let resolved = eligibleEmoji(from: choices)
         guard let defaults else { return resolved }
-        HostSettingsSaveTiming.measure { defaults.set(resolved, forKey: storageKey) }
-        return resolved
+        return setEmoji(from: choices, defaults: defaults)
     }
 
     private static func normalizedIdentity(_ emoji: String) -> String {
