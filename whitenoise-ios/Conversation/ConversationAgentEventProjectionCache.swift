@@ -48,7 +48,9 @@ final class ConversationAgentEventProjectionCache {
         entriesByRowId[rowId] = nil
     }
 
-    func prune(keeping rowIds: Set<String>) {
+    func prune(keeping activeRows: @autoclosure () -> Set<String>) {
+        guard !entriesByRowId.isEmpty else { return }
+        let rowIds = activeRows()
         for rowId in Array(entriesByRowId.keys) where !rowIds.contains(rowId) {
             entriesByRowId[rowId] = nil
         }

@@ -288,6 +288,9 @@ final class ConversationViewModel {
     enum WindowRuntime: Equatable { case ready(Int), failed(Int) }
     private(set) var windowRuntime: WindowRuntime?
     private(set) var conversationWindow: ConversationWindowSnapshotFfi?
+    // Keep the header and composer independent of the window's message revision.
+    private(set) var windowHeader: ConversationHeaderFfi?
+    private(set) var windowInvitePending: Bool?
     /// Send capability from the last window snapshot that had a live epoch.
     private(set) var lastLiveCanSend: Bool?
     private var windowSubscription: ConversationWindowSubscription?
@@ -315,6 +318,9 @@ final class ConversationViewModel {
     @ObservationIgnored private var latestAnchorIntent: String?
     @ObservationIgnored private var navigationFailure: String?
     private(set) var windowAnchorMessageId: String?
+    /// Cached canonical order-key range of `conversationWindow?.messages`,
+    /// recomputed only when the window's messages change.
+    @ObservationIgnored private(set) var loadedOrderKeys: ClosedRange<TimelineHistoryOrderKey>?
     @ObservationIgnored var windowWillChange: ((ConversationWindowSnapshotFfi) -> Void)?
     /// Runs once an installed window's rows are in the timeline, before they render.
     @ObservationIgnored var windowDidChange: (() -> Void)?
@@ -545,13 +551,13 @@ final class ConversationViewModel {
     /// member that isn't us. `memberIdHex` is the pubkey hex (same space as
     /// `accountIdHex`); `member.account` is a local-only label, not comparable.
     var otherMember: String? {
-        conversationWindow?.header.selected.peerId
+        windowHeader?.selected.peerId
             ?? GroupDisplay.otherMemberAccount(in: members, myAccountId: myAccountId)
             ?? initialOtherMember
     }
 
     private var displayMemberCount: Int {
-        if let count = conversationWindow?.header.memberCount { return Int(clamping: count) }
+        if let count = windowHeader?.memberCount { return Int(clamping: count) }
         if !members.isEmpty { return members.count }
         if !groupMemberDetails.isEmpty { return groupMemberDetails.count }
         return initialMemberCount ?? 0
@@ -573,7 +579,7 @@ final class ConversationViewModel {
     }
 
     func displayTitle(for groupDisplay: GroupDisplay.Resolved) -> String {
-        if let selected = conversationWindow?.header.selected {
+        if let selected = windowHeader?.selected {
             return SelectedChatPresentation.headerTitle(
                 for: selected,
                 nickname: selected.peerId.flatMap { appState?.contactNickname(forAccountIdHex: $0) }
@@ -604,7 +610,7 @@ final class ConversationViewModel {
     /// Mirrors Android's empty-group affordance: only a confirmed sole-member
     /// admin sees the invite CTA, never a roster that simply has not loaded yet.
     var canInviteFromEmptyGroup: Bool {
-        if conversationWindow?.header.capabilities.canInvite == false { return false }
+        if windowHeader?.capabilities.canInvite == false { return false }
         return EmptyGroupConversationPresentation.canInvite(
             isSelfMember: group.selfMembership == .member,
             isSelfAdmin: isSelfAdmin,
@@ -622,14 +628,14 @@ final class ConversationViewModel {
     }
 
     var isSelfAdmin: Bool {
-        if let header = conversationWindow?.header { return header.capabilities.isSelfAdmin }
+        if let header = windowHeader { return header.capabilities.isSelfAdmin }
         if let managementState { return managementState.isSelfAdmin }
         guard let me = myAccountId else { return false }
         return group.admins.contains(me)
     }
 
     var isLastAdmin: Bool {
-        if let header = conversationWindow?.header { return header.capabilities.isLastAdmin }
+        if let header = windowHeader { return header.capabilities.isLastAdmin }
         if let managementState { return managementState.isLastAdmin }
         return isSelfAdmin && group.admins.count <= 1
     }
@@ -649,15 +655,15 @@ final class ConversationViewModel {
     }
 
     var isGroupDisbanding: Bool {
-        conversationWindow?.header.disbanding ?? (group.disbanding || managementState?.disbanding == true)
+        windowHeader?.disbanding ?? (group.disbanding || managementState?.disbanding == true)
     }
 
     var isGroupDisbanded: Bool {
-        conversationWindow.map { $0.header.lifecycle == .disbanded } ?? (group.disbanded || managementState?.lifecycleState == .disbanded)
+        windowHeader.map { $0.lifecycle == .disbanded } ?? (group.disbanded || managementState?.lifecycleState == .disbanded)
     }
 
     var isGroupReinitialized: Bool {
-        conversationWindow.map { $0.header.lifecycle == .reinitialized }
+        windowHeader.map { $0.lifecycle == .reinitialized }
             ?? (group.reinitialized || managementState?.lifecycleState == .reinitialized)
     }
 
@@ -666,32 +672,32 @@ final class ConversationViewModel {
     }
 
     var isGroupUnrecoverable: Bool {
-        conversationWindow?.header.unrecoverable ?? (group.unrecoverable || managementState?.lifecycleState == .unrecoverable)
+        windowHeader?.unrecoverable ?? (group.unrecoverable || managementState?.lifecycleState == .unrecoverable)
     }
 
     var canInviteMembers: Bool {
-        conversationWindow?.header.capabilities.canInvite ?? GroupManagementPresentation.canInvite(
+        windowHeader?.capabilities.canInvite ?? GroupManagementPresentation.canInvite(
             state: managementState, fallbackIsAdmin: isSelfAdmin)
     }
 
     var canEditGroup: Bool {
-        conversationWindow?.header.capabilities.canEditGroup ?? isSelfAdmin
+        windowHeader?.capabilities.canEditGroup ?? isSelfAdmin
     }
 
     var canEndGroup: Bool {
-        if let capabilities = conversationWindow?.header.capabilities {
+        if let capabilities = windowHeader?.capabilities {
             return capabilities.canEnableDisbanding || capabilities.canDisband
         }
         return GroupManagementPresentation.canEndGroup(state: managementState)
     }
 
     var canLeaveGroup: Bool {
-        conversationWindow?.header.capabilities.canLeave ?? GroupManagementPresentation.canLeave(
+        windowHeader?.capabilities.canLeave ?? GroupManagementPresentation.canLeave(
             state: managementState, fallbackIsLastAdmin: isLastAdmin)
     }
 
     var isActiveParticipant: Bool {
-        if let capabilities = conversationWindow?.header.capabilities {
+        if let capabilities = windowHeader?.capabilities {
             return capabilities.participation == .active || capabilities.participation == .leaving
         }
         return GroupManagementPresentation.isActiveMember(state: managementState, members: members,
@@ -726,8 +732,8 @@ final class ConversationViewModel {
     private func awaitsLiveConversationState(hasLoadingGraceExpired: Bool) -> Bool {
         ComposerAvailabilityPresentation.awaitsLiveConversationState(
             usesLiveWindow: usesConversationWindow,
-            hasWindowSnapshot: conversationWindow != nil,
-            hasLiveEpoch: conversationWindow?.header.epoch != nil,
+            hasWindowSnapshot: windowHeader != nil,
+            hasLiveEpoch: windowHeader?.epoch != nil,
             hasWindowSubscription: windowSubscription != nil,
             isLocallyReset: isLocallyReset,
             isActiveParticipant: isActiveParticipant,
@@ -742,7 +748,7 @@ final class ConversationViewModel {
         MessageActionsReconnect.offersSendActions(
             canSendNow: canSendMessages,
             isSubscribed: windowSubscription != nil,
-            hasLiveEpoch: conversationWindow?.header.epoch != nil,
+            hasLiveEpoch: windowHeader?.epoch != nil,
             isLocallyReset: isLocallyReset,
             isInactive: inactiveGroupMessage != nil,
             lastLiveCanSend: lastLiveCanSend
@@ -751,7 +757,7 @@ final class ConversationViewModel {
 
     var canSendMessages: Bool {
         guard timelineStore.canStageOutgoingMessage else { return false }
-        if let header = conversationWindow?.header { return !isLocallyReset && header.capabilities.canSend && windowSubscription != nil }
+        if let header = windowHeader { return !isLocallyReset && header.capabilities.canSend && windowSubscription != nil }
         if usesConversationWindow { return false }
         guard !isLocallyReset, !group.pendingConfirmation else { return false }
         guard !leaveRequestPending else { return false }
@@ -817,7 +823,7 @@ final class ConversationViewModel {
 
     var canCancelBlockedLeave: Bool {
         isLeaveBlocked && (
-            conversationWindow?.header.capabilities.canCancelLeave
+            windowHeader?.capabilities.canCancelLeave
                 ?? managementState?.canCancelLeave
                 ?? false
         )
@@ -870,7 +876,7 @@ final class ConversationViewModel {
     }
 
     var hasPendingInvite: Bool {
-        conversationWindow?.pendingConfirmation ?? group.pendingConfirmation
+        windowInvitePending ?? group.pendingConfirmation
     }
 
     /// An unaccepted invite shows initials until the user taps to load its
@@ -910,7 +916,7 @@ final class ConversationViewModel {
     /// Whether the header offers a tap to load: avatars are held by a pending
     /// invite or Lockdown Mode and the chat or someone in it has a picture.
     var offersAvatarReveal: Bool {
-        let hasAnyPicture = conversationWindow?.header.avatarAsset != nil
+        let hasAnyPicture = windowHeader?.avatarAsset != nil
             || group.imageHashHex != nil
             || selectedAvatarURL != nil
             || windowIdentities.values.contains { $0.avatarAsset != nil }
@@ -926,7 +932,7 @@ final class ConversationViewModel {
     /// is, it waits too.
     var avatarsHeld: Bool {
         if group.selfMembership != .member || !blockListLoaded { return true }
-        guard let selected = conversationWindow?.header.selected else { return true }
+        guard let selected = windowHeader?.selected else { return true }
         return SelectedChatPresentation.avatarPeer(for: selected).map(timelineStore.isBlockedAuthor) ?? false
     }
 
@@ -994,7 +1000,7 @@ final class ConversationViewModel {
     }
 
     func windowDisplayName(for accountId: String) -> String {
-        guard conversationWindow != nil else { return appState?.displayName(forAccountIdHex: accountId) ?? L10n.string("Unknown user") }
+        guard windowHeader != nil else { return appState?.displayName(forAccountIdHex: accountId) ?? L10n.string("Unknown user") }
         return IdentityPresentation.resolve(accountIdHex: accountId, knownName: windowIdentities[accountId]?.displayName).text
     }
 
@@ -1030,13 +1036,13 @@ final class ConversationViewModel {
 
     func windowAvatarURL(for accountId: String) -> URL? {
         guard fetchesAvatar(for: accountId) else { return nil }
-        guard conversationWindow != nil else { return appState?.avatarURL(forAccountIdHex: accountId) }
+        guard windowHeader != nil else { return appState?.avatarURL(forAccountIdHex: accountId) }
         if case .remoteImage(let url, _) = windowIdentities[accountId]?.avatar { return ContentSanitizer.imageURL(url) }
         return nil
     }
 
     var selectedAvatarSeed: String {
-        if let selected = conversationWindow?.header.selected {
+        if let selected = windowHeader?.selected {
             return SelectedChatPresentation.avatarSeed(for: selected)
         }
         return GroupDisplay.avatarSeed(for: groupDisplay)
@@ -1044,14 +1050,14 @@ final class ConversationViewModel {
 
     var selectedAvatarURL: URL? {
         guard fetchesAvatars else { return nil }
-        guard let avatar = conversationWindow?.header.selected.avatar else { return appState.flatMap { GroupDisplay.avatarURL(for: groupDisplay, appState: $0) } }
+        guard let avatar = windowHeader?.selected.avatar else { return appState.flatMap { GroupDisplay.avatarURL(for: groupDisplay, appState: $0) } }
         if case .remoteImage(let url, _) = avatar { return ContentSanitizer.imageURL(url) }
         return nil
     }
 
     var selectedImageHash: String? {
         guard fetchesAvatars else { return nil }
-        guard let avatar = conversationWindow?.header.selected.avatar else { return group.imageHashHex }
+        guard let avatar = windowHeader?.selected.avatar else { return group.imageHashHex }
         if case .encryptedGroupImage(let image, _) = avatar { return image.imageHashHex }
         return nil
     }
@@ -1248,8 +1254,8 @@ final class ConversationViewModel {
 
     private(set) var verifiedMediaKindsByHash: [String: AttachmentKindFfi] = [:]
 
-    func mediaItems(for item: TimelineItem) -> [MessageMediaAttachment] {
-        applyingVerifiedKinds(to: timelineStore.mediaItems(for: item))
+    func mediaItems(for item: TimelineItem, customEmoji: CustomEmojiRowResolution? = nil) -> [MessageMediaAttachment] {
+        applyingVerifiedKinds(to: timelineStore.mediaItems(for: item, customEmoji: customEmoji))
     }
 
     func mediaItems(for record: AppMessageRecordFfi) -> [MessageMediaAttachment] {
@@ -1299,7 +1305,9 @@ final class ConversationViewModel {
     func refreshProfileDependentTimelineProjections(affectedMessageIDs: Set<String>? = nil,
                                                     allowScrollTo: (String) -> Bool = { _ in true }) {
         timelineStore.refreshProfileDependentTimelineProjections(affectedMessageIDs: affectedMessageIDs)
-        guard search.isActive, search.hasQuery, affectedMessageIDs?.isEmpty != true else { return }
+        guard affectedMessageIDs?.isEmpty != true else { return }
+        searchEntriesCache = nil
+        guard search.isActive, search.hasQuery else { return }
         if let selected = search.currentMatch,
            timelineStore.timelineIndex(forMessageIdHex: selected.messageIdHex) == nil || isDeleted(selected.messageIdHex) {
             // A page, hide or deletion owns this change of viewport.
@@ -1309,8 +1317,10 @@ final class ConversationViewModel {
         }
     }
 
-    func applyTimestampRenderGeneration(_ generation: Int) {
-        timelineStore.applyTimestampRenderGeneration(generation)
+    func applyTimestampRenderGeneration(_ generation: Int, formatGeneration: Int? = nil) {
+        if timelineStore.applyTimestampRenderGeneration(generation, formatGeneration: formatGeneration) {
+            searchEntriesCache = nil
+        }
     }
 
     func setTimestampRowVisible(_ rowId: String, isVisible: Bool) {
@@ -1437,11 +1447,11 @@ final class ConversationViewModel {
             return
         }
         resetOptimisticState()
-        error = nil
+        if error != nil { error = nil }
         if timeline.isEmpty {
             timelineStore.setLoading(true)
         }
-        usesConversationWindow = true
+        if !usesConversationWindow { usesConversationWindow = true }
         startLiveTimeline(accountRef: accountRef)
         startOffWindowAgentStateHydration(accountRef: accountRef)
         startOffWindowAgentProjectionObservation(accountRef: accountRef)
@@ -1558,7 +1568,7 @@ final class ConversationViewModel {
     /// When the window reaches the conversation tail that marks the whole
     /// conversation read, with no dependency on a row visibility edge.
     func markConversationReadThroughTail() {
-        guard let record = newestTailWatermarkCandidate() else { return }
+        guard let record = timelineStore.newestTailWatermarkCandidate() else { return }
         readMarker.advanceWatermark(to: record, isDeleted: false)
     }
 
@@ -1603,21 +1613,6 @@ final class ConversationViewModel {
 
     func flushPendingReadMarksIfNeeded() {
         readMarker.flushIfNeeded()
-    }
-
-    private func newestTailWatermarkCandidate() -> AppMessageRecordFfi? {
-        var candidates: [AppMessageRecordFfi] = timelineStore.timeline.compactMap { item in
-            guard case .message(let record, _) = item.kind else { return nil }
-            return record
-        }
-        candidates.append(contentsOf: timelineStore.hiddenSubagentWatermarkCandidates())
-        return ConversationReadMarker.newestWatermarkCandidate(
-            in: candidates,
-            isDeleted: { [weak self] messageIdHex in self?.isDeleted(messageIdHex) ?? true },
-            orderKey: { [weak timelineStore] messageIdHex in
-                timelineStore?.historyOrderKey(forMessageIdHex: messageIdHex)
-            }
-        )
     }
 
     func hasReports(_ messageID: String) -> Bool {
@@ -1962,16 +1957,16 @@ final class ConversationViewModel {
     }
 
     private func stopLiveSubscriptions(preservePendingReadMarks: Bool = false) async {
-        windowRuntime = nil
+        if windowRuntime != nil { windowRuntime = nil }
         windowLifetime = UUID()
         mediaPrefetcher.cancel()
         let retiringLifetime = windowLifetime
         let previous = timelineTask
         let commands = windowCommandTask
         let window = windowSubscription
-        windowSubscription = nil
+        if windowSubscription != nil { windowSubscription = nil }
         windowCursor = nil
-        pageAdmission = ConversationPageAdmission()
+        if pageAdmission.unresolvedRevision != nil { pageAdmission = ConversationPageAdmission() }
         windowCommandTask = nil
         previous?.cancel()
         commands?.cancel()
@@ -1982,7 +1977,7 @@ final class ConversationViewModel {
         timelineStore.visibilityPerformance.reset()
         recovery.invalidate()
         activationReadSequence &+= 1
-        accountDevicesReadiness = nil
+        if accountDevicesReadiness != nil { accountDevicesReadiness = nil }
         timelineTask?.cancel()
         timelineTask = nil
         groupStateTask?.cancel()
@@ -2144,18 +2139,26 @@ final class ConversationViewModel {
         let changedNames = Set(windowIdentities.keys).union(nextIdentities.keys).filter {
             windowIdentities[$0]?.displayName != nextIdentities[$0]?.displayName
         }
-        if conversationWindow?.messages != snapshot.messages || !changedNames.isEmpty {
+        let previousWindow = conversationWindow
+        let messagesChanged = previousWindow?.messages != snapshot.messages
+        if messagesChanged || !changedNames.isEmpty {
             windowWillChange?(snapshot)
         }
-        if conversationWindow == nil {
+        if previousWindow == nil {
             initialWindowUnreadMessageId = snapshot.readState.firstUnreadMessageIdHex
             if snapshot.anchor.kind == .firstUnread || snapshot.anchor.kind == .message {
                 let id = snapshot.anchor.index.flatMap { snapshot.messages.indices.contains(Int($0)) ? snapshot.messages[Int($0)].timeline.messageIdHex : nil }
                 viewportIntent = .history(id)
             }
         }
-        let previousWindow = conversationWindow
         conversationWindow = snapshot
+        if windowHeader != snapshot.header { windowHeader = snapshot.header }
+        if windowInvitePending != snapshot.pendingConfirmation { windowInvitePending = snapshot.pendingConfirmation }
+        if messagesChanged || previousWindow == nil {
+            loadedOrderKeys = TimelineDownArrowPolicy.orderKeyRange(
+                snapshot.messages.lazy.map { TimelineHistoryOrderKey($0.timeline) }
+            )
+        }
         // Only assign on change: this is observed and would invalidate the view.
         if snapshot.header.epoch != nil, lastLiveCanSend != snapshot.header.capabilities.canSend {
             lastLiveCanSend = snapshot.header.capabilities.canSend
@@ -2168,41 +2171,60 @@ final class ConversationViewModel {
         if let accountRef = appState?.activeAccountRef {
             appState?.conversationDraftStore.receiveSelection(snapshot.draft, accountRef: accountRef, groupIdHex: group.groupIdHex)
         }
-        windowIdentities = nextIdentities
-        let previousReactions = windowReactions
-        windowReactions = Dictionary(snapshot.messages.map { ($0.timeline.messageIdHex, $0.references.reactions) }, uniquingKeysWith: { _, latest in latest })
-        windowMentionsViewer = Set(snapshot.messages.compactMap { $0.references.mentionsViewer ? $0.timeline.messageIdHex : nil })
-        timelineStore.reactionProjections.prunePrepared(keeping: Set(windowReactions.keys))
-        for message in snapshot.messages where previousReactions[message.timeline.messageIdHex] != message.references.reactions {
-            timelineStore.reactionProjections.installPrepared(message.references.reactions,
-                target: message.timeline.messageIdHex, me: myAccountId ?? "")
+        if windowIdentities != nextIdentities {
+            windowIdentities = nextIdentities
         }
-        if let index = snapshot.anchor.index, snapshot.messages.indices.contains(Int(index)) {
-            windowAnchorMessageId = snapshot.messages[Int(index)].timeline.messageIdHex
-        } else { windowAnchorMessageId = nil }
+        let previousReactions = windowReactions
+        let nextMentions = Set(snapshot.messages.compactMap { $0.references.mentionsViewer ? $0.timeline.messageIdHex : nil })
+        if windowMentionsViewer != nextMentions {
+            windowMentionsViewer = nextMentions
+        }
+        let nextReactions = Dictionary(snapshot.messages.map { ($0.timeline.messageIdHex, $0.references.reactions) }, uniquingKeysWith: { _, latest in latest })
+        if windowReactions != nextReactions {
+            windowReactions = nextReactions
+            timelineStore.reactionProjections.prunePrepared(keeping: Set(nextReactions.keys))
+            for message in snapshot.messages where previousReactions[message.timeline.messageIdHex] != message.references.reactions {
+                timelineStore.reactionProjections.installPrepared(message.references.reactions,
+                    target: message.timeline.messageIdHex, me: myAccountId ?? "")
+            }
+        }
+        let nextAnchor = snapshot.anchor.index.flatMap {
+            snapshot.messages.indices.contains(Int($0)) ? snapshot.messages[Int($0)].timeline.messageIdHex : nil
+        }
+        if windowAnchorMessageId != nextAnchor {
+            windowAnchorMessageId = nextAnchor
+        }
         timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: snapshot.messages.map(\.timeline),
             hasMoreBefore: snapshot.hasMoreBefore, hasMoreAfter: snapshot.hasMoreAfter))
-        let autoExpandRows = snapshot.messages.map { msg -> AgentAutoExpandTracker.WindowRow in
-            let timeline = msg.timeline
-            return AgentAutoExpandTracker.WindowRow(
-                messageIdHex: timeline.messageIdHex,
-                sender: timeline.sender,
-                direction: timeline.direction,
-                kind: timeline.kind,
-                timelineAt: timeline.timelineAt,
-                hasAgentItem: timeline.agentItem != nil,
-                tags: timeline.tags
+        if messagesChanged || !agentAutoExpandTracker.hasProcessedInitialWindow {
+            let autoExpandRows = snapshot.messages.map { msg -> AgentAutoExpandTracker.WindowRow in
+                let timeline = msg.timeline
+                return AgentAutoExpandTracker.WindowRow(
+                    messageIdHex: timeline.messageIdHex,
+                    sender: timeline.sender,
+                    direction: timeline.direction,
+                    kind: timeline.kind,
+                    timelineAt: timeline.timelineAt,
+                    hasAgentItem: timeline.agentItem != nil,
+                    tags: timeline.tags
+                )
+            }
+            let autoExpandedIds = agentAutoExpandTracker.observe(
+                rows: autoExpandRows,
+                readState: AgentAutoExpandTracker.ReadState(snapshot.readState),
+                origin: origin,
+                myAccountId: myAccountId,
+                knownOffWindowAgentIds: timelineStore.offWindowAgentAccountIds
             )
-        }
-        let autoExpandedIds = agentAutoExpandTracker.observe(
-            rows: autoExpandRows,
-            readState: AgentAutoExpandTracker.ReadState(snapshot.readState),
-            origin: origin,
-            myAccountId: myAccountId,
-            knownOffWindowAgentIds: timelineStore.offWindowAgentAccountIds
-        )
-        for messageId in autoExpandedIds {
-            expandedBodies.insert(rowID: timelineStore.displayID(for: messageId), messageID: messageId)
+            if !autoExpandedIds.isEmpty {
+                var nextExpanded = expandedBodies
+                for messageId in autoExpandedIds {
+                    nextExpanded.insert(rowID: timelineStore.displayID(for: messageId), messageID: messageId)
+                }
+                if nextExpanded != expandedBodies {
+                    expandedBodies = nextExpanded
+                }
+            }
         }
         readMarker.seedFlushedWatermark(
             messageIdHex: snapshot.readState.lastReadMessageIdHex,
@@ -2221,7 +2243,9 @@ final class ConversationViewModel {
                 affected.contains(messageID) && previousWindow?.messages.contains { $0.timeline.messageIdHex == messageID } == true
             }
         }
-        error = navigationFailure
+        if error != navigationFailure {
+            error = navigationFailure
+        }
         windowDidChange?()
     }
 
@@ -2693,11 +2717,18 @@ final class ConversationViewModel {
         let unreadDividerID: String?
         let showsDebugStyle: Bool
         let showsLinkPreviews: Bool
+        let appLanguage: String
     }
 
     var searchRowContext: SearchRowContext {
-        SearchRowContext(showsIdentity: !groupDisplay.isDirectMessage, accountID: myAccountId, unreadDividerID: visibleUnreadDividerID,
-                         showsDebugStyle: appState?.streamingDebugEnabled == true, showsLinkPreviews: LinkPreviewSettingsStore.shared.showsPreviews)
+        SearchRowContext(
+            showsIdentity: !groupDisplay.isDirectMessage,
+            accountID: myAccountId,
+            unreadDividerID: visibleUnreadDividerID,
+            showsDebugStyle: appState?.streamingDebugEnabled == true,
+            showsLinkPreviews: LinkPreviewSettingsStore.shared.showsPreviews,
+            appLanguage: AppLanguage.current.rawValue
+        )
     }
 
     func clusterAtUnreadBoundary(for item: TimelineItem) -> MessageClusterPresentation {
@@ -2705,7 +2736,12 @@ final class ConversationViewModel {
         return messageClusterPresentation(for: item).atUnreadBoundary(rowID: item.id, timeline: timeline, firstUnreadIndex: index)
     }
 
-    @ObservationIgnored private var searchEntriesCache: (generation: Int, context: SearchRowContext, entries: [ConversationSearchEntry])?
+    @ObservationIgnored private var searchEntriesCache: (
+        generation: Int,
+        context: SearchRowContext,
+        entries: [ConversationSearchEntry],
+        hasSearchableAttachmentsOrPreviews: Bool
+    )?
 
     /// Haystack rows for in-conversation search, memoized by
     /// `timelineProjectionGeneration`. Search recomputes matches on every
@@ -2716,9 +2752,16 @@ final class ConversationViewModel {
         let generation = timelineProjectionGeneration
         let context = searchRowContext
         if searchEntriesCache?.generation != generation || searchEntriesCache?.context != context {
-            searchEntriesCache = (generation, context, computeSearchableTimelineEntries(in: context))
+            let entries = computeSearchableTimelineEntries(in: context)
+            let hasSearchableAttachmentsOrPreviews = entries.contains {
+                !$0.contactAttachmentIDs.isEmpty || $0.previewURL != nil
+            }
+            searchEntriesCache = (generation, context, entries, hasSearchableAttachmentsOrPreviews)
         }
-        return (searchEntriesCache?.entries ?? []).map { entry in
+        guard let cache = searchEntriesCache else { return [] }
+        guard cache.hasSearchableAttachmentsOrPreviews else { return cache.entries }
+        return cache.entries.map { entry in
+            guard !entry.contactAttachmentIDs.isEmpty || entry.previewURL != nil else { return entry }
             var enriched = entry
             enriched.labels += entry.contactAttachmentIDs.flatMap { search.displayedContactLabels(for: $0) }
             if let url = entry.previewURL, let metadata = LinkPreviewLoader.cachedMetadata(for: url) ?? nil {
@@ -2757,8 +2800,9 @@ final class ConversationViewModel {
     }
 
     var agentChatParticipants: [AgentChatParticipant] {
-        let generation = timelineProjectionGeneration
         let pendingRevision = agentInteractions.pendingRevision
+        guard timelineStore.hasAgentContent || !agentInteractions.pendingByKey.isEmpty else { return [] }
+        let generation = timelineProjectionGeneration
         let twoPerson = isTwoPersonChat
         if let cached = agentParticipantsCache,
            cached.timelineGeneration == generation,
@@ -3403,9 +3447,7 @@ final class ConversationViewModel {
             return
         }
         let rows = timeline
-        guard let visible = TimelineDownArrowPolicy.visibleIndices(
-            rowKeys: rows.lazy.map(\.rowFrameKey), visibleRowKeys: visibleRowKeys
-        ) else { return }
+        guard let visible = timelineStore.visibleIndexRange(forRowFrameKeys: visibleRowKeys) else { return }
         let candidates = TimelineMediaLookahead.rowIndices(rowCount: rows.count, visible: visible)
             .flatMap { index -> [MessageMediaAttachment] in
                 let row = rows[index]
@@ -3826,7 +3868,7 @@ final class ConversationViewModel {
         let sequence = activationReadSequence
         guard let appState, let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient() else {
-            accountDevicesReadiness = nil
+            if accountDevicesReadiness != nil { accountDevicesReadiness = nil }
             return nil
         }
         let groupIdHex = group.groupIdHex
@@ -3835,7 +3877,7 @@ final class ConversationViewModel {
         // A read from a replaced runtime or another profile is stale.
         guard group.groupIdHex == groupIdHex, appState.runtimeGeneration == generation,
               appState.activeAccountRef == accountRef else { return nil }
-        if sequence == activationReadSequence {
+        if sequence == activationReadSequence, accountDevicesReadiness != readiness {
             accountDevicesReadiness = readiness
         }
         return readiness?.activation

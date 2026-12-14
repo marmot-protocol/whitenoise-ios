@@ -561,4 +561,61 @@ struct ConversationWindowBindingTests {
         }
     }
 
+    @Test func preparedWindowConfirmsReactionAndRemovalOnSentMessage() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "PreparedReactionTests.\(UUID())"))
+            let state = AppState.test(client: client, accountDefaults: defaults, erasureDefaults: defaults)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Prepared reaction test did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.accountStore.accounts = [account]
+            state.activeAccountRef = account.label
+            let created = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Reactions",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated()
+            _ = try await client.sendText(accountRef: account.label, groupIdHex: created.groupIdHex, text: "hello")
+
+            let model = ConversationViewModel(appState: state, group: group(name: "Reactions", id: created.groupIdHex))
+            do {
+                await model.start()
+                @MainActor func sentMessage() -> AppMessageRecordFfi? {
+                    for item in model.timeline {
+                        if case .message(let record, _) = item.kind,
+                           record.direction == "sent", record.plaintext == "hello",
+                           !record.messageIdHex.isEmpty, model.windowReactions[record.messageIdHex] != nil {
+                            return record
+                        }
+                    }
+                    return nil
+                }
+                try await eventually { model.canSendMessages && sentMessage() != nil }
+                let message = try #require(sentMessage())
+                let id = message.messageIdHex
+                #expect(model.projectedReactionDetails(for: id)?.groups.isEmpty == true)
+
+                await model.toggleReaction("👍", on: message)
+                try await eventually {
+                    model.windowReactions[id]?.items.contains { $0.emoji == "👍" && $0.viewerReacted } == true
+                        && model.projectedReactionDetails(for: id)?.groups.contains { $0.emoji == "👍" && $0.mine } == true
+                }
+                await model.removeOwnReactions(from: message)
+                try await eventually {
+                    model.windowReactions[id]?.items.isEmpty == true
+                        && model.projectedReactionDetails(for: id)?.groups.isEmpty == true
+                }
+                await model.prepareForLocalGroupRemoval()
+            } catch {
+                await model.prepareForLocalGroupRemoval()
+                throw error
+            }
+        }
+    }
+
 }

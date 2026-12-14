@@ -25,6 +25,7 @@ nonisolated enum HistoryImportBoundaryProjection {
         for timeline: [TimelineItem],
         origins: [String: HistoryImportOrigin]
     ) -> [String: HistoryImportOrigin] {
+        guard !origins.isEmpty else { return [:] }
         var result: [String: HistoryImportOrigin] = [:]
         var previous: HistoryImportOrigin?
         for item in timeline {
