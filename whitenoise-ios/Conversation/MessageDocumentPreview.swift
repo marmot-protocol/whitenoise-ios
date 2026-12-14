@@ -340,6 +340,12 @@ enum DocumentAttributedFormatter {
             let quoteDepth = intentComponents.reduce(into: 0) { count, component in
                 if case .blockQuote = component.kind { count += 1 }
             }
+            let listDepth = intentComponents.reduce(into: 0) { count, component in
+                switch component.kind {
+                case .orderedList, .unorderedList: count += 1
+                default: break
+                }
+            }
             let listItemIndex = intentComponents.firstIndex {
                 if case .listItem = $0.kind { return true }
                 return false
@@ -354,7 +360,7 @@ enum DocumentAttributedFormatter {
                 headerLevel: headerLevel,
                 isCodeBlock: isCodeBlock,
                 quoteDepth: quoteDepth,
-                hasListMarker: listItemComponent != nil
+                listDepth: listDepth
             )
 
             if isThematicBreak, let breakID = blockID, emittedThematicBreakIDs.insert(breakID).inserted {
@@ -392,7 +398,7 @@ enum DocumentAttributedFormatter {
                 ))
             }
 
-            let rawSegment = String(attributed[run.range].characters)
+            let rawSegment = ContentSanitizer.textRun(String(attributed[run.range].characters))
             let segment = isCodeBlock && rawSegment.hasSuffix("\n")
                 ? String(rawSegment.dropLast())
                 : rawSegment
@@ -434,7 +440,7 @@ enum DocumentAttributedFormatter {
         headerLevel: Int?,
         isCodeBlock: Bool,
         quoteDepth: Int,
-        hasListMarker: Bool
+        listDepth: Int
     ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byWordWrapping
@@ -444,9 +450,10 @@ enum DocumentAttributedFormatter {
         }
         let quoteIndent = CGFloat(min(quoteDepth, 6)) * 14
         let codeIndent: CGFloat = isCodeBlock ? 8 : 0
-        let listIndent: CGFloat = hasListMarker ? 18 : 0
-        style.firstLineHeadIndent = quoteIndent + codeIndent
-        style.headIndent = quoteIndent + codeIndent + listIndent
+        let nestedListIndent = CGFloat(min(max(0, listDepth - 1), 6)) * 16
+        let listHangingIndent: CGFloat = listDepth > 0 ? 18 : 0
+        style.firstLineHeadIndent = quoteIndent + codeIndent + nestedListIndent
+        style.headIndent = quoteIndent + codeIndent + nestedListIndent + listHangingIndent
         return style
     }
 

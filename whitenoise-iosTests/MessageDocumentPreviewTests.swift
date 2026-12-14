@@ -186,10 +186,11 @@ struct MessageDocumentPreviewTests {
             Issue.record("Expected markdown preview")
             return
         }
-        let formatted = DocumentAttributedFormatter.markdown(
+        let attributed = DocumentAttributedFormatter.markdown(
             doc,
             traitCollection: UITraitCollection()
-        ).string
+        )
+        let formatted = attributed.string
         let lines = formatted.components(separatedBy: "\n").filter { !$0.isEmpty }
 
         #expect(lines.contains("1. Outer ordered"))
@@ -199,6 +200,27 @@ struct MessageDocumentPreviewTests {
         #expect(lines.contains("• Outer bullet"))
         #expect(lines.contains("1. Nested ordered 1"))
         #expect(lines.contains("2. Nested ordered 2"))
+
+        // Nested list items indent further than top-level list items while keeping a hanging indent.
+        let nsText = formatted as NSString
+        let outerRange = nsText.range(of: "Outer ordered")
+        let nestedRange = nsText.range(of: "Nested bullet A")
+        let outerStyle = try #require(attributed.attribute(.paragraphStyle, at: outerRange.location, effectiveRange: nil) as? NSParagraphStyle)
+        let nestedStyle = try #require(attributed.attribute(.paragraphStyle, at: nestedRange.location, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(nestedStyle.firstLineHeadIndent > outerStyle.firstLineHeadIndent)
+        #expect(nestedStyle.headIndent > nestedStyle.firstLineHeadIndent)
+
+        // Numeric HTML character references that decode to bidi overrides after Markdown parsing are stripped.
+        let entitySource = "Safe &#x202E;reversed&#x202C; text"
+        let entityPreview = try #require(await MessageDocumentPreview.parse(data: Data(entitySource.utf8), format: .markdown))
+        guard case .markdown(let entityDoc) = entityPreview.content else {
+            Issue.record("Expected markdown preview")
+            return
+        }
+        let entityFormatted = DocumentAttributedFormatter.markdown(entityDoc, traitCollection: UITraitCollection()).string
+        #expect(!entityFormatted.contains("\u{202E}"))
+        #expect(!entityFormatted.contains("\u{202C}"))
+        #expect(entityFormatted.contains("Safe reversed text"))
     }
 
     @Test func markdownPreviewSheetRendersSelectableTextAndKeepsLinkNavigationExplicit() async throws {
