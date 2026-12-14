@@ -683,31 +683,49 @@ extension DeviceLinkStoreTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func refusingPromptDismissesSheetRefreshesSignInsAndQueuesLinkStoppedAlert() async throws {
+    func refusingPromptRejectsSignInRefreshesCompromiseWarningAndQueuesAlert() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)
-            let prompt = linkPrompt("p1", .preparing)
+            let slot = hex("c9")
+            let prompt = linkPrompt("p1", .comparing(code: linkCode()), slot: slot)
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [prompt])
             let store = f.makeStore()
             await store.refresh(using: f.appState)
             store.present(.approve(promptID: "p1"))
 
-            let signIn = unrecognizedSignIn(slot: hex("c9"))
+            let signIn = unrecognizedSignIn(slot: slot)
+            let warning = CompromiseWarningItemFfi(
+                reason: .rejectedSignIn, slotIdHex: slot, keyPackageRefHex: nil, occurredAt: 1_700_000_005
+            )
+            var callOrder: [String] = []
+            var answeredSignIns: [(String, String, SignInResponseFfi)] = []
             var declinedPrompts: [(String, String)] = []
+            f.answerSignIn = { account, slotID, response in
+                callOrder.append("reject")
+                answeredSignIns.append((account, slotID, response))
+                f.warnings = [warning]
+            }
             f.decline = { account, promptID in
+                callOrder.append("decline")
                 declinedPrompts.append((account, promptID))
                 f.snapshots[account] = deviceLinkSnapshot(prompts: [])
                 f.signIns = [signIn]
                 return deviceLinkSnapshot(prompts: [])
             }
 
-            try await store.refuseLink(promptID: "p1", using: f.appState)
+            try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
 
+            #expect(callOrder == ["reject", "decline"])
+            #expect(answeredSignIns.count == 1)
+            #expect(answeredSignIns[0].0 == f.primary.label)
+            #expect(answeredSignIns[0].1 == slot)
+            #expect(answeredSignIns[0].2 == .reject)
             #expect(declinedPrompts.count == 1)
             #expect(declinedPrompts[0].0 == f.primary.label)
             #expect(declinedPrompts[0].1 == "p1")
             #expect(store.sheet == nil)
             #expect(store.signIns == [signIn])
+            #expect(store.compromiseWarning == [warning])
             // Held pending until sheet onDismiss fires, so dismissal cannot swallow the alert.
             #expect(!store.showsLinkStoppedAlert)
             store.presentPendingLinkStoppedAlert()
@@ -717,6 +735,46 @@ extension DeviceLinkStoreTests {
             // Presenting again after dismissal is a no-op.
             store.presentPendingLinkStoppedAlert()
             #expect(!store.showsLinkStoppedAlert)
+
+            // "Someone Asked Me to Do This" also rejects the sign-in; if MDK already
+            // removed the prompt on rejection (unknown_prompt), refusal still succeeds.
+            let slot2 = hex("d1")
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("p2", .comparing(code: linkCode()), slot: slot2)]
+            )
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "p2"))
+            f.answerSignIn = { account, slotID, response in
+                answeredSignIns.append((account, slotID, response))
+                f.snapshots[account] = deviceLinkSnapshot(prompts: [])
+            }
+            f.decline = { _, _ in
+                throw MarmotKitError.Runtime(details: "device group refused: unknown_prompt")
+            }
+
+            try await store.refuseLink(promptID: "p2", reason: .someoneAskedMe, using: f.appState)
+            #expect(answeredSignIns.count == 2)
+            #expect(answeredSignIns[1].1 == slot2)
+            #expect(answeredSignIns[1].2 == .reject)
+            #expect(store.sheet == nil)
+            #expect(store.pendingPrompts.isEmpty)
+            store.presentPendingLinkStoppedAlert()
+            #expect(store.showsLinkStoppedAlert)
+            store.dismissLinkStoppedAlert()
+
+            // Plain "Not Now" decline never calls answerSignIn.
+            let slot3 = hex("d2")
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("p3", .comparing(code: linkCode()), slot: slot3)]
+            )
+            await store.refresh(using: f.appState)
+            f.answerSignIn = nil
+            f.decline = { account, _ in
+                f.snapshots[account] = deviceLinkSnapshot(prompts: [])
+                return deviceLinkSnapshot(prompts: [])
+            }
+            try await store.decline(promptID: "p3", using: f.appState)
+            #expect(store.pendingPrompts.isEmpty)
         }
     }
 
@@ -724,24 +782,44 @@ extension DeviceLinkStoreTests {
     func refusingPromptShowsAlertImmediatelyIfSheetDismissedInFlightAndSkipsOnFailure() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)
-            let prompt = linkPrompt("p1", .preparing)
+            let slot = hex("c9")
+            let prompt = linkPrompt("p1", .comparing(code: linkCode()), slot: slot)
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [prompt])
             let store = f.makeStore()
             await store.refresh(using: f.appState)
             store.present(.approve(promptID: "p1"))
 
-            // Failure must neither dismiss the sheet nor queue the alert.
+            // Rejection failure must propagate without falling back to a plain decline,
+            // dismissing the sheet, or queueing the alert.
+            var declinedOnRejectFailure = false
+            f.answerSignIn = { _, _, _ in
+                throw MarmotKitError.Runtime(details: "device group refused: device_group_busy")
+            }
+            f.decline = { _, _ in
+                declinedOnRejectFailure = true
+                return deviceLinkSnapshot(prompts: [])
+            }
+            await #expect(throws: Error.self) {
+                try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
+            }
+            #expect(!declinedOnRejectFailure)
+            #expect(store.sheet == .approve(promptID: "p1"))
+            store.presentPendingLinkStoppedAlert()
+            #expect(!store.showsLinkStoppedAlert)
+
+            // Decline failure must neither dismiss the sheet nor queue the alert.
+            f.answerSignIn = { _, _, _ in }
             f.decline = { _, _ in
                 throw MarmotKitError.Runtime(details: "transient failure")
             }
             await #expect(throws: Error.self) {
-                try await store.refuseLink(promptID: "p1", using: f.appState)
+                try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
             }
             #expect(store.sheet == .approve(promptID: "p1"))
             store.presentPendingLinkStoppedAlert()
             #expect(!store.showsLinkStoppedAlert)
 
-            // If the user swiped the sheet down while decline is in flight, the alert
+            // If the user swiped the sheet down while refusal is in flight, the alert
             // cannot rely on a future onDismiss and must surface right away.
             let checkpoint = AsyncTestCheckpoint()
             f.decline = { account, _ in
@@ -749,7 +827,9 @@ extension DeviceLinkStoreTests {
                 f.snapshots[account] = deviceLinkSnapshot(prompts: [])
                 return deviceLinkSnapshot(prompts: [])
             }
-            let refuseTask = Task { try await store.refuseLink(promptID: "p1", using: f.appState) }
+            let refuseTask = Task {
+                try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
+            }
             await checkpoint.waitUntilPaused()
             store.sheetDismissed(promptID: "p1")
             store.presentPendingLinkStoppedAlert()
@@ -780,7 +860,9 @@ extension DeviceLinkStoreTests {
                 await suspendCheckpoint.pause()
                 return deviceLinkSnapshot(prompts: [], newDevice: .linked)
             }
-            let suspendedRefuse = Task { try await store.refuseLink(promptID: "p1", using: f.appState) }
+            let suspendedRefuse = Task {
+                try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
+            }
             await suspendCheckpoint.waitUntilPaused()
             let suspensionTask = f.appState.runtimeLifecycle.startRuntimeSuspension()
             #expect(!f.appState.canUseLiveRuntime)
@@ -813,7 +895,9 @@ extension DeviceLinkStoreTests {
                 await switchCheckpoint.pause()
                 return deviceLinkSnapshot(prompts: [])
             }
-            let switchedRefuse = Task { try await store.refuseLink(promptID: "p1", using: f.appState) }
+            let switchedRefuse = Task {
+                try await store.refuseLink(promptID: "p1", reason: .someoneAskedMe, using: f.appState)
+            }
             await switchCheckpoint.waitUntilPaused()
             f.appState.activeAccountRef = f.secondary.label
             await switchCheckpoint.release()

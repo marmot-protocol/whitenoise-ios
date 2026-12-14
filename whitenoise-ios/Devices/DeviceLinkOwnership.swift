@@ -9,6 +9,22 @@ nonisolated enum DeviceLinkOwnershipAnswer: Equatable, Sendable {
     case someoneAskedMe
 }
 
+/// Why the user refused a device-link request at the ownership prompt.
+nonisolated enum DeviceLinkRefusalReason: Equatable, Sendable {
+    case didNotStartThis
+    case someoneAskedMe
+
+    /// Both refusal choices mean the user did not initiate the sign-in on a
+    /// device they own, so MDK should reject the sign-in slot and raise the
+    /// compromise warning when the prompt carries a verified slot.
+    var rejectsSignIn: Bool {
+        switch self {
+        case .didNotStartThis, .someoneAskedMe:
+            true
+        }
+    }
+}
+
 /// Decides when the emoji may appear and when the approval may go ahead.
 nonisolated enum DeviceLinkOwnershipPolicy {
     /// Wait before "The New Device Is With Me" enables when no phone call is active.

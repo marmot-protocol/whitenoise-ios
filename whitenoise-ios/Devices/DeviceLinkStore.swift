@@ -701,11 +701,20 @@ final class DeviceLinkStore {
     }
 
     /// Existing device: user said they did not start the link or someone asked
-    /// them to. Declines the prompt, dismisses the sheet, queues the "Link
-    /// Stopped" alert above the sheet so dismissal cannot swallow it, and
-    /// refreshes sign-in and compromise state for the Devices screen.
-    func refuseLink(promptID: String, using appState: AppState) async throws {
+    /// them to. Rejects the prompt's sign-in slot in MDK when available so the
+    /// compromise warning is recorded, declines the prompt, dismisses the
+    /// sheet, queues the "Link Stopped" alert above the sheet so dismissal
+    /// cannot swallow it, and refreshes sign-in and compromise state for the
+    /// Devices screen.
+    func refuseLink(
+        promptID: String,
+        reason: DeviceLinkRefusalReason,
+        using appState: AppState
+    ) async throws {
         let scope = try actionScope(using: appState)
+        let promptSlotID = prompt(promptID)?.slotIdHex.flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        }
         refusingPromptID = promptID
         defer {
             if refusingPromptID == promptID {
@@ -713,8 +722,17 @@ final class DeviceLinkStore {
             }
         }
         do {
-            let next = try await mutate(in: scope, using: appState) { marmot, account in
-                try await self.calls.decline(marmot, account, promptID)
+            let next: DeviceLinkSnapshotFfi? = try await mutate(in: scope, using: appState) { marmot, account in
+                if reason.rejectsSignIn, let promptSlotID {
+                    try await self.calls.answerSignIn(marmot, account, promptSlotID, .reject)
+                    do {
+                        return try await self.calls.decline(marmot, account, promptID)
+                    } catch where DeviceGroupRefusal(error: error)?.reason == "unknown_prompt" {
+                        // Rejecting the sign-in may already have cleared the pairing prompt in MDK.
+                        return nil
+                    }
+                }
+                return try await self.calls.decline(marmot, account, promptID)
             }
             // Discard completion feedback if the user switched accounts or erased data.
             guard sameAccount(scope, using: appState) else { return }
@@ -724,7 +742,7 @@ final class DeviceLinkStore {
             // Keep the stale-snapshot guard: only apply the returned snapshot and
             // refresh if the runtime generation and live runtime still match.
             let isCurrentRuntime = stillIn(scope, using: appState)
-            if isCurrentRuntime {
+            if isCurrentRuntime, let next {
                 apply(next)
             }
             sheetDismissed(promptID: promptID)
@@ -732,7 +750,7 @@ final class DeviceLinkStore {
                 presentPendingLinkStoppedAlert()
             }
             if isCurrentRuntime {
-                // Pulls the sign-in and compromise state so the Devices screen shows it.
+                // Pulls the updated snapshot, sign-in, and compromise state so the Devices screen shows it.
                 await refresh(using: appState)
             }
         } catch {
@@ -778,7 +796,7 @@ final class DeviceLinkStore {
 
     func answerSignIn(slotIdHex: String, response: SignInResponseFfi, using appState: AppState) async throws {
         try await mutate(using: appState) { marmot, account in
-            try await marmot.answerSignIn(accountRef: account, slotIdHex: slotIdHex, response: response)
+            try await self.calls.answerSignIn(marmot, account, slotIdHex, response)
         }
         await refresh(.signIns, using: appState)
         await refresh(.compromise, using: appState)

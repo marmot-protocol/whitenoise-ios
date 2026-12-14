@@ -97,6 +97,9 @@ struct DeviceLinkApprovalView: View {
 
     @ViewBuilder
     private func content(_ prompt: DeviceLinkPromptFfi) -> some View {
+        if case .comparing = prompt.state, callMonitor.isOnCall {
+            activeCallWarningSection
+        }
         switch prompt.state {
         case .comparing(let code) where gateState.revealsCode(for: approvalScope):
             Section {
@@ -304,6 +307,19 @@ struct DeviceLinkApprovalView: View {
         }
     }
 
+    /// Shown across ownership, authentication, and emoji-comparison stages
+    /// whenever a phone call is active, so a mid-flow call cannot hide the warning.
+    private var activeCallWarningSection: some View {
+        Section {
+            Label(
+                "You’re on a phone call. Scammers often call to get you to approve a link. Hang up and check first.",
+                systemImage: "phone.fill"
+            )
+            .font(.footnote)
+            .foregroundStyle(.orange)
+        }
+    }
+
     /// Asked before any emoji: the user must say the new device is with them.
     @ViewBuilder
     private var ownershipSections: some View {
@@ -315,14 +331,6 @@ struct DeviceLinkApprovalView: View {
                 message: L10n.string("Only continue if you are setting up White Noise on another device yourself and it is in front of you now. White Noise never contacts you to ask you to link a device or check emoji. If someone asked you to do this, it’s a scam.")
             )
             .padding(.vertical, 8)
-            if callMonitor.isOnCall {
-                Label(
-                    "You’re on a phone call. Scammers often call to get you to approve a link. Hang up and check first.",
-                    systemImage: "phone.fill"
-                )
-                .font(.footnote)
-                .foregroundStyle(.orange)
-            }
         }
         .onChange(of: callMonitor.isOnCall) { _, isOnCall in
             gateState.handleCallStateChange(isOnCall: isOnCall, for: approvalScope)
@@ -347,10 +355,10 @@ struct DeviceLinkApprovalView: View {
                 }
                 .disabled(!gateState.isConfirmationUnlocked(for: confirmationKey))
                 WNButton(title: "I Didn’t Start This", emphasis: .destructive, size: .standard) {
-                    refuseLink()
+                    refuseLink(.didNotStartThis)
                 }
                 WNButton(title: "Someone Asked Me to Do This", emphasis: .secondary, size: .standard) {
-                    refuseLink()
+                    refuseLink(.someoneAskedMe)
                 }
             }
         }
@@ -391,9 +399,9 @@ struct DeviceLinkApprovalView: View {
         }
     }
 
-    private func refuseLink() {
+    private func refuseLink(_ reason: DeviceLinkRefusalReason) {
         run {
-            try await store.refuseLink(promptID: promptID, using: appState)
+            try await store.refuseLink(promptID: promptID, reason: reason, using: appState)
         }
     }
 
