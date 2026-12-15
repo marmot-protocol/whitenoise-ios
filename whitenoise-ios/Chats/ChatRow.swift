@@ -25,6 +25,7 @@ struct ChatRow: View {
                 title: title,
                 pictureURL: avatarURLForDisplay,
                 profileAccountIdHex: item.directPeerAccountIdHex,
+                allowsGroupAvatarURL: item.isDirectMessage == false,
                 loadPriority: .chatList,
                 nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
@@ -364,13 +365,20 @@ struct AvatarBubble: View {
     let title: String
     var pictureURL: URL? = nil
     var profileAccountIdHex: String? = nil
+    var groupAvatarIdHex: String? = nil
     var pictureImage: UIImage? = nil
     var placeholderSystemImage: String? = nil
 
-    private var resolvedProfileAccountIdHex: String? {
-        Hex.normalized32Bytes(profileAccountIdHex)
+    private var resolvedRemoteOwner: AvatarRemoteImageOwner? {
+        if let ownerAccountId = Hex.normalized32Bytes(profileAccountIdHex)
             ?? Hex.normalized32Bytes(seed)
-            ?? NostrProfileReference.pubkeyHex(fromBech32: seed)
+            ?? NostrProfileReference.pubkeyHex(fromBech32: seed) {
+            return .profileAccount(ownerAccountId)
+        }
+        if let groupAvatarIdHex, !groupAvatarIdHex.isEmpty {
+            return .groupAvatar(groupAvatarIdHex)
+        }
+        return nil
     }
 
     var body: some View {
@@ -378,10 +386,10 @@ struct AvatarBubble: View {
             .fill(WNIdentityPalette.avatarBackground(for: seed))
             .overlay {
                 initialsView
-                if let pictureURL, let ownerAccountId = resolvedProfileAccountIdHex {
+                if let pictureURL, let owner = resolvedRemoteOwner {
                     AvatarRemoteImage(
                         url: pictureURL,
-                        owner: .profileAccount(ownerAccountId)
+                        owner: owner
                     )
                 } else if let pictureImage {
                     opaqueAvatarImage(pictureImage)
@@ -428,6 +436,7 @@ struct GroupAvatarBubble: View {
     let title: String
     var pictureURL: URL? = nil
     var profileAccountIdHex: String? = nil
+    var allowsGroupAvatarURL: Bool = true
     var loadPriority: GroupAvatarLoadPriority = .foreground
     var nativeAsset: AvatarAssetFfi?
     var usesNativeAsset = false
@@ -455,6 +464,7 @@ struct GroupAvatarBubble: View {
                 title: title,
                 pictureURL: pictureURL,
                 profileAccountIdHex: profileAccountIdHex,
+                groupAvatarIdHex: allowsGroupAvatarURL && profileAccountIdHex == nil ? groupIdHex : nil,
                 pictureImage: image(for: request)
             )
             .task(id: request) {
@@ -528,6 +538,8 @@ enum AvatarRemoteImageOwner: Hashable, Sendable {
     /// A 64-char lowercase hex account whose kind:0 `picture` URL is shown.
     /// Never falls back to the signed-in account or an unauthenticated host fetch.
     case profileAccount(String)
+    /// A multi-member group's own legacy `avatarUrl` (not a peer kind:0 profile).
+    case groupAvatar(String)
     /// The signed-in (or pre-account sign-up) user's own profile picture preview.
     case ownDraft
 }
@@ -546,6 +558,8 @@ struct AvatarRemoteImage: View {
         switch owner {
         case .profileAccount(let accountIdHex):
             return (activeAccount, accountIdHex)
+        case .groupAvatar(let groupIdHex):
+            return (activeAccount, "group:\(groupIdHex.lowercased())")
         case .ownDraft:
             return (activeAccount, activeAccount)
         }
@@ -631,6 +645,10 @@ struct AvatarRemoteImage: View {
                         url: url.absoluteString,
                         maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
                     )
+                }
+            case .groupAvatar:
+                fetch = { url in
+                    try await RemoteImageFetch.imageData(for: url)
                 }
             case .ownDraft:
                 fetch = { url in

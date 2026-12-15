@@ -614,7 +614,9 @@ enum RemoteAvatarImageLoader {
         let startedAt = ContinuousClock.now
         let data = try await imageData(for: url, keyString: keyString, fetch: fetch)
         try checkCacheWorkAllowed()
-        await RemoteAvatarDiskCache.shared.store(data, for: url)
+        if allowDiskCache {
+            await RemoteAvatarDiskCache.shared.store(data, for: url)
+        }
         cacheLog.debug(
             "network_fetch bytes=\(data.count, privacy: .public) duration_ms=\(elapsedMilliseconds(since: startedAt), format: .fixed(precision: 0), privacy: .public)"
         )

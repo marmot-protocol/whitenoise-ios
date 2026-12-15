@@ -461,6 +461,17 @@ nonisolated enum GiphySearchPreviewPolicy {
     static func allowsAutomaticLoad(lockdownModeEnabled: Bool, loadRequested: Bool) -> Bool {
         !lockdownModeEnabled || loadRequested
     }
+
+    /// A search tile stays interactive when Lockdown Mode requires an explicit
+    /// tap to load its preview, or once the preview has finished loading.
+    static func isTileEnabled(
+        lockdownModeEnabled: Bool,
+        loadRequested: Bool,
+        loadState: GiphyPlaybackLoadState
+    ) -> Bool {
+        !allowsAutomaticLoad(lockdownModeEnabled: lockdownModeEnabled, loadRequested: loadRequested)
+            || loadState.canSelect
+    }
 }
 
 nonisolated enum RemoteGiphyPlaybackTransition {
@@ -472,10 +483,10 @@ nonisolated enum RemoteGiphyPlaybackTransition {
 struct GiphySearchPreviewView: View {
     let media: RemoteGiphyMedia
     @Binding var loadState: GiphyPlaybackLoadState
+    var loadRequested: Bool = false
 
     private let playbackBudget = GiphyPlaybackBudget.shared
     @State private var lockdownMode = LockdownModeStore.shared
-    @State private var loadRequested = false
     @State private var playback: GiphyPlaybackSession?
 
     private var canLoadPreview: Bool {
@@ -491,22 +502,15 @@ struct GiphySearchPreviewView: View {
             if let playback {
                 GiphyPlaybackView(playback: playback)
             } else if !canLoadPreview {
-                Button {
-                    loadRequested = true
-                    loadState = .loading
-                } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                            .font(.callout)
-                        Text("Load Preview")
-                            .font(.caption2.weight(.medium))
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
+                VStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                        .font(.callout)
+                    Text(L10n.string("Load Preview"))
+                        .font(.caption2.weight(.medium))
                 }
-                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .padding(8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if loadState == .unavailable || loadState == .retryableFailure {
                 VStack(spacing: 6) {
                     Image(systemName: "photo")
@@ -554,7 +558,6 @@ struct GiphySearchPreviewView: View {
         }
         .onChange(of: lockdownMode.isEnabled) { _, restricted in
             if restricted {
-                loadRequested = false
                 stopPlayback()
             }
         }

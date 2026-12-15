@@ -120,7 +120,8 @@ struct ForwardMessageSheet: View {
                             seed: destination.id,
                             title: destination.title,
                             pictureURL: destination.avatarURL,
-                            profileAccountIdHex: destination.avatarAccountIdHex
+                            profileAccountIdHex: destination.avatarAccountIdHex,
+                            groupAvatarIdHex: destination.isGroupChat ? destination.id : nil
                         )
                         .frame(width: 42, height: 42)
 

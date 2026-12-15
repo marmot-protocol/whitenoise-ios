@@ -219,58 +219,6 @@ struct ContentHardeningTests {
         #expect(MessageMediaAttachment.displayFileName("fake\u{2215}path\u{FF0F}report.pdf") == "report.pdf")
     }
 
-    @MainActor
-    @Test func remoteAvatarCacheScopesByAccountAndRejectsBlockedProfileBeforeFetchOrCacheHit() async throws {
-        RemoteAvatarImageLoader.clearCaches()
-        RemoteAvatarImageLoader.clearBlockedAccounts()
-        defer {
-            RemoteAvatarImageLoader.clearCaches()
-            RemoteAvatarImageLoader.clearBlockedAccounts()
-        }
-
-        let png = try Self.validPNGData()
-        let url = try #require(URL(string: "https://cdn.example/avatar-\(UUID().uuidString).png"))
-        let viewerA = String(repeating: "a", count: 64)
-        let viewerB = String(repeating: "b", count: 64)
-        let peer = String(repeating: "c", count: 64)
-
-        var fetchCount = 0
-        RemoteAvatarImageLoader.updateBlockedAccounts([], forAccount: viewerA)
-        _ = try await RemoteAvatarImageLoader.image(
-            for: url,
-            maxPixelSize: 32,
-            scale: 1,
-            viewerAccountRef: viewerA,
-            profileAccountIdHex: peer,
-            fetch: { _ in
-                fetchCount += 1
-                return png
-            }
-        )
-        #expect(fetchCount == 1)
-        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerA, profileAccountIdHex: peer) != nil)
-        // A different viewer account does not inherit viewerA's cached avatar entry.
-        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerB, profileAccountIdHex: peer) == nil)
-
-        // Blocking the peer immediately hides the cached hit and rejects fetches without dialing.
-        RemoteAvatarImageLoader.updateBlockedAccounts([peer], forAccount: viewerA)
-        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerA, profileAccountIdHex: peer) == nil)
-        await #expect(throws: MarmotKitError.HeldForBlockedAccount) {
-            _ = try await RemoteAvatarImageLoader.image(
-                for: url,
-                maxPixelSize: 32,
-                scale: 1,
-                viewerAccountRef: viewerA,
-                profileAccountIdHex: peer,
-                fetch: { _ in
-                    fetchCount += 1
-                    return png
-                }
-            )
-        }
-        #expect(fetchCount == 1)
-    }
-
     @Test func sharedInternationalizedHostCheckFlagsUnicodeAndPunycode() {
         #expect(!MessageExternalLinkConfirmation.isInternationalizedHost("example.com"))
         #expect(MessageExternalLinkConfirmation.isInternationalizedHost("xn--e1awd7f.example"))

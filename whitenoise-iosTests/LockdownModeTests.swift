@@ -168,6 +168,12 @@ struct LockdownModeTests {
         #expect(!GiphySearchPreviewPolicy.allowsAutomaticLoad(lockdownModeEnabled: true, loadRequested: false))
         #expect(GiphySearchPreviewPolicy.allowsAutomaticLoad(lockdownModeEnabled: true, loadRequested: true))
 
+        // Under Lockdown Mode, an unloaded tile stays enabled so the user can tap to load its preview.
+        #expect(GiphySearchPreviewPolicy.isTileEnabled(lockdownModeEnabled: true, loadRequested: false, loadState: .loading))
+        #expect(!GiphySearchPreviewPolicy.isTileEnabled(lockdownModeEnabled: true, loadRequested: true, loadState: .loading))
+        #expect(GiphySearchPreviewPolicy.isTileEnabled(lockdownModeEnabled: true, loadRequested: true, loadState: .playable))
+        #expect(!GiphySearchPreviewPolicy.isTileEnabled(lockdownModeEnabled: false, loadRequested: false, loadState: .loading))
+
         #expect(!RemoteGiphyPlaybackTransition.shouldStop(isVisible: true, shouldLoad: true))
         #expect(RemoteGiphyPlaybackTransition.shouldStop(isVisible: true, shouldLoad: false))
         #expect(RemoteGiphyPlaybackTransition.shouldStop(isVisible: false, shouldLoad: true))
