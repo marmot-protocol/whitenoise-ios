@@ -245,40 +245,37 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var profileManagementRow: some View {
-        ForEach(SettingsProfileRows.rows(otherProfileCount: inactiveAccounts.count), id: \.self) { row in
-            switch row {
-            case .addProfile:
-                Button {
-                    selectedRow = .addProfile
-                    onAddProfile()
-                } label: {
-                    Label("Add Profile", systemImage: "person.crop.circle.badge.plus")
-                        .foregroundStyle(SidebarPalette.label)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(.rect)
-                }
-                .listRowBackground(rowBackground(.addProfile))
-            case .switchProfile:
-                Button {
-                    selectedRow = .switchProfile
-                    showAccounts = true
-                } label: {
-                    HStack {
-                        AccountAvatarStack(accounts: inactiveAccounts)
-                        Text("Switch Profile")
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                    }
+        if inactiveAccounts.isEmpty {
+            Button {
+                selectedRow = .addProfile
+                onAddProfile()
+            } label: {
+                Label("Add Profile", systemImage: "person.crop.circle.badge.plus")
                     .foregroundStyle(SidebarPalette.label)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
-                }
-                .listRowBackground(rowBackground(.switchProfile))
             }
+            .listRowBackground(rowBackground(.addProfile))
+        } else {
+            Button {
+                selectedRow = .switchProfile
+                showAccounts = true
+            } label: {
+                HStack {
+                    AccountAvatarStack(accounts: inactiveAccounts)
+                    Text("Switch Profile")
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(SidebarPalette.label)
+                .contentShape(.rect)
+            }
+            .listRowBackground(rowBackground(.switchProfile))
         }
     }
 
@@ -383,15 +380,6 @@ struct SettingsView: View {
         return "\(version) (\(build))"
     }
 
-}
-
-/// The rows under the active profile in Settings.
-nonisolated enum SettingsProfileRows {
-    enum Row: Equatable, Hashable { case switchProfile, addProfile }
-
-    static func rows(otherProfileCount: Int) -> [Row] {
-        otherProfileCount > 0 ? [.switchProfile, .addProfile] : [.addProfile]
-    }
 }
 
 struct AccountIdentitySummary: View {
