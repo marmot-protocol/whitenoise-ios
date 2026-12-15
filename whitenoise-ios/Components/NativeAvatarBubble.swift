@@ -361,7 +361,7 @@ struct NativeAvatarBubble: View {
         ) {
             let bytes = try await readAssets(account, [reference], 16 * 1024 * 1024)
             try Task.checkCancellation()
-            guard let result = bytes.first, !result.deferred, !result.bytes.isEmpty else { return nil }
+            guard cache.allowsLoading(), let result = bytes.first, !result.deferred, !result.bytes.isEmpty else { return nil }
             let image = await decodeImage(result.bytes, maxPixelSize)
             try Task.checkCancellation()
             guard let image else { return nil }

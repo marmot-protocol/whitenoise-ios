@@ -346,6 +346,28 @@ struct NativeAvatarImageCacheTests {
         #expect(result == nil)
     }
 
+    @Test func avatarPolicyChangeDuringReadPreventsDecode() async throws {
+        var allowed = true
+        let cache = NativeAvatarImageCache(allowsLoading: { allowed })
+        let asset = AvatarAssetFfi(target: "alice", reference: "ref", availability: .ready,
+                                   acquisition: nil, contentRevision: 1, byteCount: 3)
+        let result = try await NativeAvatarBubble.resolveImage(
+            asset: asset, account: "alice", generation: 1, maxPixelSize: 64, cache: cache, requestsAssets: false,
+            requestAssets: { _, _ in [] },
+            readAssets: { _, _, _ in
+                allowed = false
+                return [AvatarBytesFfi(reference: "ref", availability: .ready, contentRevision: 1,
+                    byteCount: 3, deferred: false, bytes: Data([1, 2, 3]), mediaType: "image/png", width: 1, height: 1)]
+            },
+            decodeImage: { _, _ in
+                Issue.record("Decoded an avatar after automatic loads were disabled")
+                return UIImage()
+            }
+        )
+        #expect(!allowed)
+        #expect(result == nil)
+    }
+
     @Test func staleWaiterCannotPublishDecodedAvatar() async throws {
         let cache = NativeAvatarImageCache()
         var current = true

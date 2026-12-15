@@ -131,7 +131,7 @@ final class ConversationCustomEmojiStore {
 
         let inFlightKey = InlineInFlightKey(imageKey: key, scale: scale, policyRevision: policyRevision)
         let image = try? await inFlightInline.value(for: inFlightKey) { [weak self] in
-            guard let self, self.scopeProvider() == scope else { return nil }
+            guard let self, self.canLoadInline(key) else { return nil }
             var requested = item
             requested.demand = .automatic
             return await self.performInlineLoad(
@@ -143,9 +143,7 @@ final class ConversationCustomEmojiStore {
                 policyRevision: policyRevision
             )
         }
-        guard let image, !Task.isCancelled,
-              CustomEmojiImageKey.accepts(key, currentScope: scopeProvider())
-        else { return nil }
+        guard let image, canLoadInline(key) else { return nil }
         return (key, image)
     }
 
@@ -178,9 +176,8 @@ final class ConversationCustomEmojiStore {
                 policyRevision: policyRevision
             )
         }
-        guard let result, !Task.isCancelled,
-              scopeProvider() == scope
-        else { return nil }
+        guard let result, !Task.isCancelled, scopeProvider() == scope else { return nil }
+        if case .image = result, lockdownMode.attachmentScope == .off { return nil }
         return result
     }
 
@@ -197,6 +194,10 @@ final class ConversationCustomEmojiStore {
 
     // MARK: Private
 
+    private func canLoadInline(_ key: CustomEmojiImageKey) -> Bool {
+        !Task.isCancelled && lockdownMode.attachmentScope != .off && CustomEmojiImageKey.accepts(key, currentScope: scopeProvider())
+    }
+
     private func performInlineLoad(
         requested: MessageMediaAttachment,
         expectedSha256: String,
@@ -207,21 +208,22 @@ final class ConversationCustomEmojiStore {
     ) async -> UIImage? {
         do {
             let data = try await loadData(requested)
-            try Task.checkCancellation()
+            guard canLoadInline(key) else { return nil }
             guard await MediaPlaintextHash.matches(data, expectedSha256: expectedSha256),
+                  canLoadInline(key),
                   let image = await decode(data, pixelSize, scale) else {
-                guard !Task.isCancelled, CustomEmojiImageKey.accepts(key, currentScope: scopeProvider()) else { return nil }
+                guard canLoadInline(key) else { return nil }
                 failures[key] = policyRevision
                 return nil
             }
-            guard !Task.isCancelled, CustomEmojiImageKey.accepts(key, currentScope: scopeProvider()) else { return nil }
+            guard canLoadInline(key) else { return nil }
             let sized = Self.sizedToPoints(image, pixelSize: pixelSize, scale: scale)
             store(sized, for: key)
             return sized
         } catch is CancellationError {
             return nil
         } catch {
-            if !Task.isCancelled, CustomEmojiImageKey.accepts(key, currentScope: scopeProvider()) {
+            if canLoadInline(key) {
                 failures[key] = policyRevision
             }
             return nil

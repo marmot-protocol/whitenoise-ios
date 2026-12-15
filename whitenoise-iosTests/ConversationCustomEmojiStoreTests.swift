@@ -13,6 +13,14 @@ struct ConversationCustomEmojiStoreTests {
         var scope: CustomEmojiScope? = CustomEmojiScope(accountRef: "alice", runtimeGeneration: 1, groupIdHex: "g1")
         var loadError: Error?
         var loadRequests: [MessageMediaAttachment] = []
+        var locked = false
+        let suite = "ConversationCustomEmojiStoreTests.\(UUID().uuidString)"
+        lazy var lockdown = LockdownModeStore(
+            defaults: UserDefaults(suiteName: suite)!,
+            detect: { [weak self] in self?.locked ?? true },
+            onChange: {}
+        )
+        var decodeCount = 0
         var payload = Data("emoji".utf8)
         var beforeLoadReturns: (() -> Void)?
         var reactionArtwork: [String: CustomEmojiReactionArtwork] = [:]
@@ -28,15 +36,17 @@ struct ConversationCustomEmojiStoreTests {
                 if let error = self.loadError { throw error }
                 return self.payload
             },
-            decode: { _, _, _ in
-                UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+            decode: { [weak self] _, _, _ in
+                self?.decodeCount += 1
+                return UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
             },
             resolveReaction: { [weak self] _, id in
                 guard let self else { throw CancellationError() }
                 self.reactionLookups.append(id)
                 if let error = self.reactionLookupError { throw error }
                 return self.reactionArtwork[id]
-            }
+            },
+            lockdownMode: lockdown
         )
     }
 
@@ -70,8 +80,16 @@ struct ConversationCustomEmojiStoreTests {
         #expect(harness.loadRequests.count == 2)
     }
 
-    @Test func reactionImageLoadsThroughItsReactionSlot() async throws {
+    @Test(arguments: [false, true])
+    func reactionImageLoadsThroughItsReactionSlot(locked: Bool) async throws {
         let harness = Harness()
+        defer { UserDefaults.standard.removePersistentDomain(forName: harness.suite) }
+        if locked {
+            // Explicit media scopes take precedence over the Lockdown Mode default.
+            harness.locked = true
+            harness.lockdown.refresh()
+            harness.lockdown.setAttachmentScope(.acceptedChats)
+        }
         let reactionID = String(repeating: "ef", count: 32)
         let item = inlineItem(harness)
         harness.reactionArtwork[reactionID] = CustomEmojiReactionArtwork(
@@ -116,8 +134,11 @@ struct ConversationCustomEmojiStoreTests {
         #expect(Self.isNoArtwork(unnamed))
     }
 
-    @Test func aBuiltInMayStandInOnlyWhenTheReactionHasNoImage() async {
+    @Test(arguments: [false, true])
+    func aBuiltInMayStandInOnlyWhenTheReactionHasNoImage(locked: Bool) async {
         let harness = Harness()
+        harness.locked = locked
+        harness.lockdown.refresh()
         let reactionID = String(repeating: "ef", count: 32)
         // MDK reports no image on the reaction: a built-in may stand in.
         let none = await harness.store.reactionImage(emoji: ":marmot:", reactionMessageIdHex: reactionID,
@@ -139,6 +160,28 @@ struct ConversationCustomEmojiStoreTests {
     static func isNoArtwork(_ result: ConversationCustomEmojiStore.ReactionImage?) -> Bool {
         if case .noArtwork = result { return true }
         return false
+    }
+
+    @Test(arguments: [false, true])
+    func lockdownDuringInlineReadSkipsDecodeAndAllowsRetry(readFails: Bool) async {
+        let harness = Harness()
+        let item = inlineItem(harness)
+        harness.beforeLoadReturns = { [weak harness] in
+            harness?.locked = true
+            harness?.lockdown.refresh()
+            if readFails { harness?.loadError = AttachmentReadError.unavailable }
+        }
+        let first = await harness.store.inlineImage(for: item, pixelSize: 60, scale: 3, policyRevision: "wifi")
+        #expect(first == nil)
+        #expect(harness.decodeCount == 0)
+
+        harness.beforeLoadReturns = nil
+        harness.loadError = nil
+        harness.locked = false
+        harness.lockdown.refresh()
+        let retry = await harness.store.inlineImage(for: item, pixelSize: 60, scale: 3, policyRevision: "wifi")
+        #expect(retry != nil)
+        #expect(harness.loadRequests.count == 2)
     }
 
     @Test func policyBlockedLoadIsRetriedOnlyAfterThePolicyChanges() async {
