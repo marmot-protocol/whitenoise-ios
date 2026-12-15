@@ -255,7 +255,7 @@ nonisolated enum UnreadMentionProjection {
                 }
             case .emph(let children), .strong(let children), .strikethrough(let children):
                 collectMentions(in: children, into: &ids)
-            case .link(_, _, let children, _):
+            case .link(_, _, let children, _, _):
                 collectMentions(in: children, into: &ids)
             case .image(_, _, let alt, _):
                 collectMentions(in: alt, into: &ids)

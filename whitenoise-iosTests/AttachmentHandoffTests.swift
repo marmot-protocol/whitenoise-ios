@@ -588,7 +588,7 @@ struct AttachmentHandoffTests {
         let leaseToken = lease
         let downloader = ConversationMediaDownloader(
             cache: cache,
-            downloadMedia: { _, _, _, _ in
+            downloadMedia: { _, _, _, _, _ in
                 legacyDownloads += 1
                 throw AttachmentReadError.unavailable
             },

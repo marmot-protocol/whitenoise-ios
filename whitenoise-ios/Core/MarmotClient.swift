@@ -806,8 +806,18 @@ nonisolated final class MarmotClient: Sendable {
             request: request, control: control)
     }
 
-    func downloadMedia(accountRef: String, groupIdHex: String, reference: MediaAttachmentReferenceFfi) async throws -> MediaDownloadResultFfi {
-        try await marmot.downloadMedia(accountRef: accountRef, groupIdHex: groupIdHex, reference: reference)
+    func downloadMedia(
+        accountRef: String,
+        groupIdHex: String,
+        messageIdHex: String,
+        reference: MediaAttachmentReferenceFfi
+    ) async throws -> MediaDownloadResultFfi {
+        try await marmot.downloadMedia(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            messageIdHex: messageIdHex,
+            reference: reference
+        )
     }
 
     func inviteMembersDetailed(
@@ -916,8 +926,18 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.downloadGroupBlossomImage(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
-    func downloadProfileImage(url: String, maxBytes: UInt64) async throws -> Data {
-        try await marmot.downloadProfileImage(url: url, maxBytes: maxBytes)
+    func downloadProfileImage(
+        accountRef: String,
+        profileAccountIdHex: String,
+        url: String,
+        maxBytes: UInt64
+    ) async throws -> Data {
+        try await marmot.downloadProfileImage(
+            accountRef: accountRef,
+            profileAccountIdHex: profileAccountIdHex,
+            url: url,
+            maxBytes: maxBytes
+        )
     }
 
     func updateMessageRetention(accountRef: String, groupIdHex: String, disappearingMessageSecs: UInt64) async throws -> SendSummaryFfi {

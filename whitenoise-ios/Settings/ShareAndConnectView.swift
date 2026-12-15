@@ -168,6 +168,8 @@ struct ShareAndConnectView: View {
                         for: avatarURL, maxPixelSize: 384, scale: 3,
                         fetch: { url in
                             try await client.downloadProfileImage(
+                                accountRef: activeAccount ?? accountIdHex,
+                                profileAccountIdHex: accountIdHex,
                                 url: url.absoluteString,
                                 maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
                             )

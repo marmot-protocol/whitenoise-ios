@@ -448,7 +448,7 @@ struct TimelineProjectionBoundaryTests {
         let cache = CountingConversationMediaCache()
         cache.cachedDataToReturn = Data([1])
         var downloads = 0
-        let downloader = ConversationMediaDownloader(cache: cache, downloadMedia: { _, _, _, _ in
+        let downloader = ConversationMediaDownloader(cache: cache, downloadMedia: { _, _, _, _, _ in
             downloads += 1
             throw AttachmentReadError.unavailable
         })
@@ -477,11 +477,12 @@ struct TimelineProjectionBoundaryTests {
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -521,11 +522,12 @@ struct TimelineProjectionBoundaryTests {
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -560,11 +562,12 @@ struct TimelineProjectionBoundaryTests {
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -595,11 +598,12 @@ struct TimelineProjectionBoundaryTests {
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["10.0.0.5"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -648,11 +652,12 @@ struct TimelineProjectionBoundaryTests {
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -944,9 +949,10 @@ private final class DownloadMediaSpy {
         client: MarmotClient,
         accountRef: String,
         groupIdHex: String,
+        messageIdHex: String,
         reference: MediaAttachmentReferenceFfi
     ) async throws -> MediaDownloadResultFfi {
-        _ = client
+        _ = (client, messageIdHex)
         accountRefs.append(accountRef)
         groupIds.append(groupIdHex)
         referenceHashes.append(reference.plaintextSha256)

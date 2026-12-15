@@ -371,7 +371,10 @@ struct AvatarBubble: View {
             .overlay {
                 initialsView
                 if let pictureURL {
-                    AvatarRemoteImage(url: pictureURL)
+                    AvatarRemoteImage(
+                        url: pictureURL,
+                        profileAccountIdHex: Hex.normalized32Bytes(seed)
+                    )
                 } else if let pictureImage {
                     opaqueAvatarImage(pictureImage)
                 }
@@ -510,6 +513,7 @@ struct GroupAvatarBubble: View {
 
 struct AvatarRemoteImage: View {
     let url: URL
+    var profileAccountIdHex: String? = nil
 
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.displayScale) private var displayScale
@@ -560,13 +564,17 @@ struct AvatarRemoteImage: View {
         phase = .loading
         do {
             let client = try? appState?.currentMarmotClient()
+            let activeAccount = appState?.activeAccountRef
+            let profileAccountId = profileAccountIdHex ?? activeAccount
             let image = try await RemoteAvatarImageLoader.image(
                 for: request.url,
                 maxPixelSize: request.maxPixelSize,
                 scale: displayScale,
                 fetch: { url in
-                    if let client {
+                    if let client, let activeAccount, let profileAccountId {
                         return try await client.downloadProfileImage(
+                            accountRef: activeAccount,
+                            profileAccountIdHex: profileAccountId,
                             url: url.absoluteString,
                             maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
                         )
