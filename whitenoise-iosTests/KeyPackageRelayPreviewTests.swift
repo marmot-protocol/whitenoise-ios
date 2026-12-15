@@ -265,4 +265,19 @@ extension KeyPackageRelayPreviewTests {
         )
         #expect(!presentation.isCurrentEvent(historyEvent))
     }
+
+    @Test func allCurrentInventoryEntriesAreExcludedEvenWithoutSecurityStatus() {
+        let classical = keyPackage(eventId: "cl-current", publishedAt: 10, local: true, relay: true)
+        let postQuantum = keyPackage(eventId: "pq-current", publishedAt: 20, local: true, relay: true)
+        let other = keyPackage(eventId: "other-device", publishedAt: 5, local: false, relay: true)
+        let presentation = KeyPackagesPresentation(
+            inventory: [
+                AccountKeyPackageInventoryEntryFfi(record: classical, localState: .current),
+                AccountKeyPackageInventoryEntryFfi(record: postQuantum, localState: .current),
+                AccountKeyPackageInventoryEntryFfi(record: other, localState: .notLocal),
+            ],
+            securityStatus: nil
+        )
+        #expect(presentation.otherRelayPackages.map(\.eventIdHex) == ["other-device"])
+    }
 }

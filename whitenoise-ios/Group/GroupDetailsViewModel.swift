@@ -741,7 +741,7 @@ final class GroupDetailsViewModel {
                     )
                 }
                 conversation.applyGroupMutation(result)
-                await refreshVisibleDebugState(using: appState)
+                await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             }
             // A consented step-down may have run on a runtime that replaced an earlier one.
             guard appState.activeAccountRef == accountRef else { return }
@@ -1196,15 +1196,27 @@ final class GroupDetailsViewModel {
               let client = try? appState.currentMarmotClient() else { return }
         let groupID = conversation.group.groupIdHex
         let runtimeGeneration = appState.runtimeGeneration
-        let mls = try? await client.groupMlsState(accountRef: accountRef, groupIdHex: groupID)
-        guard canApplyVisibleDebugState(
-            accountRef: accountRef,
-            groupID: groupID,
-            runtimeGeneration: runtimeGeneration,
-            allowDuringInFlightMutation: allowDuringInFlightMutation,
-            using: appState
-        ) else { return }
-        mlsState = mls
+        if let mls = try? await client.groupMlsState(accountRef: accountRef, groupIdHex: groupID) {
+            guard canApplyVisibleDebugState(
+                accountRef: accountRef,
+                groupID: groupID,
+                runtimeGeneration: runtimeGeneration,
+                allowDuringInFlightMutation: allowDuringInFlightMutation,
+                using: appState
+            ) else { return }
+            mlsState = mls
+        } else {
+            guard canApplyVisibleDebugState(
+                accountRef: accountRef,
+                groupID: groupID,
+                runtimeGeneration: runtimeGeneration,
+                allowDuringInFlightMutation: allowDuringInFlightMutation,
+                using: appState
+            ) else { return }
+            if mlsState?.groupIdHex != groupID {
+                mlsState = nil
+            }
+        }
         guard appState.developerMode else {
             pushDebugInfo = nil
             pushDebugError = nil

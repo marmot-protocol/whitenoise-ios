@@ -188,9 +188,11 @@ extension KeyPackagesViewModelTests {
         await older.value
 
         expectShowing(model, runtime.packageId(for: "account", version: 2, refreshed: true))
-        // The older reload stopped at its next check: each later step ran once, for the newer reload.
+        // The older reload stopped at its next check: each later step ran only for the newer reload
+        // (security runs twice on refresh: once with local packages and once after refreshKeyPackages).
         for later in FakeKeyPackageRuntime.Step.allCases.drop(while: { $0 != step }).dropFirst() {
-            #expect(runtime.calls[later] == 1)
+            let expectedCalls = later == .security ? 2 : 1
+            #expect(runtime.calls[later] == expectedCalls)
         }
         #expect(model.lists == runtime.lists(for: "account", version: 2))
         #expect(model.relayHistory.map(\.eventIdHex) == [runtime.historyId(for: "account", version: 2)])

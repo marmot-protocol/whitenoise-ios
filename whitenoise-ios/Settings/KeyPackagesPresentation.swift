@@ -79,13 +79,18 @@ struct KeyPackagesPresentation {
         status: KeyPackageMaintenanceStatusFfi? = nil,
         securityStatus: DeviceSecurityStatusFfi? = nil
     ) {
-        let current = inventory.first { $0.localState == .current }?.record
+        let currentEntries = inventory.filter { $0.localState == .current }.map(\.record)
+        let current = currentEntries.first
+        let extraCurrentRefs = Set(currentEntries.map(\.keyPackageRefHex).filter { !$0.isEmpty })
+        let extraCurrentEventIDs = Set(currentEntries.map { $0.eventIdHex.lowercased() }.filter { !$0.isEmpty })
         self.init(
             packages: inventory.map(\.record),
             currentReference: current?.keyPackageRefHex ?? status?.currentKeyPackageRefHex,
             currentEventID: current?.eventIdHex ?? status?.authoredEventIdHex,
             publishedAt: current?.publishedAt ?? status?.authoredEventCreatedAt,
-            securityStatus: securityStatus
+            securityStatus: securityStatus,
+            additionalCurrentReferences: extraCurrentRefs,
+            additionalCurrentEventIDs: extraCurrentEventIDs
         )
     }
 
@@ -104,10 +109,17 @@ struct KeyPackagesPresentation {
         currentReference: String?,
         currentEventID: String?,
         publishedAt: UInt64? = nil,
-        securityStatus: DeviceSecurityStatusFfi? = nil
+        securityStatus: DeviceSecurityStatusFfi? = nil,
+        additionalCurrentReferences: Set<String> = [],
+        additionalCurrentEventIDs: Set<String> = []
     ) {
         let reference = currentReference.flatMap { $0.isEmpty ? nil : $0 }
         let eventID = currentEventID.flatMap { $0.isEmpty ? nil : $0 }
+        var currentReferences = additionalCurrentReferences
+        if let reference {
+            currentReferences.insert(reference)
+        }
+        currentEventIDs.formUnion(additionalCurrentEventIDs)
         let sorted = packages.sorted {
             if $0.publishedAt != $1.publishedAt { return $0.publishedAt > $1.publishedAt }
             return $0.eventIdHex < $1.eventIdHex
@@ -174,7 +186,7 @@ struct KeyPackagesPresentation {
         otherRelayPackages = sorted.filter { package in
             let normalizedEvent = package.eventIdHex.lowercased()
             guard package.relay,
-                  package.keyPackageRefHex != reference,
+                  !currentReferences.contains(package.keyPackageRefHex),
                   !currentEventIDs.contains(normalizedEvent)
             else { return false }
             return seenEvents.insert(normalizedEvent).inserted

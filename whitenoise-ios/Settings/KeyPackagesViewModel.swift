@@ -156,6 +156,10 @@ final class KeyPackagesViewModel {
                 loadedMaintenanceError = UserFacingError.message(for: error)
             }
             guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
+            let loadedSecurityStatus = refresh
+                ? (try? await client.keyPackageDeviceSecurityStatus(accountRef: ref)) ?? initialSecurityStatus
+                : initialSecurityStatus
+            guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
             let history: [AccountKeyPackageRelayEventFfi]
             let historyError: String?
             do {
@@ -175,7 +179,7 @@ final class KeyPackagesViewModel {
             presentation = KeyPackagesPresentation(
                 inventory: loadedInventory,
                 status: loadedMaintenanceStatus,
-                securityStatus: initialSecurityStatus
+                securityStatus: loadedSecurityStatus
             )
             hasLoaded = true
             maintenanceLoadError = loadedMaintenanceError
@@ -195,6 +199,7 @@ final class KeyPackagesViewModel {
             let client = try runtime(appState)
             _ = try await client.publishNewKeyPackage(accountRef: ref)
             Haptics.success()
+            appState.deviceLinks.notifyDeviceSecurityMayHaveChanged()
             appState.present(.success(L10n.string("New key package published")))
             await reload(using: appState, refresh: true)
         } catch {

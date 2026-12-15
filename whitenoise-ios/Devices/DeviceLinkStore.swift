@@ -57,6 +57,10 @@ final class DeviceLinkStore {
     /// Incremented whenever MDK reports a linked-device or key-package change
     /// that can alter `deviceSecurityStatus` for the active account.
     private(set) var deviceSecurityRefreshToken = 0
+
+    func notifyDeviceSecurityMayHaveChanged() {
+        deviceSecurityRefreshToken &+= 1
+    }
     /// Chats whose history from another device is arriving or arrived, by group id.
     private(set) var historyImports: [String: ChatHistoryImportStateFfi] = [:]
     typealias DeviceLinkSnapshotReader = @Sendable (
