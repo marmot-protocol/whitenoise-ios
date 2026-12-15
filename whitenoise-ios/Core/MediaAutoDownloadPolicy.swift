@@ -184,9 +184,12 @@ final class MediaAutoDownloadStore {
     var isOnline: Bool { connectivity.isOnline }
     private(set) var permissionRevision: UInt64 = 0
     private let defaults: UserDefaults
+    private let lockdownMode: LockdownModeStore
     private let onPolicyChange: @MainActor () -> Void
     private let monitor = NWPathMonitor()
     private var accountIdHex: String?
+
+    var isRestrictedByLockdownMode: Bool { lockdownMode.isEnabled }
 
     /// The matrix is an account-scoped preference; the bare key holds the
     /// pre-account default and the no-account fallback.
@@ -204,8 +207,13 @@ final class MediaAutoDownloadStore {
         ) ?? .defaultMatrix
     }
 
-    init(defaults: UserDefaults = .standard, onPolicyChange: @escaping @MainActor () -> Void = {}) {
+    init(
+        defaults: UserDefaults = .standard,
+        lockdownMode: LockdownModeStore = .shared,
+        onPolicyChange: @escaping @MainActor () -> Void = {}
+    ) {
         self.defaults = defaults
+        self.lockdownMode = lockdownMode
         self.onPolicyChange = onPolicyChange
         self.matrix = MediaAutoDownloadMatrix.fromPreference(defaults.string(forKey: Self.storageKey))
             ?? .defaultMatrix
@@ -232,7 +240,7 @@ final class MediaAutoDownloadStore {
         monitor.start(queue: DispatchQueue(label: "media.autodownload.path"))
     }
 
-    private func apply(_ reading: MediaConnectivityState.Reading) {
+    func apply(_ reading: MediaConnectivityState.Reading) {
         switch connectivity.apply(reading) {
         case .stale:
             return
@@ -257,7 +265,8 @@ final class MediaAutoDownloadStore {
     }
 
     var attachmentPolicyRevision: String {
-        "\(matrix.toPreference())/\(activeNetworks.map(\.rawValue).sorted().joined(separator: ","))/\(permissionRevision)"
+        let lockdownSuffix = lockdownMode.isEnabled ? "/lockdown" : ""
+        return "\(matrix.toPreference())/\(activeNetworks.map(\.rawValue).sorted().joined(separator: ","))/\(permissionRevision)\(lockdownSuffix)"
     }
 
     /// The revision a chat's views key automatic loads on. Accepting an invite
@@ -271,6 +280,14 @@ final class MediaAutoDownloadStore {
     }
 
     func attachmentPermission(accountID: String) -> AttachmentAutomaticPermissionFfi {
+        if lockdownMode.isEnabled {
+            return AttachmentAutomaticPermissionFfi(
+                images: false,
+                videos: false,
+                audio: false,
+                files: false
+            )
+        }
         let preference = MediaAutoDownloadMatrix.fromPreference(
             defaults.string(forKey: Self.storageKey(accountIdHex: accountID))) ?? .defaultMatrix
         return AttachmentAutomaticPermissionFfi(
@@ -281,7 +298,8 @@ final class MediaAutoDownloadStore {
     }
 
     func shouldAutoDownload(_ type: MediaAutoDownloadType) -> Bool {
-        matrix.shouldAutoDownload(type, activeNetworks: activeNetworks)
+        guard !lockdownMode.isEnabled else { return false }
+        return matrix.shouldAutoDownload(type, activeNetworks: activeNetworks)
     }
 }
 

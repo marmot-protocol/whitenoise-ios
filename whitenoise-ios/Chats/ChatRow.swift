@@ -458,7 +458,8 @@ struct GroupAvatarBubble: View {
         scale: CGFloat,
         accountRef: String?
     ) -> GroupAvatarImageRequest? {
-        guard pictureURL == nil,
+        guard !LockdownModeStore.shared.isEnabled,
+              pictureURL == nil,
               let accountRef,
               let imageHashHex,
               !imageHashHex.isEmpty
@@ -517,6 +518,7 @@ struct AvatarRemoteImage: View {
 
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.displayScale) private var displayScale
+    @State private var lockdownMode = LockdownModeStore.shared
     @State private var phase = Phase.loading
 
     var body: some View {
@@ -528,7 +530,11 @@ struct AvatarRemoteImage: View {
 
             content(for: request)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .task(id: request) {
+                .task(id: "\(request.url.absoluteString):\(request.maxPixelSize):\(lockdownMode.isEnabled)") {
+                    guard !lockdownMode.isEnabled else {
+                        phase = .loading
+                        return
+                    }
                     await load(request)
                 }
         }
@@ -536,7 +542,9 @@ struct AvatarRemoteImage: View {
 
     @ViewBuilder
     private func content(for request: AvatarRemoteImageRequest) -> some View {
-        if let cached = RemoteAvatarImageLoader.cachedImage(
+        if lockdownMode.isEnabled {
+            Color.clear
+        } else if let cached = RemoteAvatarImageLoader.cachedImage(
             for: request.url,
             maxPixelSize: request.maxPixelSize
         ) {

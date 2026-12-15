@@ -18,15 +18,23 @@ final class RemoteGIFLoadingStore {
     static let storageKey = "media.automaticallyLoadRemoteGIFs"
 
     private let defaults: UserDefaults
-    private(set) var automaticallyLoads: Bool
+    private let lockdownMode: LockdownModeStore
+    private(set) var storedAutomaticallyLoads: Bool
 
-    init(defaults: UserDefaults = .standard) {
+    var isRestrictedByLockdownMode: Bool { lockdownMode.isEnabled }
+    var automaticallyLoads: Bool { !lockdownMode.isEnabled && storedAutomaticallyLoads }
+
+    init(
+        defaults: UserDefaults = .standard,
+        lockdownMode: LockdownModeStore = .shared
+    ) {
         self.defaults = defaults
-        self.automaticallyLoads = defaults.bool(forKey: Self.storageKey)
+        self.lockdownMode = lockdownMode
+        self.storedAutomaticallyLoads = defaults.bool(forKey: Self.storageKey)
     }
 
     func setAutomaticallyLoads(_ enabled: Bool) {
-        automaticallyLoads = enabled
+        storedAutomaticallyLoads = enabled
         HostSettingsSaveTiming.measure { defaults.set(enabled, forKey: Self.storageKey) }
     }
 }
@@ -542,7 +550,9 @@ struct RemoteGiphyMediaView: View {
     }
 
     private var loadsAutomatically: Bool {
-        allowsAutomaticMediaLoads && (mayLoadAutomatically || loadingStore.automaticallyLoads)
+        !loadingStore.isRestrictedByLockdownMode
+            && allowsAutomaticMediaLoads
+            && (mayLoadAutomatically || loadingStore.automaticallyLoads)
     }
 
     private var shouldLoad: Bool {
