@@ -1626,6 +1626,7 @@ final class ConversationViewModel {
             endsAt: submission.endsAt,
             messageTags: ComposerModel.replyTags(to: replyTarget)
         )
+        guard appState.activeAccountRef == accountRef, appState.client === client else { return }
         clearReply(ifTargeting: replyTarget)
     }
 

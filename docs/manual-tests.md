@@ -400,6 +400,17 @@ microphone on a Mac without one.
       question, fewer than two options, duplicates, over-long text) and the sheet
       closes only after the send succeeds. Poll is also offered in direct
       messages (MarmotKit 0.13), and a direct-chat poll votes and closes the same way.
+- [ ] In New Poll, choose **Ends** → **Custom Time**: native Duration (`numberPad`)
+      and Unit (Seconds, Minutes, Hours, Days) controls appear. Verify invalid
+      inputs (blank, `0`, `31` days, `721` hours) show an inline localized range
+      error without clamping; switching to a preset (e.g. **1 Hour**) and back to
+      **Custom Time** preserves the entered custom amount, unit, question, and
+      options. Send a short custom poll (e.g. `15` seconds), wait while composing
+      for ~10 seconds before tapping Send, and confirm the poll stays open for the
+      full 15 seconds after Send (not from sheet open) and closes voting without
+      changing the chat's disappearing-messages timer. Check VoiceOver (unit and
+      validation text read cleanly), Dynamic Type, RTL, and Light/Dark on iPhone
+      and iPad.
 - [ ] Send single-choice and multiple-choice polls. On a second account, vote,
       change the vote, and confirm tallies, voter count and your selection update
       live on both devices. A single-choice tap on the current answer does

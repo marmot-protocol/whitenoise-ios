@@ -718,7 +718,7 @@ final class ConversationComposerState {
     var mediaSelection: ComposerMediaSelection?
     var showFileImporter = false
     var showLocationPicker = false
-    var showPollComposer = false
+    var pollComposerSession: PollComposerSession?
     var showContactPicker = false
     var showUserPicker = false
     var showGiphySearch = false
@@ -1060,14 +1060,25 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                 )
                 .appAppearance()
             }
-            .sheet(isPresented: $composer.showPollComposer) {
+            .sheet(item: $composer.pollComposerSession) { session in
                 PollComposerView(
                     onSend: { submission in
-                        guard let viewModel else { throw PollActionError.unavailable }
+                        guard let viewModel,
+                              session.isCurrent(
+                                activeAccountRef: appState.activeAccountRef,
+                                activeSessionID: composer.pollComposerSession?.id
+                              )
+                        else { throw PollActionError.unavailable }
                         try await viewModel.createPoll(submission)
-                        composer.showPollComposer = false
+                        if composer.pollComposerSession?.id == session.id {
+                            composer.pollComposerSession = nil
+                        }
                     },
-                    onCancel: { composer.showPollComposer = false }
+                    onCancel: {
+                        if composer.pollComposerSession?.id == session.id {
+                            composer.pollComposerSession = nil
+                        }
+                    }
                 )
                 .appAppearance()
             }
@@ -4392,7 +4403,7 @@ struct ConversationView: View {
         composer.mediaSelection = nil
         composer.showFileImporter = false
         composer.showLocationPicker = false
-        composer.showPollComposer = false
+        composer.pollComposerSession = nil
         composer.showContactPicker = false
         composer.showUserPicker = false
         composer.showGiphySearch = false
@@ -4573,8 +4584,12 @@ struct ConversationView: View {
     }
 
     private func openPollComposer() {
-        guard composer.editSession == nil, viewModel?.canCreatePolls == true else { return }
-        composer.showPollComposer = true
+        guard composer.editSession == nil,
+              let viewModel,
+              viewModel.canCreatePolls,
+              let accountRef = appState.activeAccountRef
+        else { return }
+        composer.pollComposerSession = PollComposerSession(accountRef: accountRef)
     }
 
     private func openContactPicker() {
