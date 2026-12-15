@@ -116,6 +116,7 @@ final class ConversationMediaDownloader {
         _ client: MarmotClient,
         _ accountRef: String,
         _ groupIdHex: String,
+        _ messageIdHex: String,
         _ reference: MediaAttachmentReferenceFfi
     ) async throws -> MediaDownloadResultFfi
 
@@ -156,14 +157,28 @@ final class ConversationMediaDownloader {
     private let openAttachmentHandoff: OpenAttachmentHandoff
     private let acquireAttachmentPlaybackFile: AcquireAttachmentPlaybackFile
     private let locatorResolver: HostResolutionGuard.Resolver
+    private(set) var verifiedKindByPlaintextHash: [String: AttachmentKindFfi] = [:]
+    var onVerifiedKind: (@MainActor (String, AttachmentKindFfi) -> Void)?
+
+    func verifiedKind(for media: MessageMediaAttachment) -> AttachmentKindFfi? {
+        guard let hash = media.reference?.plaintextSha256.lowercased() else { return media.verifiedKind }
+        return verifiedKindByPlaintextHash[hash] ?? media.verifiedKind
+    }
+
+    private func recordVerifiedKind(_ kind: AttachmentKindFfi?, forPlaintextHash hash: String) {
+        guard let kind, kind != .unknown else { return }
+        verifiedKindByPlaintextHash[hash] = kind
+        onVerifiedKind?(hash, kind)
+    }
 
     init(
         cache: ConversationMediaCacheAccessing? = nil,
         locatorResolver: @escaping HostResolutionGuard.Resolver = HostResolutionGuard.systemResolver,
-        downloadMedia: @escaping DownloadMedia = { client, accountRef, groupIdHex, reference in
+        downloadMedia: @escaping DownloadMedia = { client, accountRef, groupIdHex, messageIdHex, reference in
             try await client.downloadMedia(
                 accountRef: accountRef,
                 groupIdHex: groupIdHex,
+                messageIdHex: messageIdHex,
                 reference: reference
             )
         },
@@ -315,6 +330,12 @@ final class ConversationMediaDownloader {
                         previewByteLimit: media.previewByteLimit,
                         onLocalHit: { [recorder, cacheTicket] milliseconds in
                             recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
+                        },
+                        onVerification: { [weak self, hash = reference.plaintextSha256.lowercased()] verification in
+                            guard let kind = verification?.kind, kind != .unknown else { return }
+                            Task { @MainActor [weak self] in
+                                self?.recordVerifiedKind(kind, forPlaintextHash: hash)
+                            }
                         }
                     )
                     try Task.checkCancellation()
@@ -358,7 +379,20 @@ final class ConversationMediaDownloader {
                 let client = try appState.currentMarmotClient()
                 // Row references already carry the real source_epoch, so the reference
                 // is directly downloadable — no listMedia round-trip to recover it.
-                let result = try await self.downloadMedia(client, accountRef, groupIdHex, reference)
+                guard let messageIdHex = media.localTarget?.messageIdHex
+                    ?? media.sourceHint?.messageID
+                    ?? media.ownerMessageIdHex,
+                      !messageIdHex.isEmpty
+                else {
+                    throw AttachmentReadError.unavailable
+                }
+                let result = try await self.downloadMedia(
+                    client,
+                    accountRef,
+                    groupIdHex,
+                    messageIdHex,
+                    reference
+                )
                 guard await MediaPlaintextHash.matches(
                     result.plaintext,
                     expectedSha256: reference.plaintextSha256
@@ -499,7 +533,8 @@ final class ConversationMediaDownloader {
         switch error {
         case is CancellationError:
             loadOutcome = .cancelled
-        case AttachmentReadError.unavailable, AttachmentReadError.previewLimitExceeded:
+        case AttachmentReadError.unavailable, AttachmentReadError.previewLimitExceeded,
+             MarmotKitError.HeldForBlockedAccount:
             loadOutcome = .unavailable
         case AttachmentReadError.storageBlocked:
             loadOutcome = .unavailable

@@ -24,10 +24,13 @@ struct ChatRow: View {
                 seed: item.avatarSeed,
                 title: title,
                 pictureURL: avatarURLForDisplay,
+                profileAccountIdHex: item.directPeerAccountIdHex,
+                allowsGroupAvatarURL: item.isDirectMessage == false,
                 loadPriority: .chatList,
-                nativeAsset: item.row.pendingConfirmation ? nil : item.avatarAsset,
+                nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
             )
+            .environment(\.requestsAvatars, !item.avatarsHeld)
             .frame(width: metrics.chatRowAvatarSize, height: metrics.chatRowAvatarSize)
             .overlay(alignment: .bottomTrailing) {
                 if item.isPinned { PinnedChatAvatarBadge() }
@@ -138,8 +141,19 @@ struct ChatRow: View {
         item.title
     }
 
+    /// An unaccepted invite keeps initials until the user taps to load its pictures in the chat.
+    private var showsAvatars: Bool {
+        appState.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: item.row.pendingConfirmation, account: appState.activeAccountRef, groupIdHex: item.id
+        )
+    }
+
+    /// Host image fetches (the rows MDK hasn't prepared) run only where MDK
+    /// would fetch the avatar itself.
+    private var fetchesAvatars: Bool { showsAvatars && !item.avatarsHeld }
+
     private var encryptedImageHashHex: String? {
-        guard !item.row.pendingConfirmation else { return nil }
+        guard fetchesAvatars else { return nil }
         if let selected = item.selectedAvatar {
             if case .encryptedGroupImage(let image, _) = selected { return image.imageHashHex }
             return nil
@@ -151,10 +165,7 @@ struct ChatRow: View {
         if encryptedImageHashHex != nil, item.selectedAvatar != nil || ContentSanitizer.imageURL(item.row.avatarUrl) == nil {
             return nil
         }
-        return Self.automaticAvatarURL(
-            item.avatarURL,
-            pendingConfirmation: item.row.pendingConfirmation
-        )
+        return fetchesAvatars ? item.avatarURL : nil
     }
 
     private var preview: ChatRowPreviewPresentation {
@@ -183,6 +194,10 @@ struct ChatRow: View {
         activeAccountIdHex: String?,
         senderName: (String) -> String
     ) -> ChatRowPreviewPresentation {
+        if case .membershipEnded = item.departureStatus,
+           let departure = departurePreview(for: item, activeAccountIdHex: activeAccountIdHex) {
+            return ChatRowPreviewPresentation(prefix: nil, body: departure)
+        }
         switch item.departureStatus {
         case .leaving:
             return ChatRowPreviewPresentation(prefix: nil, body: L10n.string("Leaving…"))
@@ -241,8 +256,46 @@ struct ChatRow: View {
         )
     }
 
-    static func automaticAvatarURL(_ url: URL?, pendingConfirmation: Bool) -> URL? {
-        pendingConfirmation ? nil : url
+    private static func departurePreview(
+        for item: ChatsListViewModel.Item,
+        activeAccountIdHex: String?
+    ) -> String? {
+        guard item.selectedPreview != .empty,
+              let latest = item.lastMessage,
+              latest.kind == MessageSemantics.kindGroupSystem,
+              let event = latest.groupSystem,
+              explainsDeparture(event, sender: latest.sender, activeAccountIdHex: activeAccountIdHex),
+              let text = item.previewText, !text.isEmpty
+        else { return nil }
+        return text
+    }
+
+    private static func explainsDeparture(
+        _ event: GroupSystemEventFfi,
+        sender: String,
+        activeAccountIdHex: String?
+    ) -> Bool {
+        let isMe = { (accountIdHex: String?) -> Bool in
+            guard let me = normalizedAccountId(activeAccountIdHex),
+                  let other = normalizedAccountId(accountIdHex)
+            else { return false }
+            return me == other
+        }
+        switch event.systemType.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "group_disbanded":
+            return true
+        case "member_removed":
+            return isMe(event.subjectAccountIdHex)
+        case "member_left":
+            return isMe(event.actorAccountIdHex ?? (sender.isEmpty ? event.subjectAccountIdHex : sender))
+        default:
+            return false
+        }
+    }
+
+    private static func normalizedAccountId(_ accountIdHex: String?) -> String? {
+        let value = accountIdHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return value.isEmpty ? nil : value
     }
 
     private var timestamp: String? {
@@ -311,16 +364,33 @@ struct AvatarBubble: View {
     let seed: String
     let title: String
     var pictureURL: URL? = nil
+    var profileAccountIdHex: String? = nil
+    var groupAvatarIdHex: String? = nil
     var pictureImage: UIImage? = nil
     var placeholderSystemImage: String? = nil
+
+    private var resolvedRemoteOwner: AvatarRemoteImageOwner? {
+        if let ownerAccountId = Hex.normalized32Bytes(profileAccountIdHex)
+            ?? Hex.normalized32Bytes(seed)
+            ?? NostrProfileReference.pubkeyHex(fromBech32: seed) {
+            return .profileAccount(ownerAccountId)
+        }
+        if let groupAvatarIdHex, !groupAvatarIdHex.isEmpty {
+            return .groupAvatar(groupAvatarIdHex)
+        }
+        return nil
+    }
 
     var body: some View {
         Circle()
             .fill(WNIdentityPalette.avatarBackground(for: seed))
             .overlay {
                 initialsView
-                if let pictureURL {
-                    AvatarRemoteImage(url: pictureURL)
+                if let pictureURL, let owner = resolvedRemoteOwner {
+                    AvatarRemoteImage(
+                        url: pictureURL,
+                        owner: owner
+                    )
                 } else if let pictureImage {
                     opaqueAvatarImage(pictureImage)
                 }
@@ -365,6 +435,8 @@ struct GroupAvatarBubble: View {
     let seed: String
     let title: String
     var pictureURL: URL? = nil
+    var profileAccountIdHex: String? = nil
+    var allowsGroupAvatarURL: Bool = true
     var loadPriority: GroupAvatarLoadPriority = .foreground
     var nativeAsset: AvatarAssetFfi?
     var usesNativeAsset = false
@@ -391,6 +463,8 @@ struct GroupAvatarBubble: View {
                 seed: seed,
                 title: title,
                 pictureURL: pictureURL,
+                profileAccountIdHex: profileAccountIdHex,
+                groupAvatarIdHex: allowsGroupAvatarURL && profileAccountIdHex == nil ? groupIdHex : nil,
                 pictureImage: image(for: request)
             )
             .task(id: request) {
@@ -404,7 +478,8 @@ struct GroupAvatarBubble: View {
         scale: CGFloat,
         accountRef: String?
     ) -> GroupAvatarImageRequest? {
-        guard pictureURL == nil,
+        guard !LockdownModeStore.shared.isEnabled,
+              pictureURL == nil,
               let accountRef,
               let imageHashHex,
               !imageHashHex.isEmpty
@@ -457,12 +532,38 @@ struct GroupAvatarBubble: View {
     }
 }
 
+/// Identifies who owns a remote avatar URL so MDK's per-account block list
+/// check (`HeldForBlockedAccount`) always evaluates the actual profile owner.
+enum AvatarRemoteImageOwner: Hashable, Sendable {
+    /// A 64-char lowercase hex account whose kind:0 `picture` URL is shown.
+    /// Never falls back to the signed-in account or an unauthenticated host fetch.
+    case profileAccount(String)
+    /// A multi-member group's own legacy `avatarUrl` (not a peer kind:0 profile).
+    case groupAvatar(String)
+    /// The signed-in (or pre-account sign-up) user's own profile picture preview.
+    case ownDraft
+}
+
 struct AvatarRemoteImage: View {
     let url: URL
+    let owner: AvatarRemoteImageOwner
 
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.displayScale) private var displayScale
+    @State private var lockdownMode = LockdownModeStore.shared
     @State private var phase = Phase.loading
+
+    private var resolvedCacheScope: (viewer: String?, profile: String?) {
+        let activeAccount = appState?.activeAccountRef
+        switch owner {
+        case .profileAccount(let accountIdHex):
+            return (activeAccount, accountIdHex)
+        case .groupAvatar(let groupIdHex):
+            return (activeAccount, "group:\(groupIdHex.lowercased())")
+        case .ownDraft:
+            return (activeAccount, activeAccount)
+        }
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -470,20 +571,37 @@ struct AvatarRemoteImage: View {
                 url: url,
                 maxPixelSize: maxPixelSize(for: proxy.size, scale: displayScale)
             )
+            let scope = resolvedCacheScope
 
-            content(for: request)
+            content(for: request, scope: scope)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .task(id: request) {
+                .task(id: "\(request.url.absoluteString):\(request.maxPixelSize):\(lockdownMode.isEnabled):\(scope.viewer ?? ""):\(scope.profile ?? "")") {
+                    guard !lockdownMode.isEnabled else {
+                        phase = .loading
+                        return
+                    }
                     await load(request)
                 }
         }
     }
 
     @ViewBuilder
-    private func content(for request: AvatarRemoteImageRequest) -> some View {
-        if let cached = RemoteAvatarImageLoader.cachedImage(
+    private func content(
+        for request: AvatarRemoteImageRequest,
+        scope: (viewer: String?, profile: String?)
+    ) -> some View {
+        if lockdownMode.isEnabled {
+            Color.clear
+        } else if RemoteAvatarImageLoader.isBlocked(
+            profileAccountIdHex: scope.profile,
+            forAccount: scope.viewer
+        ) {
+            Color.clear
+        } else if let cached = RemoteAvatarImageLoader.cachedImage(
             for: request.url,
-            maxPixelSize: request.maxPixelSize
+            maxPixelSize: request.maxPixelSize,
+            viewerAccountRef: scope.viewer,
+            profileAccountIdHex: scope.profile
         ) {
             opaqueAvatarImage(cached)
         } else if case .success(let loadedRequest, let image) = phase,
@@ -509,19 +627,49 @@ struct AvatarRemoteImage: View {
         phase = .loading
         do {
             let client = try? appState?.currentMarmotClient()
-            let image = try await RemoteAvatarImageLoader.image(
-                for: request.url,
-                maxPixelSize: request.maxPixelSize,
-                scale: displayScale,
-                fetch: { url in
-                    if let client {
+            let activeAccount = appState?.activeAccountRef
+            let scope = resolvedCacheScope
+            let fetch: @Sendable (URL) async throws -> Data
+            switch owner {
+            case .profileAccount(let ownerAccountIdHex):
+                guard let client, let activeAccount else {
+                    // Fail closed: never substitute the active account or fall
+                    // back to a host URL fetch that skips MDK's block check.
+                    phase = .failure(request)
+                    return
+                }
+                fetch = { url in
+                    try await client.downloadProfileImage(
+                        accountRef: activeAccount,
+                        profileAccountIdHex: ownerAccountIdHex,
+                        url: url.absoluteString,
+                        maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
+                    )
+                }
+            case .groupAvatar:
+                fetch = { url in
+                    try await RemoteImageFetch.imageData(for: url)
+                }
+            case .ownDraft:
+                fetch = { url in
+                    if let client, let activeAccount {
                         return try await client.downloadProfileImage(
+                            accountRef: activeAccount,
+                            profileAccountIdHex: activeAccount,
                             url: url.absoluteString,
                             maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
                         )
                     }
                     return try await RemoteImageFetch.imageData(for: url)
                 }
+            }
+            let image = try await RemoteAvatarImageLoader.image(
+                for: request.url,
+                maxPixelSize: request.maxPixelSize,
+                scale: displayScale,
+                viewerAccountRef: scope.viewer,
+                profileAccountIdHex: scope.profile,
+                fetch: fetch
             )
             guard !Task.isCancelled else { return }
             phase = .success(request, image)

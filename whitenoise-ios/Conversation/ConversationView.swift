@@ -690,6 +690,9 @@ final class ConversationComposerState {
     /// composer never showed, so the chat can still send and clear its draft.
     var draftHydrationFailed = false
     var mediaDrafts: [MediaDraftAttachment] = []
+    /// Accepted attachments still being prepared. Send waits for them so its
+    /// snapshot includes every file the composer accepted.
+    var preparingAttachmentCount = 0
     var dictation = ComposerDictationController()
     var dictationPreferences = ComposerDictationPreferenceStore.shared
     /// The composer when a dictation hold began, so one changed underneath it
@@ -699,6 +702,15 @@ final class ConversationComposerState {
     var editSaveInFlight = false
     var focusRequest = 0
     var dismissRequest = 0
+    var draftSelectionUTF16: NSRange? = nil
+    var caretOverride: (id: Int, location: Int)? = nil
+    private var nextCaretOverrideId = 0
+
+    func setCaretLocation(_ location: Int) {
+        nextCaretOverrideId &+= 1
+        caretOverride = (id: nextCaretOverrideId, location: location)
+        draftSelectionUTF16 = NSRange(location: location, length: 0)
+    }
 
     // Attachment sheet presentation state — observed only by `ConversationComposerSheetsModifier`.
     var showCameraCapture = false
@@ -708,6 +720,7 @@ final class ConversationComposerState {
     var showLocationPicker = false
     var showPollComposer = false
     var showContactPicker = false
+    var showUserPicker = false
     var showGiphySearch = false
     var showStickerPicker = false
     var customEmojiPicker: CustomEmojiPicker?
@@ -717,7 +730,15 @@ final class ConversationComposerState {
     // conversation timeline.
     @ObservationIgnored let voiceRecorder = VoiceMessageRecorder()
     @ObservationIgnored var voiceBaseline: ComposerHoldSnapshot?
+    @ObservationIgnored var voicePreparationGeneration: UInt64 = 0
+    @ObservationIgnored var voicePreparationTask: Task<Void, Never>?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
+
+    func retireVoicePreparation() {
+        voicePreparationGeneration &+= 1
+        voicePreparationTask?.cancel()
+        voicePreparationTask = nil
+    }
     @ObservationIgnored var fileProductTicket: ProductAnalyticsRecorder.Ticket?
     @ObservationIgnored var isInputFocused = false
     @ObservationIgnored var focusSuspendedForActions = false
@@ -743,16 +764,19 @@ private struct ConversationComposerInputView: View {
     let onAttachFile: () -> Void
     let onShareLocation: () -> Void
     let onShareContact: () -> Void
+    let onShareUser: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelVoiceRecording: () -> Void
+    let onReviewVoiceRecording: () -> Void
     let onStopVoiceRecording: () -> Void
     let onVoicePressBegan: () -> Void
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
     let onSend: () -> Void
+    var topAccessory: AnyView? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -761,6 +785,24 @@ private struct ConversationComposerInputView: View {
             }
             let inlineAudioDraft = ComposerMediaDraftPresentation.inlineAudioDraft(in: composer.mediaDrafts)
             let mentionCandidates = inlineAudioDraft == nil ? (viewModel?.mentionCandidates(for: composer.draft) ?? []) : []
+            let slashCommandSessionToken: String? = {
+                guard inlineAudioDraft == nil,
+                      composer.editSession == nil,
+                      mentionCandidates.isEmpty,
+                      let viewModel
+                else { return nil }
+                return viewModel.agentSlashCommandSessionToken(
+                    for: composer.draft,
+                    selectionUTF16: composer.draftSelectionUTF16
+                )
+            }()
+            let slashCommandCandidates: [AgentSlashCommandCandidate] = {
+                guard slashCommandSessionToken != nil, let viewModel else { return [] }
+                return viewModel.agentSlashCommandCandidates(
+                    for: composer.draft,
+                    selectionUTF16: composer.draftSelectionUTF16
+                )
+            }()
             let stripAttachments = ComposerMediaDraftPresentation.stripAttachments(from: composer.mediaDrafts)
             if composer.editSession == nil, let message = viewModel?.customEmojiSendErrorMessage {
                 CustomEmojiSendNotice(message: message) {
@@ -788,8 +830,33 @@ private struct ConversationComposerInputView: View {
                 focusRequest: composer.focusRequest,
                 dismissRequest: composer.dismissRequest,
                 onInputFocusChange: { composer.isInputFocused = $0 },
+                draftSelectionUTF16: composer.draftSelectionUTF16,
+                onSelectionChange: { range in
+                    if AgentSlashCommandQuery.mightContainActiveToken(in: composer.draft) {
+                        if composer.draftSelectionUTF16 != range {
+                            composer.draftSelectionUTF16 = range
+                        }
+                    } else if composer.draftSelectionUTF16 != nil {
+                        composer.draftSelectionUTF16 = nil
+                    }
+                },
+                caretOverride: composer.caretOverride,
                 mentionCandidates: mentionCandidates,
+                slashCommandSessionToken: slashCommandSessionToken,
+                slashCommandCandidates: slashCommandCandidates,
+                onSlashCommandSelect: { candidate in
+                    if let nextCaret = viewModel?.applyAgentSlashCommand(
+                        candidate,
+                        to: &composer.draft,
+                        selectionUTF16: composer.draftSelectionUTF16
+                    ) {
+                        composer.setCaretLocation(nextCaret)
+                    }
+                },
+                topAccessory: topAccessory,
                 submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
+                // An edit saves without the preparing attachments, so it isn't held back by them.
+                attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
                 submissionAccessibilityLabel: composer.editSession == nil
                     ? L10n.string("Send")
                     : L10n.string("Save edit"),
@@ -808,6 +875,7 @@ private struct ConversationComposerInputView: View {
                 onAttachFile: onAttachFile,
                 onShareLocation: onShareLocation,
                 onShareContact: onShareContact,
+                onShareUser: onShareUser,
                 onSearchGIFs: onSearchGIFs,
                 onPasteImage: onPasteImage,
                 onRemoveAudioDraft: onRemoveMediaDraft,
@@ -815,6 +883,7 @@ private struct ConversationComposerInputView: View {
                 onPreviewPreparedMedia: onPreviewPreparedMedia,
                 onCancelReply: { viewModel?.restoreReplyTarget(messageIdHex: nil) },
                 onCancelVoiceRecording: onCancelVoiceRecording,
+                onReviewVoiceRecording: onReviewVoiceRecording,
                 onStopVoiceRecording: onStopVoiceRecording,
                 onVoicePressBegan: onVoicePressBegan,
                 onVoiceDragChanged: onVoiceDragChanged,
@@ -919,6 +988,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
     let onApplyMediaSelection: (ComposerMediaSelection, Set<MediaDraftAttachment.ID>) -> Void
     let onAdmitSendOrWarn: () -> Bool
     let onSendSharedLocation: (Double, Double) -> Void
+    let onSendSharedUser: (String?, String) -> Void
     let onAddContactCard: (CNContact) -> Void
     let onSendGiphyResult: (GiphySearchResult) -> Void
     let onRequestComposerFocus: () -> Void
@@ -976,6 +1046,17 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                         onSendSharedLocation(coordinate.latitude, coordinate.longitude)
                     },
                     onCancel: { composer.showLocationPicker = false }
+                )
+                .appAppearance()
+            }
+            .sheet(isPresented: $composer.showUserPicker) {
+                SharedUserPickerSheet(
+                    onSelect: { name, npub in
+                        guard onAdmitSendOrWarn() else { return }
+                        composer.showUserPicker = false
+                        onSendSharedUser(name, npub)
+                    },
+                    onCancel: { composer.showUserPicker = false }
                 )
                 .appAppearance()
             }
@@ -1060,8 +1141,11 @@ struct ConversationView: View {
     let onGroupLeft: ((String) -> Void)?
     let onGroupDeleted: ((String) -> Void)?
     let onDraftChanged: (() -> Void)?
+    /// The reader's place (nil at the live tail), kept by the owner so a layout switch can reopen it.
+    let onReaderPlaceChanged: ((String?) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.chatDetailClose) private var chatDetailClose
     @State private var viewModel: ConversationViewModel?
     @State private var isConversationOnScreen = false
     @State private var composer = ConversationComposerState()
@@ -1115,6 +1199,7 @@ struct ConversationView: View {
     @State private var editHistoryTarget: ActionsTarget?
     @State private var reportTarget: ActionsTarget?
     @State private var blockTarget: ActionsTarget?
+    @State private var pendingMessageActions = PendingMessageActionsModel<ActionsTarget>()
     @State private var deleteTarget: ActionsTarget?
     @State private var failedSendTarget: FailedSendTarget?
     @State private var senderProfileTarget: SenderProfileTarget?
@@ -1147,6 +1232,9 @@ struct ConversationView: View {
     @State private var lastAutomaticBottomScrollTargetID: String?
     @State private var pendingSearchMatchScrollTask: Task<Void, Never>?
     @State private var messageNavigationTarget: MessageNavigationTarget?
+    @State private var visitedUnreadMentionIDs: Set<String> = []
+    @State private var highlightedMentionRowID: String?
+    @State private var mentionHighlightClearTask: Task<Void, Never>?
     /// The message whose quote the user tapped; the down arrow returns here first.
     @State private var replyOrigin: DownArrowStopAnchor?
     @State private var didPassFirstUnread = false
@@ -1303,8 +1391,10 @@ struct ConversationView: View {
         onGroupChanged: ((AppGroupRecordFfi) -> Void)? = nil,
         onGroupLeft: ((String) -> Void)? = nil,
         onGroupDeleted: ((String) -> Void)? = nil,
-        onDraftChanged: (() -> Void)? = nil
+        onDraftChanged: (() -> Void)? = nil,
+        onReaderPlaceChanged: ((String?) -> Void)? = nil
     ) {
+        self.onReaderPlaceChanged = onReaderPlaceChanged
         self.openPerformance = openPerformance
         self.chat = chat
         self.draftAccountRef = accountRef ?? initialAppState?.activeAccountRef
@@ -1326,7 +1416,7 @@ struct ConversationView: View {
         self.initialUnreadMessageIdHex = unreadMessageId?.isEmpty == false ? unreadMessageId : nil
         _viewModel = State(
             initialValue: initialAppState.map {
-                ConversationViewModel(
+                let model = ConversationViewModel(
                     appState: $0,
                     group: chat,
                     initialTitle: initialTitle,
@@ -1335,6 +1425,8 @@ struct ConversationView: View {
                     leaveRequestPending: initialLeaveRequestPending,
                     onChatListRowUpdated: onChatListRowUpdated
                 )
+                model.onReaderPlaceChanged = onReaderPlaceChanged
+                return model
             }
         )
     }
@@ -1351,6 +1443,14 @@ struct ConversationView: View {
                 let searching = viewModel?.search.isActive == true
                 let sendEnabled = viewModel?.canSendMessages == true
                 composerArea
+                    .frame(maxWidth: ChatSplitSelection.readableContentWidth)
+                    .frame(maxWidth: .infinity)
+                    // Dropped files take the same path as the file importer. Search and
+                    // selection cover the composer, so they must not accept files.
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard !searching, !isSelectingMessages else { return false }
+                        return receiveDroppedFiles(urls)
+                    }
                     .onGeometryChange(for: Bool?.self) { geometry in
                         ConversationOpenPerformance.composerOutcome(
                             epoch: windowEpoch,
@@ -1382,10 +1482,21 @@ struct ConversationView: View {
             .background {
                 ConversationNavigationBarVisibility()
                     .accessibilityHidden(true)
-                InteractivePopGestureEnabler(
-                    onBegin: beginPopTransition,
-                    onFinish: finishPopTransition
-                )
+                // Only pushed conversations (compact stack) need the custom back-swipe
+                // enabler; in regular-width split view the conversation is the detail
+                // stack root and UIKit handles edge-swiping pushed Chat Info/Profile views.
+                if chatDetailClose == nil {
+                    InteractivePopGestureEnabler(
+                        onBegin: beginPopTransition,
+                        onFinish: finishPopTransition
+                    )
+                        .accessibilityHidden(true)
+                }
+                // Command-W closes the chat through the same path as the back control.
+                Button("Close Chat") { navigateBack() }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
                     .accessibilityHidden(true)
             }
             .compatibleTopSafeAreaBar {
@@ -1395,7 +1506,11 @@ struct ConversationView: View {
                     }
                     searchBarInset
                     if let viewModel {
-                        GroupRecoveryView(model: viewModel.recovery, groupID: chat.groupIdHex) {
+                        GroupRecoveryView(
+                            model: viewModel.recovery,
+                            groupID: viewModel.group.groupIdHex,
+                            memberAccountIds: Set(viewModel.members.map(\.memberIdHex))
+                        ) {
                             _ = await viewModel.refreshGroupManagement()
                             await viewModel.refreshTimelineWindowAfterLocalPrune()
                         }
@@ -1417,7 +1532,7 @@ struct ConversationView: View {
                 }
             }
             .navigationDestination(item: $senderProfileTarget) { target in
-                ProfileContentView(npub: target.npub)
+                ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbarRole(.editor)
             }
@@ -1503,6 +1618,7 @@ struct ConversationView: View {
                         customEmoji: viewModel.canSendMediaAttachments ? viewModel.customEmojiSendables : [],
                         emojiSets: viewModel.canSendMediaAttachments ? appState.emojiSetLibrary : nil,
                         onPick: { emoji in
+                            if queueReactionIfNotReady(emoji, on: target.record, status: target.status, viewModel: viewModel) { return }
                             Task { @MainActor in
                                 await handlePickedReaction(emoji, on: target.record, viewModel: viewModel) { details in
                                     detailsAfterEmojiPicker = details
@@ -1525,6 +1641,7 @@ struct ConversationView: View {
                         viewModel: viewModel,
                         initialEmoji: target.initialEmoji,
                         onRemoveOwnReactions: {
+                            pendingMessageActions.supersedeReactions(messageIdHex: target.messageIdHex)
                             Task {
                                 await viewModel.removeOwnReactions(from: target.record)
                                 if reactionDetailsTarget?.id == target.id, viewModel.reactions(for: target.messageIdHex).isEmpty {
@@ -1534,6 +1651,8 @@ struct ConversationView: View {
                         }
                     )
                     .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                    .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
+                    .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     .appAppearance()
                 }
             }
@@ -1545,6 +1664,7 @@ struct ConversationView: View {
                         viewModel: viewModel,
                         blockedAccountIds: blockedUsers.blockedAccountIds
                     )
+                    .environment(\.requestsAvatars, !viewModel.avatarsHeld)
                     .appAppearance()
                 }
             }
@@ -1705,6 +1825,7 @@ struct ConversationView: View {
                 onApplyMediaSelection: applyComposerMediaSelection,
                 onAdmitSendOrWarn: admitSendOrWarn,
                 onSendSharedLocation: sendSharedLocation,
+                onSendSharedUser: sendSharedUser,
                 onAddContactCard: addContactCard,
                 onSendGiphyResult: sendGiphyResult,
                 onRequestComposerFocus: requestComposerFocus,
@@ -1765,6 +1886,7 @@ struct ConversationView: View {
                         leaveRequestPending: initialLeaveRequestPending,
                         onChatListRowUpdated: onChatListRowUpdated
                     )
+                    viewModel?.onReaderPlaceChanged = onReaderPlaceChanged
                 }
                 viewModel?.openingMessageId = initialTargetMessageIdHex == initialUnreadMessageIdHex ? nil : initialTargetMessageIdHex
                 let viewport = conversationViewport
@@ -1804,10 +1926,11 @@ struct ConversationView: View {
                 await blockedUsers.run(using: appState, target: blockedPeerTarget)
             }
             .task(id: BlockedAuthorsToken(
-                accountIdHexes: blockedUsers.blockedAccountIds,
+                account: appState.activeAccountRef,
+                accountIdHexes: blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
                 isViewModelReady: viewModel != nil
             )) {
-                viewModel?.applyBlockedAuthors(blockedUsers.blockedAccountIds)
+                viewModel?.applyBlockedAuthors(blockedUsers.blockedAccountIds(for: appState.activeAccountRef))
             }
             .task(id: appState.groupRecoveryUpdate) {
                 guard let update = appState.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
@@ -1858,6 +1981,21 @@ struct ConversationView: View {
             .onChange(of: viewModel?.inactiveGroupMessage != nil) { _, composerHidden in
                 handleComposerAvailabilityChange(composerHidden: composerHidden)
             }
+            .modifier(PendingMessageActionResumer(
+                canSend: viewModel?.canSendMessages,
+                canMutate: blockedUsers.canMutate,
+                accountRef: appState.activeAccountRef,
+                overlayOpen: actionsTarget != nil || emojiPickerTarget != nil || reactionDetailsTarget != nil
+                    || blockTarget != nil,
+                nextDeadline: pendingMessageActions.nextDeadline,
+                onChange: resumePendingMessageActions,
+                onDeadline: {
+                    guard let deadline = pendingMessageActions.nextDeadline else { return }
+                    try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+                    guard !Task.isCancelled else { return }
+                    resumePendingMessageActions()
+                }
+            ))
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 composer.dictation.cancel()
             }
@@ -1892,6 +2030,7 @@ struct ConversationView: View {
                     appState.endViewingChat(visibleChatRoute)
                 }
                 composer.voiceRecorder.cancelIfActive()
+                composer.retireVoicePreparation()
                 composer.dictation.cancel()
                 composer.dictationInstallWatch?.cancel()
                 composer.dictationInstallWatch = nil
@@ -1978,25 +2117,29 @@ struct ConversationView: View {
                 onUnblock: unblockConversationPeer
             )
         } else {
-            VStack(spacing: 0) {
-                if let viewModel, viewModel.canSendMessages {
-                    let runningTurns = viewModel.activeRunningAgentTurns
-                    let waitingSubagents = viewModel.waitingAgentSubagents
-                    if !runningTurns.isEmpty || !waitingSubagents.isEmpty {
-                        AgentRunningControlBar(
-                            runningTurns: runningTurns,
-                            waitingSubagents: waitingSubagents,
+            let agentAccessory: AnyView? = {
+                guard let viewModel, let participant = viewModel.primaryAgentParticipant else { return nil }
+                let hasNonImageAttachment = composer.mediaDrafts.contains { draft in
+                    !MediaAttachmentPolicy.canonicalMediaType(draft.mediaType).hasPrefix("image/")
+                }
+                let attachmentWarning = AgentActivityBarPresentation.attachmentWarning(
+                    filesIn: participant.filesInCapability,
+                    hasAnyAttachment: !composer.mediaDrafts.isEmpty,
+                    hasNonImageAttachment: hasNonImageAttachment
+                )
+                return AnyView(
+                    VStack(spacing: 0) {
+                        if let attachmentWarning {
+                            AgentAttachmentWarningBanner(message: attachmentWarning)
+                        }
+                        AgentBottomActivityBar(
+                            participant: participant,
+                            activeSubagents: viewModel.activeRunningAgentSubagents,
+                            waitingInteractions: viewModel.allWaitingAgentInteractions,
+                            canSendMessages: viewModel.canSendMessages,
                             showsAgentName: !viewModel.groupDisplay.isDirectMessage,
                             agentDisplayName: { viewModel.windowDisplayName(for: $0) },
-                            isStopPending: { turn in
-                                viewModel.agentInteractions.isControlDisabled(
-                                    key: AgentInteractionStore.stopKey(
-                                        agentPubkeyHex: turn.sender,
-                                        targetEventIdHex: turn.messageIdHex
-                                    )
-                                )
-                            },
-                            onStop: { turn in
+                            onStopRunningTurn: { turn in
                                 Task {
                                     await viewModel.sendAgentInterrupt(
                                         agentPubkeyHex: turn.sender,
@@ -2004,44 +2147,60 @@ struct ConversationView: View {
                                     )
                                 }
                             },
+                            onTapWaiting: { waiting in
+                                if let task = waiting.parentSubagentTask {
+                                    dismissKeyboard()
+                                    agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                                } else {
+                                    navigateToTimelineMessage(waiting.item.messageIdHex, viewModel: viewModel)
+                                }
+                            },
                             onOpenSubagentThread: { task in
+                                dismissKeyboard()
                                 agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                            },
+                            onOpenSessionControls: { agentHex in
+                                dismissKeyboard()
+                                agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: agentHex)
                             }
                         )
                     }
-                }
-                ConversationComposerInputView(
-                    composer: composer,
-                    voiceRecorder: composer.voiceRecorder,
-                    viewModel: viewModel,
-                    replyCloseIconSize: replyCloseIconSize,
-                    replyCloseHitSize: replyCloseHitSize,
-                    makeReplyPreview: composerReplyPreview(viewModel:),
-                    makeDisabledAction: blockedLeaveComposerAction(viewModel:),
-                    makeDictationBinding: { composerDictationBinding },
-                    isEditSubmissionEnabled: { editSubmissionEnabled },
-                    hasSavedDraft: { composerHasSavedDraft },
-                    onCancelEdit: cancelEdit,
-                    onCreatePoll: openPollComposer,
-                    onCustomEmoji: openComposerCustomEmojiPicker,
-                    onStickers: { composer.showStickerPicker = true },
-                    onTakePhoto: takePhoto,
-                    onPhotoLibrary: openPhotoLibrary,
-                    onAttachFile: openFileImporter,
-                    onShareLocation: openLocationPicker,
-                    onShareContact: openContactPicker,
-                    onSearchGIFs: openGiphySearch,
-                    onPasteImage: pasteImage,
-                    onRemoveMediaDraft: removeMediaDraft,
-                    onPreviewPreparedMedia: previewPreparedMedia,
-                    onCancelVoiceRecording: cancelVoiceRecording,
-                    onStopVoiceRecording: stopLockedVoiceRecording,
-                    onVoicePressBegan: beginVoicePress,
-                    onVoiceDragChanged: updateVoiceDrag,
-                    onVoicePressEnded: endVoicePress,
-                    onSend: send
                 )
-            }
+            }()
+            ConversationComposerInputView(
+                composer: composer,
+                voiceRecorder: composer.voiceRecorder,
+                viewModel: viewModel,
+                replyCloseIconSize: replyCloseIconSize,
+                replyCloseHitSize: replyCloseHitSize,
+                makeReplyPreview: composerReplyPreview(viewModel:),
+                makeDisabledAction: blockedLeaveComposerAction(viewModel:),
+                makeDictationBinding: { composerDictationBinding },
+                isEditSubmissionEnabled: { editSubmissionEnabled },
+                hasSavedDraft: { composerHasSavedDraft },
+                onCancelEdit: cancelEdit,
+                onCreatePoll: openPollComposer,
+                onCustomEmoji: openComposerCustomEmojiPicker,
+                onStickers: { composer.showStickerPicker = true },
+                onTakePhoto: takePhoto,
+                onPhotoLibrary: openPhotoLibrary,
+                onAttachFile: openFileImporter,
+                onShareLocation: openLocationPicker,
+                onShareContact: openContactPicker,
+                onShareUser: openUserPicker,
+                onSearchGIFs: openGiphySearch,
+                onPasteImage: pasteImage,
+                onRemoveMediaDraft: removeMediaDraft,
+                onPreviewPreparedMedia: previewPreparedMedia,
+                onCancelVoiceRecording: cancelVoiceRecording,
+                onReviewVoiceRecording: reviewLockedVoiceRecording,
+                onStopVoiceRecording: stopLockedVoiceRecording,
+                onVoicePressBegan: beginVoicePress,
+                onVoiceDragChanged: updateVoiceDrag,
+                onVoicePressEnded: endVoicePress,
+                onSend: send,
+                topAccessory: agentAccessory
+            )
         }
     }
 
@@ -2210,6 +2369,41 @@ struct ConversationView: View {
     @ViewBuilder
     private var conversationTitle: some View {
         let chrome = conversationChrome
+        let revealsAvatars = viewModel?.offersAvatarReveal == true && !isSelectingMessages
+        HStack(spacing: 10) {
+            if revealsAvatars, let viewModel {
+                Button {
+                    viewModel.revealAvatars()
+                } label: {
+                    headerAvatar(viewModel: viewModel, title: chrome.title)
+                        .overlay(alignment: .bottomTrailing) { AvatarRevealBadge() }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.string("Profile and Group Pictures"))
+                .accessibilityHint(L10n.string("Tap to load"))
+            }
+            conversationTitleButton(chrome: chrome, showsAvatar: !revealsAvatars)
+        }
+    }
+
+    private func headerAvatar(viewModel: ConversationViewModel, title: String) -> some View {
+        GroupAvatarBubble(
+            groupIdHex: viewModel.group.groupIdHex,
+            imageHashHex: viewModel.selectedImageHash,
+            seed: viewModel.conversationWindow != nil ? viewModel.selectedAvatarSeed
+                : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
+            title: title,
+            pictureURL: viewModel.selectedAvatarURL,
+            nativeAsset: !viewModel.showsAvatars ? nil
+                : (viewModel.conversationWindow != nil
+                    ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
+            usesNativeAsset: viewModel.conversationWindow != nil || initialAvatarSeed != nil
+        )
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
+        .frame(width: 40, height: 40)
+    }
+
+    private func conversationTitleButton(chrome: ConversationChromePresentation, showsAvatar: Bool) -> some View {
         Button {
             // The destination renders only once the model exists; a tap in
             // the load window would push an empty page. Selection mode keeps
@@ -2221,20 +2415,8 @@ struct ConversationView: View {
             showDetails = true
         } label: {
             HStack(spacing: 10) {
-                if let viewModel {
-                    GroupAvatarBubble(
-                        groupIdHex: viewModel.group.groupIdHex,
-                        imageHashHex: viewModel.selectedImageHash,
-                        seed: viewModel.conversationWindow != nil ? viewModel.selectedAvatarSeed
-                            : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
-                        title: chrome.title,
-                        pictureURL: viewModel.selectedAvatarURL,
-                        nativeAsset: viewModel.hasPendingInvite ? nil
-                            : (viewModel.conversationWindow != nil
-                                ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
-                        usesNativeAsset: viewModel.conversationWindow != nil || initialAvatarSeed != nil
-                    )
-                    .frame(width: 40, height: 40)
+                if showsAvatar, let viewModel {
+                    headerAvatar(viewModel: viewModel, title: chrome.title)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(chrome.title)
@@ -2400,6 +2582,14 @@ struct ConversationView: View {
                                                 viewModel: viewModel,
                                                 showsSenderIdentity: showsSenderIdentity
                                             )
+                                                .background {
+                                                    if highlightedMentionRowID == item.id {
+                                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                            .fill(Color.accentColor.opacity(0.14))
+                                                            .padding(.horizontal, 6)
+                                                            .allowsHitTesting(false)
+                                                    }
+                                                }
                                                 .opacity(searchResultID == nil || searchResultID == item.id ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
                                                 .overlay {
                                                     if searchResultID == item.id {
@@ -2468,7 +2658,7 @@ struct ConversationView: View {
                         .modifier(TimelinePinnedDateModifier(orderedHeaderIDs: dayProjection.orderedHeaderIDs, headingsByID: dayHeaders,
                                                              dimsForSearch: searchResultID != nil, viewport: timelineDateViewport))
                         .overlay(alignment: .bottomTrailing) {
-                            scrollToBottomButton(proxy: proxy, viewModel: viewModel)
+                            floatingTimelineControls(proxy: proxy, viewModel: viewModel)
                         }
                         .opacity(concealInitialTimeline ? 0 : 1)
                         .allowsHitTesting(!concealInitialTimeline)
@@ -2680,9 +2870,18 @@ struct ConversationView: View {
                         .onAppear {
                             _ = performInitialScrollIfNeeded(viewModel: viewModel)
                         }
+                        .onChange(of: chat.groupIdHex) { _, _ in
+                            visitedUnreadMentionIDs.removeAll()
+                            clearMentionHighlight()
+                        }
+                        .onChange(of: appState.activeAccountRef) { _, _ in
+                            visitedUnreadMentionIDs.removeAll()
+                            clearMentionHighlight()
+                        }
                         .onDisappear {
                             cancelPendingBottomScroll()
                             cancelPendingSearchMatchScroll()
+                            clearMentionHighlight()
                         }
                     }
                 }
@@ -2775,8 +2974,32 @@ struct ConversationView: View {
                     usesSelectionLayout: isSelectingMessages
                 )
             } else if let agentProjection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
+                let jumpToStartedBy: (() -> Void)? = {
+                    guard let targetId = viewModel.replyTargetMessageId(for: record) else { return nil }
+                    return {
+                        let origin = DownArrowStopAnchor(
+                            messageIdHex: record.messageIdHex,
+                            orderKey: viewModel.historyOrderKey(for: record.messageIdHex)
+                        )
+                        replyOrigin = origin
+                        navigateToTimelineMessage(targetId, viewModel: viewModel) {
+                            if replyOrigin == origin { replyOrigin = nil }
+                        }
+                    }
+                }()
+                let waitingText: String? = {
+                    switch agentProjection.body {
+                    case .approval:
+                        return viewModel.waitingForText(for: agentProjection, isApproval: true)
+                    case .question:
+                        return viewModel.waitingForText(for: agentProjection, isApproval: false)
+                    default:
+                        return nil
+                    }
+                }()
                 AgentItemRow(
                     projection: agentProjection,
+                    timestamp: item.timestamp,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: showsSenderIdentity,
                     isTwoPersonChat: viewModel.isTwoPersonChat,
@@ -2830,6 +3053,10 @@ struct ConversationView: View {
                     onRecheckPendingStatus: { key in
                         Task { await viewModel.recheckAgentRequestStatus(forKey: key) }
                     },
+                    replyPreview: viewModel.replyPreview(for: record),
+                    onTapReplyPreview: jumpToStartedBy,
+                    canInterrupt: viewModel.canInterruptAgent(agentProjection.sender),
+                    waitingForText: waitingText,
                     debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
                 )
             } else if let agentDisplay = viewModel.agentEventDisplay(for: item) {
@@ -3008,6 +3235,7 @@ struct ConversationView: View {
             return
         }
         if !tapped.mine && CustomEmojiShortcode(reactionContent: emoji) == nil { appState.addRecentReaction(emoji) }
+        pendingMessageActions.supersedeReaction(emoji, messageIdHex: id)
         await viewModel.toggleReaction(emoji, on: record)
     }
 
@@ -3096,7 +3324,7 @@ struct ConversationView: View {
             projectedReactionTotal: viewModel.windowReactions[record.messageIdHex]?.totalCount,
             identityName: viewModel.windowDisplayName,
             identityAvatar: viewModel.windowAvatarURL,
-            identityAvatarAsset: { viewModel.hasPendingInvite ? nil : viewModel.windowIdentities[$0]?.avatarAsset },
+            identityAvatarAsset: viewModel.identityAvatarAsset(for:),
             onTapReaction: canReact ? { tally in
                 Task { await handleReactionTap(tally, on: record, viewModel: viewModel) }
             } : nil,
@@ -3162,6 +3390,8 @@ struct ConversationView: View {
         .environment(\.stickerAssets, viewModel.stickerAssets)
         .environment(\.stickerLibrary, viewModel.stickerLibrary)
         .environment(\.mediaUploadProgress, viewModel.composer.uploadProgress)
+        .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
+        .environment(\.requestsAvatars, !viewModel.avatarsHeld)
     }
 
     private var timelineBottomSentinel: some View {
@@ -3234,6 +3464,99 @@ struct ConversationView: View {
     }
 
     @ViewBuilder
+    private func floatingTimelineControls(proxy: ScrollViewProxy, viewModel: ConversationViewModel) -> some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            unreadMentionJumpChip(viewModel: viewModel)
+            scrollToBottomButton(proxy: proxy, viewModel: viewModel)
+        }
+        .padding(.trailing, ChatBubbleMetrics.timelineMargin)
+        .padding(.bottom, 10)
+    }
+
+    private struct UnreadMentionChipSurface: ViewModifier {
+        func body(content: Content) -> some View {
+            if #available(iOS 26.0, *) {
+                content.compatibleInputCapsuleChrome()
+            } else {
+                content.wnLiftedChrome(in: Capsule())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func unreadMentionJumpChip(viewModel: ConversationViewModel) -> some View {
+        let unreadMentions = (isSelectingMessages || viewModel.search.isActive)
+            ? []
+            : viewModel.unreadMentionMessageIDs(excluding: visitedUnreadMentionIDs)
+        if let nextMentionID = unreadMentions.first {
+            let count = UInt64(unreadMentions.count)
+            Button {
+                Haptics.tap()
+                jumpToNextUnreadMention(nextMentionID, viewModel: viewModel)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: "@")
+                        .font(.body.weight(.semibold))
+                    Text(verbatim: UnreadCountBadge.label(for: count))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Capsule())
+                .modifier(UnreadMentionChipSurface())
+            }
+            .buttonStyle(.plain)
+            .wnChromeDynamicType()
+            .accessibilityLabel(L10n.plural("%llu unread mentions", count))
+            .accessibilityHint(L10n.string("Jumps to the oldest unread mention"))
+            .transition(reduceTranscriptMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+        }
+    }
+
+    private func jumpToNextUnreadMention(_ messageIdHex: String, viewModel: ConversationViewModel) {
+        visitedUnreadMentionIDs.insert(messageIdHex)
+        navigateToTimelineMessage(messageIdHex, viewModel: viewModel, onUnavailable: {
+            visitedUnreadMentionIDs.remove(messageIdHex)
+            clearMentionHighlight()
+        })
+        highlightMentionRow(viewModel.displayID(for: messageIdHex))
+    }
+
+    private func highlightMentionRow(_ rowID: String) {
+        mentionHighlightClearTask?.cancel()
+        if reduceTranscriptMotion {
+            highlightedMentionRowID = rowID
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                highlightedMentionRowID = rowID
+            }
+        }
+        mentionHighlightClearTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(1_600))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, highlightedMentionRowID == rowID else { return }
+            if reduceTranscriptMotion {
+                highlightedMentionRowID = nil
+            } else {
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    highlightedMentionRowID = nil
+                }
+            }
+            mentionHighlightClearTask = nil
+        }
+    }
+
+    private func clearMentionHighlight() {
+        mentionHighlightClearTask?.cancel()
+        mentionHighlightClearTask = nil
+        highlightedMentionRowID = nil
+    }
+
+    @ViewBuilder
     private func scrollToBottomButton(proxy: ScrollViewProxy, viewModel: ConversationViewModel) -> some View {
         if TimelineBottom.shouldShowScrollToBottomControl(
             userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
@@ -3245,8 +3568,6 @@ struct ConversationView: View {
                 handleDownArrowTap(proxy: proxy, viewModel: viewModel)
             }
             .accessibilityLabel("Scroll down")
-            .padding(.trailing, ChatBubbleMetrics.timelineMargin)
-            .padding(.bottom, 10)
             .transition(.scale(scale: 0.9).combined(with: .opacity))
         }
     }
@@ -3662,8 +3983,65 @@ struct ConversationView: View {
         }
     }
 
+    /// Queues a reaction tapped while the app is still reconnecting. Returns false when it can be sent now.
+    private func queueReactionIfNotReady(_ emoji: String, on record: AppMessageRecordFfi, status: MessageStatus, viewModel: ConversationViewModel) -> Bool {
+        guard !viewModel.canSendMessages else {
+            // The latest tap wins over a reaction still waiting for readiness.
+            pendingMessageActions.supersedeReaction(emoji, messageIdHex: record.messageIdHex)
+            return false
+        }
+        let mine = viewModel.reactions(for: record.messageIdHex).contains { $0.emoji == emoji && $0.mine }
+        pendingMessageActions.enqueue(
+            .react(emoji: emoji, adds: !mine), messageIdHex: record.messageIdHex,
+            accountRef: appState.activeAccountRef, payload: ActionsTarget(record: record, status: status)
+        )
+        return true
+    }
+
+    private func resumePendingMessageActions() {
+        guard let viewModel else { return }
+        pendingMessageActions.resume(pendingActionsEnvironment(viewModel: viewModel))
+    }
+
+    private func pendingActionsEnvironment(viewModel: ConversationViewModel) -> PendingMessageActionsModel<ActionsTarget>.Environment {
+        PendingMessageActionsModel<ActionsTarget>.Environment(
+            activeAccountRef: { appState.activeAccountRef },
+            canSend: {
+                MessageActionsReconnect.canRunQueuedReaction(
+                    canSendMessages: viewModel.canSendMessages,
+                    isReactionDetailsOpen: reactionDetailsTarget != nil
+                )
+            },
+            // Never present the block confirmation on top of another menu or sheet.
+            canPresentBlock: {
+                blockedUsers.canMutate && actionsTarget == nil && emojiPickerTarget == nil
+                    && reactionDetailsTarget == nil && blockTarget == nil
+            },
+            isStillValid: { !viewModel.isDeleted($0.payload.record.messageIdHex) },
+            isReactionMine: { target, emoji in
+                viewModel.reactions(for: target.record.messageIdHex).contains { $0.emoji == emoji && $0.mine }
+            },
+            sendReaction: { target, emoji in
+                await handlePickedReaction(emoji, on: target.record, viewModel: viewModel) { details in
+                    if let details { reactionDetailsTarget = details }
+                }
+            },
+            presentBlock: { target in
+                if canBlockAuthor(of: target.record, viewModel: viewModel) { blockTarget = target }
+            },
+            reportTimeout: { kind in
+                let title: String
+                switch kind {
+                case .react: title = L10n.string("Reaction failed")
+                case .block: title = L10n.string("Couldn't block user")
+                }
+                appState.present(.error(title, message: L10n.string("Please try again.")))
+            }
+        )
+    }
+
     private func canReply(to record: AppMessageRecordFfi, viewModel: ConversationViewModel) -> Bool {
-        viewModel.canSendMessages
+        viewModel.offersSendActions
             && !record.messageIdHex.isEmpty
             && !viewModel.isDeleted(record.messageIdHex)
     }
@@ -3680,7 +4058,7 @@ struct ConversationView: View {
         guard MessageEditingPolicy.canEdit(
             message,
             isDeleted: viewModel.isDeleted(message.messageIdHex),
-            canSendMessages: viewModel.canSendMessages,
+            canSendMessages: viewModel.offersSendActions,
             myAccountId: viewModel.myAccountId
         ) else { return }
         let preservedDraft = composer.editSession?.preservedDraft ?? composer.draft
@@ -3762,6 +4140,8 @@ struct ConversationView: View {
     private func send() {
         guard viewModel?.canSendMessages == true else { return }
         guard composer.editSession != nil || composerHasSavedDraft else { return }
+        // Attachments still preparing would be missing from the snapshot.
+        guard composer.editSession != nil || composer.preparingAttachmentCount == 0 else { return }
         // Reject over-limit text before any snapshot, staging, edit or send so
         // the draft, reply target and attachments stay exactly as they are.
         if let viewModel,
@@ -4014,6 +4394,7 @@ struct ConversationView: View {
         composer.showLocationPicker = false
         composer.showPollComposer = false
         composer.showContactPicker = false
+        composer.showUserPicker = false
         composer.showGiphySearch = false
         dismissKeyboard()
     }
@@ -4171,6 +4552,13 @@ struct ConversationView: View {
         composer.showPhotoLibraryPicker = true
     }
 
+    private func receiveDroppedFiles(_ urls: [URL]) -> Bool {
+        let fileURLs = ChatSplitSelection.droppedFileURLs(urls)
+        guard !fileURLs.isEmpty, composer.editSession == nil, canBeginMediaSelection() else { return false }
+        addFileAttachments(fileURLs)
+        return true
+    }
+
     private func openFileImporter() {
         guard composer.editSession == nil else { return }
         guard canBeginMediaSelection() else { return }
@@ -4193,6 +4581,12 @@ struct ConversationView: View {
         guard composer.editSession == nil else { return }
         guard canBeginMediaSelection() else { return }
         composer.showContactPicker = true
+    }
+
+    private func openUserPicker() {
+        guard composer.editSession == nil else { return }
+        guard admitSendOrWarn() else { return }
+        composer.showUserPicker = true
     }
 
     private func openGiphySearch() {
@@ -4222,8 +4616,16 @@ struct ConversationView: View {
         Task { await viewModel.sendPreparedComposerText(text) }
     }
 
+    private func sendSharedUser(name: String?, npub: String) {
+        guard let viewModel, viewModel.canSendMessages,
+              let text = SharedUserText.value(name: name, npub: npub) else { return }
+        Task { await viewModel.sendPreparedComposerText(text) }
+    }
+
     private func addContactCard(_ contact: CNContact) {
+        let finishPreparing = beginAttachmentPreparation()
         Task { @MainActor in
+            defer { finishPreparing() }
             do {
                 let data = try ContactCardExport.data(for: contact)
                 let attachment = try await MediaDraftProcessor.preparedAttachment(
@@ -4242,7 +4644,9 @@ struct ConversationView: View {
 
     private func addCameraImage(_ image: UIImage) {
         let timing = appState.productAnalytics.beginTiming()
+        let finishPreparing = beginAttachmentPreparation()
         Task { @MainActor in
+            defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
             defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
             do {
@@ -4258,7 +4662,9 @@ struct ConversationView: View {
 
     private func addCameraCapture(_ capture: CameraCapture) {
         let timing = appState.productAnalytics.beginTiming()
+        let finishPreparing = beginAttachmentPreparation()
         Task { @MainActor in
+            defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
             defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
             do {
@@ -4300,7 +4706,9 @@ struct ConversationView: View {
         }
 
         let timing = appState.productAnalytics.beginTiming()
+        let finishPreparing = beginAttachmentPreparation()
         Task { @MainActor in
+            defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
             defer { appState.productAnalytics.recordTiming(.libraryPrepare, since: timing, outcome: outcome) }
             var prepared: [MediaDraftAttachment] = []
@@ -4374,8 +4782,11 @@ struct ConversationView: View {
             presentMaxAttachmentWarning()
         }
 
+        // Keep-first audio policy for every file source (drop, importer, incoming files):
+        // a second audio file is skipped with the notice below, never replacing the first.
+        let finishPreparing = beginAttachmentPreparation()
         return Task { @MainActor in
-            var addedAudio = false
+            defer { finishPreparing() }
             var skippedAudio = false
             defer {
                 if skippedAudio {
@@ -4394,6 +4805,10 @@ struct ConversationView: View {
                     for: source?.contentType?.identifier,
                     fileName: source?.name ?? url.lastPathComponent
                 )
+                if kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
+                    skippedAudio = true
+                    continue
+                }
                 if let size = source?.fileSize,
                    MediaDraftProcessor.sendsSourceBytes(kind),
                    !MediaFileUploadLimit.fits(size, alongside: MediaDraftProcessor.draftsKept(
@@ -4405,11 +4820,7 @@ struct ConversationView: View {
                 do {
                     let attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
                     if onlyWhileTakingIncomingFiles, !composerTakesIncomingFiles { return Array(selected[index...]) }
-                    if onlyWhileTakingIncomingFiles, attachment.kind == .audio, addedAudio {
-                        skippedAudio = true
-                        continue
-                    }
-                    if try appendMediaDraft(attachment), attachment.kind == .audio { addedAudio = true }
+                    try appendMediaDraft(attachment)
                 } catch is CancellationError {
                     return Array(selected[index...])
                 } catch {
@@ -4515,6 +4926,14 @@ struct ConversationView: View {
             composerAtHoldStart: composer.dictationBaseline,
             composerNow: composerNow
         ) else { return }
+        // The text stays in the composer; say why it wasn't sent.
+        if composer.editSession == nil, composer.preparingAttachmentCount > 0 {
+            appState.present(.warning(
+                L10n.string("Message not sent yet"),
+                message: L10n.string("Send it once the attachments finish preparing.")
+            ))
+            return
+        }
         send()
     }
 
@@ -4547,6 +4966,7 @@ struct ConversationView: View {
     private func beginVoicePress() {
         guard !composer.dictation.isActive else { return }
         guard canBeginMediaSelection() else { return }
+        composer.retireVoicePreparation()
         composer.voiceBaseline = composerHoldSnapshot
         composer.voiceRecorder.beginPress { error in
             appState.present(UserFacingError.toast(title: L10n.string("Couldn't record audio"), error: error))
@@ -4569,6 +4989,12 @@ struct ConversationView: View {
         addVoiceRecording(result, sendsWhenReady: true)
     }
 
+    private func reviewLockedVoiceRecording() {
+        guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
+        dismissKeyboard()
+        addVoiceRecording(result, sendsWhenReady: false)
+    }
+
     private func stopLockedVoiceRecording() {
         guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
         dismissKeyboard()
@@ -4578,32 +5004,82 @@ struct ConversationView: View {
     private func cancelVoiceRecording() {
         let shouldDismissKeyboard = composer.voiceRecorder.hasStartedRecording
         composer.voiceRecorder.cancel()
+        composer.retireVoicePreparation()
         if shouldDismissKeyboard {
             dismissKeyboard()
         }
     }
 
+    private var currentVoicePreparationOrigin: VoiceRecordingPreparationOrigin {
+        VoiceRecordingPreparationOrigin(
+            accountRef: appState.activeAccountRef,
+            groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
+            runtimeGeneration: appState.runtimeGeneration
+        )
+    }
+
     /// A finished hold sends its recording, like dictation, unless something
-    /// else changed the composer meanwhile; then it waits there as a draft.
+    /// else changed the composer meanwhile; a locked Stop stages the recording
+    /// into the existing playable audio draft for review before sending.
     private func addVoiceRecording(_ result: VoiceRecordingResult, sendsWhenReady: Bool = false) {
+        composer.retireVoicePreparation()
+        let generation = composer.voicePreparationGeneration
         let baseline = composer.voiceBaseline
-        Task { @MainActor in
+        let origin = currentVoicePreparationOrigin
+        let finishPreparing = beginAttachmentPreparation()
+        composer.voicePreparationTask = Task { @MainActor in
+            defer {
+                finishPreparing()
+                if composer.voicePreparationGeneration == generation {
+                    composer.voicePreparationTask = nil
+                }
+            }
             do {
+                guard !Task.isCancelled else {
+                    try? FileManager.default.removeItem(at: result.url)
+                    return
+                }
                 let attachment = try await MediaDraftProcessor.preparedVoiceAttachment(from: result)
-                let sends = sendsWhenReady && ComposerDictationPresentation.sendsOnFinish(
+                // Released before the send below, which would otherwise wait on this file.
+                finishPreparing()
+                let disposition = VoiceRecordingPreparationPolicy.disposition(
+                    sendsWhenReady: sendsWhenReady,
                     isEditing: composer.editSession != nil,
+                    originAtStart: origin,
+                    originNow: currentVoicePreparationOrigin,
                     composerAtHoldStart: baseline,
-                    composerNow: composerHoldSnapshot
+                    composerNow: composerHoldSnapshot,
+                    tokenMatches: !Task.isCancelled && composer.voicePreparationGeneration == generation
                 )
-                let appended = try appendMediaDraft(attachment)
-                if sends, appended {
-                    send()
+                switch disposition {
+                case .discardStale:
+                    return
+                case .stageForReview:
+                    _ = try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "")
+                case .stageAndSend:
+                    if try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "") {
+                        send()
+                    }
                 }
             } catch is CancellationError {
+                try? FileManager.default.removeItem(at: result.url)
                 return
             } catch {
+                guard composer.voicePreparationGeneration == generation,
+                      currentVoicePreparationOrigin == origin else { return }
                 appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
             }
+        }
+    }
+
+    /// Counts an accepted attachment as preparing until the returned closure runs. Idempotent.
+    private func beginAttachmentPreparation() -> () -> Void {
+        composer.preparingAttachmentCount += 1
+        var finished = false
+        return {
+            guard !finished else { return }
+            finished = true
+            composer.preparingAttachmentCount -= 1
         }
     }
 
@@ -4626,7 +5102,16 @@ struct ConversationView: View {
     }
 
     @discardableResult
-    private func appendMediaDraft(_ attachment: MediaDraftAttachment) throws -> Bool {
+    private func appendMediaDraft(
+        _ attachment: MediaDraftAttachment,
+        draftAtHoldStart: String = ""
+    ) throws -> Bool {
+        // A file that finished preparing during an edit is refused with a notice:
+        // an audio draft clears the composer text, which during an edit is the message being edited.
+        guard composer.editSession == nil else {
+            appState.present(.warning(L10n.string("Couldn't add attachment")))
+            return false
+        }
         guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return false }
         let kept = MediaDraftProcessor.draftsKept(composer.mediaDrafts, addingAudio: attachment.kind == .audio)
         guard kept.count < MediaDraftProcessor.maxAttachmentCount else {
@@ -4639,7 +5124,10 @@ struct ConversationView: View {
         }
         composer.mediaDrafts = kept + [attachment]
         if attachment.kind == .audio {
-            composer.draft = ""
+            composer.draft = VoiceNoteDraftText.draftAfterAttaching(
+                current: composer.draft,
+                atHoldStart: draftAtHoldStart
+            )
             dismissKeyboard()
             return true
         }
@@ -4648,6 +5136,7 @@ struct ConversationView: View {
     }
 
     private func removeMediaDraft(_ id: MediaDraftAttachment.ID) {
+        composer.retireVoicePreparation()
         composer.mediaDrafts.removeAll { $0.id == id }
     }
 
@@ -4706,7 +5195,11 @@ struct ConversationView: View {
         if let epoch = beginPopTransition() {
             finishPopTransition(epoch: epoch, isCancelled: false)
         }
-        dismiss()
+        if let chatDetailClose {
+            chatDetailClose()
+        } else {
+            dismiss()
+        }
     }
 
     /// A pop that has begun or completed owns the screen, so a queued focus
@@ -4749,6 +5242,7 @@ struct ConversationView: View {
         cancelPendingBottomScroll()
         cancelPendingSearchMatchScroll()
         cancelActionFrameMeasurement()
+        clearMentionHighlight()
     }
 
     private func navigateToTimelineMessage(
@@ -5096,7 +5590,7 @@ struct ConversationView: View {
                 let presented = actionsPhase == .presented
                 let rowFrame = actionsPhase == .returning ? returnFrame : sourceFrame
                 let bodySize = actionsPhase == .returning ? actionsReturnGeometry?.body ?? target.bodySize : target.bodySize
-                let canInteract = viewModel.canSendMessages
+                let canInteract = viewModel.offersSendActions
                 let openGIF = viewModel.firstGalleryGIF(in: item).map { gif in
                     let mediaTarget = TranscriptMediaTarget(item: gif, scope: .init(viewModel, appState: appState),
                         initialData: nil, row: item, media: viewModel.mediaItems(for: item), gifRowID: rowId)
@@ -5180,6 +5674,7 @@ struct ConversationView: View {
                     if canInteract {
                         menu.reactionRow
                             .environment(\.customEmojiStore, viewModel.customEmojiStore)
+                            .environment(\.allowsAutomaticMediaLoads, viewModel.allowsAutomaticMediaLoads)
                             .frame(width: surfaceWidth, alignment: outgoing ? .trailing : .leading)
                             .position(x: surfaceCenterX, y: layout.groupTop + MessageActionsPresentation.reactionHeight / 2)
                             .allowsHitTesting(presented)
@@ -5431,13 +5926,13 @@ struct ConversationView: View {
                 status: status,
                 hasRetryableSend: viewModel.canRetryFailedSend(rowId: rowId)
             ),
-            canInteract: viewModel.canSendMessages,
+            canInteract: viewModel.offersSendActions,
             canCopy: MessagePreview.canCopyFromMessageMenu(record),
             canForward: MessageForwardingPolicy.forwardableText(for: record) != nil,
             canEdit: MessageEditingPolicy.canEdit(
                 record,
                 isDeleted: viewModel.isDeleted(record.messageIdHex),
-                canSendMessages: viewModel.canSendMessages,
+                canSendMessages: viewModel.offersSendActions,
                 myAccountId: viewModel.myAccountId
             ),
             canViewEditHistory: viewModel.hasEditHistory(record.messageIdHex),
@@ -5450,7 +5945,11 @@ struct ConversationView: View {
     }
 
     private func canBlockAuthor(of record: AppMessageRecordFfi, viewModel: ConversationViewModel) -> Bool {
-        viewModel.canBlockAuthor(of: record) && blockedUsers.canMutate
+        viewModel.canBlockAuthor(of: record)
+            && MessageActionsReconnect.offersBlock(
+                canMutate: blockedUsers.canMutate, isLoaded: blockedUsers.isLoaded,
+                hasPendingChange: blockedUsers.isSaving || blockedUsers.uncertainIntent != nil
+            )
             && BlockedUsersPresentation.canBlock(
                 targetAccountIdHex: record.sender,
                 activeAccountIdHex: appState.activeAccount?.accountIdHex
@@ -5558,6 +6057,8 @@ struct ConversationView: View {
             return try await scope.stillRetains(target, in: appState) && isPresented()
         } admitAutomaticAttachment: { media in
             await viewModel.admitAutomaticAttachment(for: media)
+        } verifiedKind: { media in
+            viewModel.verifiedKind(for: media)
         }
     }
 
@@ -5580,13 +6081,13 @@ struct ConversationView: View {
                     hasRetryableSend: viewModel.canRetryFailedSend(rowId: $0)
                 )
             } ?? false,
-            canInteract: viewModel.canSendMessages,
+            canInteract: viewModel.offersSendActions,
             canCopy: MessagePreview.canCopyFromMessageMenu(record),
             canForward: MessageForwardingPolicy.forwardableText(for: record) != nil,
             canEdit: MessageEditingPolicy.canEdit(
                 record,
                 isDeleted: viewModel.isDeleted(record.messageIdHex),
-                canSendMessages: viewModel.canSendMessages,
+                canSendMessages: viewModel.offersSendActions,
                 myAccountId: viewModel.myAccountId
             ),
             canViewEditHistory: viewModel.hasEditHistory(record.messageIdHex),
@@ -5615,6 +6116,10 @@ struct ConversationView: View {
             onReact: { emoji in
                 Task { @MainActor in
                     guard actionsPhase == .presented, actionsTarget?.record.messageIdHex == record.messageIdHex else { return }
+                    if queueReactionIfNotReady(emoji, on: record, status: status, viewModel: viewModel) {
+                        dismissActions(resumingComposerFocus: true)
+                        return
+                    }
                     await handlePickedReaction(emoji, on: record, viewModel: viewModel) { details in
                         dismissActions(resumingComposerFocus: details == nil)
                         if let details { reactionDetailsTarget = details }
@@ -5669,7 +6174,16 @@ struct ConversationView: View {
             },
             onBlock: {
                 dismissActions()
-                blockTarget = ActionsTarget(record: record, status: status)
+                if blockedUsers.canMutate {
+                    pendingMessageActions.supersedeBlock()
+                    blockTarget = ActionsTarget(record: record, status: status)
+                } else {
+                    pendingMessageActions.enqueue(
+                        .block, messageIdHex: record.messageIdHex,
+                        accountRef: appState.activeAccountRef,
+                        payload: ActionsTarget(record: record, status: status)
+                    )
+                }
             },
             onViewVotes: {
                 dismissActions()
@@ -5748,6 +6262,27 @@ final class TimelineTargetVisibilityStore {
 /// settles. Kept out of SwiftUI state for the same reason as target visibility.
 final class TimelineOverscrollStore {
     var pastBottom: CGFloat = 0
+}
+
+/// Re-runs queued message actions when the readiness they wait for changes or an
+/// overlay closes, and when the earliest deadline passes.
+private struct PendingMessageActionResumer: ViewModifier {
+    let canSend: Bool?
+    let canMutate: Bool
+    let accountRef: String?
+    let overlayOpen: Bool
+    let nextDeadline: Date?
+    let onChange: () -> Void
+    let onDeadline: () async -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: canSend) { _, _ in onChange() }
+            .onChange(of: canMutate) { _, _ in onChange() }
+            .onChange(of: accountRef) { _, _ in onChange() }
+            .onChange(of: overlayOpen) { _, _ in onChange() }
+            .task(id: nextDeadline) { await onDeadline() }
+    }
 }
 
 private struct UnreadMessagesDivider: View {

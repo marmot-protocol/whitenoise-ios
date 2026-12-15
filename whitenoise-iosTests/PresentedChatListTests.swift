@@ -164,6 +164,330 @@ struct PresentedChatListTests {
         await model.bind(accountRef: nil)
     }
 
+    @Test func openingAChatClearsItsManualUnreadReminderOnly() async throws {
+        let appState = AppState.test()
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let read = chatListRow(groupIdHex: "read", title: "Read")
+        let remindedWithUnread = chatListRow(
+            groupIdHex: "unread", title: "Unread", unreadCount: 2, manuallyMarkedUnread: true
+        )
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([reminded, read, remindedWithUnread]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        var cleared: [(accountRef: String, groupIdHex: String, manuallyUnread: Bool)] = []
+        projection.setManuallyUnread = { accountRef, groupIdHex, manuallyUnread in
+            cleared.append((accountRef, groupIdHex, manuallyUnread))
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded")
+        }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+
+        // No call for a chat without a reminder, nor for one whose unread
+        // messages the read marker will mark (which clears the reminder too).
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "read")
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "unread")
+        #expect(cleared.isEmpty)
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+        #expect(cleared.count == 1)
+        #expect(cleared.first?.accountRef == "owner")
+        #expect(cleared.first?.groupIdHex == "reminded")
+        #expect(cleared.first?.manuallyUnread == false)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == false)
+        #expect(model.item(groupIdHex: "reminded")?.hasUnread == false)
+        await model.bind(accountRef: nil)
+    }
+
+    @Test func manualUnreadClearAfterAnAccountSwitchIsNotApplied() async throws {
+        let appState = AppState.test()
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([reminded]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        projection.setManuallyUnread = { _, groupIdHex, _ in
+            await model.bind(accountRef: nil)
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded")
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+
+        #expect(model.item(groupIdHex: "reminded") == nil)
+    }
+
+    @Test func aRetainedChatKeepsItsClearedReminderAfterTheWindowDropsIt() async throws {
+        let appState = AppState.test()
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([reminded]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        var calls: [(accountRef: String, groupIdHex: String, manuallyUnread: Bool)] = []
+        projection.setManuallyUnread = { accountRef, groupIdHex, manuallyUnread in
+            calls.append((accountRef, groupIdHex, manuallyUnread))
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded")
+        }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+        model.retainDestination(groupIdHex: "reminded")
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+        #expect(calls.count == 1)
+
+        // The window drops the chat, as the Unread filter does once it is read.
+        feed.send(ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 1, view: .chats,
+            rows: presentedChatSnapshot([]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        try await eventually { !model.items.contains { $0.id == "reminded" } }
+
+        // A foreground resume runs the open-time clear again.
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+
+        #expect(calls.count == 1)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == false)
+        await model.bind(accountRef: nil)
+    }
+
+    @Test func aSwipedManualUnreadSetAppliesTheReturnedRow() async throws {
+        let (model, projection, appState) = try await boundChatList(rows: [chatListRow(groupIdHex: "read", title: "Read")])
+        var calls: [(accountRef: String, groupIdHex: String, manuallyUnread: Bool)] = []
+        projection.setManuallyUnread = { accountRef, groupIdHex, manuallyUnread in
+            calls.append((accountRef, groupIdHex, manuallyUnread))
+            return chatListRow(groupIdHex: groupIdHex, title: "Read", manuallyMarkedUnread: manuallyUnread)
+        }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "read", manuallyUnread: true)
+
+        #expect(outcome == .applied)
+        #expect(calls.count == 1)
+        #expect(calls.first?.accountRef == "owner")
+        #expect(calls.first?.groupIdHex == "read")
+        #expect(calls.first?.manuallyUnread == true)
+        #expect(model.item(groupIdHex: "read")?.row.manuallyMarkedUnread == true)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aManualUnreadSetThatFailsReportsFailureAndKeepsTheRow() async throws {
+        let reminded = chatListRow(groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true)
+        let (model, projection, appState) = try await boundChatList(rows: [reminded])
+        projection.setManuallyUnread = { _, _, _ in throw MarmotKitError.Runtime(details: "offline") }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "reminded", manuallyUnread: false)
+
+        #expect(outcome == .failed)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aSwipedManualUnreadSetAfterAnAccountSwitchIsSuperseded() async throws {
+        let (model, projection, appState) = try await boundChatList(rows: [chatListRow(groupIdHex: "read", title: "Read")])
+        projection.setManuallyUnread = { _, groupIdHex, _ in
+            await model.bind(accountRef: nil)
+            return chatListRow(groupIdHex: groupIdHex, title: "Read", manuallyMarkedUnread: true)
+        }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "read", manuallyUnread: true)
+
+        #expect(outcome == .superseded)
+        // The stale answer's row is not stored after the switch.
+        #expect(model.item(groupIdHex: "read") == nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aManualUnreadSetKeepsANewerRowThatArrivedDuringTheCall() async throws {
+        let appState = AppState.test()
+        let read = chatListRow(groupIdHex: "read", title: "Read")
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([read]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        projection.setManuallyUnread = { _, groupIdHex, manuallyUnread in
+            // The subscription delivers a newer row while the call is in flight.
+            feed.send(ChatListWindowSnapshotFfi(
+                subscriptionGeneration: "window", sequence: 1, view: .chats,
+                rows: presentedChatSnapshot([chatListRow(groupIdHex: "read", title: "Read", unreadCount: 1)]).rows,
+                hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+            ))
+            try await eventually { model.item(groupIdHex: "read")?.row.unreadCount == 1 }
+            return chatListRow(groupIdHex: groupIdHex, title: "Read", manuallyMarkedUnread: manuallyUnread)
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "read") != nil }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "read", manuallyUnread: true)
+
+        #expect(outcome == .superseded)
+        #expect(model.item(groupIdHex: "read")?.row.unreadCount == 1)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    @Test func aManualUnreadSetStillAppliesWhenOnlyADerivedValueChangedDuringTheCall() async throws {
+        let appState = AppState.test()
+        var preview = chatListPreview(messageIdHex: "expiring", plaintext: "Secret preview")
+        preview.retentionSeconds = 60
+        // Whole-second expiry: round up so the preview is still live when the call starts.
+        preview.retentionExpiresAt = UInt64(Date().timeIntervalSince1970.rounded(.up)) + 2
+        let row = chatListRow(groupIdHex: "expiry", title: "Chat", lastMessage: preview)
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: presentedChatSnapshot([row]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        projection.setManuallyUnread = { _, _, _ in
+            // The preview expires during the call; the Marmot row itself does not change.
+            try await eventually { model.item(groupIdHex: "expiry")?.previewExpired == true }
+            return row
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "expiry") != nil }
+
+        let outcome = await model.setManuallyUnread(groupIdHex: "expiry", manuallyUnread: true)
+
+        #expect(outcome == .applied)
+        #expect(model.item(groupIdHex: "expiry")?.previewExpired == true)
+        await model.bind(accountRef: nil)
+        withExtendedLifetime(appState) {}
+    }
+
+    /// A chat this account left, or a direct chat with a blocked peer, shows
+    /// only avatars MDK already stored: MDK holds them, and a request from
+    /// the row would end the hold. So does a group whose picture is a blocked
+    /// person's, and every row waits for its own account's block list.
+    @Test func endedChatsAndBlockedDirectPeersHoldTheirAvatars() async throws {
+        let appState = AppState.test()
+        let peer = hex("22")
+        func presented(
+            _ row: ChatListRowFfi, peerId: String? = nil, avatarSource: PresentationSourceFfi = .groupFallback
+        ) -> PresentedChatRowFfi {
+            PresentedChatRowFfi(
+                row: row,
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: row.title),
+                    avatar: .placeholder(stableSeed: row.groupIdHex, source: avatarSource),
+                    titleSource: .group, avatarSource: avatarSource, peerId: peerId, resolution: .lastKnown
+                ),
+                avatarAsset: nil
+            )
+        }
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats,
+            rows: [
+                presented(chatListRow(groupIdHex: "active", title: "Active")),
+                presented(chatListRow(groupIdHex: "ended", title: "Ended", selfMembership: .left)),
+                presented(chatListRow(groupIdHex: "direct", title: "Direct", conversationKind: .direct), peerId: peer),
+                presented(chatListRow(groupIdHex: "pictured", title: "Pictured"), peerId: peer, avatarSource: .peerProfile)
+            ],
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "direct") != nil }
+
+        // Before the block list loads, no row can tell whether its peer is blocked.
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == true)
+        model.applyBlockedAccounts([], account: "owner")
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
+        #expect(model.item(groupIdHex: "ended")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "direct")?.avatarsHeld == false)
+        #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == false)
+        model.applyBlockedAccounts([peer], account: "owner")
+        #expect(model.item(groupIdHex: "direct")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == true)
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == false)
+
+        // Another profile's rows wait for that profile's own list.
+        await model.bind(accountRef: "second", mode: .window(.chats))
+        try await eventually { model.currentAccount == "second" && model.item(groupIdHex: "active") != nil }
+        #expect(model.item(groupIdHex: "active")?.avatarsHeld == true)
+        await model.bind(accountRef: nil)
+    }
+
+    @Test func aLocalRebuildDuringTheClearKeepsTheClearedRowForTheRetainedChat() async throws {
+        let appState = AppState.test()
+        let peer = hex("22")
+        let reminded = chatListRow(
+            groupIdHex: "reminded", title: "Reminded", manuallyMarkedUnread: true, conversationKind: .direct
+        )
+        let presented = PresentedChatRowFfi(
+            row: reminded,
+            presentation: ConversationPresentationFfi(
+                title: .literal(text: reminded.title),
+                avatar: .placeholder(stableSeed: reminded.groupIdHex, source: .groupFallback),
+                titleSource: .group, avatarSource: .groupFallback, peerId: peer, resolution: .lastKnown
+            ),
+            avatarAsset: nil
+        )
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 0, view: .chats, rows: [presented],
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(appState: appState, projectionClient: { _ in projection })
+        var calls = 0
+        projection.setManuallyUnread = { _, groupIdHex, _ in
+            calls += 1
+            model.applyBlockedAccounts([peer], account: "owner")
+            return chatListRow(groupIdHex: groupIdHex, title: "Reminded", conversationKind: .direct)
+        }
+        appState.setAppSceneActive(true)
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == true }
+        model.retainDestination(groupIdHex: "reminded")
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+        #expect(calls == 1)
+        #expect(model.item(groupIdHex: "reminded")?.previewText == L10n.string("You blocked this user"))
+
+        feed.send(ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window", sequence: 1, view: .chats,
+            rows: presentedChatSnapshot([]).rows,
+            hasMoreBefore: false, hasMoreAfter: false, anchor: .top
+        ))
+        try await eventually { !model.items.contains { $0.id == "reminded" } }
+
+        await model.clearManualUnreadReminderOnOpen(groupIdHex: "reminded")
+
+        #expect(calls == 1)
+        #expect(model.item(groupIdHex: "reminded")?.row.manuallyMarkedUnread == false)
+        await model.bind(accountRef: nil)
+    }
+
     @Test func transientInactivePreservesWindowSnapshotAndLiveSubscription() async throws {
         let appState = AppState.test()
         let account = AccountSummaryFfi(label: "account", accountIdHex: "owner", localSigning: true, signedOut: false, running: true)
@@ -405,5 +729,99 @@ struct PresentedChatListTests {
         #expect(display.avatarURL == nil)
         #expect(display.title == L10n.string("Conversation unavailable"))
         #expect(display.avatarSeed == "peer")
+    }
+
+    @Test func inviteAcceptanceEnablesAvatarAndUpdatesAcrossRevisionsAndRemoval() throws {
+        let state = AppState.test()
+        let model = ChatsListViewModel(appState: state)
+        let peer = hex("aa")
+        let pendingRow = chatListRow(
+            groupIdHex: "invite-avatar",
+            pendingConfirmation: true,
+            title: "Alice",
+            conversationKind: .direct
+        )
+        let selected = ConversationPresentationFfi(
+            title: .literal(text: "Alice"),
+            avatar: .remoteImage(url: "https://example.com/alice.png", cacheKey: "alice-v1"),
+            titleSource: .peerProfile,
+            avatarSource: .peerProfile,
+            peerId: peer,
+            resolution: .lastKnown
+        )
+        let pendingAsset = AvatarAssetFfi(
+            target: "peer-target",
+            reference: nil,
+            availability: .missing,
+            acquisition: nil,
+            contentRevision: 0,
+            byteCount: 0
+        )
+        let version = PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: pendingRow, presentation: selected, avatarAsset: pendingAsset)],
+            presentationVersion: version
+        ))
+        let inviteItem = try #require(model.items.first)
+        #expect(inviteItem.row.pendingConfirmation)
+        #expect(!state.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: inviteItem.row.pendingConfirmation,
+            account: state.activeAccountRef,
+            groupIdHex: inviteItem.id
+        ))
+
+        // Accepting the invite makes the delivered avatar asset eligible and
+        // subsequent content-revision updates and deliberate removals converge cleanly.
+        var acceptedRow = pendingRow
+        acceptedRow.pendingConfirmation = false
+        let rev1 = AvatarAssetFfi(
+            target: "peer-target",
+            reference: "ref-alice",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 1,
+            byteCount: 80
+        )
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: acceptedRow, presentation: selected, avatarAsset: rev1)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 2)
+        ))
+        let accepted = try #require(model.items.first)
+        #expect(!accepted.row.pendingConfirmation)
+        #expect(accepted.avatarAsset?.contentRevision == 1)
+        #expect(state.pendingInviteAvatarReveals.showsAvatars(
+            pendingInvite: accepted.row.pendingConfirmation,
+            account: state.activeAccountRef,
+            groupIdHex: accepted.id
+        ))
+
+        let rev2 = AvatarAssetFfi(
+            target: "peer-target",
+            reference: "ref-alice",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 2,
+            byteCount: 95
+        )
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: acceptedRow, presentation: selected, avatarAsset: rev2)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 3)
+        ))
+        #expect(model.items.first?.avatarAsset?.contentRevision == 2)
+
+        let removedPresentation = ConversationPresentationFfi(
+            title: .literal(text: "Alice"),
+            avatar: .placeholder(stableSeed: peer, source: .peerFallback),
+            titleSource: .peerProfile,
+            avatarSource: .peerFallback,
+            peerId: peer,
+            resolution: .lastKnown
+        )
+        model.applyPresentedSnapshot(PresentedChatListSnapshotFfi(
+            rows: [PresentedChatRowFfi(row: acceptedRow, presentation: removedPresentation, avatarAsset: nil)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 4)
+        ))
+        #expect(model.items.first?.avatarAsset == nil)
+        #expect(model.items.first?.avatarURL == nil)
     }
 }

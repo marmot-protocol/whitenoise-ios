@@ -315,6 +315,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     let rejectionKind: MediaAttachmentRejectionKindFfi?
     var localTarget: AttachmentLocalTargetFfi?
     var sourceHint: AttachmentSourceHint?
+    var ownerMessageIdHex: String?
     var demand = AttachmentDemand.automatic
     var previewByteLimit: Int?
 
@@ -355,16 +356,39 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         self.localTarget = localTarget
     }
 
+    /// MDK's byte-verified attachment kind when the decrypted bytes have been inspected.
+    var verifiedKind: AttachmentKindFfi? = nil
+
+    /// Non-`.unknown` verified kind; `.unknown` falls back to `mediaType` so
+    /// formats outside MDK's signature table (e.g. `.mov`, `.webm`, FLAC) still render.
+    private var actionableVerifiedKind: AttachmentKindFfi? {
+        guard let verifiedKind, verifiedKind != .unknown else { return nil }
+        return verifiedKind
+    }
+
+    var effectiveMediaType: String {
+        actionableVerifiedKind?.verifiedMediaType ?? mediaType
+    }
+
     var isImage: Bool {
-        MediaAttachmentPolicy.isDecodableImageMediaType(mediaType)
+        if let verified = actionableVerifiedKind {
+            return verified.isImage
+        }
+        return MediaAttachmentPolicy.isDecodableImageMediaType(mediaType)
     }
 
     var isGIF: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/gif"
+        if let verified = actionableVerifiedKind {
+            return verified == .gif
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/gif"
     }
 
     var isWebP: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/webp"
+        if let verified = actionableVerifiedKind {
+            return verified == .webp
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType) == "image/webp"
     }
 
     var supportsAnimatedPlayback: Bool {
@@ -377,11 +401,17 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     }
 
     var isVideo: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("video/")
+        if let verified = actionableVerifiedKind {
+            return verified == .mp4
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("video/")
     }
 
     var isAudio: Bool {
-        MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("audio/")
+        if let verified = actionableVerifiedKind {
+            return verified.isAudio
+        }
+        return MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("audio/")
     }
 
     struct InlineRow: Identifiable {
@@ -459,11 +489,11 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     }
 
     var isDocument: Bool {
-        MediaAttachmentKind.classify(mediaType: mediaType, fileName: fileName) == .document
+        kind == .document
     }
 
     var kind: MediaAttachmentKind {
-        MediaAttachmentKind.classify(mediaType: mediaType, fileName: fileName)
+        MediaAttachmentKind.classify(mediaType: effectiveMediaType, fileName: fileName)
     }
 
     var rejectionMessage: String? {
@@ -477,7 +507,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         outcomes.map { outcome in
             switch outcome {
             case .accepted(let index, let reference):
-                var item = displayItem(reference: reference, index: index, ownerId: ownerId)
+                var item = displayItem(reference: reference, index: index, ownerId: ownerId, messageId: messageId)
                 if let messageId, !messageId.isEmpty, sourceMessageId != nil || resolveMissingSource {
                     item.sourceHint = AttachmentSourceHint(messageID: messageId, slot: index)
                 }
@@ -498,10 +528,11 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
 
     static func displayItems(
         from references: [MediaAttachmentReferenceFfi],
-        ownerId: String
+        ownerId: String,
+        messageId: String? = nil
     ) -> [MessageMediaAttachment] {
         references.enumerated().map { index, reference in
-            displayItem(reference: reference, index: UInt32(clamping: index), ownerId: ownerId)
+            displayItem(reference: reference, index: UInt32(clamping: index), ownerId: ownerId, messageId: messageId)
         }
     }
 
@@ -509,11 +540,19 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         [ownerId, reference.plaintextSha256, String(reference.sourceEpoch), String(index)].joined(separator: ":")
     }
 
-    private static func displayItem(reference: MediaAttachmentReferenceFfi, index: UInt32, ownerId: String) -> MessageMediaAttachment {
-        MessageMediaAttachment(
+    private static func displayItem(
+        reference: MediaAttachmentReferenceFfi,
+        index: UInt32,
+        ownerId: String,
+        messageId: String? = nil
+    ) -> MessageMediaAttachment {
+        // Prefer MDK's display-safe file name; fall back to local sanitization
+        // when absent (e.g., locally synthesized fixtures before MDK populates it).
+        let rawName = reference.displayName.isEmpty ? reference.fileName : reference.displayName
+        var item = MessageMediaAttachment(
             id: displayItemID(reference: reference, index: index, ownerId: ownerId),
             reference: reference,
-            fileName: displayFileName(reference.fileName),
+            fileName: displayFileName(rawName),
             mediaType: reference.mediaType,
             dim: reference.dim,
             localData: nil,
@@ -522,10 +561,29 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
             waveformSamples: [],
             displayIndex: index
         )
+        if let messageId, !messageId.isEmpty {
+            item.ownerMessageIdHex = messageId
+        }
+        return item
     }
 
+    /// Separators stripped when extracting a display file-name leaf, including
+    /// ASCII slashes and common Unicode slash lookalikes.
+    private static let fileNamePathSeparators: Set<Unicode.Scalar> = [
+        "/", "\\",
+        "\u{2044}", // FRACTION SLASH
+        "\u{2215}", // DIVISION SLASH
+        "\u{29F8}", // BIG SOLIDUS
+        "\u{FF0F}", // FULLWIDTH SOLIDUS
+        "\u{FF3C}", // FULLWIDTH REVERSE SOLIDUS
+    ]
+
     static func displayFileName(_ raw: String) -> String {
-        ContentSanitizer.compactSingleLine(raw, maxLength: MessageSemantics.maxImetaFileNameBytes)
+        let leaf = raw.unicodeScalars
+            .split(whereSeparator: { fileNamePathSeparators.contains($0) })
+            .last
+            .map { String(String.UnicodeScalarView($0)) } ?? raw
+        return ContentSanitizer.compactSingleLine(leaf, maxLength: MessageSemantics.maxImetaFileNameBytes)
             ?? "Attachment"
     }
 
@@ -612,7 +670,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
         MessageMediaAttachment(
             id: id,
             reference: nil,
-            fileName: fileName,
+            fileName: MessageMediaAttachment.displayFileName(fileName),
             mediaType: mediaType,
             dim: dim,
             localData: data,
@@ -1052,7 +1110,14 @@ nonisolated enum MediaDraftProcessor {
     static func preparedVoiceAttachment(from recording: VoiceRecordingResult) async throws -> MediaDraftAttachment {
         try await Task.detached(priority: .userInitiated) { () throws -> MediaDraftAttachment in
             defer { try? FileManager.default.removeItem(at: recording.url) }
+            try Task.checkCancellation()
+            guard recording.durationSeconds.isFinite, recording.durationSeconds > 0 else {
+                throw Failure.encodingFailed
+            }
             let data = try Data(contentsOf: recording.url)
+            guard !data.isEmpty else {
+                throw Failure.encodingFailed
+            }
             guard data.count <= maxAttachmentBytes else {
                 throw Failure.attachmentTooLarge(data.count)
             }
@@ -1263,13 +1328,18 @@ nonisolated enum MediaDraftProcessor {
 
     /// Decodes an image bounded directly to `maxPixelSize` via ImageIO so a
     /// high-megapixel photo never allocates a full-resolution raster bitmap
-    /// before downscaling and metadata stripping.
+    /// before downscaling and metadata stripping. The user picked these bytes,
+    /// so any raster format ImageIO reads is accepted, unlike a peer's image.
     static func decodedBoundedImage(
         from data: Data,
         maxPixelSize: CGFloat
     ) -> UIImage? {
-        RemoteImageDecoder.decodedDownsampledImage(
-            from: data,
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }),
+              type.conforms(to: .image), !type.conforms(to: .svg)
+        else { return nil }
+        return RemoteImageDecoder.downsampledImage(
+            of: source,
             maxPixelSize: max(1, Int(maxPixelSize.rounded(.up))),
             scale: 1,
             shouldCacheImmediately: false

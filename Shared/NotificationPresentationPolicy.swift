@@ -53,6 +53,7 @@ nonisolated enum NotificationPresentationPolicy {
         notifyMode: (String, String) -> ChatNotifyMode = { _, _ in .all },
         mentionsBreakThroughMute: Bool = false,
         nickname: (String, String) -> String? = { _, _ in nil },
+        knownName: (String) -> String? = { _ in nil },
         previewMode: NotificationPreviewMode = .senderAndMessage
     ) -> NotificationServiceRenderDecision {
         switch collection.status {
@@ -82,6 +83,7 @@ nonisolated enum NotificationPresentationPolicy {
                   let primary = LocalNotificationProjection.makePresentation(
                       for: primaryUpdate,
                       nickname: nickname,
+                      knownName: knownName,
                       previewMode: previewMode
                   )
             else {
@@ -92,6 +94,7 @@ nonisolated enum NotificationPresentationPolicy {
                 additionalPresentations: boundedAdditionalPresentations(
                     from: Array(allowedUpdates.dropFirst()),
                     nickname: nickname,
+                    knownName: knownName,
                     previewMode: previewMode
                 )
             )
@@ -150,6 +153,7 @@ nonisolated enum NotificationPresentationPolicy {
     static func boundedAdditionalPresentations(
         from additionalUpdates: [NotificationUpdateFfi],
         nickname: (String, String) -> String? = { _, _ in nil },
+        knownName: (String) -> String? = { _ in nil },
         previewMode: NotificationPreviewMode = .senderAndMessage
     ) -> [LocalNotificationPresentation] {
         guard additionalUpdates.count > maxAdditionalPresentations + 1 else {
@@ -157,6 +161,7 @@ nonisolated enum NotificationPresentationPolicy {
                 LocalNotificationProjection.makePresentation(
                     for: $0,
                     nickname: nickname,
+                    knownName: knownName,
                     previewMode: previewMode
                 )
             }
@@ -168,6 +173,7 @@ nonisolated enum NotificationPresentationPolicy {
             LocalNotificationProjection.makePresentation(
                 for: $0,
                 nickname: nickname,
+                knownName: knownName,
                 previewMode: previewMode
             )
         }

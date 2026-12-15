@@ -32,9 +32,26 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
   the place to fix call sites a `minor` RC breaks: read `rc/integration-notes.md` and the PR's
   list of breaking UniFFI changes, push fixes to that branch. The workflow stops replacing the
   branch once it holds commits by anyone else.
-- **Before handing work off**, run `just precommit` (or at least `./scripts/lint.sh`,
-  `just check-marmotkit`, and `./scripts/test.sh`) and report what failed rather than calling
-  it done. CI's required statuses are `Lint result` and `Tests result` (both stay credential-free).
+- **Local-first verification and CI split.** GitHub Actions macOS / `xcode-27` runner capacity is
+  limited, so `.github/workflows/ios-ci.yml` (credential-free) runs two lanes behind the single
+  required `"PR Checks"` status:
+  - **PRs targeting `develop`**: lightweight `Static checks` only (`just checks`: MarmotKit
+    provenance & release channel, `scripts/tests`, localization catalog, SwiftLint) on 1 `macos-15`
+    runner (~1–2 min, never touches `xcode-27`). **PR CI on `develop` does not run the simulator
+    test suite** (except the automated `automation/marmotkit-rc` bump PR, which runs `Full CI`).
+  - **Post-merge `develop`/`master` pushes, PRs targeting `master`, `automation/marmotkit-rc`
+    bump PRs, daily schedule, and manual dispatch**: single-lane `Full CI` on 1 `xcode-27` runner
+    (serial: static checks → full simulator test suite; `develop` coalesces concurrent pushes so it
+    never takes more than one runner at a time, while `master` runs to completion).
+- **Verification workflow (mandatory for agents and developers):**
+  1. **While iterating — targeted + dependent tests:** Run `just checks` and use
+     `just test-only <Suite...>` to run the test suites for the files you changed *plus* the
+     dependent suites that cover your change's blast radius (see the blast-radius table in
+     [Tests](#tests)).
+  2. **Pre-PR verification gate:** After reviews / merge verdicts are in and right before opening
+     (or merging) a PR, run the full local gate `just precommit` (`just checks` + full `just test`)
+     and report anything that failed rather than calling it done. Because `develop` PR CI is
+     static-only, local `just precommit` is the real pre-merge gate.
 - The whole flow, GitHub Environments, secrets, and hotfixes:
   [docs/release-flow.md](docs/release-flow.md) and [docs/releases.md](docs/releases.md).
 
@@ -351,15 +368,21 @@ either device may look new to the other, so the Devices screen offers both sides
 Add a New Device (steps for the new device, waiting for its request) and Link to
 Another Device; sign-in rows open Add a New Device. "Signed in on another
 device?" is offered only on the device that finished setup in this launch
-(`NewDeviceLinkOffer`), and its Link action starts the link directly. Requests for
-the device's other signed-in profiles are read on their own `DeviceLinkChanged`,
-never answered, and offered as "Link a New Device?" (alert, Chats banner, Devices →
-Other Profiles); Review activates that profile, then presents the request there. A
-link request presents itself over any
-screen until the user acts or puts it away; it stays on the Devices screen and the
-Chats banner. As on the Mac, so does one MDK can't link yet (rate limited, needs an
-update, too many devices, competing requests): it says why and offers only Not Now,
-which declines it. Link to Another Device stays offered on a device that already has a
+(`NewDeviceLinkOffer`), and its Link action starts the link directly. Requests for the device's other signed-in profiles are read on their own
+`DeviceLinkChanged`, never answered automatically, and surfaced only through
+explicit entry points (the Chats banner and Devices → Other Profiles), never an
+unsolicited alert; Review activates that profile, then presents the request
+there. Incoming link requests never auto-present an approval sheet over the
+current screen; they surface in the Chats banner and Devices → Link Requests and
+open only when the user explicitly taps one (including one MDK can't link yet—rate
+limited, needs an update, too many devices, competing requests—which explains why
+and offers only Not Now to decline it). An already-opened approval sheet stays
+open until MDK clears its request or the user dismisses it, never advancing
+automatically to another request; Link waits 1 second after confirmation emoji
+appear before enabling. Repeated unanswered or declined requests within a 1-hour
+window escalate a waiting Chats banner to the repeated-request warning
+(`DeviceLinkRepeatedRequestTracker` is an in-memory UI heuristic cleared on
+relaunch, not durable MDK security state). Link to Another Device stays offered on a device that already has a
 device list; linking it there moves it. Devices → Moving This Device shows each of MDK's
 `moves` and, for old devices it recognizes (`questionSuppressed`), says to link them from
 that device, with Dismiss (`dismissDeviceGroupMoveSibling`). While a link this device
@@ -624,17 +647,37 @@ Do not add a second storage path for data Marmot already owns.
 
 ## Tests
 
-- Locally and on CI, `scripts/test.sh` runs the whole suite (the Staging
-  scheme's test target); CI runs it on every master push and on pull requests
-  that change a test input. The required "Tests result" check also passes
-  when a PR's filter finds no test input, so add new inputs to the `case`
-  list in `tests.yml` (likewise `lint.yml`). To iterate on one suite, pass `-only-testing:` to `xcodebuild` and run the
-  whole suite before pushing.
+- Locally and in `Full CI` (`.github/workflows/ios-ci.yml`), `just test`
+  (`scripts/test.sh`) runs the whole suite (the Staging scheme's test target).
+  During local iteration, run targeted + dependent suites with `just test-only`
+  (it prepends `whitenoise-iosTests/` automatically and fails loudly if the
+  filter matches 0 tests):
+
+  ```sh
+  just test-only AppContainerConfigTests AppLockTests
+  just test-only 'AppContainerConfigTests/someTestName()'
+  ```
+
+  Expand from your direct unit tests to dependent suites based on change blast
+  radius, then run full `just precommit` before opening or merging a PR:
+
+  | Changed area | Direct & dependent suites to run during iteration |
+  | --- | --- |
+  | `Core/` (AppState, MarmotClient, runtime lifecycle, notifications) | Direct `*Tests` + `AppStateBootstrapTests`, `AppStateGateTests`, `AppStatePhaseRoutingTests`, `RuntimeOwnershipTests`, `NotificationSubscriptionRetryTests` |
+  | `Chats/` (chat list, previews, search, bulk leave, viewport) | Direct `*Tests` + `ChatListSearchTests`, `ChatListSelectionTests`, `ChatListViewportTests`, `ChatListPreviewCacheTests`, `ChatListDraftHandoffTests` |
+  | `Conversation/` (timeline, composer, drafts, reactions, polls, search, media) | Direct `*Tests` + `ConversationTimelineProjectionTests`, `ConversationWindowBindingTests`, `ConversationDraftStoreTests`, `ConversationSearchEngineTests`, `PollPresentationTests`, `CustomEmojiResolverTests`, `StickerAssetStoreTests` |
+  | `Group/` (invites, member outcomes, advisories, retention, moderation) | Direct `*Tests` + `GroupChangeAdvisoryTests`, `GroupChangeNoticeTests`, `GroupManagementPresentationTests`, `GroupMemberOutcomePresentationTests`, `ModerationReportTests` |
+  | `Conversation/` media, attachments, handoff, caches | Direct `*Tests` + `AttachmentHandoffTests`, `AttachmentPolicyBridgeTests`, `AttachmentPolicyBridgeWiringTests`, `ConversationMediaPrefetcherTests` |
+  | `Onboarding/` & `Profile/` | Direct `*Tests` + `AccountSetupTests`, `AccountSetupRuntimeTests`, `AccountSetupRelayRepairTests`, `ProfileEditSaveTests`, `ProfileReferenceResolutionTests` |
+  | `Devices/` & `Settings/` | Direct `*Tests` + `DeviceLinkStoreTests`, `DeviceLinkPresentationTests`, `DeviceSettingsFlowTests`, `RelaySettingsTests`, `SettingsModelDeinitializationTests` |
+  | `Shared/` & `NotificationServiceExtension/` | Direct `*Tests` + `AppContainerConfigTests`, `NotificationServiceProjectionTests`, `NotificationServiceWakeCoordinatorTests`, `NotificationPresentationTests`, `LocalNotificationSuppressionPolicyTests` |
+  | `Shared/Localizable.xcstrings`, `Config/`, `scripts/`, `Packages/MarmotKit/` | `just checks` (`scripts/lint.sh`, `check-marmotkit-bindings.py`, `check-marmotkit-channel.sh`, `scripts/tests`) + affected feature suites |
+
 - Tests that open or start a Marmot runtime take
   `.marmotRuntimeConcurrencyLimit`; never combine it with `.timeLimit`, which
   would count time queued behind the gate.
 - The gate allows `max(1, cores/4)` runtimes. CI pins
-  `TEST_RUNNER_WN_TEST_GATE_CORES=3` in `tests.yml`, so it runs 1 permit on
+  `TEST_RUNNER_WN_TEST_GATE_CORES=3` in `ios-ci.yml`, so it runs 1 permit on
   any runner; the same setting reproduces CI's single permit locally. It
   changes only the permit count, not the CPUs the simulator gets.
 - On CI, `scripts/test.sh` boots the simulator after the build instead of

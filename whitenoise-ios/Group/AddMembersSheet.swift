@@ -8,8 +8,9 @@ import MarmotKit
 struct AddMembersSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let normalize: (String) async throws -> MemberRefFfi
-    let onSubmit: ([String]) async throws -> Void
+    let onSubmit: (GroupInviteSubmission) async throws -> Void
     var excludedAccountIds: Set<String> = []
     var excludedMemberMessage = AddMembersPresentation.existingMemberMessage
 
@@ -88,10 +89,8 @@ struct AddMembersSheet: View {
                         .disabled(model.isInviting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(model.isInviting ? L10n.string("Inviting…") : L10n.string("Invite")) {
-                        Task {
-                            await model.invite(onSubmit: onSubmit, dismiss: { dismiss() })
-                        }
+                    Button("Next") {
+                        model.beginReview()
                     }
                     .disabled(!AddMembersPresentation.canInvite(
                         stagedCount: model.selection.count,
@@ -99,7 +98,9 @@ struct AddMembersSheet: View {
                     ))
                 }
             }
-            .interactiveDismissDisabled(model.isInviting)
+            .navigationDestination(isPresented: $model.isReviewing) {
+                reviewView
+            }
             .task {
                 await model.directory.load(using: appState)
                 updateUserSearch()
@@ -115,10 +116,6 @@ struct AddMembersSheet: View {
             .onChange(of: appState.profileRefreshGeneration) { _, _ in
                 model.directory.refreshSearchFields(using: appState)
             }
-            .onDisappear {
-                model.userSearch.cancel()
-                model.cancelMemberKeyPackagePrewarm()
-            }
             .fullScreenCover(isPresented: $showScanner) {
                 ScannerSheet { raw in
                     showScanner = false
@@ -127,10 +124,97 @@ struct AddMembersSheet: View {
                 .appAppearance()
             }
         }
+        .interactiveDismissDisabled(model.isInviting)
+        .onDisappear {
+            model.userSearch.cancel()
+            model.cancelMemberKeyPackagePrewarm()
+        }
     }
 
     private var selectedAccountIds: Set<String> {
         Set(model.selection.members.map { $0.accountIdHex.lowercased() })
+    }
+
+    private var reviewView: some View {
+        List {
+            Section {
+                ForEach(model.selection.members, id: \.accountIdHex) { member in
+                    reviewRow(for: member)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            if !model.isInviting {
+                                Button("Remove", role: .destructive) {
+                                    if model.remove(accountIdHex: member.accountIdHex) {
+                                        scheduleMemberKeyPackagePrewarm()
+                                    }
+                                }
+                            }
+                        }
+                }
+            } header: {
+                Text("Invitees")
+            } footer: {
+                Text("Invited admins can manage members, edit group info, and change group settings.")
+            }
+
+            if let error = model.error {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Review Invite")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(model.isInviting)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(model.isInviting ? L10n.string("Inviting…") : L10n.string("Invite")) {
+                    Task {
+                        await model.invite(onSubmit: onSubmit, dismiss: { dismiss() })
+                    }
+                }
+                .disabled(!AddMembersPresentation.canInvite(
+                    stagedCount: model.selection.count,
+                    isInviting: model.isInviting
+                ))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func reviewRow(for member: MemberRefFfi) -> some View {
+        let roleBinding = Binding(
+            get: { model.role(for: member.accountIdHex) },
+            set: { model.setRole($0, for: member.accountIdHex) }
+        )
+        let rolePicker = Picker(L10n.string("Role"), selection: roleBinding) {
+            ForEach(GroupInviteRole.allCases, id: \.self) { role in
+                Text(role.label).tag(role)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .disabled(model.isInviting)
+        .accessibilityLabel(L10n.string("Role"))
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                RecipientRow(accountIdHex: member.accountIdHex) { EmptyView() }
+                HStack {
+                    Text("Role")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    rolePicker
+                }
+            }
+            .padding(.vertical, 2)
+        } else {
+            RecipientRow(accountIdHex: member.accountIdHex) {
+                rolePicker
+            }
+        }
     }
 
     private func excludedMessage(for accountIdHex: String) -> String {

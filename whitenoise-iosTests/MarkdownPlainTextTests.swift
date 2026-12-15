@@ -35,9 +35,11 @@ struct MarkdownPlainTextTests {
     @Test func linksReduceToLabelsAndImagesToAlt() {
         let flattened = MarkdownPlainText.flatten(doc([
             .paragraph(inlines: [
-                .link(dest: "https://example.com", title: nil, children: [.text(content: "label")], classification: .web),
+                .link(dest: "https://example.com", title: nil, children: [.text(content: "label")], classification: .web,
+                      verdict: externalLinkVerdict("https://example.com")),
                 .image(dest: "https://example.com/i.png", title: nil, alt: [.text(content: "alt")], classification: .web),
-                .autolink(url: "https://auto.example", kind: .uri, classification: .web),
+                .autolink(url: "https://auto.example", kind: .uri, classification: .web,
+                          verdict: externalLinkVerdict("https://auto.example")),
             ])
         ]))
         #expect(flattened == "label alt https://auto.example")

@@ -53,12 +53,29 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
     }
 }
 
+/// Settings pages that regular width shows in the chat split's detail column.
+enum SettingsDetailDestination: Equatable {
+    case shareAndConnect
+    case devices
+}
+
+/// Every sidebar row, so the one last opened or tapped keeps the selection grey.
+private enum SettingsRow: Hashable {
+    case activeProfile
+    case addProfile
+    case switchProfile
+    case destination(SettingsDestination)
+    case deleteProfile
+    case signOut
+}
+
 struct SettingsView: View {
     // Nil only for the disabled Settings background while a profile is being chosen.
     var chatsViewModel: ChatsListViewModel? = nil
 
     @Environment(ConversationSpeech.self) private var conversationSpeech: ConversationSpeech?
     @Environment(AppState.self) private var appState
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showDeleteProfile = false
     @State private var showAccounts = false
     @State private var addProfileAfterSwitcherCloses = false
@@ -66,9 +83,14 @@ struct SettingsView: View {
     var recordsScreenView = true
     @State private var supportEntry = SupportChatEntryModel()
     @State private var supportRequestID: UUID?
+    @State private var selectedRow: SettingsRow?
+    @State private var showActiveProfile = false
+    /// Regular width: Devices and Share and Connect open in the detail column
+    /// instead of pushing within the sidebar. Nil where the list is a phone stack.
+    var onShowInDetail: ((SettingsDetailDestination) -> Void)? = nil
 
     var body: some View {
-        Form {
+        List(selection: $selectedRow) {
             Section {
                 activeProfileRow
                 profileManagementRow
@@ -91,30 +113,45 @@ struct SettingsView: View {
 
             Section {
                 Button {
+                    selectedRow = .deleteProfile
                     showDeleteProfile = true
                 } label: {
                     Label("Delete Profile", systemImage: "trash")
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(SidebarPalette.label)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(.rect)
                 }
                 .disabled(appState.activeAccount == nil || appState.isAccountExitInProgress)
+                .listRowBackground(rowBackground(.deleteProfile))
                 .accessibilityIdentifier("settings.deleteProfile")
 
                 Button {
+                    selectedRow = .signOut
                     appState.accountExitIntent = .signOut
                 } label: {
                     Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(SidebarPalette.label)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(.rect)
                 }
                 .disabled(appState.activeAccount == nil || appState.isAccountExitInProgress)
+                .listRowBackground(rowBackground(.signOut))
                 .accessibilityIdentifier("settings.signOut")
             } footer: {
                 Text("White Noise · \(appVersion)")
                     .frame(maxWidth: .infinity)
             }
+        }
+        .listStyle(.insetGrouped)
+        .navigationDestination(isPresented: $showActiveProfile) {
+            if let active = appState.activeAccount {
+                ShareAndConnectView(accountIdHex: active.accountIdHex)
+            }
+        }
+        .task {
+            guard let onShowInDetail, selectedRow == nil, appState.activeAccount != nil else { return }
+            selectedRow = .activeProfile
+            onShowInDetail(.shareAndConnect)
         }
         .navigationDestination(isPresented: $showDeleteProfile) {
             SignOutView(intent: .deleteProfile) {
@@ -179,17 +216,24 @@ struct SettingsView: View {
     @ViewBuilder
     private var activeProfileRow: some View {
         if let active = appState.activeAccount {
-            NavigationLink {
-                ShareAndConnectView(accountIdHex: active.accountIdHex)
+            Button {
+                selectedRow = .activeProfile
+                if let onShowInDetail {
+                    onShowInDetail(.shareAndConnect)
+                } else {
+                    showActiveProfile = true
+                }
             } label: {
                 HStack {
                     AccountIdentitySummary(account: active, avatarSize: 56, spacing: nil)
                     Spacer()
                     Image(systemName: "qrcode")
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(SidebarPalette.label)
                         .accessibilityHidden(true)
                 }
+                .contentShape(.rect)
             }
+            .listRowBackground(rowBackground(.activeProfile))
             .accessibilityLabel(
                 L10n.formatted(
                     "Open Share and Connect for %@",
@@ -203,15 +247,18 @@ struct SettingsView: View {
     private var profileManagementRow: some View {
         if inactiveAccounts.isEmpty {
             Button {
+                selectedRow = .addProfile
                 onAddProfile()
             } label: {
                 Label("Add Profile", systemImage: "person.crop.circle.badge.plus")
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(SidebarPalette.label)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
             }
+            .listRowBackground(rowBackground(.addProfile))
         } else if inactiveAccounts.count == 1, let alternate = inactiveAccounts.first {
             Button {
+                selectedRow = .switchProfile
                 showAccounts = true
             } label: {
                 HStack {
@@ -231,12 +278,14 @@ struct SettingsView: View {
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(SidebarPalette.label)
                 .contentShape(.rect)
             }
             .accessibilityValue(appState.shortNpub(forAccountIdHex: alternate.accountIdHex))
+            .listRowBackground(rowBackground(.switchProfile))
         } else {
             Button {
+                selectedRow = .switchProfile
                 showAccounts = true
             } label: {
                 HStack {
@@ -250,9 +299,10 @@ struct SettingsView: View {
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(SidebarPalette.label)
                 .contentShape(.rect)
             }
+            .listRowBackground(rowBackground(.switchProfile))
         }
     }
 
@@ -262,13 +312,27 @@ struct SettingsView: View {
                 Group {
                     if destination == .support {
                         supportRow
+                    } else if destination == .devices, let onShowInDetail {
+                        Button {
+                            selectedRow = .destination(.devices)
+                            onShowInDetail(.devices)
+                        } label: {
+                            Label(destination.title, systemImage: destination.symbol)
+                                .foregroundStyle(SidebarPalette.label)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(.rect)
+                        }
+                        .tag(SettingsRow.destination(destination))
+                        .listRowBackground(destinationRowBackground(destination))
                     } else {
                         NavigationLink {
                             destinationView(destination)
                         } label: {
                             Label(destination.title, systemImage: destination.symbol)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(SidebarPalette.label)
                         }
+                        .tag(SettingsRow.destination(destination))
+                        .listRowBackground(destinationRowBackground(destination))
                     }
                 }
                 .accessibilityIdentifier("settings.\(destination.rawValue)")
@@ -278,11 +342,12 @@ struct SettingsView: View {
 
     private var supportRow: some View {
         Button {
+            selectedRow = .destination(.support)
             supportRequestID = UUID()
         } label: {
             HStack {
                 Label("Chat with support", systemImage: "message")
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(SidebarPalette.label)
                 Spacer()
                 if supportEntry.isLoading {
                     ProgressView()
@@ -294,8 +359,8 @@ struct SettingsView: View {
             }
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
         .disabled(supportEntry.isLoading)
+        .listRowBackground(rowBackground(.destination(.support)))
     }
 
     @ViewBuilder
@@ -316,6 +381,18 @@ struct SettingsView: View {
             DonateView()
         case .developerTools: DeveloperToolsSettingsView()
         }
+    }
+
+    /// Selected navigation rows keep the system highlight alone, without our fill's outline.
+    private func destinationRowBackground(_ destination: SettingsDestination) -> Color? {
+        selectedRow == .destination(destination) ? nil : rowBackground(.destination(destination))
+    }
+
+    /// Light mode paints every row white; the selected row keeps the grey indicator.
+    /// Dark mode keeps the system card fill.
+    private func rowBackground(_ row: SettingsRow) -> Color? {
+        if selectedRow == row { return SidebarPalette.selectionBackground }
+        return colorScheme == .light ? Color.white : nil
     }
 
     private var inactiveAccounts: [AccountSummaryFfi] {
@@ -359,7 +436,7 @@ struct AccountIdentitySummary: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(appState.displayName(forAccountIdHex: account.accountIdHex))
                     .font(.headline)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(SidebarPalette.label)
                 Text(appState.shortNpub(forAccountIdHex: account.accountIdHex))
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)

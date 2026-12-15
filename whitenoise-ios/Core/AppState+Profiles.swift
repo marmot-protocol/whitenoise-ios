@@ -79,29 +79,6 @@ extension AppState {
         return contactIsLocalAccount ? nil : activeAccountIdHex
     }
 
-    /// Pure resolution of the best known display name from its three sources, in
-    /// priority order: the fetched kind:0 profile, the runtime's projected name,
-    /// then a local account's own label. Extracted so the precedence is unit
-    /// testable without a profile store.
-    static func resolvedKnownDisplayName(
-        profile: UserProfileMetadataFfi?,
-        projectedName: String?,
-        localAccountLabel: String?
-    ) -> String? {
-        if let profile, let name = ContentSanitizer.displayName(profile.displayName ?? profile.name) {
-            return name
-        }
-        if let name = ContentSanitizer.displayName(projectedName) {
-            return name
-        }
-        // Sanitize the local label too: a whitespace/control-only label would
-        // otherwise render blank and suppress the npub fallback.
-        if let label = ContentSanitizer.displayName(localAccountLabel) {
-            return label
-        }
-        return nil
-    }
-
     /// Best-effort display name. Prefers the known name, then canonical npub.
     @MainActor
     func displayName(forAccountIdHex id: String) -> String {

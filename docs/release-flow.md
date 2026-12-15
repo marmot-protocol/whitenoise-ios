@@ -105,7 +105,7 @@ a database with a Stable release.
 
 ## GitHub Environments, secrets, and rulesets
 
-`lint.yml` and `tests.yml` stay completely credential-free. Release workflows run
+`ios-ci.yml` stays completely credential-free. Release workflows run
 `scripts/ci/archive-and-upload.sh`: they archive unsigned (`CODE_SIGNING_ALLOWED=NO`, because
 the iOS SDK forbids ad-hoc signing and unsigned archives avoid minting ephemeral Development
 certificates), verify analytics configuration (`scripts/check-analytics-release-config.py`),
@@ -146,9 +146,9 @@ and upload the verified `.ipa` with `xcrun altool`.
 - `develop` is the default branch, so pull requests target it and GitHub runs scheduled workflows
   (`marmotkit-rc-bump.yml`, `ios-staging-nightly.yml`) from its copy.
 - **Branch ruleset (`safe master`):** explicitly targets `refs/heads/master` and
-  `refs/heads/develop`: no deletion or force-push, pull requests only, `Lint result` and
-  `Tests result` required, `merge`, `squash`, and `rebase` allowed (regular `merge` is required
-  for `release/*` → `master` and `master` → `develop`).
+  `refs/heads/develop`: no deletion or force-push, pull requests only, `PR Checks` required,
+  `merge`, `squash`, and `rebase` allowed (regular `merge` is required for `release/*` → `master`
+  and `master` → `develop`).
 - **Branch ruleset (`Require signed commits on all branches`):** every branch requires signed
   commits. The RC bump workflow commits through GitHub's API (`scripts/ci/signed-commit.py`).
 - **Tag rulesets:**

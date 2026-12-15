@@ -79,6 +79,30 @@ nonisolated enum MessageActionsPresentation {
     }
 }
 
+/// Which message actions stay offered while the app reconnects after returning
+/// from the background. Sending itself still waits until the app is ready.
+nonisolated enum MessageActionsReconnect {
+    /// `lastLiveCanSend` is the capability from the last window header that had a live epoch.
+    static func offersSendActions(
+        canSendNow: Bool, isSubscribed: Bool, hasLiveEpoch: Bool, isLocallyReset: Bool,
+        isInactive: Bool, lastLiveCanSend: Bool?
+    ) -> Bool {
+        canSendNow || ((!isSubscribed || !hasLiveEpoch) && !isLocallyReset && !isInactive && lastLiveCanSend == true)
+    }
+
+    /// Block stays offered while the block list is loading; a saving or uncertain
+    /// change keeps it hidden as before.
+    static func offersBlock(canMutate: Bool, isLoaded: Bool, hasPendingChange: Bool) -> Bool {
+        canMutate || (!isLoaded && !hasPendingChange)
+    }
+
+    /// Whether a queued reaction may run now. A queued removal can open the
+    /// reaction details, and the next queued action must not replace that view.
+    static func canRunQueuedReaction(canSendMessages: Bool, isReactionDetailsOpen: Bool) -> Bool {
+        canSendMessages && !isReactionDetailsOpen
+    }
+}
+
 nonisolated struct MessageActionsOverlayLayout: Equatable {
     let groupTop: CGFloat
     let previewHeight: CGFloat

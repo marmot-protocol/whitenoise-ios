@@ -62,8 +62,13 @@ struct AppearanceSettingsView: View {
                         set: { linkPreviewSettings.setShowsPreviews($0) }
                     )
                 )
+                .disabled(linkPreviewSettings.isRestrictedByLockdownMode)
             } footer: {
-                Text("Show link titles and images in chats. Loading previews shares your IP address with the linked website and image host.")
+                if linkPreviewSettings.isRestrictedByLockdownMode {
+                    Text("Link previews are off while Lockdown Mode is on.")
+                } else {
+                    Text("Show link titles and images in chats. Loading previews shares your IP address with the linked website and image host.")
+                }
             }
 
             if #available(iOS 26.0, *) {

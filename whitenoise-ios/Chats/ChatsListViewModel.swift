@@ -75,6 +75,16 @@ final class ChatsListViewModel {
         category: "Performance"
     )
 
+    enum ManualUnreadOutcome: Equatable {
+        /// Marmot accepted the write and the row it returned was applied.
+        case applied
+        /// Marmot accepted the write, but the answer was not applied: the account,
+        /// the runtime or the task changed, or the chat's row changed during the call.
+        case superseded
+        /// The call could not be made, or Marmot reported an error.
+        case failed
+    }
+
     struct Item: Equatable, Identifiable {
         let row: ChatListRowFfi
         let avatarURL: URL?
@@ -100,6 +110,10 @@ final class ChatsListViewModel {
         let actions: ChatListRowActionsFfi?
         let searchHaystack: String
         let leaveRequestPending: Bool
+        /// MDK holds the avatars of an ended membership, or a blocked person's
+        /// picture, until asked; the row shows only what MDK already stored,
+        /// and so does every row until the block list says who is blocked.
+        let avatarsHeld: Bool
 
         init(
             row: ChatListRowFfi,
@@ -114,6 +128,7 @@ final class ChatsListViewModel {
             inviterAccountIdHex: String? = nil,
             isMuted: Bool = false,
             leaveRequestPending: Bool = false,
+            avatarsHeld: Bool = false,
             isBlockedDirectPeer: Bool = false,
             draftSummary: MessageDraftSummaryFfi? = nil,
             prepared: PresentedChatRowFfi? = nil,
@@ -142,6 +157,7 @@ final class ChatsListViewModel {
             self.inviterAccountIdHex = inviterAccountIdHex
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
+            self.avatarsHeld = avatarsHeld || row.selfMembership != .member || isBlockedDirectPeer
             self.previewText = previewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil
@@ -185,6 +201,7 @@ final class ChatsListViewModel {
         var isArchived: Bool { row.archived }
         var isDisbanding: Bool { row.disbanding }
         var isDisbanded: Bool { row.lifecycleState == .disbanded }
+        var isReinitialized: Bool { row.lifecycleState == .reinitialized }
         var selfMembership: SelfMembershipFfi { row.selfMembership }
         var isActiveMember: Bool {
             !leaveRequestPending
@@ -208,7 +225,7 @@ final class ChatsListViewModel {
                 leaveRequestPending: leaveRequestPending
             )
         }
-        var belongsToLeft: Bool { !isActiveMember || isDisbanding || isDisbanded }
+        var belongsToLeft: Bool { !isActiveMember || isDisbanding || isDisbanded || isReinitialized }
         var firstUnreadMessageIdHex: String? { row.firstUnreadMessageIdHex }
         var lastMessage: ChatListMessagePreviewFfi? { previewExpired ? nil : row.lastMessage }
         var projectedGroup: AppGroupRecordFfi {
@@ -244,6 +261,7 @@ final class ChatsListViewModel {
                 disbanding: row.disbanding,
                 disbandRequest: row.disbandRequest,
                 disbanded: row.lifecycleState == .disbanded,
+                reinitialized: row.lifecycleState == .reinitialized,
                 welcomerAccountIdHex: inviterAccountIdHex,
                 viaWelcomeMessageIdHex: nil
             )
@@ -659,7 +677,8 @@ final class ChatsListViewModel {
         let muteLookup = currentMuteLookup()
         return snapshot.rows.filter {
             !$0.row.pendingConfirmation && $0.row.selfMembership == .member
-                && !$0.row.leaveRequestPending && !$0.row.disbanding && $0.row.lifecycleState != .disbanded
+                && !$0.row.leaveRequestPending && !$0.row.disbanding
+                && $0.row.lifecycleState != .disbanded && $0.row.lifecycleState != .reinitialized
                 && ($0.row.hasUnread || $0.row.manuallyMarkedUnread)
         }.map { makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0) }
     }
@@ -724,6 +743,55 @@ final class ChatsListViewModel {
             return
         } catch {
             // The subscription remains authoritative and may still deliver it.
+        }
+    }
+
+    /// Opening a chat clears its manual unread reminder, as Mark Read does.
+    /// The conversation's read marker only calls Marmot when the read position
+    /// advances, so a reminder on an already-read chat would otherwise survive
+    /// the visit. A chat with unread messages is left to the read marker, whose
+    /// mark also clears the reminder. Best-effort: Mark Read still clears it.
+    func clearManualUnreadReminderOnOpen(groupIdHex: String) async {
+        guard let previousItem = item(groupIdHex: groupIdHex),
+              previousItem.row.manuallyMarkedUnread, previousItem.row.unreadCount == 0
+        else { return }
+        // The result is ignored. A newer row or a failure leaves the reminder to the
+        // subscription and to Mark Read.
+        await setManuallyUnread(groupIdHex: groupIdHex, manuallyUnread: false)
+    }
+
+    /// Sets or clears a chat's manual unread reminder and applies the row Marmot
+    /// returns. `.applied` means the row was applied. `.superseded` means Marmot
+    /// accepted the write but its answer was not applied, because the account,
+    /// the runtime or the task changed, or the chat's row changed during the call.
+    /// `.failed` means the call could not be made or Marmot reported an error.
+    @discardableResult
+    func setManuallyUnread(groupIdHex: String, manuallyUnread: Bool) async -> ManualUnreadOutcome {
+        guard let accountRef = currentAccount, let appState, appState.canUseLiveRuntimeWork else { return .failed }
+        do {
+            let generation = appState.runtimeGeneration
+            let startedRow = item(groupIdHex: groupIdHex)?.row
+            let row = try await projectionClient(appState).setChatManuallyUnread(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                manuallyUnread: manuallyUnread
+            )
+            guard !Task.isCancelled, currentAccount == accountRef,
+                  appState.runtimeGeneration == generation,
+                  // A newer row from the subscription wins; it carries the change too.
+                  item(groupIdHex: groupIdHex)?.row == startedRow
+            else { return .superseded }
+            if let row {
+                applyChatListRow(row)
+                // Keep the retained destination copy current: the window may drop this chat, and a stale copy
+                // would make every foreground resume send the same clear again.
+                if destinationItems[groupIdHex] != nil {
+                    destinationItems[groupIdHex] = itemByGroupId[groupIdHex]
+                }
+            }
+            return .applied
+        } catch {
+            return .failed
         }
     }
 
@@ -1077,11 +1145,17 @@ final class ChatsListViewModel {
     /// Direct peers this account blocks, from the live block-list
     /// subscription the inbox owns. Held only while the list is on screen.
     private(set) var blockedAccountIds: Set<String> = []
+    /// The account `blockedAccountIds` was loaded for. Rows of any other
+    /// account, including one just switched to, hold their avatars.
+    private var blockListAccount: String?
 
-    func applyBlockedAccounts(_ accountIdHexes: Set<String>) {
-        let normalized = Set(accountIdHexes.map { $0.lowercased() })
-        guard blockedAccountIds != normalized else { return }
+    /// `accountIdHexes` is `account`'s loaded block list, `nil` before it loads.
+    func applyBlockedAccounts(_ accountIdHexes: Set<String>?, account: String?) {
+        let normalized = Set((accountIdHexes ?? []).map { $0.lowercased() })
+        let loadedFor = accountIdHexes == nil ? nil : account
+        guard blockedAccountIds != normalized || blockListAccount != loadedFor else { return }
         blockedAccountIds = normalized
+        blockListAccount = loadedFor
         refreshDisplayProjections()
     }
 
@@ -1149,6 +1223,10 @@ final class ChatsListViewModel {
                 ChatMuteStore.isMuted(accountIdHex: $0, groupIdHex: row.groupIdHex, in: muteLookup.mutedChatKeys)
             } ?? false,
             leaveRequestPending: row.leaveRequestPending,
+            avatarsHeld: blockListAccount == nil || blockListAccount != currentAccount
+                || selected.flatMap(SelectedChatPresentation.avatarPeer).map {
+                    blockedAccountIds.contains($0.lowercased())
+                } == true,
             isBlockedDirectPeer: BlockedUsersPresentation.showsBlockedPeerPreview(
                 isDirectMessage: display.isDirectMessage,
                 directPeerAccountIdHex: display.directPeerAccountIdHex
@@ -1717,7 +1795,7 @@ final class ChatsListViewModel {
             pinnedPosition: nil,
             archived: group.archived,
             pendingConfirmation: group.pendingConfirmation,
-            lifecycleState: group.disbanded ? .disbanded : .stable,
+            lifecycleState: group.disbanded ? .disbanded : (group.reinitialized ? .reinitialized : .stable),
             disbanding: group.disbanding,
             disbandRequest: group.disbandRequest,
             title: title,

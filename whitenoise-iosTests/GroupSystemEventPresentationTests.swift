@@ -91,15 +91,62 @@ struct GroupSystemEventPresentationTests {
         #expect(display?.contains(padding) != true)
     }
 
-    @Test func displayTextUsesJsonTextFieldWhenStructuredDataMissing() {
+    @Test func displayTextUsesJsonTextFieldForUnknownSystemTypes() {
         let record = groupSystemRecord(
-            plaintext: #"{"v":1,"system_type":"member_added","text":"Member added"}"#
+            plaintext: #"{"v":1,"system_type":"future_change","text":"Something changed"}"#
         )
 
         #expect(
             GroupSystemEventPresentation.displayText(for: record, displayName: testDisplayName)
-                == "Member added"
+                == "Something changed"
         )
+    }
+
+    @Test func knownSystemTypesWithoutParticipantsAreLocalizedInsteadOfShowingMDKText() {
+        let mdkText = "MDK English fallback"
+        let expected: [(String, String)] = [
+            ("member_added", "Miembro añadido"),
+            ("member_removed", "Miembro eliminado"),
+            ("member_left", "Un miembro salió del grupo"),
+            ("admin_added", "Se otorgaron permisos de administrador"),
+            ("admin_removed", "Se quitaron los permisos de administrador"),
+            ("disappearing_timer_changed", "Mensajes temporales modificados"),
+            ("group_disbanded", "Grupo terminado"),
+        ]
+        withAppLanguage(.spanish) {
+            for (systemType, localized) in expected {
+                let text = GroupSystemEventPresentation.displayText(
+                    from: #"{"v":1,"system_type":"\#(systemType)","text":"\#(mdkText)"}"#,
+                    displayName: testDisplayName
+                )
+                #expect(text == localized, "\(systemType)")
+            }
+        }
+    }
+
+    @Test func disbandedRowsNameWhoEndedTheGroup() {
+        let me = hex("cc")
+        withAppLanguage(.english) {
+            #expect(
+                systemDisplayText(systemType: "group_disbanded", actor: me, currentAccountIdHex: me)
+                    == "You ended the group"
+            )
+            #expect(
+                systemDisplayText(systemType: "group_disbanded", actor: hex("aa"), currentAccountIdHex: me)
+                    == "Alice ended the group"
+            )
+            #expect(systemDisplayText(systemType: "group_disbanded") == "Group ended")
+        }
+        withAppLanguage(.spanish) {
+            #expect(
+                systemDisplayText(systemType: "group_disbanded", actor: me, currentAccountIdHex: me)
+                    == "Finalizaste el grupo"
+            )
+            #expect(
+                systemDisplayText(systemType: "group_disbanded", actor: hex("aa"), currentAccountIdHex: me)
+                    == "Alice finalizó el grupo"
+            )
+        }
     }
 
     @Test func displayTextSanitizesJsonTextFallback() {
@@ -209,11 +256,11 @@ struct GroupSystemEventPresentationTests {
     @Test func displayTextFallsBackToSystemType() {
         withAppLanguage(.english) {
             let text = GroupSystemEventPresentation.displayText(
-                from: #"{"v":1,"system_type":"member_removed"}"#,
+                from: #"{"v":1,"system_type":"future_change"}"#,
                 displayName: testDisplayName
             )
 
-            #expect(text == "Member removed")
+            #expect(text == "Future change")
         }
     }
 

@@ -53,33 +53,26 @@ struct DeviceLinkPresentationTests {
 
     // MARK: Requests on a device already signed in
 
-    @Test func theNewestRequestNeedingAttentionPresentsItself() {
+    @Test func pendingRequestsIncludeBlockedStatesNewestFirst() {
         let prompts = [
             linkPrompt("limited", .rateLimited(retryAt: 1)),
             linkPrompt("old", .comparing(code: linkCode())),
             linkPrompt("new", .preparing),
             linkPrompt("done", .ended(reason: .cancelled)),
         ]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: nil, dismissedIDs: []) == "new")
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new"]
-        ) == "old")
-        // One MDK can't link yet still presents itself, to say why.
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new", "old"]
-        ) == "limited")
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: prompts, presentedID: nil, dismissedIDs: ["new", "old", "limited"]
-        ) == nil)
+        // Waiting requests remain discoverable through pending() for the banner and Devices screen.
+        #expect(DeviceLinkPromptPolicy.pending(prompts).map(\.promptId) == ["new", "old", "limited"])
     }
 
     @Test func aRequestThatCantBeLinkedYetOffersOnlyNotNow() {
         let waiting: [DeviceLinkPromptStateFfi] = [
-            .rateLimited(retryAt: 1), .cannotLink(missing: ["x"]), .tooManyDevices, .competingRequests,
+            .rateLimited(retryAt: 1), .cannotLink(missing: ["x"]), .updateNewDevice, .updateThisDevice,
+            .tooManyDevices, .competingRequests,
         ]
         for state in waiting {
             #expect(DeviceLinkPromptPresentation.needsAttention(state))
             #expect(DeviceLinkPromptPresentation.canDecline(state))
+            #expect(!DeviceLinkPromptPresentation.summary(state).isEmpty)
         }
         // Once linking runs or ends there is nothing left to decline.
         for state: DeviceLinkPromptStateFfi in [.linking, .linked, .ended(reason: .cancelled)] {
@@ -87,13 +80,100 @@ struct DeviceLinkPresentationTests {
         }
     }
 
-    @Test func aRequestOnScreenStaysThroughItsOutcome() {
-        let prompts = [linkPrompt("a", .linked), linkPrompt("b", .preparing)]
-        #expect(DeviceLinkPromptPolicy.promptToPresent(prompts: prompts, presentedID: "a", dismissedIDs: []) == "a")
-        // Once MDK stops listing it, the sheet moves on.
-        #expect(DeviceLinkPromptPolicy.promptToPresent(
-            prompts: [linkPrompt("b", .preparing)], presentedID: "a", dismissedIDs: []
-        ) == "b")
+    @Test func pqDeviceLinkEndReasonsAndSignInWarningsMapToActionableCopy() {
+        #expect(DeviceLinkEndPresentation.message(for: .cannotLink).localizedCaseInsensitiveContains("reset"))
+        #expect(DeviceLinkEndPresentation.message(for: .updateOtherDevice).localizedCaseInsensitiveContains("update"))
+        #expect(DeviceLinkEndPresentation.message(for: .answeredElsewhere).localizedCaseInsensitiveContains("another"))
+
+        let pqSignIn = unrecognizedSignIn(slot: hex("aa"), otherPqKey: true)
+        let normalSignIn = unrecognizedSignIn(slot: hex("bb"), otherPqKey: false)
+        #expect(UnrecognizedSignInPresentation.otherPqKeyMessage(pqSignIn) != nil)
+        #expect(UnrecognizedSignInPresentation.otherPqKeyMessage(normalSignIn) == nil)
+
+        let busyError = MarmotKitError.Runtime(details: "device group refused: device_group_busy")
+        if case .busy(let message) = DeviceGroupResetResult.fromError(busyError) {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected .busy for device_group_busy refusal")
+        }
+
+        let refusedError = MarmotKitError.Runtime(details: "device group refused: no_device_group")
+        if case .refused(let refusal) = DeviceGroupResetResult.fromError(refusedError) {
+            #expect(refusal.reason == "no_device_group")
+            #expect(!refusal.message.isEmpty)
+        } else {
+            Issue.record("Expected .refused for no_device_group refusal")
+        }
+
+        let unclearError = MarmotKitError.Runtime(details: "unexpected transport drop")
+        if case .unclear(let message) = DeviceGroupResetResult.fromError(unclearError) {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected .unclear for unexpected error")
+        }
+    }
+
+    @Test func repeatedLinkRequestsEscalateToWarningBannerOnlyWhileARequestWaits() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        var tracker = DeviceLinkRepeatedRequestTracker()
+
+        tracker.record(promptIDs: ["req-1"], at: base)
+        #expect(!tracker.hasRepeatedRequests(at: base))
+
+        // Re-observing the same prompt does not trigger the repeated warning.
+        tracker.record(promptIDs: ["req-1"], at: base.addingTimeInterval(60))
+        #expect(!tracker.hasRepeatedRequests(at: base.addingTimeInterval(60)))
+
+        // A second distinct request within one hour triggers the repeated warning banner.
+        tracker.record(promptIDs: ["req-2"], at: base.addingTimeInterval(120))
+        #expect(tracker.hasRepeatedRequests(at: base.addingTimeInterval(120)))
+
+        let waitingBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: ["req-2"],
+            presentedPromptID: nil,
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(waitingBanner == .repeatedLinkRequests)
+
+        // When no actionable unpresented request remains, the escalated banner does not persist.
+        let clearedBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: [],
+            presentedPromptID: nil,
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(clearedBanner == nil)
+
+        let presentedBanner = DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: ["req-2"],
+            presentedPromptID: "req-2",
+            hasRepeatedLinkRequests: true,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false
+        )
+        #expect(presentedBanner == nil)
+
+        // After the one-hour window passes, old entries age out and re-observing
+        // a >1h-old prompt does not re-count it as a new request.
+        let afterWindow = base.addingTimeInterval(3_721)
+        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
+        tracker.record(promptIDs: ["req-1", "req-3"], at: afterWindow)
+        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
+
+        // Approving a request removes it and ignores stale re-observations of that prompt ID.
+        var approved = DeviceLinkRepeatedRequestTracker()
+        approved.record(promptIDs: ["req-a", "req-b"], at: base)
+        #expect(approved.hasRepeatedRequests(at: base))
+        approved.recordApproved(promptID: "req-a")
+        #expect(!approved.hasRepeatedRequests(at: base))
+        approved.record(promptIDs: ["req-a", "req-b"], at: base.addingTimeInterval(30))
+        #expect(!approved.hasRepeatedRequests(at: base.addingTimeInterval(30)))
     }
 
     @Test func pendingRequestsListNewestFirstAndSkipFinishedOnes() {

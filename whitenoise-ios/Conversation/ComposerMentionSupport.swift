@@ -154,8 +154,6 @@ nonisolated struct ComposerMentionDraftState: Equatable, Sendable {
 /// Converts canonical `@npub...` references back to display-name mentions
 /// without losing the identity bound to each rendered occurrence.
 nonisolated struct CanonicalMentionDisplayProjection: Equatable, Sendable {
-    private static let canonicalNpubLength = 63
-
     let text: String
     let selectedMentions: [ComposerMentionSelection]
 
@@ -193,28 +191,8 @@ nonisolated struct CanonicalMentionDisplayProjection: Equatable, Sendable {
     }
 
     static func canonicalMention(in text: String, at index: String.Index) -> (npub: String, endIndex: String.Index)? {
-        guard text[index] == "@", ComposerMentionCanonicalizer.leftBoundaryAllowsMention(at: index, in: text) else { return nil }
-        return canonicalNpub(in: text, at: index)
-    }
-
-    fileprivate static func canonicalNpub(
-        in text: String,
-        at atIndex: String.Index
-    ) -> (npub: String, endIndex: String.Index)? {
-        var endIndex = text.index(after: atIndex)
-        var byteCount = 0
-        while endIndex < text.endIndex,
-              !ComposerMentionCanonicalizer.isNostrMentionBoundary(text[endIndex]) {
-            byteCount += text[endIndex].utf8.count
-            guard byteCount <= canonicalNpubLength else { return nil }
-            endIndex = text.index(after: endIndex)
-        }
-        let npub = String(text[text.index(after: atIndex)..<endIndex])
-        guard byteCount == canonicalNpubLength,
-              npub.hasPrefix("npub1"),
-              NostrProfileReference.pubkeyHex(fromBech32: npub) != nil
-        else { return nil }
-        return (npub, endIndex)
+        guard text[index] == "@", NostrMentionScanner.leftBoundaryAllowsMention(at: index, in: text) else { return nil }
+        return NostrMentionScanner.canonicalNpub(in: text, at: index).map { ($0.npub, $0.endIndex) }
     }
 }
 
@@ -301,9 +279,6 @@ nonisolated enum ComposerMentionSelectionTracker {
 }
 
 nonisolated enum ComposerMentionCanonicalizer {
-    private static let underscoreScalar = UnicodeScalar("_")
-    private static let slashScalar = UnicodeScalar("/")
-
     static func canonicalize(
         _ text: String,
         candidates: [ComposerMentionCandidate],
@@ -323,10 +298,10 @@ nonisolated enum ComposerMentionCanonicalizer {
         var canonical = ""
         var index = text.startIndex
         while index < text.endIndex {
-            if text[index] == "@", leftBoundaryAllowsMention(at: index, in: text) {
+            if text[index] == "@", NostrMentionScanner.leftBoundaryAllowsMention(at: index, in: text) {
                 let token: String
                 let endIndex: String.Index
-                if let match = CanonicalMentionDisplayProjection.canonicalNpub(in: text, at: index) {
+                if let match = NostrMentionScanner.canonicalNpub(in: text, at: index) {
                     token = "@\(match.npub)"
                     endIndex = match.endIndex
                 } else if let match = matchCandidate(
@@ -439,23 +414,9 @@ nonisolated enum ComposerMentionCanonicalizer {
         }
     }
 
-    fileprivate static func leftBoundaryAllowsMention(at atIndex: String.Index, in text: String) -> Bool {
-        if atIndex == text.startIndex { return true }
-        let previous = text[text.index(before: atIndex)]
-        return isNostrMentionBoundary(previous)
-    }
-
     private static func rightBoundaryAllowsMention(at index: String.Index, in text: String) -> Bool {
         guard index < text.endIndex else { return true }
-        return isNostrMentionBoundary(text[index])
-    }
-
-    fileprivate static func isNostrMentionBoundary(_ character: Character) -> Bool {
-        !character.unicodeScalars.contains(where: { scalar in
-            CharacterSet.alphanumerics.contains(scalar)
-                || scalar == underscoreScalar
-                || scalar == slashScalar
-        })
+        return NostrMentionScanner.isBoundary(text[index])
     }
 }
 
@@ -534,6 +495,53 @@ final class ComposerMentionController {
         }
         observedDraft = updated
         draft = updated
+    }
+
+    /// Updates stored mention ranges deterministically for a programmatic range
+    /// replacement (such as slash-command insertion), preserving trailing bindings
+    /// even when prepending a duplicate display name.
+    func applyProgrammaticReplacement(
+        replacedRangeUTF16: NSRange,
+        replacementUTF16Length: Int,
+        leadingMention: (displayName: String, npub: String)?,
+        from oldDraft: String,
+        to updatedDraft: String
+    ) {
+        synchronizeSelections(with: oldDraft)
+        let replaceStart = replacedRangeUTF16.location
+        let replaceEnd = replacedRangeUTF16.location + replacedRangeUTF16.length
+        let delta = replacementUTF16Length - replacedRangeUTF16.length
+
+        var updated: [ComposerMentionSelection] = []
+        for var selection in selectedMentions {
+            let selStart = selection.utf16Location
+            let selEnd = selection.utf16Location + selection.utf16Length
+            if selEnd <= replaceStart {
+                updated.append(selection)
+            } else if selStart >= replaceEnd {
+                selection.utf16Location += delta
+                updated.append(selection)
+            }
+        }
+
+        if let leadingMention, !leadingMention.npub.isEmpty {
+            let token = "@\(leadingMention.displayName)"
+            if updatedDraft.hasPrefix(token) {
+                let length = token.utf16.count
+                updated.removeAll {
+                    max(0, $0.utf16Location) < min(length, $0.utf16Location + $0.utf16Length)
+                }
+                updated.append(ComposerMentionSelection(
+                    utf16Location: 0,
+                    utf16Length: length,
+                    displayName: leadingMention.displayName,
+                    npub: leadingMention.npub
+                ))
+            }
+        }
+
+        selectedMentions = updated
+        observedDraft = updatedDraft
     }
 
     func clearSelections() {

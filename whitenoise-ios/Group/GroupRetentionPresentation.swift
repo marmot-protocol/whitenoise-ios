@@ -95,7 +95,65 @@ nonisolated enum GroupRetentionPresentation {
         return GroupSystemEventPresentation.retentionDurationText(seconds: seconds, locale: locale, unitsStyle: .abbreviated)
     }
 
-    static func label(seconds: UInt64) -> String {
-        GroupSystemEventPresentation.retentionSettingLabel(seconds: seconds)
+    static func label(seconds: UInt64, locale: Locale = AppLanguage.currentLocale) -> String {
+        GroupSystemEventPresentation.retentionSettingLabel(seconds: seconds, locale: locale)
+    }
+}
+
+/// Pure presentation and accessibility policy for the disappearing-messages
+/// controls in Group Info, keeping header and settings surfaces aligned across
+/// admin, non-admin, in-flight, left, unrecoverable, and disbanded states.
+nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
+    enum HeaderPresentation: Equatable, Sendable {
+        case actionButton(isEnabled: Bool)
+        case readOnlyStatus(
+            compactDuration: String,
+            showsLockBadge: Bool,
+            accessibilityValue: String
+        )
+    }
+
+    let canEdit: Bool
+    let header: HeaderPresentation
+    let durationLabel: String
+    let readOnlyReason: String?
+
+    static func resolve(
+        canEditGroup: Bool,
+        isActiveParticipant: Bool = true,
+        isGroupDisbandingOrDisbanded: Bool,
+        isGroupUnrecoverable: Bool = false,
+        membershipActionInFlight: Bool,
+        disappearingMessageSecs: UInt64,
+        locale: Locale = AppLanguage.currentLocale
+    ) -> Self {
+        let isActiveRecoverableGroup = isActiveParticipant && !isGroupDisbandingOrDisbanded && !isGroupUnrecoverable
+        let canEdit = canEditGroup && isActiveRecoverableGroup
+        let durationLabel = GroupRetentionPresentation.label(seconds: disappearingMessageSecs, locale: locale)
+        let compactDuration = disappearingMessageSecs == 0
+            ? L10n.string("Off")
+            : GroupRetentionPresentation.compactLabel(seconds: disappearingMessageSecs, locale: locale)
+        let isAdminRestricted = !canEditGroup && isActiveRecoverableGroup
+        let readOnlyReason = isAdminRestricted
+            ? L10n.string("Only admins can change this.")
+            : nil
+        let accessibilityValue = if let readOnlyReason {
+            "\(durationLabel). \(readOnlyReason)"
+        } else {
+            durationLabel
+        }
+        let header: HeaderPresentation = canEdit
+            ? .actionButton(isEnabled: !membershipActionInFlight)
+            : .readOnlyStatus(
+                compactDuration: compactDuration,
+                showsLockBadge: isAdminRestricted,
+                accessibilityValue: accessibilityValue
+            )
+        return Self(
+            canEdit: canEdit,
+            header: header,
+            durationLabel: durationLabel,
+            readOnlyReason: readOnlyReason
+        )
     }
 }

@@ -67,6 +67,14 @@ nonisolated enum MediaAutoDownloadLevel: CaseIterable, Equatable {
         case .wifiAndCellular: return [.wifi, .mobile, .metered]
         }
     }
+
+    var autoFetchNetworkRule: AutoFetchNetworkRuleFfi {
+        switch self {
+        case .never: return .never
+        case .wifiOnly: return .unmeteredOnly
+        case .wifiAndCellular: return .always
+        }
+    }
 }
 
 /// Pure, immutable per-type × per-network auto-download matrix. Holds only
@@ -184,9 +192,12 @@ final class MediaAutoDownloadStore {
     var isOnline: Bool { connectivity.isOnline }
     private(set) var permissionRevision: UInt64 = 0
     private let defaults: UserDefaults
+    private let lockdownMode: LockdownModeStore
     private let onPolicyChange: @MainActor () -> Void
     private let monitor = NWPathMonitor()
     private var accountIdHex: String?
+
+    var isRestrictedByLockdownMode: Bool { lockdownMode.isEnabled }
 
     /// The matrix is an account-scoped preference; the bare key holds the
     /// pre-account default and the no-account fallback.
@@ -204,8 +215,13 @@ final class MediaAutoDownloadStore {
         ) ?? .defaultMatrix
     }
 
-    init(defaults: UserDefaults = .standard, onPolicyChange: @escaping @MainActor () -> Void = {}) {
+    init(
+        defaults: UserDefaults = .standard,
+        lockdownMode: LockdownModeStore = .shared,
+        onPolicyChange: @escaping @MainActor () -> Void = {}
+    ) {
         self.defaults = defaults
+        self.lockdownMode = lockdownMode
         self.onPolicyChange = onPolicyChange
         self.matrix = MediaAutoDownloadMatrix.fromPreference(defaults.string(forKey: Self.storageKey))
             ?? .defaultMatrix
@@ -232,7 +248,7 @@ final class MediaAutoDownloadStore {
         monitor.start(queue: DispatchQueue(label: "media.autodownload.path"))
     }
 
-    private func apply(_ reading: MediaConnectivityState.Reading) {
+    func apply(_ reading: MediaConnectivityState.Reading) {
         switch connectivity.apply(reading) {
         case .stale:
             return
@@ -257,7 +273,14 @@ final class MediaAutoDownloadStore {
     }
 
     var attachmentPolicyRevision: String {
-        "\(matrix.toPreference())/\(activeNetworks.map(\.rawValue).sorted().joined(separator: ","))/\(permissionRevision)"
+        let lockdownSuffix = lockdownMode.isEnabled ? "/lockdown" : ""
+        return "\(matrix.toPreference())/\(activeNetworks.map(\.rawValue).sorted().joined(separator: ","))/\(permissionRevision)\(lockdownSuffix)"
+    }
+
+    /// The revision a chat's views key automatic loads on. Accepting an invite
+    /// changes it, so the loads the invite held back run then.
+    func attachmentPolicyRevision(allowingAutomaticLoads allowed: Bool) -> String {
+        allowed ? attachmentPolicyRevision : attachmentPolicyRevision + "/held"
     }
 
     func didApplyAttachmentPermission() {
@@ -265,6 +288,14 @@ final class MediaAutoDownloadStore {
     }
 
     func attachmentPermission(accountID: String) -> AttachmentAutomaticPermissionFfi {
+        if lockdownMode.isEnabled {
+            return AttachmentAutomaticPermissionFfi(
+                images: false,
+                videos: false,
+                audio: false,
+                files: false
+            )
+        }
         let preference = MediaAutoDownloadMatrix.fromPreference(
             defaults.string(forKey: Self.storageKey(accountIdHex: accountID))) ?? .defaultMatrix
         return AttachmentAutomaticPermissionFfi(
@@ -274,8 +305,36 @@ final class MediaAutoDownloadStore {
             files: preference.shouldAutoDownload(.document, activeNetworks: activeNetworks))
     }
 
+    var runtimeNetworkClass: RuntimeNetworkClassFfi {
+        if lockdownMode.isEnabled { return .restricted }
+        guard let latest = connectivity.latest else { return .unknown }
+        guard latest.satisfied else { return .offline }
+        if latest.networks == [.wifi] { return .unmetered }
+        if !latest.networks.isEmpty { return .metered }
+        return .unknown
+    }
+
+    func automaticFetchPolicy(
+        accountID: String,
+        existing: AutomaticFetchPolicyFfi
+    ) -> AutomaticFetchPolicyFfi {
+        let preference = MediaAutoDownloadMatrix.fromPreference(
+            defaults.string(forKey: Self.storageKey(accountIdHex: accountID))
+        ) ?? .defaultMatrix
+        return AutomaticFetchPolicyFfi(
+            images: preference.level(for: .image).autoFetchNetworkRule,
+            videos: preference.level(for: .video).autoFetchNetworkRule,
+            audio: preference.level(for: .audio).autoFetchNetworkRule,
+            files: preference.level(for: .document).autoFetchNetworkRule,
+            remoteAvatars: existing.remoteAvatars,
+            senderAudience: existing.senderAudience,
+            hostPolicy: existing.hostPolicy
+        )
+    }
+
     func shouldAutoDownload(_ type: MediaAutoDownloadType) -> Bool {
-        matrix.shouldAutoDownload(type, activeNetworks: activeNetworks)
+        guard !lockdownMode.isEnabled else { return false }
+        return matrix.shouldAutoDownload(type, activeNetworks: activeNetworks)
     }
 }
 

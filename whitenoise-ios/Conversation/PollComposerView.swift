@@ -72,7 +72,7 @@ struct PollComposerView: View {
                 }
 
                 Section {
-                    Toggle("Allow Multiple Answers", isOn: $draft.allowsMultipleAnswers)
+                    WNToggle("Allow Multiple Answers", isOn: $draft.allowsMultipleAnswers)
                     Picker("Ends", selection: $draft.duration) {
                         ForEach(PollDraft.Duration.allCases) { duration in
                             Text(title(for: duration)).tag(duration)

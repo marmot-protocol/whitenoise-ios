@@ -244,4 +244,22 @@ struct NewChatFlowViewModelTests {
         #expect(events == ["open:retained-group"])
         #expect(capturedOptions?.disappearingMessageSecs == 86_400)
     }
+
+    @Test func aNewGroupNamesNoExtraAdminsBeyondItsCreator() async {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account"
+        let marmot = NewChatFlowMarmotDouble()
+        let model = newChatFlow(marmot: marmot)
+        model.groupSelection.add(MemberRefFfi(memberRef: "npub1a", accountIdHex: String(repeating: "a", count: 64), npub: "npub1a"))
+        model.groupSelection.add(MemberRefFfi(memberRef: "npub1b", accountIdHex: String(repeating: "b", count: 64), npub: "npub1b"))
+        var capturedOptions: CreateGroupOptionsFfi?
+        marmot.createGroup = { _, _, _, options in
+            capturedOptions = options
+            return "created"
+        }
+
+        await model.createGroup(name: "Team", description: "", retentionSeconds: 0, using: appState, onOpen: { _ in })
+
+        #expect(capturedOptions?.initialAdmins.isEmpty == true)
+    }
 }

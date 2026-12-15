@@ -375,7 +375,9 @@ private struct ManageStorageChatRow: View {
     var body: some View {
         let stacked = dynamicTypeSize.isAccessibilitySize
         HStack(alignment: stacked ? .top : .center, spacing: 12) {
+            // Stored pictures only: this screen lists ended chats, and shouldn't refill the cache it manages.
             NativeAvatarBubble(seed: identity.seed, title: identity.title, asset: identity.avatarAsset)
+                .environment(\.requestsAvatars, false)
                 .frame(width: 40, height: 40)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {

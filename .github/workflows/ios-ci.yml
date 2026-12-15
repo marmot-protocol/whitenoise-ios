@@ -1,62 +1,93 @@
-name: Tests
+name: iOS CI
 
 on:
   pull_request:
   push:
-    branches: [master, develop]
+    branches:
+      - master
+      - develop
+  workflow_dispatch:
+  schedule:
+    # Daily full verification on develop at 05:17 UTC (after nightly staging build).
+    - cron: "17 5 * * *"
 
 permissions:
   contents: read
 
+# Serialize per ref so develop never consumes more than one xcode-27 runner at a
+# time (rapid merges coalesce). Keep master pushes running to completion.
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/develop' }}
+  group: ios-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
+# Two-lane design to conserve macOS / xcode-27 runner capacity:
+#
+# 1. `checks` (PRs targeting non-master branches, e.g. develop, excluding the
+#    automated `automation/marmotkit-rc` bump PR): runs only the lightweight
+#    static checks (MarmotKit provenance & channel, script tests, localization
+#    catalog, SwiftLint) on a single `macos-15` runner (~1-2 min, never touches
+#    `xcode-27`). Heavy verification (full simulator test suite) happens locally
+#    via `just precommit` before PRs are opened/merged.
+#
+# 2. `full` (PRs targeting master, the daily `automation/marmotkit-rc` bump PR,
+#    pushes to develop/master, daily schedule, manual dispatch): runs static
+#    checks followed by the full simulator test suite serially on ONE `xcode-27`
+#    runner so post-merge develop CI and bot/release PRs catch regressions
+#    without fanning out across runners.
+#
+# `PR Checks` at the bottom is the single required status for branch protection
+# on both develop and master.
 jobs:
-  # Every pull request runs this workflow so the required "Tests result"
-  # check always reports; the expensive job runs only when its inputs change.
-  changes:
-    name: Detect test inputs
+  # Single source of truth for which lane runs, so `checks`, `full`, and
+  # `pr-checks` cannot drift.
+  classify:
+    name: Select CI lane
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
     outputs:
-      relevant: ${{ steps.filter.outputs.relevant }}
-    steps:
-      - name: Match changed files
-        id: filter
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT" != pull_request ]; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Diff the event's own commits, not the PR's current files, so a rerun
-          # judges the revision it reports on. tree:0 fetches commits only; git
-          # pulls the two trees it compares on demand. --no-renames lists both
-          # sides of a rename. Assigning first fails the step if git fails.
-          git init -q .
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
-          git fetch -q --filter=tree:0 --no-tags origin "$BASE_SHA" "$HEAD_SHA"
-          files=$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA")
-          relevant=false
-          while IFS= read -r f; do
-            case "$f" in
-              whitenoise-ios/*|whitenoise-iosTests/*|Shared/*|NotificationServiceExtension/*|Vendored/*|Config/*|whitenoise-ios.xcodeproj/*|Packages/*|scripts/sync-*.sh|scripts/promote-stable.sh|Info.plist|scripts/check-analytics-release-config.py|scripts/check-privacy-release-config.py|scripts/check-localization-catalog.py|scripts/check-marmotkit-bindings.py|scripts/ci/*|scripts/tests/*|scripts/test.sh|scripts/pick-simulator.sh|.github/workflows/tests.yml) relevant=true ;;
-            esac
-          done <<< "$files"
-          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+      lane: ${{ steps.lane.outputs.lane }}
 
-  test:
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    steps:
+      - name: Choose lane
+        id: lane
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] \
+            || [ "$BASE_REF" = "master" ] \
+            || { [ "$IS_FORK" != "true" ] && [ "$HEAD_REF" = "automation/marmotkit-rc" ]; }; then
+            echo "lane=full" >> "$GITHUB_OUTPUT"
+          else
+            echo "lane=checks" >> "$GITHUB_OUTPUT"
+          fi
+
+  checks:
+    name: Static checks
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'checks' }}
+    runs-on: macos-15
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run static checks
+        uses: ./.github/actions/static-checks
+
+  full:
+    name: Full CI
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'full' }}
     runs-on: xcode-27
-    # Allow runner setup and artifact upload around the bounded 50-minute test step.
-    timeout-minutes: 65
+    # Allow static checks, runner setup, and artifact upload around the bounded 50-minute test step.
+    timeout-minutes: 70
 
     env:
       # D2 on #1202 keeps CI at one runtime permit; pin it so a runner with more
@@ -72,6 +103,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Run static checks
+        uses: ./.github/actions/static-checks
+
+      # Heavy steps below use the default `success()` condition so a static
+      # check failure fails fast without spending xcode-27 time compiling.
       - name: Select Xcode
         id: xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -102,15 +138,6 @@ jobs:
         run: |
           destination=$(WN_TEST_DEVICE_NAME="iPhone Air" scripts/pick-simulator.sh)
           echo "WN_TEST_DESTINATION=$destination" >> "$GITHUB_ENV"
-
-      - name: Verify published MarmotKit provenance
-        run: python3 scripts/check-marmotkit-bindings.py
-
-      - name: Check MarmotKit release channel
-        run: scripts/ci/check-marmotkit-channel.sh
-
-      - name: Test release configuration checks
-        run: python3 -m unittest discover -s scripts/tests
 
       # The MarmotKit binary target is a 74 MB download that unpacks to 254 MB.
       # Key on both the MarmotKit manifest and Package.resolved so Stripe/SPM
@@ -163,22 +190,28 @@ jobs:
           path: build/TestResults.xcresult
           if-no-files-found: warn
 
-  # The ruleset requires this check. It passes only when the job passed, or was
-  # skipped because no input changed; a failed, cancelled or missing filter fails it.
-  result:
-    name: Tests result
-    if: always()
-    needs: [changes, test]
+  # Single required status for branch protection on both develop and master.
+  pr-checks:
+    name: PR Checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
+    if: ${{ always() }}
+    needs: [classify, checks, full]
+
     steps:
-      - name: Check results
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          RELEVANT: ${{ needs.changes.outputs.relevant }}
-          JOB: ${{ needs.test.result }}
+      - name: Report job results
         run: |
-          echo "changes=$CHANGES relevant=$RELEVANT test=$JOB"
-          [ "$CHANGES" = success ] || exit 1
-          [ "$JOB" = success ] || { [ "$RELEVANT" = false ] && [ "$JOB" = skipped ]; }
+          printf 'selected lane : %s\n' "${{ needs.classify.outputs.lane }}"
+          printf 'static checks : %s\n' "${{ needs.checks.result }}"
+          printf 'full ci       : %s\n' "${{ needs.full.result }}"
+
+      - name: Fail if required lane did not succeed
+        if: >-
+          ${{ needs.classify.result != 'success'
+           || (needs.classify.outputs.lane == 'checks' && needs.checks.result != 'success')
+           || (needs.classify.outputs.lane == 'full' && needs.full.result != 'success')
+           || (needs.classify.outputs.lane != 'checks' && needs.classify.outputs.lane != 'full') }}
+        run: |
+          echo "::error::Required iOS CI job did not succeed."
+          exit 1

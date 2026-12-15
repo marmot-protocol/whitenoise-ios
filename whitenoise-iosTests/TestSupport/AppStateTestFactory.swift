@@ -42,6 +42,7 @@ extension AppState {
         runtimeConstructionRetryPolicy: RuntimeConstructionRetryPolicy = .foreground,
         mutationDrainSleeper: @escaping RuntimeLifecycle.RetrySleeper = { delay in try await Task.sleep(for: delay) },
         notificationCatchUpCalls: NotificationCatchUpCalls = .live,
+        notificationMentionNameRead: NotificationMentionNameRead = .live,
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
@@ -73,6 +74,7 @@ extension AppState {
             runtimeConstructionRetryPolicy: runtimeConstructionRetryPolicy,
             mutationDrainSleeper: mutationDrainSleeper,
             notificationCatchUpCalls: notificationCatchUpCalls,
+            notificationMentionNameRead: notificationMentionNameRead,
             hostPerformanceRecorder: hostPerformanceRecorder,
             moderationReportingAvailability: moderationReportingAvailability,
             retentionSweepSleep: retentionSweepSleep,

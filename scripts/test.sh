@@ -72,6 +72,16 @@ run() {
   fi
 }
 
+run_logged() {
+  local log_file="$1"
+  shift
+  if command -v xcbeautify >/dev/null 2>&1; then
+    xcodebuild "$@" 2>&1 | tee "$log_file" | xcbeautify
+  else
+    xcodebuild "$@" 2>&1 | tee "$log_file"
+  fi
+}
+
 phase() {
   local label="$1"
   shift
@@ -138,12 +148,34 @@ if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
   fi
 fi
 
+extra_test_args=("$@")
+has_only_testing=false
+for arg in "$@"; do
+  if [[ "$arg" == -only-testing:* ]]; then
+    has_only_testing=true
+    break
+  fi
+done
+
+test_cmd=(test-without-building)
 if [ "${#xctestrun_args[@]}" -gt 0 ]; then
-  phase "test-without-building" run test-without-building \
-    "${xctestrun_args[@]}" \
-    -resultBundlePath "$RESULT_BUNDLE"
+  test_cmd+=("${xctestrun_args[@]}")
 else
-  phase "test-without-building" run test-without-building \
-    "${xcodebuild_args[@]}" \
-    -resultBundlePath "$RESULT_BUNDLE"
+  test_cmd+=("${xcodebuild_args[@]}")
+fi
+test_cmd+=(-resultBundlePath "$RESULT_BUNDLE")
+if [ "${#extra_test_args[@]}" -gt 0 ]; then
+  test_cmd+=("${extra_test_args[@]}")
+fi
+
+if [ "$has_only_testing" = true ]; then
+  test_log="$(mktemp)"
+  trap 'rm -f "$test_log"' EXIT
+  phase "test-without-building" run_logged "$test_log" "${test_cmd[@]}"
+  if ! grep -Eq 'Executed [1-9][0-9]* tests?|Test run with [1-9][0-9]* tests?' "$test_log"; then
+    echo "error: filter matched 0 tests — check suite/function names (Swift Testing functions need trailing '()')." >&2
+    exit 1
+  fi
+else
+  phase "test-without-building" run "${test_cmd[@]}"
 fi

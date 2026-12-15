@@ -148,6 +148,28 @@ nonisolated enum NotificationServiceStorageReader {
         }
     }
 
+    /// Names for mentioned accounts from MDK's local identity cache, in one
+    /// bounded read. Accounts without a known name are left out.
+    static func knownDisplayNames(
+        marmot: Marmot,
+        accountIdHexes: [String]
+    ) async -> [String: String] {
+        let ids = Array(accountIdHexes.prefix(NotificationMentionText.maxLookups))
+        guard !ids.isEmpty else { return [:] }
+        return await offMain {
+            guard let rows = try? marmot.cachedIdentityProjections(accountIdHexes: ids) else { return [:] }
+            var names: [String: String] = [:]
+            for (id, row) in zip(ids, rows) {
+                names[id] = IdentityPresentation.knownName(
+                    profile: row.profile,
+                    projectedName: nil,
+                    localAccountLabel: row.localLabel
+                )
+            }
+            return names
+        }
+    }
+
     private static func offMain<Value: Sendable>(
         _ operation: @escaping @Sendable () -> Value
     ) async -> Value {
@@ -199,6 +221,7 @@ nonisolated enum NotificationServiceProjection {
         notifyMode: (String, String) -> ChatNotifyMode = { _, _ in .all },
         mentionsBreakThroughMute: Bool = false,
         nickname: (String, String) -> String? = { _, _ in nil },
+        knownName: (String) -> String? = { _ in nil },
         previewMode: NotificationPreviewMode = .senderAndMessage
     ) -> NotificationServiceRenderDecision {
         NotificationPresentationPolicy.serviceDecision(
@@ -208,6 +231,7 @@ nonisolated enum NotificationServiceProjection {
             notifyMode: notifyMode,
             mentionsBreakThroughMute: mentionsBreakThroughMute,
             nickname: nickname,
+            knownName: knownName,
             previewMode: previewMode
         )
     }

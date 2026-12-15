@@ -167,14 +167,14 @@ ONCE_ENGLISH_KEYS = ("Sign In", "Sign Up") + RETENTION_KEYS + DONATION_KEYS
 # may stay English in any locale; words only in the listed locales. "Native Push"
 # is the feature's name: every locale's notification footers keep it as such.
 SHARED_NAMES = (
-    "Claude Code", "Codex", "GIF", "GIPHY", "Hermes", "NIP-65", "Native Push", "OpenClaw", "OpenCode", "Pi",
+    "Claude Code", "Codex", "Cursor", "GIF", "GIPHY", "Goose", "Hermes", "NIP-65", "Native Push", "OpenClaw", "OpenCode", "Pi",
     "URL", "White Noise", "White Noise · %@", "https://example.com/image.jpg", "npub", "nsec1…",
 )
 SHARED_WORDS = {
     "%1$@ (HTTP %2$lld)": "fi", "Epoch": "fi", "epoch %llu → %llu": "fi", "Fanout": "fi",
     "Lightning (lud16)": "fi", "NIP-05 (name@domain)": "fi",
     "%@ (IDN/punycode)": "es fi fr it pt ru tr", "%@ (IDN/punycode: %@)": "es fi it pt ru tr", "%lld images": "fr",
-    "%lld stickers": "es", "%lld videos": "es", "%lld votes": "fr", "Actions": "fr", "Admin": "de",
+    "%lld links": "pt", "%lld stickers": "es", "%lld videos": "es", "%lld votes": "fr", "Actions": "fr", "Admin": "de",
     "App": "de it zh-Hant", "Audio": "de es fr it",
     "Cache": "de fr it pt", "Chats": "de es", "Contact": "fr", "Conversation": "fr",
     "Description": "fr", "Documents": "fr", "Downloads": "de pt", "Fanouts": "de es fr pt", "Filter": "de",
@@ -186,7 +186,7 @@ SHARED_WORDS = {
     "Password": "it", "Photos": "fr", "Question": "fr", "Relay": "de es it pt", "Scan": "de",
     "Spam": "de es fr it pt tr", "Standard": "de fr it", "Status": "de pt", "Sticker": "de es it", "%@ Sticker": "de", "Sticker: %@": "de es it",
     "Stickers": "es",
-    "System": "de", "Tokens": "es pt", "USD": "de es fi fr it pt ru tr", "Version": "de fr",
+    "System": "de", "Tokens": "es pt", "%@ / %@ tokens": "es pt", "USD": "de es fi fr it pt ru tr", "Version": "de fr",
     "Version %lld": "de fr", "via GIPHY": "fr pt", "via GIPHY · %@": "fr pt", "Video": "de es fi it tr",
     "Videos": "de es", "Votes": "fr", "White Noise Support": "de",
     "wss://relay.example.com": "de fi it pt ru tr zh-Hans zh-Hant",
@@ -200,6 +200,8 @@ SHARED_SPELLINGS = frozenset(
 SHARED_FORMS = {
     **{("%lld emoji", locale): frozenset({"%lld emoji"}) for locale in ("es", "fr", "it", "pt", "tr")},
     ("%lld files", "it"): frozenset({"%lld file"}),
+    ("%lld items", "pt"): frozenset({"%lld item"}),
+    ("%lld links", "it"): frozenset({"%lld link"}),
     ("%lld stickers", "it"): frozenset({"%lld sticker"}),
     ("%lld videos", "fi"): frozenset({"%lld video"}),
     ("%lld videos", "it"): frozenset({"%lld video"}),

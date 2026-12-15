@@ -14,10 +14,12 @@ nonisolated protocol ChatListWindowFeed: AnyObject, Sendable {
 
 nonisolated extension ChatListWindowSubscription: ChatListWindowFeed {}
 
-/// The Marmot reads behind `ChatsListViewModel`'s windowed list and single-row refresh.
+/// The Marmot calls behind `ChatsListViewModel`'s windowed list, single-row
+/// refresh, and clearing a manual unread reminder when its chat opens.
 protocol ChatListProjectionClient {
     func presentedChatListRow(accountRef: String, groupIdHex: String) async throws -> PresentedChatRowFfi?
     func openChatListWindowFeed(accountRef: String, view: ChatListViewFfi) async throws -> any ChatListWindowFeed
+    func setChatManuallyUnread(accountRef: String, groupIdHex: String, manuallyUnread: Bool) async throws -> ChatListRowFfi?
 }
 
 extension MarmotClient: ChatListProjectionClient {

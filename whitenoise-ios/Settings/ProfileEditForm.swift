@@ -54,6 +54,9 @@ struct ProfileEditForm<Avatar: View>: View {
                     }
                     .scrollContentBackground(.hidden)
                 }
+                // Same readable column as Settings in the regular-width detail, so fields keep side padding.
+                .frame(maxWidth: ChatSplitSelection.readableContentWidth)
+                .frame(maxWidth: .infinity)
             }
         }
         .scrollDismissesKeyboard(.interactively)

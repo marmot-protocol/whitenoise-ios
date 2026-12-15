@@ -110,7 +110,7 @@ final class ConversationMediaProjectionCache {
             return builders.mediaFromOutcomes(outcomes, ownerId, record.messageIdHex, sourceIDs[record.messageIdHex])
         }
         guard case .media(let references) = MessageSemantics.classify(record) else { return [] }
-        return builders.mediaFromReferences(references, ownerId)
+        return builders.mediaFromReferences(references, ownerId, record.messageIdHex)
     }
 
     // MARK: Resolved references (ingest write-path)

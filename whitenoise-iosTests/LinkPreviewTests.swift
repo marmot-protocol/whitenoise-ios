@@ -178,14 +178,16 @@ struct LinkPreviewTests {
         let imageThenLink = try blocks([
             .image(dest: "https://tracker.example/pixel.png", title: nil, alt: [.text(content: "pixel")], classification: .web),
             .text(content: " "),
-            .link(dest: "https://article.example/post", title: nil, children: [.text(content: "read")], classification: .web),
+            .link(dest: "https://article.example/post", title: nil, children: [.text(content: "read")], classification: .web,
+                  verdict: externalLinkVerdict("https://article.example/post")),
         ])
         #expect(LinkPreviewMetadata.previewURL(in: imageThenLink) == URL(string: "https://article.example/post"))
 
         // Adjacent image + explicit link to the same URL still previews the explicit link.
         let sameURLAdjacent = try blocks([
             .image(dest: "https://same.example/page", title: nil, alt: [.text(content: "img")], classification: .web),
-            .link(dest: "https://same.example/page", title: nil, children: [.text(content: "open")], classification: .web),
+            .link(dest: "https://same.example/page", title: nil, children: [.text(content: "open")], classification: .web,
+                  verdict: externalLinkVerdict("https://same.example/page")),
         ])
         #expect(LinkPreviewMetadata.previewURL(in: sameURLAdjacent) == URL(string: "https://same.example/page"))
 
@@ -197,7 +199,8 @@ struct LinkPreviewTests {
                 children: [
                     .image(dest: "https://tracker.example/pixel.png", title: nil, alt: [.text(content: "cover")], classification: .web),
                 ],
-                classification: .web
+                classification: .web,
+                verdict: externalLinkVerdict("https://article.example/post")
             ),
         ])
         #expect(LinkPreviewMetadata.previewURL(in: linkedImage) == URL(string: "https://article.example/post"))
@@ -207,7 +210,8 @@ struct LinkPreviewTests {
     @Test func pendingInviteSuppressesMessageBubbleLinkPreviews() throws {
         let blocks = try #require(MarkdownMessageBuilder.displayBlocks(
             for: MarkdownDocumentFfi(
-                blocks: [.paragraph(inlines: [.autolink(url: "https://article.example/post", kind: .uri, classification: .web)])],
+                blocks: [.paragraph(inlines: [.autolink(url: "https://article.example/post", kind: .uri, classification: .web,
+                                                        verdict: externalLinkVerdict("https://article.example/post"))])],
                 truncated: false
             )
         ))
