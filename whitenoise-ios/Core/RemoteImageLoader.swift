@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import MarmotKit
 import OSLog
 import UIKit
 import UniformTypeIdentifiers
@@ -156,9 +157,7 @@ nonisolated enum RemoteImageDecoder {
     /// The formats a peer's image may decode as. ImageIO reads many more (TIFF,
     /// RAW, PSD, OpenEXR, JPEG 2000, ICNS and others); keeping sender bytes away
     /// from those codecs narrows what an image shown without a tap can reach.
-    private static let allowedRemoteImageTypes: Set<String> = Set(
-        [UTType.jpeg, .png, .heic, .heif, .gif, .webP].map(\.identifier)
-    )
+    private static let allowedRemoteImageTypes = AllowedImageFormat.allowedTypeIdentifiers
 
     /// The largest first frame a peer's image may declare, read from its header
     /// before ImageIO decodes any pixels. Leaves room for camera originals and
@@ -166,8 +165,20 @@ nonisolated enum RemoteImageDecoder {
     static let maxRemoteImagePixels = 100_000_000
 
     static func isAllowedRemoteImageType(_ typeIdentifier: CFString?) -> Bool {
-        guard let typeIdentifier else { return false }
-        return allowedRemoteImageTypes.contains(typeIdentifier as String)
+        AllowedImageFormat.isAllowedTypeIdentifier(typeIdentifier)
+    }
+
+    /// Resolves the expected automatic image `UTType` from MDK's verified kind
+    /// when available, falling back to local magic-byte sniffing for avatars,
+    /// link previews, and unverified/unknown inputs.
+    static func expectedAutomaticImageType(
+        for data: Data,
+        verifiedKind: AttachmentKindFfi? = nil
+    ) -> UTType? {
+        if let verifiedKind, verifiedKind != .unknown {
+            return verifiedKind.allowedAutomaticImageType
+        }
+        return AllowedImageFormat.sniff(data)
     }
 
     /// Whether a peer's image may be thumbnailed: an allowed format whose
@@ -182,9 +193,21 @@ nonisolated enum RemoteImageDecoder {
         return width <= maxRemoteImagePixels / height
     }
 
-    static func decodedDownsampledImage(from data: Data, maxPixelSize: Int, scale: CGFloat) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              isAllowedRemoteImage(source, type: CGImageSourceGetType(source))
+    static func decodedDownsampledImage(
+        from data: Data,
+        maxPixelSize: Int,
+        scale: CGFloat,
+        verifiedKind: AttachmentKindFfi? = nil
+    ) -> UIImage? {
+        guard let expectedType = expectedAutomaticImageType(for: data, verifiedKind: verifiedKind),
+              let source = CGImageSourceCreateWithData(
+                  data as CFData,
+                  AllowedImageFormat.sourceOptions(hint: expectedType) as CFDictionary
+              )
+        else { return nil }
+        let detected = CGImageSourceGetType(source)
+        guard AllowedImageFormat.matches(detectedType: detected, expected: expectedType),
+              isAllowedRemoteImage(source, type: detected)
         else { return nil }
         return downsampledImage(of: source, maxPixelSize: maxPixelSize, scale: scale)
     }

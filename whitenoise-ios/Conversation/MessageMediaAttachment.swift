@@ -539,10 +539,13 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     }
 
     private static func displayItem(reference: MediaAttachmentReferenceFfi, index: UInt32, ownerId: String) -> MessageMediaAttachment {
-        MessageMediaAttachment(
+        // Prefer MDK's display-safe file name; fall back to local sanitization
+        // when absent (e.g., locally synthesized fixtures before MDK populates it).
+        let rawName = reference.displayName.isEmpty ? reference.fileName : reference.displayName
+        return MessageMediaAttachment(
             id: displayItemID(reference: reference, index: index, ownerId: ownerId),
             reference: reference,
-            fileName: displayFileName(reference.fileName),
+            fileName: displayFileName(rawName),
             mediaType: reference.mediaType,
             dim: reference.dim,
             localData: nil,
@@ -554,7 +557,8 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     }
 
     static func displayFileName(_ raw: String) -> String {
-        ContentSanitizer.compactSingleLine(raw, maxLength: MessageSemantics.maxImetaFileNameBytes)
+        let leaf = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? raw
+        return ContentSanitizer.compactSingleLine(leaf, maxLength: MessageSemantics.maxImetaFileNameBytes)
             ?? "Attachment"
     }
 
@@ -641,7 +645,7 @@ nonisolated struct MediaDraftAttachment: Identifiable, Hashable {
         MessageMediaAttachment(
             id: id,
             reference: nil,
-            fileName: fileName,
+            fileName: MessageMediaAttachment.displayFileName(fileName),
             mediaType: mediaType,
             dim: dim,
             localData: data,

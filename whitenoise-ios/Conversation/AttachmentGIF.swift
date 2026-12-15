@@ -100,7 +100,10 @@ nonisolated enum AttachmentGIF {
               (1...Int(maxPixelEdge)).contains(canvas.width),
               (1...Int(maxPixelEdge)).contains(canvas.height)
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData,
+            AllowedImageFormat.sourceOptions(hint: type) as CFDictionary
+        ),
               CGImageSourceGetType(source) as String? == type.identifier
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
         let count = CGImageSourceGetCount(source)

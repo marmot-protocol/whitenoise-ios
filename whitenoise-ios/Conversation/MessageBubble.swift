@@ -79,18 +79,25 @@ final class ConversationMediaLoader {
     private let openHandoff: OpenHandoff?
     let canShareDocument: @MainActor (MessageMediaAttachment, AttachmentLocalTargetFfi?) async throws -> Bool
     private let admitAutomatic: (MessageMediaAttachment) async -> Int?
+    private let resolveVerifiedKind: (MessageMediaAttachment) -> AttachmentKindFfi?
 
 
     init(_ load: @escaping (MessageMediaAttachment) async throws -> Data,
          playbackFileURL: PlaybackFileLoader? = nil,
          openHandoff: OpenHandoff? = nil,
          canShareDocument: @escaping @MainActor (MessageMediaAttachment, AttachmentLocalTargetFfi?) async throws -> Bool = { _, _ in true },
-         admitAutomaticAttachment: @escaping (MessageMediaAttachment) async -> Int? = { $0.localData?.count }) {
+         admitAutomaticAttachment: @escaping (MessageMediaAttachment) async -> Int? = { $0.localData?.count },
+         verifiedKind: @escaping (MessageMediaAttachment) -> AttachmentKindFfi? = { $0.verifiedKind }) {
         self.load = load
         self.loadPlaybackFile = playbackFileURL
         self.openHandoff = openHandoff
         self.canShareDocument = canShareDocument
         self.admitAutomatic = admitAutomaticAttachment
+        self.resolveVerifiedKind = verifiedKind
+    }
+
+    func verifiedKind(for item: MessageMediaAttachment) -> AttachmentKindFfi? {
+        resolveVerifiedKind(item)
     }
 
     @discardableResult
@@ -2315,6 +2322,17 @@ nonisolated enum MessageExternalLinkConfirmation {
         return L10n.formatted("%@ (IDN/punycode: %@)", primary, raw)
     }
 
+    /// Shared IDN check used by both chat link confirmation and the Shared Media
+    /// Links tab: flags both `xn--` punycode labels and raw non-ASCII Unicode hosts.
+    static func isInternationalizedHost(_ host: String) -> Bool {
+        if host.unicodeScalars.contains(where: { $0.value > 0x7f }) {
+            return true
+        }
+        return host.split(separator: ".", omittingEmptySubsequences: false).contains {
+            $0.lowercased().hasPrefix("xn--")
+        }
+    }
+
     private static func decodedInternationalizedHost(_ host: String) -> (host: String, isInternationalized: Bool) {
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         var decodedLabels: [String] = []
@@ -3036,7 +3054,12 @@ private struct MessageMediaTile: View {
                 decoded = cached.image
             } else {
                 let decodeTiming = analytics.beginTiming()
-                decoded = await MessageMediaThumbnailDecoder.image(data: data, maxPixelSize: maxPixelSize, scale: scale)
+                decoded = await MessageMediaThumbnailDecoder.image(
+                    data: data,
+                    maxPixelSize: maxPixelSize,
+                    scale: scale,
+                    verifiedKind: onLoadMedia.verifiedKind(for: item)
+                )
                 analytics.recordStage(.mediaDecode, since: decodeTiming, outcome: decoded == nil ? .failure : .success)
             }
             analytics.recordStage(.mediaPrepare, since: prepareTiming,
@@ -3200,7 +3223,8 @@ private struct MessageReplyMediaThumbnail: View {
             guard let thumbnail = await MessageMediaThumbnailDecoder.image(
                 data: data,
                 maxPixelSize: maxPixelSize,
-                scale: displayScale
+                scale: displayScale,
+                verifiedKind: onLoadMedia.verifiedKind(for: item)
             ), !Task.isCancelled else { return }
             MessageMediaThumbnailDecoder.store(
                 thumbnail,
@@ -4198,7 +4222,12 @@ enum MessageMediaThumbnailDecoder {
         return max(1, bitmapCost + sourceData.count)
     }
 
-    static func image(data: Data, maxPixelSize: Int, scale: CGFloat) async -> UIImage? {
+    static func image(
+        data: Data,
+        maxPixelSize: Int,
+        scale: CGFloat,
+        verifiedKind: AttachmentKindFfi? = nil
+    ) async -> UIImage? {
         let targetPixelSize = max(1, maxPixelSize)
         let imageScale = max(1, scale)
         // Only rows on screen decode, so this is work the user is waiting on;
@@ -4208,6 +4237,7 @@ enum MessageMediaThumbnailDecoder {
                 data: data,
                 targetPixelSize: targetPixelSize,
                 imageScale: imageScale,
+                verifiedKind: verifiedKind,
                 createSource: { data, options in
                     CGImageSourceCreateWithData(data as CFData, options)
                 },
@@ -4222,20 +4252,29 @@ enum MessageMediaThumbnailDecoder {
         data: Data,
         targetPixelSize: Int,
         imageScale: CGFloat,
+        verifiedKind: AttachmentKindFfi? = nil,
         createSource: (Data, CFDictionary) -> CGImageSource?,
         sourceType: (CGImageSource) -> CFString? = { CGImageSourceGetType($0) },
         createThumbnail: (CGImageSource, CFDictionary) -> CGImage?
     ) -> UIImage? {
-        let sourceOptions: [CFString: Any] = [
-            kCGImageSourceShouldCache: false,
-        ]
+        // Gate before invoking ImageIO: prefer MDK's byte-verified kind for
+        // attachments, or sniff magic bytes locally, and pass the matching
+        // type hint so disallowed codecs are never probed.
+        guard let expectedType = RemoteImageDecoder.expectedAutomaticImageType(
+            for: data,
+            verifiedKind: verifiedKind
+        ) else {
+            return nil
+        }
+        let sourceOptions = AllowedImageFormat.sourceOptions(hint: expectedType)
         guard let source = createSource(data, sourceOptions as CFDictionary) else {
             return nil
         }
-        // The sender's declared MIME type says nothing about the bytes. Check the
-        // container ImageIO detected, and the size its header declares, before
-        // thumbnailing, as the avatar path does.
-        guard RemoteImageDecoder.isAllowedRemoteImage(source, type: sourceType(source)) else {
+        // Reject a mismatch between the hinted type and what ImageIO detected,
+        // and enforce the 100 MP header budget before thumbnailing.
+        let detected = sourceType(source)
+        guard AllowedImageFormat.matches(detectedType: detected, expected: expectedType),
+              RemoteImageDecoder.isAllowedRemoteImage(source, type: detected) else {
             return nil
         }
         let options: [CFString: Any] = [

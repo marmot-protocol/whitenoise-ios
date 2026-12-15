@@ -3349,6 +3349,10 @@ final class ConversationViewModel {
         return await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
+    func verifiedKind(for media: MessageMediaAttachment) -> AttachmentKindFfi? {
+        mediaDownloader.verifiedKind(for: media)
+    }
+
     /// Requests the images in rows just beyond the viewport under the same
     /// automatic policy a visible row uses, so they are held by the time the
     /// reader reaches them.

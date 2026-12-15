@@ -163,12 +163,12 @@ nonisolated enum GiphyRemoteMediaLoader {
         guard let admitted = GIFPlaybackAdmission.inspect(data) else {
             throw Failure.unsupportedMedia
         }
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        let options = AllowedImageFormat.sourceOptions(hint: .gif) as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options),
               CGImageSourceGetCount(source) == admitted.frameCount,
               CGImageSourceGetStatus(source) == .statusComplete,
               let type = CGImageSourceGetType(source),
-              UTType(type as String)?.conforms(to: .gif) == true
+              AllowedImageFormat.matches(detectedType: type, expected: .gif)
         else {
             GiphyPlaybackDiagnostics.log.error("image_decode_failed bytes=\(data.count, privacy: .public)")
             throw Failure.unsupportedMedia
@@ -367,7 +367,12 @@ final class GiphyAnimatedImageUIView: UIImageView {
         let options = loopMode == .forever ? [kCGImageAnimationLoopCount: Double.infinity] as CFDictionary : nil
         var remainingFrames: Int?
         if loopMode == .source,
-           let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+           let hint = AllowedImageFormat.sniff(data),
+           let source = CGImageSourceCreateWithData(
+               data as CFData,
+               AllowedImageFormat.sourceOptions(hint: hint) as CFDictionary
+           ),
+           AllowedImageFormat.matches(detectedType: CGImageSourceGetType(source), expected: hint) {
             let loops = Self.sourceLoopCount(for: source)
             if loops > 0 {
                 remainingFrames = CGImageSourceGetCount(source) * loops
