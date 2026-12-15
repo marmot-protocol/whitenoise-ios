@@ -4,6 +4,7 @@ struct AppearanceSettingsView: View {
     @Environment(AppAppearanceStore.self) private var appearance
     @State private var languageRawValue = AppLanguage.currentRawValue
     @State private var linkPreviewSettings = LinkPreviewSettingsStore.shared
+    @State private var isPickingDoubleTapReaction = false
 
     var body: some View {
         Form {
@@ -55,6 +56,32 @@ struct AppearanceSettingsView: View {
             }
 
             Section {
+                Button {
+                    isPickingDoubleTapReaction = true
+                } label: {
+                    LabeledContent {
+                        HStack(spacing: 8) {
+                            Text(appearance.doubleTapReaction)
+                                .font(.title2)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    } label: {
+                        Text("Double-Tap Reaction")
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .accessibilityLabel(L10n.string("Double-Tap Reaction"))
+                .accessibilityValue(appearance.doubleTapReaction)
+                .accessibilityHint(L10n.string("Choose the emoji sent when you double-tap a message."))
+                .accessibilityIdentifier("appearance.doubleTapReaction")
+            } footer: {
+                Text("Double-tap a message to react with this emoji.")
+            }
+
+            Section {
                 WNToggle(
                     "Show Link Previews",
                     isOn: Binding(
@@ -83,6 +110,12 @@ struct AppearanceSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: AppLanguage.didChangeNotification)) { notification in
             languageRawValue = notification.userInfo?[AppLanguage.didChangeLanguageUserInfoKey] as? String
                 ?? AppLanguage.currentRawValue
+        }
+        .sheet(isPresented: $isPickingDoubleTapReaction) {
+            EmojiPickerSheet { emoji in
+                appearance.setDoubleTapReaction(emoji)
+            }
+            .appAppearance()
         }
     }
 

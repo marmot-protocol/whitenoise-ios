@@ -385,6 +385,7 @@ extension MessageBubble: Equatable {
         lhs.record == rhs.record
             && lhs.status == rhs.status
             && (lhs.showMessageActions == nil) == (rhs.showMessageActions == nil)
+            && (lhs.onDoubleTapReact == nil) == (rhs.onDoubleTapReact == nil)
             && lhs.debugStyle == rhs.debugStyle
             && lhs.isDeleted == rhs.isDeleted
             && lhs.deletionSource == rhs.deletionSource
@@ -474,6 +475,7 @@ struct MessageBubble: View {
     let record: AppMessageRecordFfi
     let status: MessageStatus
     var showMessageActions: ((MessageActionSurface) -> Void)?
+    var onDoubleTapReact: (() -> Void)? = nil
     var debugStyle: MessageDebugStyle? = nil
     var isDeleted: Bool = false
     var deletionSource: DeletionSourceFfi = .unknown
@@ -908,7 +910,7 @@ struct MessageBubble: View {
                         linkPreviewURL: previewURL
                     )
                         .alignmentGuide(.messageSurfaceBottom) { $0[.bottom] }
-                        .modifier(MessageActionHold(isEnabled: showMessageActions != nil) {
+                        .modifier(MessageActionHold(isEnabled: showMessageActions != nil, onDoubleTap: onDoubleTapReact) {
                             showMessageActions?(.bubble)
                         })
                         .background(alignment: .leading) { BubbleReplyIndicator() }

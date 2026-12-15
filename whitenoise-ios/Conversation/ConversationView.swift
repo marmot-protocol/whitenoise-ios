@@ -1132,6 +1132,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
 
 struct ConversationView: View {
     @Environment(AppState.self) private var appState
+    @Environment(AppAppearanceStore.self) private var appearance
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceTranscriptMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -3133,6 +3134,15 @@ struct ConversationView: View {
         let fadesSource = actionsCrossfadeExcerpt || reduceTranscriptMotion
         let hidesSource = actionsTarget?.rowId == item.id
             && (actionsPhase == .presented || (actionsPhase == .returning && !fadesSource))
+        let isDeleted = viewModel.isDeleted(record.messageIdHex)
+        let canDoubleTapReact = DoubleTapReactionPolicy.canReact(
+            interactionsEnabled: interactionsEnabled,
+            isNavigating: popTransition.isNavigating,
+            offersSendActions: viewModel.offersSendActions,
+            messageIdHex: record.messageIdHex,
+            status: status,
+            isDeleted: isDeleted
+        )
         messageBubble(
             for: item,
             record: record,
@@ -3140,9 +3150,12 @@ struct ConversationView: View {
             viewModel: viewModel,
             showsSenderIdentity: showsSenderIdentity,
             usesSelectionLayout: isSelectingMessages,
-            showMessageActions: allowsActions && !viewModel.isDeleted(record.messageIdHex) && (!record.messageIdHex.isEmpty || status == .failed) ? { surface in
+            showMessageActions: allowsActions && !isDeleted && (!record.messageIdHex.isEmpty || status == .failed) ? { surface in
                 Haptics.tap()
                 beginActionsPresentation(for: record, status: status, rowId: item.id, rowFrameKey: item.rowFrameKey, pressedSurface: surface)
+            } : nil,
+            onDoubleTapReact: canDoubleTapReact ? {
+                performDoubleTapReaction(on: record, status: status, viewModel: viewModel)
             } : nil
         )
         .environment(\.messageActionHoldsEnabled, interactionsEnabled && !popTransition.isNavigating)
@@ -3215,6 +3228,23 @@ struct ConversationView: View {
                 if canReply(to: record, viewModel: viewModel) {
                     Button("Reply") { beginReply(to: record, viewModel: viewModel) }
                 }
+                if canDoubleTapReact {
+                    let reaction = appearance.doubleTapReaction
+                    let current = viewModel.reactions(for: record.messageIdHex)
+                    let removes = current.contains { $0.emoji == reaction && $0.mine }
+                        && ReactionPillPresentation.canRemoveIndividually(
+                            reaction,
+                            from: current,
+                            omittedKinds: viewModel.windowReactions[record.messageIdHex]?.omittedKinds ?? 0
+                        )
+                    Button(
+                        removes
+                            ? L10n.formatted("Remove reaction %@", reaction)
+                            : L10n.formatted("React with %@", reaction)
+                    ) {
+                        performDoubleTapReaction(on: record, status: status, viewModel: viewModel)
+                    }
+                }
                 if MessagePreview.canCopyFromMessageMenu(record) {
                     Button("Copy") {
                         SensitiveClipboard.copyLocalOnly(viewModel.copyBody(of: record))
@@ -3265,6 +3295,24 @@ struct ConversationView: View {
         await viewModel.toggleReaction(emoji, on: record)
     }
 
+    private func performDoubleTapReaction(
+        on record: AppMessageRecordFfi,
+        status: MessageStatus,
+        viewModel: ConversationViewModel
+    ) {
+        guard !popTransition.isNavigating else { return }
+        let emoji = appearance.doubleTapReaction
+        if queueReactionIfNotReady(emoji, on: record, status: status, viewModel: viewModel) {
+            Haptics.tap()
+            return
+        }
+        Task { @MainActor in
+            await handlePickedReaction(emoji, on: record, viewModel: viewModel) { details in
+                if let details { reactionDetailsTarget = details }
+            }
+        }
+    }
+
     private func longMessageReader(_ target: LongMessageTarget) -> some View {
         Group {
             if let viewModel, ObjectIdentifier(viewModel) == target.modelID,
@@ -3289,7 +3337,8 @@ struct ConversationView: View {
         usesSelectionLayout: Bool,
         agentActivity: AgentEventPresentation.Display? = nil,
         displaysReader: Bool = false,
-        showMessageActions: ((MessageActionSurface) -> Void)? = nil
+        showMessageActions: ((MessageActionSurface) -> Void)? = nil,
+        onDoubleTapReact: (() -> Void)? = nil
     ) -> some View {
         let debugStyle = appState.streamingDebugEnabled
             ? MessageSemantics.debugStyle(for: record)
@@ -3308,6 +3357,7 @@ struct ConversationView: View {
             record: record,
             status: status,
             showMessageActions: showMessageActions,
+            onDoubleTapReact: onDoubleTapReact,
             debugStyle: debugStyle,
             isDeleted: viewModel.isDeleted(record.messageIdHex),
             deletionSource: viewModel.timelineStore.deletedProjections.source(for: record.messageIdHex),
