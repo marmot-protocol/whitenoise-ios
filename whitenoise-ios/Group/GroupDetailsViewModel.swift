@@ -1158,7 +1158,7 @@ final class GroupDetailsViewModel {
     }
 
     func refreshVisibleDebugState(using appState: AppState) async {
-        guard appState.developerMode, !membershipActionInFlight, !localResetCompleted else {
+        guard !membershipActionInFlight, !localResetCompleted else {
             mlsState = nil
             pushDebugInfo = nil
             pushDebugError = nil
@@ -1168,21 +1168,25 @@ final class GroupDetailsViewModel {
         }
         guard let conversation, let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient() else { return }
-        async let mlsResult = client.groupMlsState(
-            accountRef: accountRef,
-            groupIdHex: conversation.group.groupIdHex
-        )
+        let groupID = conversation.group.groupIdHex
+        let mls = try? await client.groupMlsState(accountRef: accountRef, groupIdHex: groupID)
+        guard !membershipActionInFlight, !localResetCompleted else { return }
+        mlsState = mls
+        guard appState.developerMode else {
+            pushDebugInfo = nil
+            pushDebugError = nil
+            maintenanceStatus = nil
+            maintenanceStatusError = nil
+            return
+        }
         async let pushResult = client.groupPushDebugInfo(
             accountRef: accountRef,
-            groupIdHex: conversation.group.groupIdHex
+            groupIdHex: groupID
         )
         async let maintenanceResult = client.groupMaintenanceStatus(
             accountRef: accountRef,
-            groupIdHex: conversation.group.groupIdHex
+            groupIdHex: groupID
         )
-        let mls = try? await mlsResult
-        guard !membershipActionInFlight, !localResetCompleted else { return }
-        mlsState = mls
         do {
             let push = try await pushResult
             guard !membershipActionInFlight, !localResetCompleted else { return }

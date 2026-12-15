@@ -101,6 +101,7 @@ struct GroupDetailsView: View {
                 accountDevicesReadinessSection(readiness)
             }
             if isDirectMessage {
+                encryptionStatusSection
                 contactProfileActionsSection
                 contactSharedContentSection
                 contactChatActionsSection
@@ -111,6 +112,7 @@ struct GroupDetailsView: View {
                 }
             } else {
                 actionsRowSection
+                encryptionStatusSection
                 sharedMediaSection
                 settingsSection
                 if shouldShowAccountDevicesReadiness,
@@ -1104,6 +1106,32 @@ struct GroupDetailsView: View {
     // MARK: - Destructive actions
 
     @ViewBuilder
+    private var encryptionStatusSection: some View {
+        if let status = ChatEncryptionStatus.resolve(group: viewModel.group, mlsState: model.mlsState) {
+            Section {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: status.symbolName)
+                        .font(.title3)
+                        .foregroundStyle(status.tintColor)
+                        .frame(width: 24, alignment: .center)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(status.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text(status.subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chatInfo.encryptionStatus")
+            }
+        }
+    }
+
+    @ViewBuilder
     private var groupLifecycleSection: some View {
         switch GroupManagementPresentation.disbandStatus(
             group: viewModel.group,
@@ -1451,6 +1479,67 @@ enum GroupDetailsActionError: Equatable, LocalizedError {
             L10n.string("No active account is selected.")
         case .operationInFlight:
             L10n.string("Another group update is still in progress.")
+        }
+    }
+}
+
+nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
+    case postQuantum(upgraded: Bool)
+    case upgrading
+    case standard
+
+    private static let identityProofV3ComponentID: UInt16 = 0x8011
+    private static let groupReInitComponentID: UInt16 = 0x8010
+
+    static func resolve(
+        group: AppGroupRecordFfi,
+        mlsState: AppGroupMlsStateFfi?
+    ) -> ChatEncryptionStatus? {
+        if group.reinitialized, group.successorStatus == .awaiting {
+            return .upgrading
+        }
+        guard let mlsState else { return nil }
+        if mlsState.requiredAppComponents.contains(identityProofV3ComponentID) {
+            let upgraded = mlsState.requiredAppComponents.contains(groupReInitComponentID)
+            return .postQuantum(upgraded: upgraded)
+        }
+        return .standard
+    }
+
+    var symbolName: String {
+        switch self {
+        case .postQuantum: "checkmark.shield.fill"
+        case .upgrading: "arrow.triangle.2.circlepath"
+        case .standard: "lock.shield"
+        }
+    }
+
+    var tintColor: Color {
+        switch self {
+        case .postQuantum: .green
+        case .upgrading: .blue
+        case .standard: .secondary
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .postQuantum: L10n.string("Quantum-safe encryption")
+        case .upgrading: L10n.string("Upgrading to quantum-safe…")
+        case .standard: L10n.string("Standard encryption")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .postQuantum(let upgraded):
+            upgraded
+                ? L10n.string("Upgraded to quantum-safe encryption.")
+                : L10n.string("Protected with quantum-safe encryption.")
+        case .upgrading:
+            L10n.string("Waiting for the updated chat to arrive.")
+        case .standard:
+            L10n.string("Not yet upgraded to quantum-safe. Upgrades automatically once everyone updates.")
         }
     }
 }

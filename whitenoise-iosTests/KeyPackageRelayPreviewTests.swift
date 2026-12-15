@@ -154,4 +154,79 @@ extension KeyPackageRelayPreviewTests {
         #expect(presentation.current?.identifier == "local")
         #expect(presentation.otherRelayPackages.map(\.eventIdHex) == ["remote"])
     }
+
+    @Test func securityStatusOrdersQuantumSafeFirstExcludesActiveSlotsAndClassifiesHistory() {
+        var classicalCurrent = keyPackage(eventId: "classical-evt", publishedAt: 10, local: true, relay: true)
+        classicalCurrent.keyPackageId = "slot-classical"
+        classicalCurrent.keyPackageBytes = 1_200
+
+        var pqCurrent = keyPackage(eventId: "PQ-EVT", publishedAt: 20, local: true, relay: true)
+        pqCurrent.keyPackageId = "slot-pq"
+        pqCurrent.keyPackageBytes = 16_400
+
+        // Older superseded relay event sharing the PQ slot's d-tag must not be borrowed by the active slot
+        // and must stay visible as a previous key.
+        var oldPqSameSlot = keyPackage(eventId: "old-pq-evt", publishedAt: 5, local: false, relay: true)
+        oldPqSameSlot.keyPackageId = "slot-pq"
+        oldPqSameSlot.keyPackageBytes = 999
+
+        let securityStatus = DeviceSecurityStatusFfi(
+            deviceGroup: nil,
+            accountPqKeyHashHex: "pqkey1234",
+            keyPackageSlots: [
+                KeyPackageSlotStatusFfi(
+                    ciphersuite: 0x0001,
+                    primary: true,
+                    slotIdHex: "slot-classical",
+                    published: true,
+                    eventIdHex: "classical-evt",
+                    publishedAt: 10,
+                    replacementPending: false,
+                    accountPqKeyHashHex: "pqkey1234"
+                ),
+                KeyPackageSlotStatusFfi(
+                    ciphersuite: 0x0020,
+                    primary: false,
+                    slotIdHex: "slot-pq",
+                    published: true,
+                    eventIdHex: "pq-evt",
+                    publishedAt: 20,
+                    replacementPending: false,
+                    accountPqKeyHashHex: "pqkey1234"
+                ),
+            ]
+        )
+
+        let presentation = KeyPackagesPresentation(
+            packages: [classicalCurrent, pqCurrent, oldPqSameSlot],
+            currentReference: classicalCurrent.keyPackageRefHex,
+            currentEventID: classicalCurrent.eventIdHex,
+            securityStatus: securityStatus
+        )
+
+        #expect(presentation.currentSlots.map(\.ciphersuite) == [0x0020, 0x0001])
+        #expect(presentation.currentSlots.map(\.kind) == [.postQuantum, .classical])
+        #expect(presentation.currentSlots[0].bytes == 16_400)
+        #expect(presentation.currentSlots[0].ciphersuiteSummary == "0x0020 · X-Wing + ML-DSA-44")
+        #expect(presentation.currentSlots[1].ciphersuiteSummary == "0x0001 · X25519 + Ed25519")
+        #expect(presentation.otherRelayPackages.map(\.eventIdHex) == ["old-pq-evt"])
+
+        let pqHistoryEvent = AccountKeyPackageRelayEventFfi(
+            accountIdHex: "account",
+            keyPackageId: "slot-pq",
+            keyPackageRefHex: "ref",
+            eventIdHex: "PQ-EVT",
+            createdAt: 20,
+            keyPackageBytes: 16_400,
+            sourceRelays: [],
+            isCurrent: false
+        )
+        #expect(presentation.isCurrentEvent(pqHistoryEvent))
+        #expect(presentation.classifyKind(eventIdHex: "PQ-EVT", keyPackageId: "slot-pq", bytes: 16_400) == .postQuantum)
+        // Same PQ d-tag identifies a previous PQ event even if byte size is small.
+        #expect(presentation.classifyKind(eventIdHex: "old-pq-evt", keyPackageId: "slot-pq", bytes: 999) == .postQuantum)
+        // Unmatched relay events fall back to the 4 KiB payload heuristic.
+        #expect(presentation.classifyKind(eventIdHex: "other-device-pq", keyPackageId: "other-slot", bytes: 16_000) == .postQuantum)
+        #expect(presentation.classifyKind(eventIdHex: "other-device-cl", keyPackageId: "other-slot", bytes: 1_200) == .classical)
+    }
 }

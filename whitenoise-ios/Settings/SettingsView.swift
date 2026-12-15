@@ -85,6 +85,8 @@ struct SettingsView: View {
     @State private var supportRequestID: UUID?
     @State private var selectedRow: SettingsRow?
     @State private var showActiveProfile = false
+    @State private var isQuantumChatReady = false
+    @State private var showQuantumChatTooltip = false
     /// Regular width: Devices and Share and Connect open in the detail column
     /// instead of pushing within the sidebar. Nil where the list is a phone stack.
     var onShowInDetail: ((SettingsDetailDestination) -> Void)? = nil
@@ -165,6 +167,9 @@ struct SettingsView: View {
             guard chatsViewModel != nil, let id = appState.activeAccount?.accountIdHex else { return }
             await appState.reloadProfileProjection(forAccountIdHex: id)
         }
+        .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
+            await refreshQuantumChatReadiness()
+        }
         .task(id: supportRequestID) {
             guard supportRequestID != nil, let chatsViewModel else { return }
             await supportEntry.prepare(using: appState) { groupIdHex in
@@ -210,36 +215,89 @@ struct SettingsView: View {
         }
         .onChange(of: appState.activeAccountRef) { _, _ in
             showDeleteProfile = false
+            showQuantumChatTooltip = false
+            isQuantumChatReady = false
         }
+    }
+
+    private func openShareAndConnect() {
+        selectedRow = .activeProfile
+        if let onShowInDetail {
+            onShowInDetail(.shareAndConnect)
+        } else {
+            showActiveProfile = true
+        }
+    }
+
+    private func refreshQuantumChatReadiness() async {
+        guard appState.canUseLiveRuntime,
+              let accountRef = appState.activeAccountRef,
+              let client = try? appState.currentMarmotClient() else {
+            isQuantumChatReady = false
+            showQuantumChatTooltip = false
+            return
+        }
+        let status = try? await client.deviceSecurityStatus(accountRef: accountRef)
+        guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
+        let ready = status.map(QuantumChatReadinessPresentation.isReady(for:)) ?? false
+        isQuantumChatReady = ready
+        if !ready { showQuantumChatTooltip = false }
     }
 
     @ViewBuilder
     private var activeProfileRow: some View {
         if let active = appState.activeAccount {
-            Button {
-                selectedRow = .activeProfile
-                if let onShowInDetail {
-                    onShowInDetail(.shareAndConnect)
-                } else {
-                    showActiveProfile = true
+            HStack(spacing: 4) {
+                Button {
+                    openShareAndConnect()
+                } label: {
+                    HStack {
+                        AccountIdentitySummary(account: active, avatarSize: 56, spacing: nil)
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(.rect)
                 }
-            } label: {
-                HStack {
-                    AccountIdentitySummary(account: active, avatarSize: 56, spacing: nil)
-                    Spacer()
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    L10n.formatted(
+                        "Open Share and Connect for %@",
+                        appState.displayName(forAccountIdHex: active.accountIdHex)
+                    )
+                )
+
+                if isQuantumChatReady {
+                    Button {
+                        showQuantumChatTooltip = true
+                    } label: {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.green)
+                            .frame(width: 28, height: 28)
+                            .background(.green.opacity(0.14), in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.string("Quantum-safe ready"))
+                    .accessibilityHint(L10n.string("Shows quantum-safe encryption details"))
+                    .accessibilityIdentifier("settings.quantumReadyBadge")
+                    .popover(isPresented: $showQuantumChatTooltip, arrowEdge: .top) {
+                        QuantumChatReadyTooltip()
+                    }
+                }
+
+                Button {
+                    openShareAndConnect()
+                } label: {
                     Image(systemName: "qrcode")
                         .foregroundStyle(SidebarPalette.label)
-                        .accessibilityHidden(true)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
                 }
-                .contentShape(.rect)
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
             }
             .listRowBackground(rowBackground(.activeProfile))
-            .accessibilityLabel(
-                L10n.formatted(
-                    "Open Share and Connect for %@",
-                    appState.displayName(forAccountIdHex: active.accountIdHex)
-                )
-            )
         }
     }
 
@@ -453,6 +511,45 @@ private struct AccountAvatarStack: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+nonisolated enum QuantumChatReadinessPresentation {
+    /// Post-quantum MLS ciphersuites operated by MDK (`0x0020`, `0x0021`, `0x0022`).
+    private static let postQuantumCiphersuites: Set<UInt16> = [0x0020, 0x0021, 0x0022]
+
+    static func isPostQuantumCiphersuite(_ ciphersuite: UInt16) -> Bool {
+        postQuantumCiphersuites.contains(ciphersuite)
+    }
+
+    static func isReady(for status: DeviceSecurityStatusFfi) -> Bool {
+        let hasAccountPqKey = hasNonEmptyKey(status.accountPqKeyHashHex)
+        return status.keyPackageSlots.contains { slot in
+            isPostQuantumCiphersuite(slot.ciphersuite)
+                && slot.published
+                && (hasNonEmptyKey(slot.accountPqKeyHashHex) || hasAccountPqKey)
+        }
+    }
+
+    private static func hasNonEmptyKey(_ hashHex: String?) -> Bool {
+        guard let hashHex else { return false }
+        return !hashHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+private struct QuantumChatReadyTooltip: View {
+    @ScaledMetric(relativeTo: .footnote) private var textWidth: CGFloat = 190
+
+    var body: some View {
+        Text("This device is ready for quantum-safe encrypted chats.")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.primary)
+            .multilineTextAlignment(.center)
+            .frame(width: textWidth)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .presentationCompactAdaptation(.popover)
     }
 }
 

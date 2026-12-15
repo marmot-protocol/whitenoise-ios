@@ -11,8 +11,13 @@ protocol KeyPackageRuntime: AnyObject {
     func keyPackageMaintenanceStatus(accountRef: String) async throws -> KeyPackageMaintenanceStatusFfi?
     func keyPackageRelayEvents(accountRef: String, bootstrapRelays: [String]) async throws
         -> [AccountKeyPackageRelayEventFfi]
+    func keyPackageDeviceSecurityStatus(accountRef: String) async throws -> DeviceSecurityStatusFfi?
     func publishNewKeyPackage(accountRef: String) async throws -> UInt64
     func deleteAccountKeyPackage(accountRef: String, eventIdHex: String, relays: [String]) async throws -> UInt64
+}
+
+extension KeyPackageRuntime {
+    func keyPackageDeviceSecurityStatus(accountRef: String) async throws -> DeviceSecurityStatusFfi? { nil }
 }
 
 nonisolated extension MarmotClient: KeyPackageRuntime {
@@ -35,6 +40,10 @@ nonisolated extension MarmotClient: KeyPackageRuntime {
     func keyPackageRelayEvents(accountRef: String, bootstrapRelays: [String]) async throws
         -> [AccountKeyPackageRelayEventFfi] {
         try await marmot.accountKeyPackageRelayEvents(accountRef: accountRef, bootstrapRelays: bootstrapRelays)
+    }
+
+    func keyPackageDeviceSecurityStatus(accountRef: String) async throws -> DeviceSecurityStatusFfi? {
+        try await deviceSecurityStatus(accountRef: accountRef)
     }
 }
 
@@ -149,6 +158,8 @@ final class KeyPackagesViewModel {
                 loadedMaintenanceError = UserFacingError.message(for: error)
             }
             guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
+            let loadedSecurityStatus = try? await client.keyPackageDeviceSecurityStatus(accountRef: ref)
+            guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
             let history: [AccountKeyPackageRelayEventFfi]
             let historyError: String?
             do {
@@ -165,7 +176,11 @@ final class KeyPackagesViewModel {
             lists = loadedLists
             inventory = loadedInventory
             packages = loadedPackages
-            presentation = KeyPackagesPresentation(inventory: loadedInventory, status: loadedMaintenanceStatus)
+            presentation = KeyPackagesPresentation(
+                inventory: loadedInventory,
+                status: loadedMaintenanceStatus,
+                securityStatus: loadedSecurityStatus
+            )
             hasLoaded = true
             maintenanceLoadError = loadedMaintenanceError
             loadedRef = ref

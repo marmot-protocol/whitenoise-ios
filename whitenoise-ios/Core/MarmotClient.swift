@@ -1277,6 +1277,10 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.keyPackageMaintenanceStatus(accountRef: accountRef)
     }
 
+    func deviceSecurityStatus(accountRef: String) async throws -> DeviceSecurityStatusFfi {
+        try await marmot.deviceSecurityStatus(accountRef: accountRef)
+    }
+
     func deleteAccountKeyPackage(accountRef: String, eventIdHex: String, relays: [String]) async throws -> UInt64 {
         try await marmot.deleteAccountKeyPackage(accountRef: accountRef, eventIdHex: eventIdHex, relays: relays)
     }
