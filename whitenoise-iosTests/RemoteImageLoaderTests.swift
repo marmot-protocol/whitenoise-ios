@@ -198,7 +198,7 @@ struct RemoteImageLoaderTests {
             // Warm the cache the view reads synchronously; ImageRenderer never runs `.task`.
             _ = try await RemoteAvatarImageLoader.image(for: url, maxPixelSize: 44, scale: 1, fetch: { _ in data })
 
-            let renderer = ImageRenderer(content: AvatarRemoteImage(url: url)
+            let renderer = ImageRenderer(content: AvatarRemoteImage(url: url, owner: .ownDraft)
                 .frame(width: 44, height: 44)
                 .environment(\.displayScale, 1))
             let rendered = try #require(renderer.cgImage)

@@ -109,6 +109,7 @@ struct MessageForwardDestination: Identifiable, Hashable {
     let id: String
     let title: String
     let avatarURL: URL?
+    var avatarAccountIdHex: String? = nil
 }
 
 nonisolated enum MessageForwardDestinationPresentation {
@@ -129,7 +130,8 @@ nonisolated enum MessageForwardDestinationPresentation {
                 return MessageForwardDestination(
                     id: item.id,
                     title: item.title,
-                    avatarURL: item.avatarURL
+                    avatarURL: item.avatarURL,
+                    avatarAccountIdHex: item.directPeerAccountIdHex
                 )
             }
         )

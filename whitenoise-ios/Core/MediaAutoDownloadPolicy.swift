@@ -67,6 +67,14 @@ nonisolated enum MediaAutoDownloadLevel: CaseIterable, Equatable {
         case .wifiAndCellular: return [.wifi, .mobile, .metered]
         }
     }
+
+    var autoFetchNetworkRule: AutoFetchNetworkRuleFfi {
+        switch self {
+        case .never: return .never
+        case .wifiOnly: return .unmeteredOnly
+        case .wifiAndCellular: return .always
+        }
+    }
 }
 
 /// Pure, immutable per-type × per-network auto-download matrix. Holds only
@@ -295,6 +303,33 @@ final class MediaAutoDownloadStore {
             videos: preference.shouldAutoDownload(.video, activeNetworks: activeNetworks),
             audio: preference.shouldAutoDownload(.audio, activeNetworks: activeNetworks),
             files: preference.shouldAutoDownload(.document, activeNetworks: activeNetworks))
+    }
+
+    var runtimeNetworkClass: RuntimeNetworkClassFfi {
+        if lockdownMode.isEnabled { return .restricted }
+        guard let latest = connectivity.latest else { return .unknown }
+        guard latest.satisfied else { return .offline }
+        if latest.networks == [.wifi] { return .unmetered }
+        if !latest.networks.isEmpty { return .metered }
+        return .unknown
+    }
+
+    func automaticFetchPolicy(
+        accountID: String,
+        existing: AutomaticFetchPolicyFfi
+    ) -> AutomaticFetchPolicyFfi {
+        let preference = MediaAutoDownloadMatrix.fromPreference(
+            defaults.string(forKey: Self.storageKey(accountIdHex: accountID))
+        ) ?? .defaultMatrix
+        return AutomaticFetchPolicyFfi(
+            images: preference.level(for: .image).autoFetchNetworkRule,
+            videos: preference.level(for: .video).autoFetchNetworkRule,
+            audio: preference.level(for: .audio).autoFetchNetworkRule,
+            files: preference.level(for: .document).autoFetchNetworkRule,
+            remoteAvatars: existing.remoteAvatars,
+            senderAudience: existing.senderAudience,
+            hostPolicy: existing.hostPolicy
+        )
     }
 
     func shouldAutoDownload(_ type: MediaAutoDownloadType) -> Bool {

@@ -68,38 +68,52 @@ nonisolated enum AllowedImageFormat {
 
     private static func sniffHEIFBrand(bytes: UnsafePointer<UInt8>, count: Int) -> UTType? {
         let major = fourCC(bytes: bytes, offset: 8)
+        let explicitMajor: UTType?
         switch major {
         case "heic", "heix", "hevc", "hevx":
-            return .heic
+            explicitMajor = .heic
         case "heif":
-            return .heif
+            explicitMajor = .heif
         case "mif1", "msf1":
-            // Generic HEIF structural brand: inspect compatible brands so AVIF
-            // (`avif`/`avis`) is rejected while HEIC/HEIF files pass.
-            let boxSize = Int(
-                (UInt32(bytes[0]) << 24)
-                    | (UInt32(bytes[1]) << 16)
-                    | (UInt32(bytes[2]) << 8)
-                    | UInt32(bytes[3])
-            )
-            let endOffset = boxSize >= 16 ? min(boxSize, count) : count
-            let cappedEnd = min(endOffset, 16 + 64 * 4)
-            var hasHEIC = false
-            var offset = 16
-            while offset + 4 <= cappedEnd {
-                let brand = fourCC(bytes: bytes, offset: offset)
-                if brand == "avif" || brand == "avis" {
-                    return nil
-                }
-                if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx" {
-                    hasHEIC = true
-                }
-                offset += 4
-            }
-            return hasHEIC ? .heic : .heif
+            explicitMajor = nil
         default:
             return nil
         }
+
+        // Scan compatible brands in the ftyp box (capped at 64 brands) for all
+        // HEIF/HEIC major brands so any `avif`/`avis` compatible brand is
+        // rejected even after a HEIC major brand, and generic `mif1`/`msf1`
+        // containers require an explicit HEIC/HEIF compatible brand.
+        let boxSize = Int(
+            (UInt32(bytes[0]) << 24)
+                | (UInt32(bytes[1]) << 16)
+                | (UInt32(bytes[2]) << 8)
+                | UInt32(bytes[3])
+        )
+        let endOffset = boxSize >= 16 ? min(boxSize, count) : count
+        let cappedEnd = min(endOffset, 16 + 64 * 4)
+        var hasHEIC = false
+        var hasHEIF = false
+        var offset = 16
+        while offset + 4 <= cappedEnd {
+            let brand = fourCC(bytes: bytes, offset: offset)
+            if brand == "avif" || brand == "avis" {
+                return nil
+            }
+            if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx" {
+                hasHEIC = true
+            } else if brand == "heif" {
+                hasHEIF = true
+            }
+            offset += 4
+        }
+
+        if let explicitMajor {
+            return explicitMajor
+        }
+        if hasHEIC { return .heic }
+        if hasHEIF { return .heif }
+        return nil
     }
 
     private static func fourCC(bytes: UnsafePointer<UInt8>, offset: Int) -> String {

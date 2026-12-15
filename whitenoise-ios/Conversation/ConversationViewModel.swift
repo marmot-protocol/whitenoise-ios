@@ -320,6 +320,7 @@ final class ConversationViewModel {
     @ObservationIgnored var windowDidChange: (() -> Void)?
     private(set) var windowIdentities: [String: ConversationIdentityFfi] = [:]
     private(set) var windowReactions: [String: ConversationReactionsFfi] = [:]
+    private(set) var windowMentionsViewer: Set<String> = []
     @ObservationIgnored private let mediaDownloader = ConversationMediaDownloader()
     /// Captures no view model: a fetch can outlast the conversation's screen.
     @ObservationIgnored private lazy var mediaPrefetcher = ConversationMediaPrefetcher {
@@ -1543,6 +1544,7 @@ final class ConversationViewModel {
                 isDeleted: isDeleted(record.messageIdHex),
                 isReadableMessage: ConversationReadMarker.canAdvanceWatermark(kind: record.kind, tags: record.tags),
                 mentionedAccountIds: mentionedIds,
+                mentionsViewer: windowMentionsViewer.contains(record.messageIdHex),
                 orderKey: timelineStore.historyOrderKey(forMessageIdHex: record.messageIdHex)
             )
         }
@@ -2131,6 +2133,7 @@ final class ConversationViewModel {
         windowIdentities = nextIdentities
         let previousReactions = windowReactions
         windowReactions = Dictionary(snapshot.messages.map { ($0.timeline.messageIdHex, $0.references.reactions) }, uniquingKeysWith: { _, latest in latest })
+        windowMentionsViewer = Set(snapshot.messages.compactMap { $0.references.mentionsViewer ? $0.timeline.messageIdHex : nil })
         timelineStore.reactionProjections.prunePrepared(keeping: Set(windowReactions.keys))
         for message in snapshot.messages where previousReactions[message.timeline.messageIdHex] != message.references.reactions {
             timelineStore.reactionProjections.installPrepared(message.references.reactions,

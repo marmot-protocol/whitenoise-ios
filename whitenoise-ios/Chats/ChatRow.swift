@@ -24,6 +24,7 @@ struct ChatRow: View {
                 seed: item.avatarSeed,
                 title: title,
                 pictureURL: avatarURLForDisplay,
+                profileAccountIdHex: item.directPeerAccountIdHex,
                 loadPriority: .chatList,
                 nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
@@ -362,18 +363,25 @@ struct AvatarBubble: View {
     let seed: String
     let title: String
     var pictureURL: URL? = nil
+    var profileAccountIdHex: String? = nil
     var pictureImage: UIImage? = nil
     var placeholderSystemImage: String? = nil
+
+    private var resolvedProfileAccountIdHex: String? {
+        Hex.normalized32Bytes(profileAccountIdHex)
+            ?? Hex.normalized32Bytes(seed)
+            ?? NostrProfileReference.pubkeyHex(fromBech32: seed)
+    }
 
     var body: some View {
         Circle()
             .fill(WNIdentityPalette.avatarBackground(for: seed))
             .overlay {
                 initialsView
-                if let pictureURL {
+                if let pictureURL, let ownerAccountId = resolvedProfileAccountIdHex {
                     AvatarRemoteImage(
                         url: pictureURL,
-                        profileAccountIdHex: Hex.normalized32Bytes(seed)
+                        owner: .profileAccount(ownerAccountId)
                     )
                 } else if let pictureImage {
                     opaqueAvatarImage(pictureImage)
@@ -419,6 +427,7 @@ struct GroupAvatarBubble: View {
     let seed: String
     let title: String
     var pictureURL: URL? = nil
+    var profileAccountIdHex: String? = nil
     var loadPriority: GroupAvatarLoadPriority = .foreground
     var nativeAsset: AvatarAssetFfi?
     var usesNativeAsset = false
@@ -445,6 +454,7 @@ struct GroupAvatarBubble: View {
                 seed: seed,
                 title: title,
                 pictureURL: pictureURL,
+                profileAccountIdHex: profileAccountIdHex,
                 pictureImage: image(for: request)
             )
             .task(id: request) {
@@ -512,14 +522,34 @@ struct GroupAvatarBubble: View {
     }
 }
 
+/// Identifies who owns a remote avatar URL so MDK's per-account block list
+/// check (`HeldForBlockedAccount`) always evaluates the actual profile owner.
+enum AvatarRemoteImageOwner: Hashable, Sendable {
+    /// A 64-char lowercase hex account whose kind:0 `picture` URL is shown.
+    /// Never falls back to the signed-in account or an unauthenticated host fetch.
+    case profileAccount(String)
+    /// The signed-in (or pre-account sign-up) user's own profile picture preview.
+    case ownDraft
+}
+
 struct AvatarRemoteImage: View {
     let url: URL
-    var profileAccountIdHex: String? = nil
+    let owner: AvatarRemoteImageOwner
 
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.displayScale) private var displayScale
     @State private var lockdownMode = LockdownModeStore.shared
     @State private var phase = Phase.loading
+
+    private var resolvedCacheScope: (viewer: String?, profile: String?) {
+        let activeAccount = appState?.activeAccountRef
+        switch owner {
+        case .profileAccount(let accountIdHex):
+            return (activeAccount, accountIdHex)
+        case .ownDraft:
+            return (activeAccount, activeAccount)
+        }
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -527,10 +557,11 @@ struct AvatarRemoteImage: View {
                 url: url,
                 maxPixelSize: maxPixelSize(for: proxy.size, scale: displayScale)
             )
+            let scope = resolvedCacheScope
 
-            content(for: request)
+            content(for: request, scope: scope)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .task(id: "\(request.url.absoluteString):\(request.maxPixelSize):\(lockdownMode.isEnabled)") {
+                .task(id: "\(request.url.absoluteString):\(request.maxPixelSize):\(lockdownMode.isEnabled):\(scope.viewer ?? ""):\(scope.profile ?? "")") {
                     guard !lockdownMode.isEnabled else {
                         phase = .loading
                         return
@@ -541,12 +572,22 @@ struct AvatarRemoteImage: View {
     }
 
     @ViewBuilder
-    private func content(for request: AvatarRemoteImageRequest) -> some View {
+    private func content(
+        for request: AvatarRemoteImageRequest,
+        scope: (viewer: String?, profile: String?)
+    ) -> some View {
         if lockdownMode.isEnabled {
+            Color.clear
+        } else if RemoteAvatarImageLoader.isBlocked(
+            profileAccountIdHex: scope.profile,
+            forAccount: scope.viewer
+        ) {
             Color.clear
         } else if let cached = RemoteAvatarImageLoader.cachedImage(
             for: request.url,
-            maxPixelSize: request.maxPixelSize
+            maxPixelSize: request.maxPixelSize,
+            viewerAccountRef: scope.viewer,
+            profileAccountIdHex: scope.profile
         ) {
             opaqueAvatarImage(cached)
         } else if case .success(let loadedRequest, let image) = phase,
@@ -573,22 +614,44 @@ struct AvatarRemoteImage: View {
         do {
             let client = try? appState?.currentMarmotClient()
             let activeAccount = appState?.activeAccountRef
-            let profileAccountId = profileAccountIdHex ?? activeAccount
-            let image = try await RemoteAvatarImageLoader.image(
-                for: request.url,
-                maxPixelSize: request.maxPixelSize,
-                scale: displayScale,
-                fetch: { url in
-                    if let client, let activeAccount, let profileAccountId {
+            let scope = resolvedCacheScope
+            let fetch: @Sendable (URL) async throws -> Data
+            switch owner {
+            case .profileAccount(let ownerAccountIdHex):
+                guard let client, let activeAccount else {
+                    // Fail closed: never substitute the active account or fall
+                    // back to a host URL fetch that skips MDK's block check.
+                    phase = .failure(request)
+                    return
+                }
+                fetch = { url in
+                    try await client.downloadProfileImage(
+                        accountRef: activeAccount,
+                        profileAccountIdHex: ownerAccountIdHex,
+                        url: url.absoluteString,
+                        maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
+                    )
+                }
+            case .ownDraft:
+                fetch = { url in
+                    if let client, let activeAccount {
                         return try await client.downloadProfileImage(
                             accountRef: activeAccount,
-                            profileAccountIdHex: profileAccountId,
+                            profileAccountIdHex: activeAccount,
                             url: url.absoluteString,
                             maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
                         )
                     }
                     return try await RemoteImageFetch.imageData(for: url)
                 }
+            }
+            let image = try await RemoteAvatarImageLoader.image(
+                for: request.url,
+                maxPixelSize: request.maxPixelSize,
+                scale: displayScale,
+                viewerAccountRef: scope.viewer,
+                profileAccountIdHex: scope.profile,
+                fetch: fetch
             )
             guard !Task.isCancelled else { return }
             phase = .success(request, image)

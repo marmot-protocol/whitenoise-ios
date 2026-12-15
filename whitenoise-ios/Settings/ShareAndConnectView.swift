@@ -162,13 +162,16 @@ struct ShareAndConnectView: View {
             }
             do {
                 var avatar: UIImage?
-                if let avatarURL {
+                if let avatarURL, !LockdownModeStore.shared.isEnabled {
                     let client = try appState.currentMarmotClient()
+                    let viewerAccount = activeAccount ?? accountIdHex
                     avatar = try await RemoteAvatarImageLoader.image(
                         for: avatarURL, maxPixelSize: 384, scale: 3,
+                        viewerAccountRef: viewerAccount,
+                        profileAccountIdHex: accountIdHex,
                         fetch: { url in
                             try await client.downloadProfileImage(
-                                accountRef: activeAccount ?? accountIdHex,
+                                accountRef: viewerAccount,
                                 profileAccountIdHex: accountIdHex,
                                 url: url.absoluteString,
                                 maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)

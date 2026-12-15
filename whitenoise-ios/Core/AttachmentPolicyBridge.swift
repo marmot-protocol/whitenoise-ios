@@ -7,23 +7,27 @@ protocol AttachmentPolicyRuntime: AnyObject {
     var cursorPersistence: CursorPersistenceFfi { get }
     func listAccounts() async throws -> [AccountSummaryFfi]
     func onboardingSnapshot(accountID: String) async throws -> OnboardingSnapshotFfi?
-    func beginAttachmentPermissionUpdate(accountRef: String) async throws -> String
+    func beginNetworkClassUpdate(accountRef: String) async throws -> String
     func attachmentDownloadPolicy(accountRef: String) async throws -> AttachmentDownloadPolicyFfi
     func setAttachmentDownloadPolicy(accountRef: String, policy: AttachmentDownloadPolicyFfi) async throws
-    func setAttachmentAutomaticPermission(accountRef: String, generation: String,
-                                          permission: AttachmentAutomaticPermissionFfi) async throws -> Bool
+    func automaticFetchPolicy(accountRef: String) async throws -> AutomaticFetchPolicyFfi
+    func setAutomaticFetchPolicy(accountRef: String, policy: AutomaticFetchPolicyFfi) async throws
+    func setRuntimeNetworkClass(accountRef: String, generation: String,
+                                networkClass: RuntimeNetworkClassFfi) async throws -> Bool
 }
 
-/// Where the bridge reads each account's captured permission and reports that
-/// one was applied. `MediaAutoDownloadStore` conforms.
+/// Where the bridge reads each account's durable fetch policy and runtime OS
+/// network class (including Lockdown Mode), and reports when one was applied.
+/// `MediaAutoDownloadStore` conforms.
 protocol AttachmentPermissionSource: AnyObject {
-    func attachmentPermission(accountID: String) -> AttachmentAutomaticPermissionFfi
+    var runtimeNetworkClass: RuntimeNetworkClassFfi { get }
+    func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyFfi
     func didApplyAttachmentPermission()
 }
 
 nonisolated extension MarmotClient: AttachmentPolicyRuntime {
-    func beginAttachmentPermissionUpdate(accountRef: String) async throws -> String {
-        try await marmot.beginAttachmentPermissionUpdate(accountRef: accountRef)
+    func beginNetworkClassUpdate(accountRef: String) async throws -> String {
+        try await marmot.beginNetworkClassUpdate(accountRef: accountRef)
     }
 
     func attachmentDownloadPolicy(accountRef: String) async throws -> AttachmentDownloadPolicyFfi {
@@ -34,10 +38,18 @@ nonisolated extension MarmotClient: AttachmentPolicyRuntime {
         try await marmot.setAttachmentDownloadPolicy(accountRef: accountRef, policy: policy)
     }
 
-    func setAttachmentAutomaticPermission(accountRef: String, generation: String,
-                                          permission: AttachmentAutomaticPermissionFfi) async throws -> Bool {
-        try await marmot.setAttachmentAutomaticPermission(accountRef: accountRef, generation: generation,
-                                                          permission: permission)
+    func automaticFetchPolicy(accountRef: String) async throws -> AutomaticFetchPolicyFfi {
+        try await marmot.automaticFetchPolicy(accountRef: accountRef)
+    }
+
+    func setAutomaticFetchPolicy(accountRef: String, policy: AutomaticFetchPolicyFfi) async throws {
+        try await marmot.setAutomaticFetchPolicy(accountRef: accountRef, policy: policy)
+    }
+
+    func setRuntimeNetworkClass(accountRef: String, generation: String,
+                                networkClass: RuntimeNetworkClassFfi) async throws -> Bool {
+        try await marmot.setRuntimeNetworkClass(accountRef: accountRef, generation: generation,
+                                                networkClass: networkClass)
     }
 }
 
@@ -109,7 +121,7 @@ final class AttachmentPolicyBridge {
         _ = try? await tail?.value
         guard let accounts = try? await client.listAccounts() else { return }
         for account in accounts where !account.signedOut {
-            _ = try? await client.beginAttachmentPermissionUpdate(accountRef: account.accountIdHex)
+            _ = try? await client.beginNetworkClassUpdate(accountRef: account.accountIdHex)
         }
     }
 
@@ -143,7 +155,7 @@ final class AttachmentPolicyBridge {
                 try Task.checkCancellation()
                 guard self.detachEpoch == epoch else { throw CancellationError() }
                 do {
-                    let generation = try await client.beginAttachmentPermissionUpdate(accountRef: account.accountIdHex)
+                    let generation = try await client.beginNetworkClassUpdate(accountRef: account.accountIdHex)
                     generations.append((account, generation))
                 } catch MarmotKitError.AttachmentAccountSignedOut { continue }
             }
@@ -187,14 +199,30 @@ final class AttachmentPolicyBridge {
                     try await client.setAttachmentDownloadPolicy(accountRef: account.accountIdHex,
                                                                  policy: update.policy)
                 }
+                guard !Task.isCancelled, revision == event, currentClient === client else { continue }
+                let existingFetchPolicy = try await client.automaticFetchPolicy(accountRef: account.accountIdHex)
+                let desiredFetchPolicy = permissions().automaticFetchPolicy(
+                    accountID: account.accountIdHex,
+                    existing: existingFetchPolicy
+                )
+                guard !Task.isCancelled, revision == event, currentClient === client else { continue }
+                if desiredFetchPolicy != existingFetchPolicy {
+                    try await client.setAutomaticFetchPolicy(
+                        accountRef: account.accountIdHex,
+                        policy: desiredFetchPolicy
+                    )
+                }
                 guard Self.grantsPermission(
                     beforeStart: beforeStart,
                     isCurrentEvent: !Task.isCancelled && revision == event && currentClient === client
                 ) else { continue }
-                let permission = permissions().attachmentPermission(accountID: account.accountIdHex)
+                let networkClass = permissions().runtimeNetworkClass
                 // A stale generation is consumed as-is; never mint a replacement for this event.
-                let applied = try await client.setAttachmentAutomaticPermission(accountRef: account.accountIdHex,
-                    generation: generation, permission: permission)
+                let applied = try await client.setRuntimeNetworkClass(
+                    accountRef: account.accountIdHex,
+                    generation: generation,
+                    networkClass: networkClass
+                )
                 if !applied { reconciledAllEligibleAccounts = false }
                 appliedPermission = appliedPermission || applied
             }

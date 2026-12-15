@@ -130,4 +130,46 @@ struct LockdownModeTests {
         #expect(!loadedData)
         #expect(!decoded)
     }
+
+    @Test func mediaAutoDownloadStoreReportsRestrictedNetworkClassUnderLockdownAndRestoresAfter() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var enabled = false
+        let lockdown = LockdownModeStore(detect: { enabled }, onChange: {})
+        let store = MediaAutoDownloadStore(defaults: defaults, lockdownMode: lockdown)
+
+        #expect(store.runtimeNetworkClass == .unknown)
+
+        store.apply(MediaConnectivityState.Reading(generation: 1, satisfied: false, networks: []))
+        #expect(store.runtimeNetworkClass == .offline)
+
+        store.apply(MediaConnectivityState.Reading(generation: 2, satisfied: true, networks: [.wifi]))
+        #expect(store.runtimeNetworkClass == .unmetered)
+
+        store.apply(MediaConnectivityState.Reading(generation: 3, satisfied: true, networks: [.mobile]))
+        #expect(store.runtimeNetworkClass == .metered)
+
+        store.apply(MediaConnectivityState.Reading(generation: 4, satisfied: true, networks: [.wifi, .metered]))
+        #expect(store.runtimeNetworkClass == .metered)
+
+        store.apply(MediaConnectivityState.Reading(generation: 5, satisfied: true, networks: [.wifi]))
+        enabled = true
+        lockdown.refresh()
+        #expect(store.runtimeNetworkClass == .restricted)
+
+        enabled = false
+        lockdown.refresh()
+        #expect(store.runtimeNetworkClass == .unmetered)
+    }
+
+    @Test func giphySearchPreviewsAndActivePlaybackRespectLockdownMode() {
+        #expect(GiphySearchPreviewPolicy.allowsAutomaticLoad(lockdownModeEnabled: false, loadRequested: false))
+        #expect(!GiphySearchPreviewPolicy.allowsAutomaticLoad(lockdownModeEnabled: true, loadRequested: false))
+        #expect(GiphySearchPreviewPolicy.allowsAutomaticLoad(lockdownModeEnabled: true, loadRequested: true))
+
+        #expect(!RemoteGiphyPlaybackTransition.shouldStop(isVisible: true, shouldLoad: true))
+        #expect(RemoteGiphyPlaybackTransition.shouldStop(isVisible: true, shouldLoad: false))
+        #expect(RemoteGiphyPlaybackTransition.shouldStop(isVisible: false, shouldLoad: true))
+    }
 }

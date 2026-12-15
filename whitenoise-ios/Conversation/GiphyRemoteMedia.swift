@@ -457,18 +457,56 @@ private struct GiphyPlaybackView: View {
     }
 }
 
+nonisolated enum GiphySearchPreviewPolicy {
+    static func allowsAutomaticLoad(lockdownModeEnabled: Bool, loadRequested: Bool) -> Bool {
+        !lockdownModeEnabled || loadRequested
+    }
+}
+
+nonisolated enum RemoteGiphyPlaybackTransition {
+    static func shouldStop(isVisible: Bool, shouldLoad: Bool) -> Bool {
+        !isVisible || !shouldLoad
+    }
+}
+
 struct GiphySearchPreviewView: View {
     let media: RemoteGiphyMedia
     @Binding var loadState: GiphyPlaybackLoadState
 
     private let playbackBudget = GiphyPlaybackBudget.shared
+    @State private var lockdownMode = LockdownModeStore.shared
+    @State private var loadRequested = false
     @State private var playback: GiphyPlaybackSession?
+
+    private var canLoadPreview: Bool {
+        GiphySearchPreviewPolicy.allowsAutomaticLoad(
+            lockdownModeEnabled: lockdownMode.isEnabled,
+            loadRequested: loadRequested
+        )
+    }
 
     var body: some View {
         ZStack {
             Color(.tertiarySystemFill)
             if let playback {
                 GiphyPlaybackView(playback: playback)
+            } else if !canLoadPreview {
+                Button {
+                    loadRequested = true
+                    loadState = .loading
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                            .font(.callout)
+                        Text("Load Preview")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             } else if loadState == .unavailable || loadState == .retryableFailure {
                 VStack(spacing: 6) {
                     Image(systemName: "photo")
@@ -485,7 +523,11 @@ struct GiphySearchPreviewView: View {
                     .controlSize(.small)
             }
         }
-        .task(id: media.url) {
+        .task(id: "\(media.url.absoluteString):\(canLoadPreview)") {
+            guard canLoadPreview else {
+                stopPlayback()
+                return
+            }
             guard playback == nil, loadState == .loading,
                   let reservation = await playbackBudget.acquire()
             else { return }
@@ -508,6 +550,12 @@ struct GiphySearchPreviewView: View {
             } catch {
                 playbackBudget.release(reservation)
                 loadState = .failed(with: error)
+            }
+        }
+        .onChange(of: lockdownMode.isEnabled) { _, restricted in
+            if restricted {
+                loadRequested = false
+                stopPlayback()
             }
         }
         .onDisappear { stopPlayback() }
@@ -593,12 +641,25 @@ struct RemoteGiphyMediaView: View {
             isEligible: isTimelineRowVisible && shouldLoad,
             requestGeneration: loadRequestGeneration
         )) {
-            guard isTimelineRowVisible, shouldLoad, playback == nil, failureState == nil else { return }
+            if RemoteGiphyPlaybackTransition.shouldStop(
+                isVisible: isTimelineRowVisible,
+                shouldLoad: shouldLoad
+            ) {
+                stopPlayback()
+                return
+            }
+            guard playback == nil, failureState == nil else { return }
             await load()
         }
         .onDisappear { stopPlayback() }
         .onChange(of: isTimelineRowVisible) { _, isVisible in
             if !isVisible { stopPlayback() }
+        }
+        .onChange(of: loadingStore.isRestrictedByLockdownMode) { _, restricted in
+            if restricted {
+                loadRequested = false
+                stopPlayback()
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(L10n.string("GIF via GIPHY"))

@@ -379,9 +379,13 @@ final class ConversationMediaDownloader {
                 let client = try appState.currentMarmotClient()
                 // Row references already carry the real source_epoch, so the reference
                 // is directly downloadable — no listMedia round-trip to recover it.
-                let messageIdHex = media.localTarget?.messageIdHex
+                guard let messageIdHex = media.localTarget?.messageIdHex
                     ?? media.sourceHint?.messageID
-                    ?? ""
+                    ?? media.ownerMessageIdHex,
+                      !messageIdHex.isEmpty
+                else {
+                    throw AttachmentReadError.unavailable
+                }
                 let result = try await self.downloadMedia(
                     client,
                     accountRef,

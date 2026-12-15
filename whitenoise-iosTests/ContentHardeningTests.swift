@@ -64,7 +64,11 @@ struct ContentHardeningTests {
         #expect(AllowedImageFormat.sniff(Data("RIFF\u{0010}\0\0\0WEBP".utf8)) == .webP)
         #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])) == .heic)
         #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00, 0x68, 0x65, 0x69, 0x63])) == .heic)
-        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31])) == .heif)
+        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00, 0x68, 0x65, 0x69, 0x66])) == .heif)
+        // Generic mif1 with no explicit HEIC/HEIF brand is rejected.
+        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31])) == nil)
+        // HEIC major brand carrying an AVIF compatible brand is rejected.
+        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00, 0x00, 0x61, 0x76, 0x69, 0x66])) == nil)
 
         for sample in Self.disallowedFormatSamples() {
             #expect(AllowedImageFormat.sniff(sample.data) == nil, "Expected \(sample.name) to be rejected")
@@ -211,6 +215,60 @@ struct ContentHardeningTests {
         let fallbackItems = MessageMediaAttachment.displayItems(from: [fallbackRef], ownerId: "m2")
         #expect(fallbackItems.first?.fileName == "invoicefdp.zip")
         #expect(!(fallbackItems.first?.fileName.unicodeScalars.contains { $0.value == 0x202E } ?? true))
+        // Unicode slash lookalikes (division slash, fullwidth solidus) also split to the leaf.
+        #expect(MessageMediaAttachment.displayFileName("fake\u{2215}path\u{FF0F}report.pdf") == "report.pdf")
+    }
+
+    @MainActor
+    @Test func remoteAvatarCacheScopesByAccountAndRejectsBlockedProfileBeforeFetchOrCacheHit() async throws {
+        RemoteAvatarImageLoader.clearCaches()
+        RemoteAvatarImageLoader.clearBlockedAccounts()
+        defer {
+            RemoteAvatarImageLoader.clearCaches()
+            RemoteAvatarImageLoader.clearBlockedAccounts()
+        }
+
+        let png = try Self.validPNGData()
+        let url = try #require(URL(string: "https://cdn.example/avatar-\(UUID().uuidString).png"))
+        let viewerA = String(repeating: "a", count: 64)
+        let viewerB = String(repeating: "b", count: 64)
+        let peer = String(repeating: "c", count: 64)
+
+        var fetchCount = 0
+        RemoteAvatarImageLoader.updateBlockedAccounts([], forAccount: viewerA)
+        _ = try await RemoteAvatarImageLoader.image(
+            for: url,
+            maxPixelSize: 32,
+            scale: 1,
+            viewerAccountRef: viewerA,
+            profileAccountIdHex: peer,
+            fetch: { _ in
+                fetchCount += 1
+                return png
+            }
+        )
+        #expect(fetchCount == 1)
+        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerA, profileAccountIdHex: peer) != nil)
+        // A different viewer account does not inherit viewerA's cached avatar entry.
+        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerB, profileAccountIdHex: peer) == nil)
+
+        // Blocking the peer immediately hides the cached hit and rejects fetches without dialing.
+        RemoteAvatarImageLoader.updateBlockedAccounts([peer], forAccount: viewerA)
+        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerA, profileAccountIdHex: peer) == nil)
+        await #expect(throws: MarmotKitError.HeldForBlockedAccount) {
+            _ = try await RemoteAvatarImageLoader.image(
+                for: url,
+                maxPixelSize: 32,
+                scale: 1,
+                viewerAccountRef: viewerA,
+                profileAccountIdHex: peer,
+                fetch: { _ in
+                    fetchCount += 1
+                    return png
+                }
+            )
+        }
+        #expect(fetchCount == 1)
     }
 
     @Test func sharedInternationalizedHostCheckFlagsUnicodeAndPunycode() {

@@ -315,6 +315,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     let rejectionKind: MediaAttachmentRejectionKindFfi?
     var localTarget: AttachmentLocalTargetFfi?
     var sourceHint: AttachmentSourceHint?
+    var ownerMessageIdHex: String?
     var demand = AttachmentDemand.automatic
     var previewByteLimit: Int?
 
@@ -506,7 +507,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         outcomes.map { outcome in
             switch outcome {
             case .accepted(let index, let reference):
-                var item = displayItem(reference: reference, index: index, ownerId: ownerId)
+                var item = displayItem(reference: reference, index: index, ownerId: ownerId, messageId: messageId)
                 if let messageId, !messageId.isEmpty, sourceMessageId != nil || resolveMissingSource {
                     item.sourceHint = AttachmentSourceHint(messageID: messageId, slot: index)
                 }
@@ -527,10 +528,11 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
 
     static func displayItems(
         from references: [MediaAttachmentReferenceFfi],
-        ownerId: String
+        ownerId: String,
+        messageId: String? = nil
     ) -> [MessageMediaAttachment] {
         references.enumerated().map { index, reference in
-            displayItem(reference: reference, index: UInt32(clamping: index), ownerId: ownerId)
+            displayItem(reference: reference, index: UInt32(clamping: index), ownerId: ownerId, messageId: messageId)
         }
     }
 
@@ -538,11 +540,16 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         [ownerId, reference.plaintextSha256, String(reference.sourceEpoch), String(index)].joined(separator: ":")
     }
 
-    private static func displayItem(reference: MediaAttachmentReferenceFfi, index: UInt32, ownerId: String) -> MessageMediaAttachment {
+    private static func displayItem(
+        reference: MediaAttachmentReferenceFfi,
+        index: UInt32,
+        ownerId: String,
+        messageId: String? = nil
+    ) -> MessageMediaAttachment {
         // Prefer MDK's display-safe file name; fall back to local sanitization
         // when absent (e.g., locally synthesized fixtures before MDK populates it).
         let rawName = reference.displayName.isEmpty ? reference.fileName : reference.displayName
-        return MessageMediaAttachment(
+        var item = MessageMediaAttachment(
             id: displayItemID(reference: reference, index: index, ownerId: ownerId),
             reference: reference,
             fileName: displayFileName(rawName),
@@ -554,10 +561,28 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
             waveformSamples: [],
             displayIndex: index
         )
+        if let messageId, !messageId.isEmpty {
+            item.ownerMessageIdHex = messageId
+        }
+        return item
     }
 
+    /// Separators stripped when extracting a display file-name leaf, including
+    /// ASCII slashes and common Unicode slash lookalikes.
+    private static let fileNamePathSeparators: Set<Unicode.Scalar> = [
+        "/", "\\",
+        "\u{2044}", // FRACTION SLASH
+        "\u{2215}", // DIVISION SLASH
+        "\u{29F8}", // BIG SOLIDUS
+        "\u{FF0F}", // FULLWIDTH SOLIDUS
+        "\u{FF3C}", // FULLWIDTH REVERSE SOLIDUS
+    ]
+
     static func displayFileName(_ raw: String) -> String {
-        let leaf = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? raw
+        let leaf = raw.unicodeScalars
+            .split(whereSeparator: { fileNamePathSeparators.contains($0) })
+            .last
+            .map { String(String.UnicodeScalarView($0)) } ?? raw
         return ContentSanitizer.compactSingleLine(leaf, maxLength: MessageSemantics.maxImetaFileNameBytes)
             ?? "Attachment"
     }

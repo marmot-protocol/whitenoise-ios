@@ -474,6 +474,7 @@ enum RemoteAvatarImageLoader {
 
     private static var inFlightTasks: [String: Task<Data, Error>] = [:]
     private static var inFlightImageTasks: [String: Task<UIImage, Error>] = [:]
+    private static var blockedAccountsByViewer: [String: Set<String>] = [:]
     private static var cacheDrainTask: Task<Void, Never>?
     private static var cacheGeneration: UInt64 = 0
     private static let cacheLog = Logger(
@@ -481,19 +482,67 @@ enum RemoteAvatarImageLoader {
         category: "avatar-cache"
     )
 
+    static func updateBlockedAccounts(_ blockedIds: Set<String>, forAccount viewerAccountRef: String) {
+        let viewerKey = viewerAccountRef.lowercased()
+        let normalized = Set(blockedIds.map { $0.lowercased() })
+        let previous = blockedAccountsByViewer[viewerKey] ?? []
+        blockedAccountsByViewer[viewerKey] = normalized
+        if !normalized.subtracting(previous).isEmpty {
+            cache.removeAllObjects()
+        }
+    }
+
+    static func clearBlockedAccounts() {
+        blockedAccountsByViewer.removeAll()
+    }
+
+    static func isBlocked(profileAccountIdHex: String?, forAccount viewerAccountRef: String?) -> Bool {
+        guard let viewer = viewerAccountRef?.lowercased(), !viewer.isEmpty,
+              let profile = profileAccountIdHex?.lowercased(), !profile.isEmpty,
+              let blocked = blockedAccountsByViewer[viewer]
+        else { return false }
+        return blocked.contains(profile)
+    }
+
+    private static func mayUseSharedDiskCache(
+        viewerAccountRef: String?,
+        profileAccountIdHex: String?
+    ) -> Bool {
+        guard let viewer = viewerAccountRef?.lowercased(), !viewer.isEmpty,
+              let profile = profileAccountIdHex?.lowercased(), !profile.isEmpty,
+              profile != viewer
+        else { return true }
+        guard let blocked = blockedAccountsByViewer[viewer] else { return false }
+        return !blocked.contains(profile)
+    }
+
     /// `now` dates the 60-second failure cache; the default is the wall clock.
     static func image(
         for url: URL,
         maxPixelSize: Int,
         scale: CGFloat,
+        viewerAccountRef: String? = nil,
+        profileAccountIdHex: String? = nil,
         fetch: @escaping @Sendable (URL) async throws -> Data = RemoteImageFetch.imageData,
         now: () -> Date = Date.init
     ) async throws -> UIImage {
         try checkCacheWorkAllowed()
+        if isBlocked(profileAccountIdHex: profileAccountIdHex, forAccount: viewerAccountRef) {
+            throw MarmotKitError.HeldForBlockedAccount
+        }
         let generation = cacheGeneration
         let targetPixelSize = max(maxPixelSize, 1)
-        let key = cacheKey(for: url, maxPixelSize: targetPixelSize)
-        let failureKey = failureCacheKey(for: url)
+        let key = cacheKey(
+            for: url,
+            maxPixelSize: targetPixelSize,
+            viewerAccountRef: viewerAccountRef,
+            profileAccountIdHex: profileAccountIdHex
+        )
+        let failureKey = failureCacheKey(
+            for: url,
+            viewerAccountRef: viewerAccountRef,
+            profileAccountIdHex: profileAccountIdHex
+        )
         let failureKeyString = failureKey as String
         if let cached = cache.object(forKey: key)?.image {
             return cached
@@ -508,8 +557,17 @@ enum RemoteAvatarImageLoader {
             return try await task.value
         }
 
+        let allowDiskCache = mayUseSharedDiskCache(
+            viewerAccountRef: viewerAccountRef,
+            profileAccountIdHex: profileAccountIdHex
+        )
         let task = Task { @MainActor in
-            let data = try await cachedImageData(for: url, keyString: failureKeyString, fetch: fetch)
+            let data = try await cachedImageData(
+                for: url,
+                keyString: failureKeyString,
+                allowDiskCache: allowDiskCache,
+                fetch: fetch
+            )
             guard let image = await RemoteImageDecoder.downsampledImage(
                 from: data,
                 maxPixelSize: targetPixelSize,
@@ -523,6 +581,9 @@ enum RemoteAvatarImageLoader {
             let image = try await task.value
             try checkCacheWorkAllowed()
             guard !task.isCancelled else { throw CancellationError() }
+            if isBlocked(profileAccountIdHex: profileAccountIdHex, forAccount: viewerAccountRef) {
+                throw MarmotKitError.HeldForBlockedAccount
+            }
 
             failureCache.removeObject(forKey: failureKey)
             cache.setObject(
@@ -540,10 +601,11 @@ enum RemoteAvatarImageLoader {
     private static func cachedImageData(
         for url: URL,
         keyString: String,
+        allowDiskCache: Bool,
         fetch: @escaping @Sendable (URL) async throws -> Data
     ) async throws -> Data {
         try checkCacheWorkAllowed()
-        if let cached = await RemoteAvatarDiskCache.shared.data(for: url) {
+        if allowDiskCache, let cached = await RemoteAvatarDiskCache.shared.data(for: url) {
             try checkCacheWorkAllowed()
             cacheLog.debug("disk_hit bytes=\(cached.count, privacy: .public)")
             return cached
@@ -601,18 +663,33 @@ enum RemoteAvatarImageLoader {
 
     private static func shouldCacheFailure(_ error: Error) -> Bool {
         if error is CancellationError { return false }
+        if case MarmotKitError.HeldForBlockedAccount = error { return false }
         if (error as? URLError)?.code == .cancelled { return false }
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return false }
         return true
     }
 
-    private static func cacheKey(for url: URL, maxPixelSize: Int) -> NSString {
-        "\(url.absoluteString):\(maxPixelSize)" as NSString
+    private static func scopePrefix(viewerAccountRef: String?, profileAccountIdHex: String?) -> String {
+        guard viewerAccountRef != nil || profileAccountIdHex != nil else { return "" }
+        return "\(viewerAccountRef?.lowercased() ?? "")|\(profileAccountIdHex?.lowercased() ?? "")|"
     }
 
-    private static func failureCacheKey(for url: URL) -> NSString {
-        url.absoluteString as NSString
+    private static func cacheKey(
+        for url: URL,
+        maxPixelSize: Int,
+        viewerAccountRef: String? = nil,
+        profileAccountIdHex: String? = nil
+    ) -> NSString {
+        "\(scopePrefix(viewerAccountRef: viewerAccountRef, profileAccountIdHex: profileAccountIdHex))\(url.absoluteString):\(maxPixelSize)" as NSString
+    }
+
+    private static func failureCacheKey(
+        for url: URL,
+        viewerAccountRef: String? = nil,
+        profileAccountIdHex: String? = nil
+    ) -> NSString {
+        "\(scopePrefix(viewerAccountRef: viewerAccountRef, profileAccountIdHex: profileAccountIdHex))\(url.absoluteString)" as NSString
     }
 
     private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {
@@ -625,10 +702,12 @@ enum RemoteAvatarImageLoader {
         if let cacheDrainTask { await cacheDrainTask.value; return }
         let dataTasks = Array(inFlightTasks.values)
         let imageTasks = Array(inFlightImageTasks.values)
+        clearBlockedAccounts()
         clearCaches()
         let drain = Task { @MainActor in
             for task in dataTasks { _ = await task.result }
             for task in imageTasks { _ = await task.result }
+            clearBlockedAccounts()
             clearCaches()
             cacheDrainTask = nil
         }
@@ -651,7 +730,20 @@ enum RemoteAvatarImageLoader {
         inFlightImageTasks.removeAll()
     }
 
-    static func cachedImage(for url: URL, maxPixelSize: Int) -> UIImage? {
-        cache.object(forKey: cacheKey(for: url, maxPixelSize: max(maxPixelSize, 1)))?.image
+    static func cachedImage(
+        for url: URL,
+        maxPixelSize: Int,
+        viewerAccountRef: String? = nil,
+        profileAccountIdHex: String? = nil
+    ) -> UIImage? {
+        if isBlocked(profileAccountIdHex: profileAccountIdHex, forAccount: viewerAccountRef) {
+            return nil
+        }
+        return cache.object(forKey: cacheKey(
+            for: url,
+            maxPixelSize: max(maxPixelSize, 1),
+            viewerAccountRef: viewerAccountRef,
+            profileAccountIdHex: profileAccountIdHex
+        ))?.image
     }
 }
