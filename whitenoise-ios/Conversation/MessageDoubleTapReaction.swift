@@ -1,18 +1,22 @@
 import SwiftUI
 import UIKit
 
-/// Pure eligibility rules for double-tapping a message bubble to send the
-/// user's configured default reaction.
+/// Pure eligibility and accessibility rules for double-tapping a message bubble
+/// to toggle the user's configured default reaction.
 nonisolated enum DoubleTapReactionPolicy {
+    enum AccessibilityAction: Equatable {
+        case add
+        case remove
+        case showDetails
+    }
+
     static func canReact(
         interactionsEnabled: Bool,
         isNavigating: Bool,
         offersSendActions: Bool,
         messageIdHex: String,
         status: MessageStatus,
-        isDeleted: Bool,
-        displaysReader: Bool = false,
-        usesReviewLayout: Bool = false
+        isDeleted: Bool
     ) -> Bool {
         interactionsEnabled
             && !isNavigating
@@ -21,16 +25,30 @@ nonisolated enum DoubleTapReactionPolicy {
             && status != .sending
             && status != .failed
             && !isDeleted
-            && !displaysReader
-            && !usesReviewLayout
+    }
+
+    static func accessibilityAction(
+        for emoji: String,
+        reactions: [ConversationViewModel.ReactionTally],
+        omittedKinds: UInt64
+    ) -> AccessibilityAction {
+        guard reactions.contains(where: { $0.emoji == emoji && $0.mine }) else {
+            return .add
+        }
+        return ReactionPillPresentation.canRemoveIndividually(
+            emoji,
+            from: reactions,
+            omittedKinds: omittedKinds
+        ) ? .remove : .showDetails
     }
 }
 
 /// Pure UIKit gesture arbitration rules for message double-tap recognition.
 @MainActor
 enum MessageDoubleTapGesturePolicy {
-    /// Interactive UIKit controls (such as audio scrubbers or selectable text
-    /// views) own their own taps and must not fire a bubble reaction.
+    /// UIKit controls (such as sliders or selectable text views) own their own
+    /// touches. SwiftUI buttons and `.onTapGesture` targets keep priority
+    /// separately because `shouldRecognizeSimultaneously` returns `false`.
     static func ignoresTouch(in touchedView: UIView?, stoppingAt containerView: UIView?) -> Bool {
         var candidate = touchedView
         while let current = candidate {
@@ -55,8 +73,13 @@ enum MessageDoubleTapGesturePolicy {
         return otherView === view || otherView.isDescendant(of: view)
     }
 
-    static func shouldRecognizeSimultaneously(with other: UIGestureRecognizer) -> Bool {
-        !(other is UIPanGestureRecognizer || other is UILongPressGestureRecognizer)
+    /// Returning `false` preserves SwiftUI's child-first gesture priority so
+    /// double-tapping a child `Button` or `.onTapGesture` (links, voice
+    /// controls, poll options, reply previews) never also fires a reaction.
+    /// `TimelineKeyboardDismissController` and `KeyboardDismissOnTap` still
+    /// recognize simultaneously because their own delegates return `true`.
+    static func shouldRecognizeSimultaneously(with _: UIGestureRecognizer) -> Bool {
+        false
     }
 }
 
@@ -94,20 +117,27 @@ struct MessageDoubleTapGesture: UIGestureRecognizerRepresentable {
         }
     }
 
-    func makeCoordinator(converter _: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator(onDoubleTap: onDoubleTap)
-    }
-
-    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+    static func configuredRecognizer(
+        delegate: UIGestureRecognizerDelegate,
+        isEnabled: Bool
+    ) -> UITapGestureRecognizer {
         let recognizer = UITapGestureRecognizer()
         recognizer.numberOfTapsRequired = 2
         recognizer.numberOfTouchesRequired = 1
         recognizer.cancelsTouchesInView = false
         recognizer.delaysTouchesBegan = false
         recognizer.delaysTouchesEnded = false
-        recognizer.delegate = context.coordinator
+        recognizer.delegate = delegate
         recognizer.isEnabled = isEnabled
         return recognizer
+    }
+
+    func makeCoordinator(converter _: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(onDoubleTap: onDoubleTap)
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        Self.configuredRecognizer(delegate: context.coordinator, isEnabled: isEnabled)
     }
 
     func updateUIGestureRecognizer(_ recognizer: UITapGestureRecognizer, context: Context) {

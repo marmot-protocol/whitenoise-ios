@@ -135,24 +135,35 @@ struct DoubleTapReactionTests {
             status: .received,
             isDeleted: true
         ))
-        #expect(!DoubleTapReactionPolicy.canReact(
-            interactionsEnabled: true,
-            isNavigating: false,
-            offersSendActions: true,
-            messageIdHex: "abcd1234",
-            status: .received,
-            isDeleted: false,
-            displaysReader: true
-        ))
-        #expect(!DoubleTapReactionPolicy.canReact(
-            interactionsEnabled: true,
-            isNavigating: false,
-            offersSendActions: true,
-            messageIdHex: "abcd1234",
-            status: .received,
-            isDeleted: false,
-            usesReviewLayout: true
-        ))
+    }
+
+    @Test func accessibilityActionDistinguishesAddRemoveAndMultiReactionDetails() {
+        let thumbsOnlyMine = [
+            ConversationViewModel.ReactionTally(emoji: "👍", count: 1, mine: true)
+        ]
+        let thumbsAndFireMine = [
+            ConversationViewModel.ReactionTally(emoji: "👍", count: 1, mine: true),
+            ConversationViewModel.ReactionTally(emoji: "🔥", count: 1, mine: true),
+        ]
+        let thumbsOthersOnly = [
+            ConversationViewModel.ReactionTally(emoji: "👍", count: 2, mine: false)
+        ]
+
+        #expect(DoubleTapReactionPolicy.accessibilityAction(
+            for: "👍", reactions: [], omittedKinds: 0
+        ) == .add)
+        #expect(DoubleTapReactionPolicy.accessibilityAction(
+            for: "👍", reactions: thumbsOthersOnly, omittedKinds: 0
+        ) == .add)
+        #expect(DoubleTapReactionPolicy.accessibilityAction(
+            for: "👍", reactions: thumbsOnlyMine, omittedKinds: 0
+        ) == .remove)
+        #expect(DoubleTapReactionPolicy.accessibilityAction(
+            for: "👍", reactions: thumbsAndFireMine, omittedKinds: 0
+        ) == .showDetails)
+        #expect(DoubleTapReactionPolicy.accessibilityAction(
+            for: "👍", reactions: thumbsOnlyMine, omittedKinds: 1
+        ) == .showDetails)
     }
 
     @Test func doubleTapGesturePolicyArbitratesControlsAndCompetingRecognizers() {
@@ -198,9 +209,44 @@ struct DoubleTapReactionTests {
         #expect(!MessageDoubleTapGesturePolicy.shouldRequireFailure(of: scrollSingleTap, recognizerView: bubble))
         #expect(!MessageDoubleTapGesturePolicy.shouldRequireFailure(of: pan, recognizerView: bubble))
 
+        // Must never recognize simultaneously with child tap recognizers, pans,
+        // or long presses so SwiftUI buttons and links keep priority.
         #expect(!MessageDoubleTapGesturePolicy.shouldRecognizeSimultaneously(with: pan))
         #expect(!MessageDoubleTapGesturePolicy.shouldRecognizeSimultaneously(with: holdOnBubble))
-        #expect(MessageDoubleTapGesturePolicy.shouldRecognizeSimultaneously(with: scrollSingleTap))
+        #expect(!MessageDoubleTapGesturePolicy.shouldRecognizeSimultaneously(with: childSingleTap))
+        #expect(!MessageDoubleTapGesturePolicy.shouldRecognizeSimultaneously(with: scrollSingleTap))
+    }
+
+    @Test func doubleTapCoordinatorDoesNotRecognizeSimultaneouslyWithChildTapsWhileCoexistingWithKeyboardDismiss() {
+        let scrollView = UIScrollView()
+        let bubble = UIView()
+        let child = UIView()
+        bubble.addSubview(child)
+        scrollView.addSubview(bubble)
+
+        let coordinator = MessageDoubleTapGesture.Coordinator(onDoubleTap: {})
+        let doubleTap = MessageDoubleTapGesture.configuredRecognizer(delegate: coordinator, isEnabled: true)
+        bubble.addGestureRecognizer(doubleTap)
+
+        let childTap = UITapGestureRecognizer()
+        childTap.numberOfTapsRequired = 1
+        child.addGestureRecognizer(childTap)
+
+        let keyboardDismiss = TimelineKeyboardDismissController(onTap: {})
+        keyboardDismiss.install(on: scrollView)
+
+        #expect(doubleTap.numberOfTapsRequired == 2)
+        #expect(doubleTap.numberOfTouchesRequired == 1)
+        #expect(!doubleTap.cancelsTouchesInView)
+        #expect(!doubleTap.delaysTouchesBegan)
+        #expect(!doubleTap.delaysTouchesEnded)
+
+        // Child single-tap gestures keep priority; double-tap must not fire alongside them.
+        #expect(!coordinator.gestureRecognizer(doubleTap, shouldRecognizeSimultaneouslyWith: childTap))
+        // Keyboard-dismiss tap on the scroll view coexists via its own delegate
+        // without failing tap 1 of the double-tap.
+        #expect(!coordinator.gestureRecognizer(doubleTap, shouldRequireFailureOf: keyboardDismiss.recognizer))
+        #expect(keyboardDismiss.gestureRecognizer(keyboardDismiss.recognizer, shouldRecognizeSimultaneouslyWith: doubleTap))
     }
 }
 

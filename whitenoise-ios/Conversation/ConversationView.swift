@@ -3230,18 +3230,20 @@ struct ConversationView: View {
                 }
                 if canDoubleTapReact {
                     let reaction = appearance.doubleTapReaction
-                    let current = viewModel.reactions(for: record.messageIdHex)
-                    let removes = current.contains { $0.emoji == reaction && $0.mine }
-                        && ReactionPillPresentation.canRemoveIndividually(
-                            reaction,
-                            from: current,
-                            omittedKinds: viewModel.windowReactions[record.messageIdHex]?.omittedKinds ?? 0
-                        )
-                    Button(
-                        removes
-                            ? L10n.formatted("Remove reaction %@", reaction)
-                            : L10n.formatted("React with %@", reaction)
-                    ) {
+                    let action = DoubleTapReactionPolicy.accessibilityAction(
+                        for: reaction,
+                        reactions: viewModel.reactions(for: record.messageIdHex),
+                        omittedKinds: viewModel.windowReactions[record.messageIdHex]?.omittedKinds ?? 0
+                    )
+                    let label: String = switch action {
+                    case .add:
+                        L10n.formatted("React with %@", reaction)
+                    case .remove:
+                        L10n.formatted("Remove reaction %@", reaction)
+                    case .showDetails:
+                        L10n.string("Reactions")
+                    }
+                    Button(label) {
                         performDoubleTapReaction(on: record, status: status, viewModel: viewModel)
                     }
                 }
