@@ -107,7 +107,9 @@ nonisolated enum SharedMediaLibraryPresentation {
         let urlString: String
         let display: String
         let timelineAt: UInt64
-        /// True for `xn--` (IDN) hosts so the view can flag lookalike domains.
+        /// True for internationalized (IDN) hosts — both `xn--` punycode and
+        /// raw non-ASCII Unicode — so the view flags lookalike domains using
+        /// the same rule as chat link confirmation.
         let hasInternationalizedHost: Bool
     }
 
@@ -203,14 +205,18 @@ nonisolated enum SharedMediaLibraryPresentation {
             let dedupeKey = "\(record.messageIdHex)#\(urlString.lowercased())"
             guard seen.insert(dedupeKey).inserted else { continue }
             let display = ContentSanitizer.compactSingleLine(urlString, maxLength: 120) ?? urlString
-            let host = URL(string: urlString)?.host?.lowercased() ?? ""
+            let parsed = URL(string: urlString)
+            let decodedHost = parsed?.host(percentEncoded: false) ?? ""
+            let encodedHost = parsed?.host(percentEncoded: true) ?? ""
+            let isIDN = MessageExternalLinkConfirmation.isInternationalizedHost(decodedHost)
+                || MessageExternalLinkConfirmation.isInternationalizedHost(encodedHost)
             results.append(LinkItem(
                 id: dedupeKey,
                 messageIdHex: record.messageIdHex,
                 urlString: urlString,
                 display: display,
                 timelineAt: record.timelineAt,
-                hasInternationalizedHost: host.contains("xn--")
+                hasInternationalizedHost: isIDN
             ))
         }
     }

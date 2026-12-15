@@ -3627,6 +3627,14 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func abandonUploadedMedia(accountRef: String, groupIdHex: String, attachments: [MediaAttachmentReferenceFfi]) async throws
 
+    /**
+     * Consent to fetch the external ratchet tree for `delivery_id_hex` from
+     * its external host(s) and complete the MLS join. Call only after showing
+     * the invite's `external_hosts` and warning that group metadata cannot be
+     * MLS-authenticated until the fetch succeeds.
+     */
+    func acceptExternalTreeInvite(accountRef: String, deliveryIdHex: String) async throws  -> ExternalTreeInviteAcceptOutcomeFfi
+
     func acceptGroupInvite(accountRef: String, groupIdHex: String) async throws  -> AppGroupRecordFfi
 
     /**
@@ -3888,6 +3896,11 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func auditLogSettings() throws  -> AuditLogSettingsFfi
 
     /**
+     * Read the account's durable automatic fetch policy.
+     */
+    func automaticFetchPolicy(accountRef: String) async throws  -> AutomaticFetchPolicyFfi
+
+    /**
      * Private words-again hints for this CURRENT chat; metadata never creates membership.
      */
     func backupHistoryAvailability(accountRef: String, groupIdHex: String) async throws  -> [BackupHistoryAvailabilityFfi]
@@ -3903,7 +3916,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func backupSettings(accountRef: String) async throws  -> BackupSettingsFfi
 
     /**
-     * Revoke automatic permission before evaluating new host network policy.
+     * Deprecated compatibility shim: revoke automatic permission before
+     * evaluating new host network policy. Prefer `begin_network_class_update`.
      */
     func beginAttachmentPermissionUpdate(accountRef: String) async throws  -> String
 
@@ -3915,6 +3929,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func beginBackupRestore(accountRef: String, words: String) async throws  -> BackupRestoreStatusFfi
 
     func beginExternalSignerOnboarding(publicKey: String, signer: ExternalAccountSignerFfi, options: OnboardingOptionsFfi) async throws  -> OnboardingSnapshotFfi
+
+    /**
+     * Revoke current runtime network approval and issue a single-use
+     * generation token before evaluating OS network / Lockdown Mode state.
+     */
+    func beginNetworkClassUpdate(accountRef: String) async throws  -> String
 
     /**
      * Persist the identity and return before any network preflight or publication.
@@ -4127,6 +4147,11 @@ public protocol MarmotProtocol: AnyObject, Sendable {
 
     func clearPushRegistration(accountRef: String) async throws  -> PushRegistrationShareOutcomeFfi
 
+    /**
+     * Clear all explicitly trusted sender public keys for this account.
+     */
+    func clearTrustedFetchSenders(accountRef: String) async throws  -> Bool
+
     func collectNotificationsAfterWake(maxWaitMs: UInt32, source: NotificationWakeSourceFfi) async throws  -> BackgroundNotificationCollectionFfi
 
     /**
@@ -4158,8 +4183,9 @@ public protocol MarmotProtocol: AnyObject, Sendable {
 
     /**
      * Accept the key an alert observed for `peer_account_id_hex`
-     * (`observed_pq_key_hash_hex`, or `None` when it carried none), and drop
-     * the account's alerts for it. A held invite can then be accepted.
+     * (`observed_pq_key_hash_hex`, or `None` when it carried none), adding
+     * it to the keys pinned for the account, and drop the account's alerts
+     * for it. A held invite can be accepted once each of its keys is.
      */
     func confirmPeerPqKey(accountRef: String, peerAccountIdHex: String, observedPqKeyHashHex: String?) async throws
 
@@ -4285,6 +4311,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func declineDeviceLink(accountRef: String, promptId: String) async throws  -> DeviceLinkSnapshotFfi
 
+    /**
+     * Decline a consent-pending external ratchet-tree invite without
+     * contacting any external host or consuming any KeyPackage.
+     */
+    func declineExternalTreeInvite(accountRef: String, deliveryIdHex: String) async throws  -> Bool
+
     func declineGroupInvite(accountRef: String, groupIdHex: String) async throws  -> GroupInviteDeclineResultFfi
 
     func declineGroupRejoin(accountRef: String, welcomeIdHex: String) async throws
@@ -4352,6 +4384,17 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * `DeviceLinkChanged`.
      */
     func deviceLinkSnapshot(accountRef: String) async throws  -> DeviceLinkSnapshotFfi
+
+    /**
+     * What a device-group security screen shows: the device group this
+     * device trusts (its ciphersuite, required app components, and the
+     * account post-quantum key each roster device's leaf carries), this
+     * device's own account post-quantum key, and each of its KeyPackage
+     * slots, primary first. Keys are SHA-256 hashes; nothing secret is
+     * read. Refused with `DeviceGroupRefused("roster_unavailable")` when the
+     * roster cannot be read. Refresh on `LinkedDevicesChanged`.
+     */
+    func deviceSecurityStatus(accountRef: String) async throws  -> DeviceSecurityStatusFfi
 
     /**
      * Durably accept an irreversible disband request. Completion is observed
@@ -4446,14 +4489,23 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * client's host-safety rules (nothing was dialed), and
      * `MediaDownloadFailed` for transport, timeout, integrity, and decryption
      * failures after a locator was selected.
+     *
+     * `message_id_hex` is the message that carries `reference`. While this
+     * account blocks its sender MDK fetches nothing and fails with
+     * `HeldForBlockedAccount`, checking the block list right before the fetch
+     * starts (mdk#4230); a message no hop of the chat stores is
+     * `MediaUnfetchable`.
      */
-    func downloadMedia(accountRef: String, groupIdHex: String, reference: MediaAttachmentReferenceFfi) async throws  -> MediaDownloadResultFfi
+    func downloadMedia(accountRef: String, groupIdHex: String, messageIdHex: String, reference: MediaAttachmentReferenceFfi) async throws  -> MediaDownloadResultFfi
 
     /**
      * Fetch one untrusted kind:0 profile `picture` URL with MDK dial-safe
      * HTTPS policy, address pinning, and bounded streaming.
+     * `profile_account_id_hex` owns the profile the URL came from. While
+     * `account_ref` blocks that account MDK dials nothing and fails with
+     * `HeldForBlockedAccount` (mdk#4230).
      */
-    func downloadProfileImage(url: String, maxBytes: UInt64) async throws  -> Data
+    func downloadProfileImage(accountRef: String, profileAccountIdHex: String, url: String, maxBytes: UInt64) async throws  -> Data
 
     /**
      * Durably queue an edit for a text or reply submitted with a client token.
@@ -5189,14 +5241,24 @@ public protocol MarmotProtocol: AnyObject, Sendable {
 
     /**
      * The peer key alerts on this device, the earliest first: each peer
-     * account seen with another post-quantum key than the one this device
-     * pinned for it on first contact, or with none while pinned. It may be
-     * someone holding the peer's signing key, or a contact who lost their
-     * key; ask the user to check with them. While an invite's group holds
-     * such a key, `accept_group_invite` fails with `PeerPqKeyUnconfirmed`.
+     * account seen with a post-quantum key outside those this device pinned
+     * for it (every key it saw on first contact, and each confirmed since),
+     * or with none while pinned. It may be someone holding the peer's
+     * signing key, a contact who lost their key, or another of the contact's
+     * devices not yet holding its account's key; ask the user to check with
+     * them. While an invite's group holds such a key, `accept_group_invite`
+     * fails with `PeerPqKeyUnconfirmed`.
      * Refresh on `PeerPqKeyAlertsChanged`.
      */
     func peerPqKeyAlerts(accountRef: String) async throws  -> [PeerPqKeyAlertFfi]
+
+    /**
+     * List incoming invites whose external ratchet tree is hosted only outside
+     * the deployment's media servers and therefore await explicit user consent
+     * before any external host is contacted. Refresh on
+     * `PendingExternalTreeInvitesChanged`.
+     */
+    func pendingExternalTreeInvites(accountRef: String) async throws  -> [PendingExternalTreeInviteFfi]
 
     /**
      * Canonical creates or confirmed Adds whose Welcome is still owed, oldest first. The coarse
@@ -5440,6 +5502,19 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * freshly-fetched metadata (name, picture, etc.) for that account.
      */
     func refreshProfile(accountIdHex: String, relays: [String]) async throws
+
+    /**
+     * Fetch and cache Nostr kind:0 profiles for up to 100 account IDs in one
+     * batched relay lookup using MDK-selected relays for `account_ref`, then
+     * return the refreshed cached identity projections in input order.
+     *
+     * Found profiles are persisted when newer; IDs with no profile returned
+     * are not added to the directory. Duplicates are preserved; invalid IDs
+     * become rows with `account_id_hex = None` rather than failing the batch.
+     * Empty input validates `account_ref` with no network I/O; passing more
+     * than 100 IDs fails with `InvalidCachedIdentityPage`.
+     */
+    func refreshProfiles(accountRef: String, accountIdHexes: [String]) async throws  -> [CachedIdentityProjectionFfi]
 
     /**
      * Fetch an account's published NIP-65 and inbox relay lists from
@@ -5786,6 +5861,20 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func sendCustomEvent(accountRef: String, groupIdHex: String, kind: UInt64, tags: [[String]], content: String) async throws  -> SendSummaryFfi
 
     /**
+     * [`Marmot::send_custom_event_with_client_token`] for an event only
+     * `members` may receive: account pubkeys in hex, the sending account's
+     * included. Right before encrypting, the engine checks the member accounts
+     * present in the selected encryption epoch; if an unlisted account is
+     * present in that epoch, the event is not sent and
+     * [`Marmot::local_send_status`] reports
+     * [`LocalSendStatusFfi::RefusedNewMembers`]. An account that joined and
+     * left before encryption does not cause refusal. The list limits accounts,
+     * not devices; history delivery to a device linked later is governed
+     * separately. The list is part of the request (case and order ignored).
+     */
+    func sendCustomEventToMembersWithClientToken(accountRef: String, groupIdHex: String, kind: UInt64, tags: [[String]], content: String, members: [String], clientToken: String) async throws  -> LocalSendAcceptanceFfi
+
+    /**
      * Durably admit an app-defined event under [`Marmot::send_custom_event`]'s
      * rules, such as an answer or a control for an agent (kind 1202). The
      * same token after a restart returns the same event and sends nothing.
@@ -5944,6 +6033,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func setAuditOtlpConfigV5(config: AuditOtlpConfigV5Ffi) throws  -> AuditOtlpConfigV5Ffi
 
     /**
+     * Persist the account's durable automatic fetch policy. Revokes stale
+     * in-flight automatic approvals and wakes attachment and avatar workers.
+     */
+    func setAutomaticFetchPolicy(accountRef: String, policy: AutomaticFetchPolicyFfi) async throws
+
+    /**
      * Compatibility wrapper for the runtime-wide report. Validates the
      * existing active account first and never starts a worker.
      */
@@ -6016,9 +6111,21 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func setRuntimeBackupBackgroundConditions(wifi: Bool, charging: Bool) async throws
 
     /**
+     * Apply a runtime-only OS network classification for the current, unused
+     * generation. Stale or replayed generations return false. Never persisted.
+     */
+    func setRuntimeNetworkClass(accountRef: String, generation: String, networkClass: RuntimeNetworkClassFfi) async throws  -> Bool
+
+    /**
      * Enable or revoke bounded process-local capture. No database, upload or consent setting is changed.
      */
     func setStartupDiagnosticsEnabled(enabled: Bool) throws
+
+    /**
+     * Add (`trusted = true`) or remove (`trusted = false`) a sender public key
+     * in this account's explicit trusted-sender allowlist.
+     */
+    func setTrustedFetchSender(accountRef: String, publicKeyHex: String, trusted: Bool) async throws  -> Bool
 
     func setUsageDiagnosticsConsent(enabled: Bool) throws  -> UsageDiagnosticsSettingsFfi
 
@@ -6428,6 +6535,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * ```
      */
     func timelineMessages(accountRef: String, query: TimelineMessageQueryFfi) throws  -> TimelinePageFfi
+
+    /**
+     * List explicitly trusted sender public keys (lowercase 64-char hex) for
+     * this account's automatic fetch policy.
+     */
+    func trustedFetchSenders(accountRef: String) async throws  -> [String]
 
     /**
      * Disable future account backups. Previously written archives remain.
@@ -6854,6 +6967,30 @@ open func abandonUploadedMedia(accountRef: String, groupIdHex: String, attachmen
             freeFunc: ffi_marmot_uniffi_rust_future_free_void,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Consent to fetch the external ratchet tree for `delivery_id_hex` from
+     * its external host(s) and complete the MLS join. Call only after showing
+     * the invite's `external_hosts` and warning that group metadata cannot be
+     * MLS-authenticated until the fetch succeeds.
+     */
+open func acceptExternalTreeInvite(accountRef: String, deliveryIdHex: String)async throws  -> ExternalTreeInviteAcceptOutcomeFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_accept_external_tree_invite(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(deliveryIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeExternalTreeInviteAcceptOutcomeFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -7617,6 +7754,27 @@ open func auditLogSettings()throws  -> AuditLogSettingsFfi  {
 }
 
     /**
+     * Read the account's durable automatic fetch policy.
+     */
+open func automaticFetchPolicy(accountRef: String)async throws  -> AutomaticFetchPolicyFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_automatic_fetch_policy(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeAutomaticFetchPolicyFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * Private words-again hints for this CURRENT chat; metadata never creates membership.
      */
 open func backupHistoryAvailability(accountRef: String, groupIdHex: String)async throws  -> [BackupHistoryAvailabilityFfi]  {
@@ -7680,7 +7838,8 @@ open func backupSettings(accountRef: String)async throws  -> BackupSettingsFfi  
 }
 
     /**
-     * Revoke automatic permission before evaluating new host network policy.
+     * Deprecated compatibility shim: revoke automatic permission before
+     * evaluating new host network policy. Prefer `begin_network_class_update`.
      */
 open func beginAttachmentPermissionUpdate(accountRef: String)async throws  -> String  {
     return
@@ -7737,6 +7896,28 @@ open func beginExternalSignerOnboarding(publicKey: String, signer: ExternalAccou
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeOnboardingSnapshotFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Revoke current runtime network approval and issue a single-use
+     * generation token before evaluating OS network / Lockdown Mode state.
+     */
+open func beginNetworkClassUpdate(accountRef: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_begin_network_class_update(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -8349,6 +8530,27 @@ open func clearPushRegistration(accountRef: String)async throws  -> PushRegistra
         )
 }
 
+    /**
+     * Clear all explicitly trusted sender public keys for this account.
+     */
+open func clearTrustedFetchSenders(accountRef: String)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_clear_trusted_fetch_senders(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_i8,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
 open func collectNotificationsAfterWake(maxWaitMs: UInt32, source: NotificationWakeSourceFfi)async throws  -> BackgroundNotificationCollectionFfi  {
     return
         try  await uniffiRustCallAsync(
@@ -8449,8 +8651,9 @@ open func confirmGroupRejoin(accountRef: String, welcomeIdHex: String, localStat
 
     /**
      * Accept the key an alert observed for `peer_account_id_hex`
-     * (`observed_pq_key_hash_hex`, or `None` when it carried none), and drop
-     * the account's alerts for it. A held invite can then be accepted.
+     * (`observed_pq_key_hash_hex`, or `None` when it carried none), adding
+     * it to the keys pinned for the account, and drop the account's alerts
+     * for it. A held invite can be accepted once each of its keys is.
      */
 open func confirmPeerPqKey(accountRef: String, peerAccountIdHex: String, observedPqKeyHashHex: String?)async throws   {
     return
@@ -8858,6 +9061,28 @@ open func declineDeviceLink(accountRef: String, promptId: String)async throws  -
         )
 }
 
+    /**
+     * Decline a consent-pending external ratchet-tree invite without
+     * contacting any external host or consuming any KeyPackage.
+     */
+open func declineExternalTreeInvite(accountRef: String, deliveryIdHex: String)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_decline_external_tree_invite(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(deliveryIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_i8,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
 open func declineGroupInvite(accountRef: String, groupIdHex: String)async throws  -> GroupInviteDeclineResultFfi  {
     return
         try  await uniffiRustCallAsync(
@@ -9078,6 +9303,33 @@ open func deviceLinkSnapshot(accountRef: String)async throws  -> DeviceLinkSnaps
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeDeviceLinkSnapshotFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * What a device-group security screen shows: the device group this
+     * device trusts (its ciphersuite, required app components, and the
+     * account post-quantum key each roster device's leaf carries), this
+     * device's own account post-quantum key, and each of its KeyPackage
+     * slots, primary first. Keys are SHA-256 hashes; nothing secret is
+     * read. Refused with `DeviceGroupRefused("roster_unavailable")` when the
+     * roster cannot be read. Refresh on `LinkedDevicesChanged`.
+     */
+open func deviceSecurityStatus(accountRef: String)async throws  -> DeviceSecurityStatusFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_device_security_status(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeDeviceSecurityStatusFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -9357,14 +9609,20 @@ open func downloadGroupBlossomImage(accountRef: String, groupIdHex: String)async
      * client's host-safety rules (nothing was dialed), and
      * `MediaDownloadFailed` for transport, timeout, integrity, and decryption
      * failures after a locator was selected.
+     *
+     * `message_id_hex` is the message that carries `reference`. While this
+     * account blocks its sender MDK fetches nothing and fails with
+     * `HeldForBlockedAccount`, checking the block list right before the fetch
+     * starts (mdk#4230); a message no hop of the chat stores is
+     * `MediaUnfetchable`.
      */
-open func downloadMedia(accountRef: String, groupIdHex: String, reference: MediaAttachmentReferenceFfi)async throws  -> MediaDownloadResultFfi  {
+open func downloadMedia(accountRef: String, groupIdHex: String, messageIdHex: String, reference: MediaAttachmentReferenceFfi)async throws  -> MediaDownloadResultFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_download_media(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterTypeMediaAttachmentReferenceFfi_lower(reference)
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterString.lower(messageIdHex),FfiConverterTypeMediaAttachmentReferenceFfi_lower(reference)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -9379,14 +9637,17 @@ open func downloadMedia(accountRef: String, groupIdHex: String, reference: Media
     /**
      * Fetch one untrusted kind:0 profile `picture` URL with MDK dial-safe
      * HTTPS policy, address pinning, and bounded streaming.
+     * `profile_account_id_hex` owns the profile the URL came from. While
+     * `account_ref` blocks that account MDK dials nothing and fails with
+     * `HeldForBlockedAccount` (mdk#4230).
      */
-open func downloadProfileImage(url: String, maxBytes: UInt64)async throws  -> Data  {
+open func downloadProfileImage(accountRef: String, profileAccountIdHex: String, url: String, maxBytes: UInt64)async throws  -> Data  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_download_profile_image(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(url),FfiConverterUInt64.lower(maxBytes)
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(profileAccountIdHex),FfiConverterString.lower(url),FfiConverterUInt64.lower(maxBytes)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11364,11 +11625,13 @@ open func pauseMaintenance(accountRef: String)async throws   {
 
     /**
      * The peer key alerts on this device, the earliest first: each peer
-     * account seen with another post-quantum key than the one this device
-     * pinned for it on first contact, or with none while pinned. It may be
-     * someone holding the peer's signing key, or a contact who lost their
-     * key; ask the user to check with them. While an invite's group holds
-     * such a key, `accept_group_invite` fails with `PeerPqKeyUnconfirmed`.
+     * account seen with a post-quantum key outside those this device pinned
+     * for it (every key it saw on first contact, and each confirmed since),
+     * or with none while pinned. It may be someone holding the peer's
+     * signing key, a contact who lost their key, or another of the contact's
+     * devices not yet holding its account's key; ask the user to check with
+     * them. While an invite's group holds such a key, `accept_group_invite`
+     * fails with `PeerPqKeyUnconfirmed`.
      * Refresh on `PeerPqKeyAlertsChanged`.
      */
 open func peerPqKeyAlerts(accountRef: String)async throws  -> [PeerPqKeyAlertFfi]  {
@@ -11385,6 +11648,30 @@ open func peerPqKeyAlerts(accountRef: String)async throws  -> [PeerPqKeyAlertFfi
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterSequenceTypePeerPqKeyAlertFfi.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * List incoming invites whose external ratchet tree is hosted only outside
+     * the deployment's media servers and therefore await explicit user consent
+     * before any external host is contacted. Refresh on
+     * `PendingExternalTreeInvitesChanged`.
+     */
+open func pendingExternalTreeInvites(accountRef: String)async throws  -> [PendingExternalTreeInviteFfi]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_pending_external_tree_invites(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypePendingExternalTreeInviteFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -12190,6 +12477,35 @@ open func refreshProfile(accountIdHex: String, relays: [String])async throws   {
             freeFunc: ffi_marmot_uniffi_rust_future_free_void,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Fetch and cache Nostr kind:0 profiles for up to 100 account IDs in one
+     * batched relay lookup using MDK-selected relays for `account_ref`, then
+     * return the refreshed cached identity projections in input order.
+     *
+     * Found profiles are persisted when newer; IDs with no profile returned
+     * are not added to the directory. Duplicates are preserved; invalid IDs
+     * become rows with `account_id_hex = None` rather than failing the batch.
+     * Empty input validates `account_ref` with no network I/O; passing more
+     * than 100 IDs fails with `InvalidCachedIdentityPage`.
+     */
+open func refreshProfiles(accountRef: String, accountIdHexes: [String])async throws  -> [CachedIdentityProjectionFfi]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_refresh_profiles(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterSequenceString.lower(accountIdHexes)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeCachedIdentityProjectionFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -13240,6 +13556,36 @@ open func sendCustomEvent(accountRef: String, groupIdHex: String, kind: UInt64, 
 }
 
     /**
+     * [`Marmot::send_custom_event_with_client_token`] for an event only
+     * `members` may receive: account pubkeys in hex, the sending account's
+     * included. Right before encrypting, the engine checks the member accounts
+     * present in the selected encryption epoch; if an unlisted account is
+     * present in that epoch, the event is not sent and
+     * [`Marmot::local_send_status`] reports
+     * [`LocalSendStatusFfi::RefusedNewMembers`]. An account that joined and
+     * left before encryption does not cause refusal. The list limits accounts,
+     * not devices; history delivery to a device linked later is governed
+     * separately. The list is part of the request (case and order ignored).
+     */
+open func sendCustomEventToMembersWithClientToken(accountRef: String, groupIdHex: String, kind: UInt64, tags: [[String]], content: String, members: [String], clientToken: String)async throws  -> LocalSendAcceptanceFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_send_custom_event_to_members_with_client_token(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterUInt64.lower(kind),FfiConverterSequenceSequenceString.lower(tags),FfiConverterString.lower(content),FfiConverterSequenceString.lower(members),FfiConverterString.lower(clientToken)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeLocalSendAcceptanceFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * Durably admit an app-defined event under [`Marmot::send_custom_event`]'s
      * rules, such as an answer or a control for an agent (kind 1202). The
      * same token after a restart returns the same event and sends nothing.
@@ -13735,6 +14081,28 @@ open func setAuditOtlpConfigV5(config: AuditOtlpConfigV5Ffi)throws  -> AuditOtlp
 }
 
     /**
+     * Persist the account's durable automatic fetch policy. Revokes stale
+     * in-flight automatic approvals and wakes attachment and avatar workers.
+     */
+open func setAutomaticFetchPolicy(accountRef: String, policy: AutomaticFetchPolicyFfi)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_set_automatic_fetch_policy(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterTypeAutomaticFetchPolicyFfi_lower(policy)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_void,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_void,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_void,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * Compatibility wrapper for the runtime-wide report. Validates the
      * existing active account first and never starts a worker.
      */
@@ -14010,6 +14378,28 @@ open func setRuntimeBackupBackgroundConditions(wifi: Bool, charging: Bool)async 
 }
 
     /**
+     * Apply a runtime-only OS network classification for the current, unused
+     * generation. Stale or replayed generations return false. Never persisted.
+     */
+open func setRuntimeNetworkClass(accountRef: String, generation: String, networkClass: RuntimeNetworkClassFfi)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_set_runtime_network_class(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(generation),FfiConverterTypeRuntimeNetworkClassFfi_lower(networkClass)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_i8,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * Enable or revoke bounded process-local capture. No database, upload or consent setting is changed.
      */
 open func setStartupDiagnosticsEnabled(enabled: Bool)throws   {try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
@@ -14017,6 +14407,28 @@ open func setStartupDiagnosticsEnabled(enabled: Bool)throws   {try rustCallWithE
         FfiConverterBool.lower(enabled),$0
     )
 }
+}
+
+    /**
+     * Add (`trusted = true`) or remove (`trusted = false`) a sender public key
+     * in this account's explicit trusted-sender allowlist.
+     */
+open func setTrustedFetchSender(accountRef: String, publicKeyHex: String, trusted: Bool)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_set_trusted_fetch_sender(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(publicKeyHex),FfiConverterBool.lower(trusted)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_i8,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
 }
 
 open func setUsageDiagnosticsConsent(enabled: Bool)throws  -> UsageDiagnosticsSettingsFfi  {
@@ -14984,6 +15396,28 @@ open func timelineMessages(accountRef: String, query: TimelineMessageQueryFfi)th
         FfiConverterTypeTimelineMessageQueryFfi_lower(query),$0
     )
 })
+}
+
+    /**
+     * List explicitly trusted sender public keys (lowercase 64-char hex) for
+     * this account's automatic fetch policy.
+     */
+open func trustedFetchSenders(accountRef: String)async throws  -> [String]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_trusted_fetch_senders(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceString.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
 }
 
     /**
@@ -23940,6 +24374,10 @@ public struct AttachmentTransferStatusFfi {
     public var reference: String?
     public var state: AttachmentTransferStateFfi
     /**
+     * Typed reason when `state == PolicyBlocked`; `None` otherwise.
+     */
+    public var policyBlockReason: PolicyBlockReasonFfi?
+    /**
      * A new HTTP body advances this generation; byte counters may then reset.
      */
     public var attempt: UInt64
@@ -23954,10 +24392,14 @@ public struct AttachmentTransferStatusFfi {
          * Opaque job reference, usable before bytes are ready. Account/store/source-bound.
          */reference: String?, state: AttachmentTransferStateFfi,
         /**
+         * Typed reason when `state == PolicyBlocked`; `None` otherwise.
+         */policyBlockReason: PolicyBlockReasonFfi?,
+        /**
          * A new HTTP body advances this generation; byte counters may then reset.
          */attempt: UInt64, received: UInt64, total: UInt64?, retryAt: UInt64?) {
         self.reference = reference
         self.state = state
+        self.policyBlockReason = policyBlockReason
         self.attempt = attempt
         self.received = received
         self.total = total
@@ -23978,6 +24420,9 @@ extension AttachmentTransferStatusFfi: Equatable, Hashable {
         if lhs.state != rhs.state {
             return false
         }
+        if lhs.policyBlockReason != rhs.policyBlockReason {
+            return false
+        }
         if lhs.attempt != rhs.attempt {
             return false
         }
@@ -23996,6 +24441,7 @@ extension AttachmentTransferStatusFfi: Equatable, Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(reference)
         hasher.combine(state)
+        hasher.combine(policyBlockReason)
         hasher.combine(attempt)
         hasher.combine(received)
         hasher.combine(total)
@@ -24014,6 +24460,7 @@ public struct FfiConverterTypeAttachmentTransferStatusFfi: FfiConverterRustBuffe
             try AttachmentTransferStatusFfi(
                 reference: FfiConverterOptionString.read(from: &buf),
                 state: FfiConverterTypeAttachmentTransferStateFfi.read(from: &buf),
+                policyBlockReason: FfiConverterOptionTypePolicyBlockReasonFfi.read(from: &buf),
                 attempt: FfiConverterUInt64.read(from: &buf),
                 received: FfiConverterUInt64.read(from: &buf),
                 total: FfiConverterOptionUInt64.read(from: &buf),
@@ -24024,6 +24471,7 @@ public struct FfiConverterTypeAttachmentTransferStatusFfi: FfiConverterRustBuffe
     public static func write(_ value: AttachmentTransferStatusFfi, into buf: inout [UInt8]) {
         FfiConverterOptionString.write(value.reference, into: &buf)
         FfiConverterTypeAttachmentTransferStateFfi.write(value.state, into: &buf)
+        FfiConverterOptionTypePolicyBlockReasonFfi.write(value.policyBlockReason, into: &buf)
         FfiConverterUInt64.write(value.attempt, into: &buf)
         FfiConverterUInt64.write(value.received, into: &buf)
         FfiConverterOptionUInt64.write(value.total, into: &buf)
@@ -25220,6 +25668,119 @@ public func FfiConverterTypeAutomaticAttachmentRequestFfi_lift(_ buf: RustBuffer
 #endif
 public func FfiConverterTypeAutomaticAttachmentRequestFfi_lower(_ value: AutomaticAttachmentRequestFfi) -> RustBuffer {
     return FfiConverterTypeAutomaticAttachmentRequestFfi.lower(value)
+}
+
+
+/**
+ * Durable, account-scoped automatic fetch policy persisted in MDK.
+ */
+public struct AutomaticFetchPolicyFfi {
+    public var images: AutoFetchNetworkRuleFfi
+    public var videos: AutoFetchNetworkRuleFfi
+    public var audio: AutoFetchNetworkRuleFfi
+    public var files: AutoFetchNetworkRuleFfi
+    public var remoteAvatars: AutoFetchNetworkRuleFfi
+    public var senderAudience: AutoFetchSenderAudienceFfi
+    public var hostPolicy: AutoFetchHostPolicyFfi
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(images: AutoFetchNetworkRuleFfi, videos: AutoFetchNetworkRuleFfi, audio: AutoFetchNetworkRuleFfi, files: AutoFetchNetworkRuleFfi, remoteAvatars: AutoFetchNetworkRuleFfi, senderAudience: AutoFetchSenderAudienceFfi, hostPolicy: AutoFetchHostPolicyFfi) {
+        self.images = images
+        self.videos = videos
+        self.audio = audio
+        self.files = files
+        self.remoteAvatars = remoteAvatars
+        self.senderAudience = senderAudience
+        self.hostPolicy = hostPolicy
+    }
+}
+
+#if compiler(>=6)
+extension AutomaticFetchPolicyFfi: Sendable {}
+#endif
+
+
+extension AutomaticFetchPolicyFfi: Equatable, Hashable {
+    public static func ==(lhs: AutomaticFetchPolicyFfi, rhs: AutomaticFetchPolicyFfi) -> Bool {
+        if lhs.images != rhs.images {
+            return false
+        }
+        if lhs.videos != rhs.videos {
+            return false
+        }
+        if lhs.audio != rhs.audio {
+            return false
+        }
+        if lhs.files != rhs.files {
+            return false
+        }
+        if lhs.remoteAvatars != rhs.remoteAvatars {
+            return false
+        }
+        if lhs.senderAudience != rhs.senderAudience {
+            return false
+        }
+        if lhs.hostPolicy != rhs.hostPolicy {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(images)
+        hasher.combine(videos)
+        hasher.combine(audio)
+        hasher.combine(files)
+        hasher.combine(remoteAvatars)
+        hasher.combine(senderAudience)
+        hasher.combine(hostPolicy)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutomaticFetchPolicyFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutomaticFetchPolicyFfi {
+        return
+            try AutomaticFetchPolicyFfi(
+                images: FfiConverterTypeAutoFetchNetworkRuleFfi.read(from: &buf),
+                videos: FfiConverterTypeAutoFetchNetworkRuleFfi.read(from: &buf),
+                audio: FfiConverterTypeAutoFetchNetworkRuleFfi.read(from: &buf),
+                files: FfiConverterTypeAutoFetchNetworkRuleFfi.read(from: &buf),
+                remoteAvatars: FfiConverterTypeAutoFetchNetworkRuleFfi.read(from: &buf),
+                senderAudience: FfiConverterTypeAutoFetchSenderAudienceFfi.read(from: &buf),
+                hostPolicy: FfiConverterTypeAutoFetchHostPolicyFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AutomaticFetchPolicyFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeAutoFetchNetworkRuleFfi.write(value.images, into: &buf)
+        FfiConverterTypeAutoFetchNetworkRuleFfi.write(value.videos, into: &buf)
+        FfiConverterTypeAutoFetchNetworkRuleFfi.write(value.audio, into: &buf)
+        FfiConverterTypeAutoFetchNetworkRuleFfi.write(value.files, into: &buf)
+        FfiConverterTypeAutoFetchNetworkRuleFfi.write(value.remoteAvatars, into: &buf)
+        FfiConverterTypeAutoFetchSenderAudienceFfi.write(value.senderAudience, into: &buf)
+        FfiConverterTypeAutoFetchHostPolicyFfi.write(value.hostPolicy, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomaticFetchPolicyFfi_lift(_ buf: RustBuffer) throws -> AutomaticFetchPolicyFfi {
+    return try FfiConverterTypeAutomaticFetchPolicyFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutomaticFetchPolicyFfi_lower(_ value: AutomaticFetchPolicyFfi) -> RustBuffer {
+    return FfiConverterTypeAutomaticFetchPolicyFfi.lower(value)
 }
 
 
@@ -28542,6 +29103,11 @@ public struct ConversationMessageReferencesFfi {
     public var replyAuthor: String?
     public var mentions: [String]
     public var mentionsTruncated: Bool
+    /**
+     * Authoritative mention classification for the viewing account; independent
+     * of the bounded `mentions` display list and scan limit.
+     */
+    public var mentionsViewer: Bool
     public var replyMentions: [String]
     public var replyMentionsTruncated: Bool
     public var system: ConversationSystemReferencesFfi?
@@ -28549,12 +29115,17 @@ public struct ConversationMessageReferencesFfi {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(messageIdHex: String, sender: String?, replyAuthor: String?, mentions: [String], mentionsTruncated: Bool, replyMentions: [String], replyMentionsTruncated: Bool, system: ConversationSystemReferencesFfi?, reactions: ConversationReactionsFfi) {
+    public init(messageIdHex: String, sender: String?, replyAuthor: String?, mentions: [String], mentionsTruncated: Bool,
+        /**
+         * Authoritative mention classification for the viewing account; independent
+         * of the bounded `mentions` display list and scan limit.
+         */mentionsViewer: Bool, replyMentions: [String], replyMentionsTruncated: Bool, system: ConversationSystemReferencesFfi?, reactions: ConversationReactionsFfi) {
         self.messageIdHex = messageIdHex
         self.sender = sender
         self.replyAuthor = replyAuthor
         self.mentions = mentions
         self.mentionsTruncated = mentionsTruncated
+        self.mentionsViewer = mentionsViewer
         self.replyMentions = replyMentions
         self.replyMentionsTruncated = replyMentionsTruncated
         self.system = system
@@ -28584,6 +29155,9 @@ extension ConversationMessageReferencesFfi: Equatable, Hashable {
         if lhs.mentionsTruncated != rhs.mentionsTruncated {
             return false
         }
+        if lhs.mentionsViewer != rhs.mentionsViewer {
+            return false
+        }
         if lhs.replyMentions != rhs.replyMentions {
             return false
         }
@@ -28605,6 +29179,7 @@ extension ConversationMessageReferencesFfi: Equatable, Hashable {
         hasher.combine(replyAuthor)
         hasher.combine(mentions)
         hasher.combine(mentionsTruncated)
+        hasher.combine(mentionsViewer)
         hasher.combine(replyMentions)
         hasher.combine(replyMentionsTruncated)
         hasher.combine(system)
@@ -28626,6 +29201,7 @@ public struct FfiConverterTypeConversationMessageReferencesFfi: FfiConverterRust
                 replyAuthor: FfiConverterOptionString.read(from: &buf),
                 mentions: FfiConverterSequenceString.read(from: &buf),
                 mentionsTruncated: FfiConverterBool.read(from: &buf),
+                mentionsViewer: FfiConverterBool.read(from: &buf),
                 replyMentions: FfiConverterSequenceString.read(from: &buf),
                 replyMentionsTruncated: FfiConverterBool.read(from: &buf),
                 system: FfiConverterOptionTypeConversationSystemReferencesFfi.read(from: &buf),
@@ -28639,6 +29215,7 @@ public struct FfiConverterTypeConversationMessageReferencesFfi: FfiConverterRust
         FfiConverterOptionString.write(value.replyAuthor, into: &buf)
         FfiConverterSequenceString.write(value.mentions, into: &buf)
         FfiConverterBool.write(value.mentionsTruncated, into: &buf)
+        FfiConverterBool.write(value.mentionsViewer, into: &buf)
         FfiConverterSequenceString.write(value.replyMentions, into: &buf)
         FfiConverterBool.write(value.replyMentionsTruncated, into: &buf)
         FfiConverterOptionTypeConversationSystemReferencesFfi.write(value.system, into: &buf)
@@ -29552,6 +30129,101 @@ public func FfiConverterTypeDetailedGroupCreationResultFfi_lower(_ value: Detail
 
 
 /**
+ * One roster device and the account post-quantum key its leaf carries.
+ */
+public struct DeviceGroupDeviceKeyFfi {
+    /**
+     * The device's slot, as `linked_devices` names it.
+     */
+    public var slotIdHex: String
+    public var isThisDevice: Bool
+    /**
+     * Verified against the device's leaf. `None` while the device has no
+     * leaf tagged with its slot, or the leaf carries no valid proof.
+     */
+    public var accountPqKeyHashHex: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The device's slot, as `linked_devices` names it.
+         */slotIdHex: String, isThisDevice: Bool,
+        /**
+         * Verified against the device's leaf. `None` while the device has no
+         * leaf tagged with its slot, or the leaf carries no valid proof.
+         */accountPqKeyHashHex: String?) {
+        self.slotIdHex = slotIdHex
+        self.isThisDevice = isThisDevice
+        self.accountPqKeyHashHex = accountPqKeyHashHex
+    }
+}
+
+#if compiler(>=6)
+extension DeviceGroupDeviceKeyFfi: Sendable {}
+#endif
+
+
+extension DeviceGroupDeviceKeyFfi: Equatable, Hashable {
+    public static func ==(lhs: DeviceGroupDeviceKeyFfi, rhs: DeviceGroupDeviceKeyFfi) -> Bool {
+        if lhs.slotIdHex != rhs.slotIdHex {
+            return false
+        }
+        if lhs.isThisDevice != rhs.isThisDevice {
+            return false
+        }
+        if lhs.accountPqKeyHashHex != rhs.accountPqKeyHashHex {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(slotIdHex)
+        hasher.combine(isThisDevice)
+        hasher.combine(accountPqKeyHashHex)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceGroupDeviceKeyFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceGroupDeviceKeyFfi {
+        return
+            try DeviceGroupDeviceKeyFfi(
+                slotIdHex: FfiConverterString.read(from: &buf),
+                isThisDevice: FfiConverterBool.read(from: &buf),
+                accountPqKeyHashHex: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeviceGroupDeviceKeyFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.slotIdHex, into: &buf)
+        FfiConverterBool.write(value.isThisDevice, into: &buf)
+        FfiConverterOptionString.write(value.accountPqKeyHashHex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceGroupDeviceKeyFfi_lift(_ buf: RustBuffer) throws -> DeviceGroupDeviceKeyFfi {
+    return try FfiConverterTypeDeviceGroupDeviceKeyFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceGroupDeviceKeyFfi_lower(_ value: DeviceGroupDeviceKeyFfi) -> RustBuffer {
+    return FfiConverterTypeDeviceGroupDeviceKeyFfi.lower(value)
+}
+
+
+/**
  * Previously linked sibling guidance, never authority to Add or trust it.
  */
 public struct DeviceGroupMoveSiblingFfi {
@@ -29715,6 +30387,127 @@ public func FfiConverterTypeDeviceGroupMoveViewFfi_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypeDeviceGroupMoveViewFfi_lower(_ value: DeviceGroupMoveViewFfi) -> RustBuffer {
     return FfiConverterTypeDeviceGroupMoveViewFfi.lower(value)
+}
+
+
+/**
+ * The device group this device trusts.
+ */
+public struct DeviceGroupSecurityFfi {
+    public var groupIdHex: String
+    /**
+     * The MLS ciphersuite, such as `0x0001` or `0x0020`.
+     */
+    public var ciphersuite: UInt16
+    /**
+     * Whether the ciphersuite is post-quantum.
+     */
+    public var postQuantum: Bool
+    /**
+     * The app components every member must support, ascending.
+     */
+    public var requiredAppComponents: [UInt16]
+    /**
+     * Each device in the roster, in roster order.
+     */
+    public var devices: [DeviceGroupDeviceKeyFfi]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(groupIdHex: String,
+        /**
+         * The MLS ciphersuite, such as `0x0001` or `0x0020`.
+         */ciphersuite: UInt16,
+        /**
+         * Whether the ciphersuite is post-quantum.
+         */postQuantum: Bool,
+        /**
+         * The app components every member must support, ascending.
+         */requiredAppComponents: [UInt16],
+        /**
+         * Each device in the roster, in roster order.
+         */devices: [DeviceGroupDeviceKeyFfi]) {
+        self.groupIdHex = groupIdHex
+        self.ciphersuite = ciphersuite
+        self.postQuantum = postQuantum
+        self.requiredAppComponents = requiredAppComponents
+        self.devices = devices
+    }
+}
+
+#if compiler(>=6)
+extension DeviceGroupSecurityFfi: Sendable {}
+#endif
+
+
+extension DeviceGroupSecurityFfi: Equatable, Hashable {
+    public static func ==(lhs: DeviceGroupSecurityFfi, rhs: DeviceGroupSecurityFfi) -> Bool {
+        if lhs.groupIdHex != rhs.groupIdHex {
+            return false
+        }
+        if lhs.ciphersuite != rhs.ciphersuite {
+            return false
+        }
+        if lhs.postQuantum != rhs.postQuantum {
+            return false
+        }
+        if lhs.requiredAppComponents != rhs.requiredAppComponents {
+            return false
+        }
+        if lhs.devices != rhs.devices {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(groupIdHex)
+        hasher.combine(ciphersuite)
+        hasher.combine(postQuantum)
+        hasher.combine(requiredAppComponents)
+        hasher.combine(devices)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceGroupSecurityFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceGroupSecurityFfi {
+        return
+            try DeviceGroupSecurityFfi(
+                groupIdHex: FfiConverterString.read(from: &buf),
+                ciphersuite: FfiConverterUInt16.read(from: &buf),
+                postQuantum: FfiConverterBool.read(from: &buf),
+                requiredAppComponents: FfiConverterSequenceUInt16.read(from: &buf),
+                devices: FfiConverterSequenceTypeDeviceGroupDeviceKeyFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeviceGroupSecurityFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.groupIdHex, into: &buf)
+        FfiConverterUInt16.write(value.ciphersuite, into: &buf)
+        FfiConverterBool.write(value.postQuantum, into: &buf)
+        FfiConverterSequenceUInt16.write(value.requiredAppComponents, into: &buf)
+        FfiConverterSequenceTypeDeviceGroupDeviceKeyFfi.write(value.devices, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceGroupSecurityFfi_lift(_ buf: RustBuffer) throws -> DeviceGroupSecurityFfi {
+    return try FfiConverterTypeDeviceGroupSecurityFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceGroupSecurityFfi_lower(_ value: DeviceGroupSecurityFfi) -> RustBuffer {
+    return FfiConverterTypeDeviceGroupSecurityFfi.lower(value)
 }
 
 
@@ -30011,6 +30804,111 @@ public func FfiConverterTypeDeviceLinkSnapshotFfi_lift(_ buf: RustBuffer) throws
 #endif
 public func FfiConverterTypeDeviceLinkSnapshotFfi_lower(_ value: DeviceLinkSnapshotFfi) -> RustBuffer {
     return FfiConverterTypeDeviceLinkSnapshotFfi.lower(value)
+}
+
+
+/**
+ * This device's security details: its device group, its account
+ * post-quantum key and its KeyPackage slots. Every key is a SHA-256 hash,
+ * 64 lowercase hex characters, as peer key alerts show them.
+ */
+public struct DeviceSecurityStatusFfi {
+    /**
+     * `None` until this device trusts a device group, and unless the host
+     * turns device groups on.
+     */
+    public var deviceGroup: DeviceGroupSecurityFfi?
+    /**
+     * The account post-quantum key this device's proofs carry: for the
+     * device group's ciphersuite when it has one. `None` when it holds none.
+     */
+    public var accountPqKeyHashHex: String?
+    /**
+     * One per configured ciphersuite, the primary slot first.
+     */
+    public var keyPackageSlots: [KeyPackageSlotStatusFfi]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `None` until this device trusts a device group, and unless the host
+         * turns device groups on.
+         */deviceGroup: DeviceGroupSecurityFfi?,
+        /**
+         * The account post-quantum key this device's proofs carry: for the
+         * device group's ciphersuite when it has one. `None` when it holds none.
+         */accountPqKeyHashHex: String?,
+        /**
+         * One per configured ciphersuite, the primary slot first.
+         */keyPackageSlots: [KeyPackageSlotStatusFfi]) {
+        self.deviceGroup = deviceGroup
+        self.accountPqKeyHashHex = accountPqKeyHashHex
+        self.keyPackageSlots = keyPackageSlots
+    }
+}
+
+#if compiler(>=6)
+extension DeviceSecurityStatusFfi: Sendable {}
+#endif
+
+
+extension DeviceSecurityStatusFfi: Equatable, Hashable {
+    public static func ==(lhs: DeviceSecurityStatusFfi, rhs: DeviceSecurityStatusFfi) -> Bool {
+        if lhs.deviceGroup != rhs.deviceGroup {
+            return false
+        }
+        if lhs.accountPqKeyHashHex != rhs.accountPqKeyHashHex {
+            return false
+        }
+        if lhs.keyPackageSlots != rhs.keyPackageSlots {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(deviceGroup)
+        hasher.combine(accountPqKeyHashHex)
+        hasher.combine(keyPackageSlots)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceSecurityStatusFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceSecurityStatusFfi {
+        return
+            try DeviceSecurityStatusFfi(
+                deviceGroup: FfiConverterOptionTypeDeviceGroupSecurityFfi.read(from: &buf),
+                accountPqKeyHashHex: FfiConverterOptionString.read(from: &buf),
+                keyPackageSlots: FfiConverterSequenceTypeKeyPackageSlotStatusFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeviceSecurityStatusFfi, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeDeviceGroupSecurityFfi.write(value.deviceGroup, into: &buf)
+        FfiConverterOptionString.write(value.accountPqKeyHashHex, into: &buf)
+        FfiConverterSequenceTypeKeyPackageSlotStatusFfi.write(value.keyPackageSlots, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceSecurityStatusFfi_lift(_ buf: RustBuffer) throws -> DeviceSecurityStatusFfi {
+    return try FfiConverterTypeDeviceSecurityStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceSecurityStatusFfi_lower(_ value: DeviceSecurityStatusFfi) -> RustBuffer {
+    return FfiConverterTypeDeviceSecurityStatusFfi.lower(value)
 }
 
 
@@ -31318,6 +32216,80 @@ public func FfiConverterTypeExistingDirectConversationFfi_lift(_ buf: RustBuffer
 #endif
 public func FfiConverterTypeExistingDirectConversationFfi_lower(_ value: ExistingDirectConversationFfi) -> RustBuffer {
     return FfiConverterTypeExistingDirectConversationFfi.lower(value)
+}
+
+
+/**
+ * Display-safe host an external ratchet-tree invite would contact if accepted.
+ * Show `unicode` beside `ascii` when they differ.
+ */
+public struct ExternalTreeInviteHostFfi {
+    public var ascii: String
+    public var unicode: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ascii: String, unicode: String) {
+        self.ascii = ascii
+        self.unicode = unicode
+    }
+}
+
+#if compiler(>=6)
+extension ExternalTreeInviteHostFfi: Sendable {}
+#endif
+
+
+extension ExternalTreeInviteHostFfi: Equatable, Hashable {
+    public static func ==(lhs: ExternalTreeInviteHostFfi, rhs: ExternalTreeInviteHostFfi) -> Bool {
+        if lhs.ascii != rhs.ascii {
+            return false
+        }
+        if lhs.unicode != rhs.unicode {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ascii)
+        hasher.combine(unicode)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeExternalTreeInviteHostFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExternalTreeInviteHostFfi {
+        return
+            try ExternalTreeInviteHostFfi(
+                ascii: FfiConverterString.read(from: &buf),
+                unicode: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ExternalTreeInviteHostFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ascii, into: &buf)
+        FfiConverterString.write(value.unicode, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExternalTreeInviteHostFfi_lift(_ buf: RustBuffer) throws -> ExternalTreeInviteHostFfi {
+    return try FfiConverterTypeExternalTreeInviteHostFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExternalTreeInviteHostFfi_lower(_ value: ExternalTreeInviteHostFfi) -> RustBuffer {
+    return FfiConverterTypeExternalTreeInviteHostFfi.lower(value)
 }
 
 
@@ -35739,6 +36711,165 @@ public func FfiConverterTypeKeyPackageMaintenanceStatusFfi_lower(_ value: KeyPac
 
 
 /**
+ * One of this device's KeyPackage slots.
+ */
+public struct KeyPackageSlotStatusFfi {
+    public var ciphersuite: UInt16
+    /**
+     * The `0x0001` slot, which names this device in its device group.
+     */
+    public var primary: Bool
+    /**
+     * `None` until the slot exists.
+     */
+    public var slotIdHex: String?
+    /**
+     * A relay accepted the current KeyPackage and the slot was not
+     * withdrawn since.
+     */
+    public var published: Bool
+    public var eventIdHex: String?
+    /**
+     * The published event's `created_at`, in Unix seconds.
+     */
+    public var publishedAt: UInt64?
+    /**
+     * A replacement is prepared and waits to be published.
+     */
+    public var replacementPending: Bool
+    /**
+     * The account post-quantum key the current KeyPackage carries.
+     */
+    public var accountPqKeyHashHex: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ciphersuite: UInt16,
+        /**
+         * The `0x0001` slot, which names this device in its device group.
+         */primary: Bool,
+        /**
+         * `None` until the slot exists.
+         */slotIdHex: String?,
+        /**
+         * A relay accepted the current KeyPackage and the slot was not
+         * withdrawn since.
+         */published: Bool, eventIdHex: String?,
+        /**
+         * The published event's `created_at`, in Unix seconds.
+         */publishedAt: UInt64?,
+        /**
+         * A replacement is prepared and waits to be published.
+         */replacementPending: Bool,
+        /**
+         * The account post-quantum key the current KeyPackage carries.
+         */accountPqKeyHashHex: String?) {
+        self.ciphersuite = ciphersuite
+        self.primary = primary
+        self.slotIdHex = slotIdHex
+        self.published = published
+        self.eventIdHex = eventIdHex
+        self.publishedAt = publishedAt
+        self.replacementPending = replacementPending
+        self.accountPqKeyHashHex = accountPqKeyHashHex
+    }
+}
+
+#if compiler(>=6)
+extension KeyPackageSlotStatusFfi: Sendable {}
+#endif
+
+
+extension KeyPackageSlotStatusFfi: Equatable, Hashable {
+    public static func ==(lhs: KeyPackageSlotStatusFfi, rhs: KeyPackageSlotStatusFfi) -> Bool {
+        if lhs.ciphersuite != rhs.ciphersuite {
+            return false
+        }
+        if lhs.primary != rhs.primary {
+            return false
+        }
+        if lhs.slotIdHex != rhs.slotIdHex {
+            return false
+        }
+        if lhs.published != rhs.published {
+            return false
+        }
+        if lhs.eventIdHex != rhs.eventIdHex {
+            return false
+        }
+        if lhs.publishedAt != rhs.publishedAt {
+            return false
+        }
+        if lhs.replacementPending != rhs.replacementPending {
+            return false
+        }
+        if lhs.accountPqKeyHashHex != rhs.accountPqKeyHashHex {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ciphersuite)
+        hasher.combine(primary)
+        hasher.combine(slotIdHex)
+        hasher.combine(published)
+        hasher.combine(eventIdHex)
+        hasher.combine(publishedAt)
+        hasher.combine(replacementPending)
+        hasher.combine(accountPqKeyHashHex)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKeyPackageSlotStatusFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KeyPackageSlotStatusFfi {
+        return
+            try KeyPackageSlotStatusFfi(
+                ciphersuite: FfiConverterUInt16.read(from: &buf),
+                primary: FfiConverterBool.read(from: &buf),
+                slotIdHex: FfiConverterOptionString.read(from: &buf),
+                published: FfiConverterBool.read(from: &buf),
+                eventIdHex: FfiConverterOptionString.read(from: &buf),
+                publishedAt: FfiConverterOptionUInt64.read(from: &buf),
+                replacementPending: FfiConverterBool.read(from: &buf),
+                accountPqKeyHashHex: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: KeyPackageSlotStatusFfi, into buf: inout [UInt8]) {
+        FfiConverterUInt16.write(value.ciphersuite, into: &buf)
+        FfiConverterBool.write(value.primary, into: &buf)
+        FfiConverterOptionString.write(value.slotIdHex, into: &buf)
+        FfiConverterBool.write(value.published, into: &buf)
+        FfiConverterOptionString.write(value.eventIdHex, into: &buf)
+        FfiConverterOptionUInt64.write(value.publishedAt, into: &buf)
+        FfiConverterBool.write(value.replacementPending, into: &buf)
+        FfiConverterOptionString.write(value.accountPqKeyHashHex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeyPackageSlotStatusFfi_lift(_ buf: RustBuffer) throws -> KeyPackageSlotStatusFfi {
+    return try FfiConverterTypeKeyPackageSlotStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeyPackageSlotStatusFfi_lower(_ value: KeyPackageSlotStatusFfi) -> RustBuffer {
+    return FfiConverterTypeKeyPackageSlotStatusFfi.lower(value)
+}
+
+
+/**
  * Eligible chats on the approving device. On the new device, remaining counts
  * chats still to join. On the approver it counts Adds still owed. `closed`
  * counts the approver's chats that take no device of this account, which
@@ -37071,6 +38202,15 @@ public struct MarmotDeploymentFfi {
      * keeps the smaller limit.
      */
     public var relayEventLimits: [RelayEventLimitFfi]
+    /**
+     * The `marmot-push-v2` key of each push server the deployment vouches
+     * for. A device registered with a listed server encrypts its token to
+     * that key with no `set_push_server_kem_public_key` call; a key set that
+     * way wins. A device registered with a server it has no key for founds
+     * and automatically upgrades groups on a classical suite, since a
+     * post-quantum group takes push v2 only.
+     */
+    public var pushServerKems: [PushServerKemFfi]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -37116,7 +38256,15 @@ public struct MarmotDeploymentFfi {
          * `MarmotKitError::EventTooLarge`. An unlisted relay is limited only by
          * the message size its NIP-11 document advertises. A relay listed twice
          * keeps the smaller limit.
-         */relayEventLimits: [RelayEventLimitFfi] = []) {
+         */relayEventLimits: [RelayEventLimitFfi] = [],
+        /**
+         * The `marmot-push-v2` key of each push server the deployment vouches
+         * for. A device registered with a listed server encrypts its token to
+         * that key with no `set_push_server_kem_public_key` call; a key set that
+         * way wins. A device registered with a server it has no key for founds
+         * and automatically upgrades groups on a classical suite, since a
+         * post-quantum group takes push v2 only.
+         */pushServerKems: [PushServerKemFfi] = []) {
         self.recoveryOperatedRelays = recoveryOperatedRelays
         self.discoveryIndexerRelays = discoveryIndexerRelays
         self.newGroupMediaEndpoints = newGroupMediaEndpoints
@@ -37126,6 +38274,7 @@ public struct MarmotDeploymentFfi {
         self.moderationLabelNamespace = moderationLabelNamespace
         self.keychainService = keychainService
         self.relayEventLimits = relayEventLimits
+        self.pushServerKems = pushServerKems
     }
 }
 
@@ -37163,6 +38312,9 @@ extension MarmotDeploymentFfi: Equatable, Hashable {
         if lhs.relayEventLimits != rhs.relayEventLimits {
             return false
         }
+        if lhs.pushServerKems != rhs.pushServerKems {
+            return false
+        }
         return true
     }
 
@@ -37176,6 +38328,7 @@ extension MarmotDeploymentFfi: Equatable, Hashable {
         hasher.combine(moderationLabelNamespace)
         hasher.combine(keychainService)
         hasher.combine(relayEventLimits)
+        hasher.combine(pushServerKems)
     }
 }
 
@@ -37196,7 +38349,8 @@ public struct FfiConverterTypeMarmotDeploymentFfi: FfiConverterRustBuffer {
                 openRanking: FfiConverterOptionTypeOpenRankingProviderFfi.read(from: &buf),
                 moderationLabelNamespace: FfiConverterOptionString.read(from: &buf),
                 keychainService: FfiConverterString.read(from: &buf),
-                relayEventLimits: FfiConverterSequenceTypeRelayEventLimitFfi.read(from: &buf)
+                relayEventLimits: FfiConverterSequenceTypeRelayEventLimitFfi.read(from: &buf),
+                pushServerKems: FfiConverterSequenceTypePushServerKemFfi.read(from: &buf)
         )
     }
 
@@ -37210,6 +38364,7 @@ public struct FfiConverterTypeMarmotDeploymentFfi: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.moderationLabelNamespace, into: &buf)
         FfiConverterString.write(value.keychainService, into: &buf)
         FfiConverterSequenceTypeRelayEventLimitFfi.write(value.relayEventLimits, into: &buf)
+        FfiConverterSequenceTypePushServerKemFfi.write(value.pushServerKems, into: &buf)
     }
 }
 
@@ -41567,8 +42722,8 @@ public func FfiConverterTypeOpenRankingProviderFfi_lower(_ value: OpenRankingPro
 
 
 /**
- * A peer account seen with another post-quantum key than the one pinned
- * for it, or with none while pinned.
+ * A peer account seen with a post-quantum key outside those pinned for it,
+ * or with none while pinned.
  */
 public struct PeerPqKeyAlertFfi {
     public var accountIdHex: String
@@ -41578,7 +42733,8 @@ public struct PeerPqKeyAlertFfi {
      */
     public var observedPqKeyHashHex: String?
     /**
-     * SHA-256 of the pinned key, 64 lowercase hex characters.
+     * SHA-256 of the key most recently pinned for the account, 64 lowercase
+     * hex characters; the account may have others pinned.
      */
     public var pinnedPqKeyHashHex: String?
     /**
@@ -41600,7 +42756,8 @@ public struct PeerPqKeyAlertFfi {
          * KeyPackage or leaf carried no post-quantum proof.
          */observedPqKeyHashHex: String?,
         /**
-         * SHA-256 of the pinned key, 64 lowercase hex characters.
+         * SHA-256 of the key most recently pinned for the account, 64 lowercase
+         * hex characters; the account may have others pinned.
          */pinnedPqKeyHashHex: String?,
         /**
          * The group the leaf is in; `None` for a KeyPackage.
@@ -41703,6 +42860,140 @@ public func FfiConverterTypePeerPqKeyAlertFfi_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypePeerPqKeyAlertFfi_lower(_ value: PeerPqKeyAlertFfi) -> RustBuffer {
     return FfiConverterTypePeerPqKeyAlertFfi.lower(value)
+}
+
+
+/**
+ * Incoming invite whose external ratchet tree is hosted only outside the
+ * deployment's media servers and awaits explicit user consent before any
+ * external host is contacted.
+ *
+ * The `unverified_*` fields cannot be MLS-authenticated until the ratchet tree
+ * is fetched and verified.
+ */
+public struct PendingExternalTreeInviteFfi {
+    public var deliveryIdHex: String
+    public var transportSenderHex: String?
+    public var unverifiedGroupIdHex: String?
+    public var unverifiedGroupName: String?
+    public var unverifiedGroupDescription: String?
+    public var externalHosts: [ExternalTreeInviteHostFfi]
+    public var blobSize: UInt32
+    public var receivedAt: UInt64
+    public var availableUntil: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(deliveryIdHex: String, transportSenderHex: String?, unverifiedGroupIdHex: String?, unverifiedGroupName: String?, unverifiedGroupDescription: String?, externalHosts: [ExternalTreeInviteHostFfi], blobSize: UInt32, receivedAt: UInt64, availableUntil: UInt64) {
+        self.deliveryIdHex = deliveryIdHex
+        self.transportSenderHex = transportSenderHex
+        self.unverifiedGroupIdHex = unverifiedGroupIdHex
+        self.unverifiedGroupName = unverifiedGroupName
+        self.unverifiedGroupDescription = unverifiedGroupDescription
+        self.externalHosts = externalHosts
+        self.blobSize = blobSize
+        self.receivedAt = receivedAt
+        self.availableUntil = availableUntil
+    }
+}
+
+#if compiler(>=6)
+extension PendingExternalTreeInviteFfi: Sendable {}
+#endif
+
+
+extension PendingExternalTreeInviteFfi: Equatable, Hashable {
+    public static func ==(lhs: PendingExternalTreeInviteFfi, rhs: PendingExternalTreeInviteFfi) -> Bool {
+        if lhs.deliveryIdHex != rhs.deliveryIdHex {
+            return false
+        }
+        if lhs.transportSenderHex != rhs.transportSenderHex {
+            return false
+        }
+        if lhs.unverifiedGroupIdHex != rhs.unverifiedGroupIdHex {
+            return false
+        }
+        if lhs.unverifiedGroupName != rhs.unverifiedGroupName {
+            return false
+        }
+        if lhs.unverifiedGroupDescription != rhs.unverifiedGroupDescription {
+            return false
+        }
+        if lhs.externalHosts != rhs.externalHosts {
+            return false
+        }
+        if lhs.blobSize != rhs.blobSize {
+            return false
+        }
+        if lhs.receivedAt != rhs.receivedAt {
+            return false
+        }
+        if lhs.availableUntil != rhs.availableUntil {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(deliveryIdHex)
+        hasher.combine(transportSenderHex)
+        hasher.combine(unverifiedGroupIdHex)
+        hasher.combine(unverifiedGroupName)
+        hasher.combine(unverifiedGroupDescription)
+        hasher.combine(externalHosts)
+        hasher.combine(blobSize)
+        hasher.combine(receivedAt)
+        hasher.combine(availableUntil)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePendingExternalTreeInviteFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PendingExternalTreeInviteFfi {
+        return
+            try PendingExternalTreeInviteFfi(
+                deliveryIdHex: FfiConverterString.read(from: &buf),
+                transportSenderHex: FfiConverterOptionString.read(from: &buf),
+                unverifiedGroupIdHex: FfiConverterOptionString.read(from: &buf),
+                unverifiedGroupName: FfiConverterOptionString.read(from: &buf),
+                unverifiedGroupDescription: FfiConverterOptionString.read(from: &buf),
+                externalHosts: FfiConverterSequenceTypeExternalTreeInviteHostFfi.read(from: &buf),
+                blobSize: FfiConverterUInt32.read(from: &buf),
+                receivedAt: FfiConverterUInt64.read(from: &buf),
+                availableUntil: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PendingExternalTreeInviteFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.deliveryIdHex, into: &buf)
+        FfiConverterOptionString.write(value.transportSenderHex, into: &buf)
+        FfiConverterOptionString.write(value.unverifiedGroupIdHex, into: &buf)
+        FfiConverterOptionString.write(value.unverifiedGroupName, into: &buf)
+        FfiConverterOptionString.write(value.unverifiedGroupDescription, into: &buf)
+        FfiConverterSequenceTypeExternalTreeInviteHostFfi.write(value.externalHosts, into: &buf)
+        FfiConverterUInt32.write(value.blobSize, into: &buf)
+        FfiConverterUInt64.write(value.receivedAt, into: &buf)
+        FfiConverterUInt64.write(value.availableUntil, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePendingExternalTreeInviteFfi_lift(_ buf: RustBuffer) throws -> PendingExternalTreeInviteFfi {
+    return try FfiConverterTypePendingExternalTreeInviteFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePendingExternalTreeInviteFfi_lower(_ value: PendingExternalTreeInviteFfi) -> RustBuffer {
+    return FfiConverterTypePendingExternalTreeInviteFfi.lower(value)
 }
 
 
@@ -43515,6 +44806,88 @@ public func FfiConverterTypePushServerKemConfigFfi_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypePushServerKemConfigFfi_lower(_ value: PushServerKemConfigFfi) -> RustBuffer {
     return FfiConverterTypePushServerKemConfigFfi.lower(value)
+}
+
+
+/**
+ * One push server's `marmot-push-v2` (`0x647a`) public key, as the server
+ * publishes it, in hex. A key that does not hash to its key id is dropped.
+ */
+public struct PushServerKemFfi {
+    public var serverPubkeyHex: String
+    public var serverKemPkHex: String
+    public var serverKeyIdHex: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(serverPubkeyHex: String, serverKemPkHex: String, serverKeyIdHex: String) {
+        self.serverPubkeyHex = serverPubkeyHex
+        self.serverKemPkHex = serverKemPkHex
+        self.serverKeyIdHex = serverKeyIdHex
+    }
+}
+
+#if compiler(>=6)
+extension PushServerKemFfi: Sendable {}
+#endif
+
+
+extension PushServerKemFfi: Equatable, Hashable {
+    public static func ==(lhs: PushServerKemFfi, rhs: PushServerKemFfi) -> Bool {
+        if lhs.serverPubkeyHex != rhs.serverPubkeyHex {
+            return false
+        }
+        if lhs.serverKemPkHex != rhs.serverKemPkHex {
+            return false
+        }
+        if lhs.serverKeyIdHex != rhs.serverKeyIdHex {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(serverPubkeyHex)
+        hasher.combine(serverKemPkHex)
+        hasher.combine(serverKeyIdHex)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushServerKemFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushServerKemFfi {
+        return
+            try PushServerKemFfi(
+                serverPubkeyHex: FfiConverterString.read(from: &buf),
+                serverKemPkHex: FfiConverterString.read(from: &buf),
+                serverKeyIdHex: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PushServerKemFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.serverPubkeyHex, into: &buf)
+        FfiConverterString.write(value.serverKemPkHex, into: &buf)
+        FfiConverterString.write(value.serverKeyIdHex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushServerKemFfi_lift(_ buf: RustBuffer) throws -> PushServerKemFfi {
+    return try FfiConverterTypePushServerKemFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushServerKemFfi_lower(_ value: PushServerKemFfi) -> RustBuffer {
+    return FfiConverterTypePushServerKemFfi.lower(value)
 }
 
 
@@ -51879,7 +53252,8 @@ public enum AttachmentKindFfi {
     case heic
     case avif
     /**
-     * MP4 or QuickTime video.
+     * An MP4 or QuickTime container. Its tracks are not read: it may hold
+     * video, audio only, or both.
      */
     case mp4
     /**
@@ -52787,6 +54161,232 @@ extension AuditDeliveryFailureKindV5Ffi: Equatable, Hashable {}
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Which hosts automatic fetches may contact.
+ */
+
+public enum AutoFetchHostPolicyFfi {
+
+    case trustedServersOnly
+    case allowSenderLocators
+}
+
+
+#if compiler(>=6)
+extension AutoFetchHostPolicyFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutoFetchHostPolicyFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AutoFetchHostPolicyFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutoFetchHostPolicyFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .trustedServersOnly
+
+        case 2: return .allowSenderLocators
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutoFetchHostPolicyFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .trustedServersOnly:
+            writeInt(&buf, Int32(1))
+
+
+        case .allowSenderLocators:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutoFetchHostPolicyFfi_lift(_ buf: RustBuffer) throws -> AutoFetchHostPolicyFfi {
+    return try FfiConverterTypeAutoFetchHostPolicyFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutoFetchHostPolicyFfi_lower(_ value: AutoFetchHostPolicyFfi) -> RustBuffer {
+    return FfiConverterTypeAutoFetchHostPolicyFfi.lower(value)
+}
+
+
+extension AutoFetchHostPolicyFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Per-category network rule for automatic fetches.
+ */
+
+public enum AutoFetchNetworkRuleFfi {
+
+    case never
+    case unmeteredOnly
+    case always
+}
+
+
+#if compiler(>=6)
+extension AutoFetchNetworkRuleFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutoFetchNetworkRuleFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AutoFetchNetworkRuleFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutoFetchNetworkRuleFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .never
+
+        case 2: return .unmeteredOnly
+
+        case 3: return .always
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutoFetchNetworkRuleFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .never:
+            writeInt(&buf, Int32(1))
+
+
+        case .unmeteredOnly:
+            writeInt(&buf, Int32(2))
+
+
+        case .always:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutoFetchNetworkRuleFfi_lift(_ buf: RustBuffer) throws -> AutoFetchNetworkRuleFfi {
+    return try FfiConverterTypeAutoFetchNetworkRuleFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutoFetchNetworkRuleFfi_lower(_ value: AutoFetchNetworkRuleFfi) -> RustBuffer {
+    return FfiConverterTypeAutoFetchNetworkRuleFfi.lower(value)
+}
+
+
+extension AutoFetchNetworkRuleFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Which group members' attachments/avatars may be fetched automatically.
+ */
+
+public enum AutoFetchSenderAudienceFfi {
+
+    case allMembers
+    case trustedOnly
+}
+
+
+#if compiler(>=6)
+extension AutoFetchSenderAudienceFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAutoFetchSenderAudienceFfi: FfiConverterRustBuffer {
+    typealias SwiftType = AutoFetchSenderAudienceFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AutoFetchSenderAudienceFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .allMembers
+
+        case 2: return .trustedOnly
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AutoFetchSenderAudienceFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .allMembers:
+            writeInt(&buf, Int32(1))
+
+
+        case .trustedOnly:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutoFetchSenderAudienceFfi_lift(_ buf: RustBuffer) throws -> AutoFetchSenderAudienceFfi {
+    return try FfiConverterTypeAutoFetchSenderAudienceFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAutoFetchSenderAudienceFfi_lower(_ value: AutoFetchSenderAudienceFfi) -> RustBuffer {
+    return FfiConverterTypeAutoFetchSenderAudienceFfi.lower(value)
+}
+
+
+extension AutoFetchSenderAudienceFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
 public enum AvatarAcquisitionStateFfi {
 
@@ -52795,6 +54395,20 @@ public enum AvatarAcquisitionStateFfi {
     case fetching
     case retryScheduled
     case blocked
+    /**
+     * A blocked account's picture (mdk#4230): a blocked member's own, or a
+     * direct chat's whose peer is blocked. MDK neither fetches nor refreshes
+     * it, whatever `requestAvatarAssets` asks, until the account is
+     * unblocked. Show a placeholder; bytes MDK already holds still read.
+     */
+    case heldForBlockedAccount
+    /**
+     * Held by the account's automatic fetch policy (mdk#4225, mdk#2512):
+     * the `RemoteImage` avatar's host is not deployment-trusted, its sender is
+     * not trusted under `TrustedOnly`, or the current network/category rule
+     * denies remote avatar fetches. Show a placeholder; bytes already held still read.
+     */
+    case heldForPolicy
 }
 
 
@@ -52822,6 +54436,10 @@ public struct FfiConverterTypeAvatarAcquisitionStateFfi: FfiConverterRustBuffer 
 
         case 5: return .blocked
 
+        case 6: return .heldForBlockedAccount
+
+        case 7: return .heldForPolicy
+
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -52848,6 +54466,14 @@ public struct FfiConverterTypeAvatarAcquisitionStateFfi: FfiConverterRustBuffer 
 
         case .blocked:
             writeInt(&buf, Int32(5))
+
+
+        case .heldForBlockedAccount:
+            writeInt(&buf, Int32(6))
+
+
+        case .heldForPolicy:
+            writeInt(&buf, Int32(7))
 
         }
     }
@@ -56328,6 +57954,93 @@ extension EventSizeClassFfi: Equatable, Hashable {}
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Outcome of consenting to fetch an external ratchet-tree invite and
+ * completing the MLS Welcome ingest.
+ */
+
+public enum ExternalTreeInviteAcceptOutcomeFfi {
+
+    case joined(groupIdHex: String
+    )
+    case rejoinOfferCreated(groupIdHex: String
+    )
+    case alreadyProcessed
+}
+
+
+#if compiler(>=6)
+extension ExternalTreeInviteAcceptOutcomeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeExternalTreeInviteAcceptOutcomeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = ExternalTreeInviteAcceptOutcomeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExternalTreeInviteAcceptOutcomeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .joined(groupIdHex: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .rejoinOfferCreated(groupIdHex: try FfiConverterString.read(from: &buf)
+        )
+
+        case 3: return .alreadyProcessed
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ExternalTreeInviteAcceptOutcomeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .joined(groupIdHex):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case let .rejoinOfferCreated(groupIdHex):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case .alreadyProcessed:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExternalTreeInviteAcceptOutcomeFfi_lift(_ buf: RustBuffer) throws -> ExternalTreeInviteAcceptOutcomeFfi {
+    return try FfiConverterTypeExternalTreeInviteAcceptOutcomeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExternalTreeInviteAcceptOutcomeFfi_lower(_ value: ExternalTreeInviteAcceptOutcomeFfi) -> RustBuffer {
+    return FfiConverterTypeExternalTreeInviteAcceptOutcomeFfi.lower(value)
+}
+
+
+extension ExternalTreeInviteAcceptOutcomeFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
 public enum FollowAvailabilityRefreshPhaseFfi {
 
@@ -58475,8 +60188,9 @@ public enum LocalSendStatusFfi {
     )
     case rejected
     /**
-     * Not sent: the group gained a member account the send's member list
-     * leaves out. Final.
+     * Not sent: an account outside the send's allowed member list was present
+     * in the selected encryption epoch when the engine was about to encrypt.
+     * Final.
      */
     case refusedNewMembers
 }
@@ -60210,6 +61924,13 @@ public enum MarmotEventFfi {
     case peerPqKeyAlertsChanged(accountIdHex: String, accountLabel: String
     )
     /**
+     * The account's consent-pending external ratchet-tree invites may have
+     * changed: re-read `pending_external_tree_invites`. Carries no host,
+     * sender, or group identities, and may fire with no visible change.
+     */
+    case pendingExternalTreeInvitesChanged(accountIdHex: String, accountLabel: String
+    )
+    /**
      * Linking a new device may have changed as this device shows it:
      * re-read `device_link_snapshot`. Also fires once each time the
      * account's worker opens or reconnects. Live comparison sessions are
@@ -60312,16 +62033,19 @@ public struct FfiConverterTypeMarmotEventFfi: FfiConverterRustBuffer {
         case 17: return .peerPqKeyAlertsChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
-        case 18: return .deviceLinkChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        case 18: return .pendingExternalTreeInvitesChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
-        case 19: return .chatHistoryImportsChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        case 19: return .deviceLinkChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
-        case 20: return .recoveryStatusChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        case 20: return .chatHistoryImportsChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
-        case 21: return .deviceUnlinked(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        case 21: return .recoveryStatusChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        )
+
+        case 22: return .deviceUnlinked(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -60450,26 +62174,32 @@ public struct FfiConverterTypeMarmotEventFfi: FfiConverterRustBuffer {
             FfiConverterString.write(accountLabel, into: &buf)
 
 
-        case let .deviceLinkChanged(accountIdHex,accountLabel):
+        case let .pendingExternalTreeInvitesChanged(accountIdHex,accountLabel):
             writeInt(&buf, Int32(18))
             FfiConverterString.write(accountIdHex, into: &buf)
             FfiConverterString.write(accountLabel, into: &buf)
 
 
-        case let .chatHistoryImportsChanged(accountIdHex,accountLabel):
+        case let .deviceLinkChanged(accountIdHex,accountLabel):
             writeInt(&buf, Int32(19))
             FfiConverterString.write(accountIdHex, into: &buf)
             FfiConverterString.write(accountLabel, into: &buf)
 
 
-        case let .recoveryStatusChanged(accountIdHex,accountLabel):
+        case let .chatHistoryImportsChanged(accountIdHex,accountLabel):
             writeInt(&buf, Int32(20))
             FfiConverterString.write(accountIdHex, into: &buf)
             FfiConverterString.write(accountLabel, into: &buf)
 
 
-        case let .deviceUnlinked(accountIdHex,accountLabel):
+        case let .recoveryStatusChanged(accountIdHex,accountLabel):
             writeInt(&buf, Int32(21))
+            FfiConverterString.write(accountIdHex, into: &buf)
+            FfiConverterString.write(accountLabel, into: &buf)
+
+
+        case let .deviceUnlinked(accountIdHex,accountLabel):
+            writeInt(&buf, Int32(22))
             FfiConverterString.write(accountIdHex, into: &buf)
             FfiConverterString.write(accountLabel, into: &buf)
 
@@ -60634,6 +62364,7 @@ public enum MarmotKitError: Swift.Error {
      */
     case MediaDownloadFailed(details: String
     )
+    case HeldForBlockedAccount
     case InvalidHex(details: String
     )
     case InvalidIdentity(details: String
@@ -61103,220 +62834,221 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
         case 33: return .MediaDownloadFailed(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 34: return .InvalidHex(
+        case 34: return .HeldForBlockedAccount
+        case 35: return .InvalidHex(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 35: return .InvalidIdentity(
+        case 36: return .InvalidIdentity(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 36: return .InvalidKeyPackageEvent(
+        case 37: return .InvalidKeyPackageEvent(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 37: return .MissingKeyPackage(
+        case 38: return .MissingKeyPackage(
             account: try FfiConverterString.read(from: &buf),
             reason: try FfiConverterTypeMissingKeyPackageReasonFfi.read(from: &buf)
             )
-        case 38: return .MissingMemberInboxRoute(
+        case 39: return .MissingMemberInboxRoute(
             account: try FfiConverterString.read(from: &buf)
             )
-        case 39: return .DirectoryLookupIncomplete(
+        case 40: return .DirectoryLookupIncomplete(
             account: try FfiConverterString.read(from: &buf)
             )
-        case 40: return .Publish(
+        case 41: return .Publish(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 41: return .EventTooLarge(
+        case 42: return .EventTooLarge(
             artifact: try FfiConverterTypeOversizedArtifactFfi.read(from: &buf),
             sizeClass: try FfiConverterTypeEventSizeClassFfi.read(from: &buf)
             )
-        case 42: return .NoUsableRelay
-        case 43: return .RatchetTreeBlobUploadFailed
-        case 44: return .FollowListUnavailable
-        case 45: return .FollowListTooLarge
-        case 46: return .TransportClosed
-        case 47: return .RuntimeBusy
-        case 48: return .AccountSessionBusy
-        case 49: return .AccountSetupRecoveryRequired
-        case 50: return .AccountSetupRetryRequired
-        case 51: return .OnboardingActionUnavailable
-        case 52: return .OnboardingRequired
-        case 53: return .AccountSetupResetNotApplicable
-        case 54: return .AccountSetupKeyPackageRecoveryAvailable
-        case 55: return .RuntimeStopping
-        case 56: return .AttachmentModeRequired
-        case 57: return .AttachmentAccountSignedOut
-        case 58: return .AccountCatchUp(
+        case 43: return .NoUsableRelay
+        case 44: return .RatchetTreeBlobUploadFailed
+        case 45: return .FollowListUnavailable
+        case 46: return .FollowListTooLarge
+        case 47: return .TransportClosed
+        case 48: return .RuntimeBusy
+        case 49: return .AccountSessionBusy
+        case 50: return .AccountSetupRecoveryRequired
+        case 51: return .AccountSetupRetryRequired
+        case 52: return .OnboardingActionUnavailable
+        case 53: return .OnboardingRequired
+        case 54: return .AccountSetupResetNotApplicable
+        case 55: return .AccountSetupKeyPackageRecoveryAvailable
+        case 56: return .RuntimeStopping
+        case 57: return .AttachmentModeRequired
+        case 58: return .AttachmentAccountSignedOut
+        case 59: return .AccountCatchUp(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 59: return .NotGroupAdmin(
+        case 60: return .NotGroupAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 60: return .AdminCannotSelfRemove(
+        case 61: return .AdminCannotSelfRemove(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 61: return .LeaveAlreadyRequested(
+        case 62: return .LeaveAlreadyRequested(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 62: return .LeaveNotBlocked(
+        case 63: return .LeaveNotBlocked(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 63: return .WouldRemoveLastAdmin(
+        case 64: return .WouldRemoveLastAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 64: return .DisbandingUnsupportedMembers(
+        case 65: return .DisbandingUnsupportedMembers(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdsHex: try FfiConverterSequenceString.read(from: &buf)
             )
-        case 65: return .DisbandingNotEnabled(
+        case 66: return .DisbandingNotEnabled(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 66: return .AccountDevicesActivationRefused(
+        case 67: return .AccountDevicesActivationRefused(
             groupIdHex: try FfiConverterString.read(from: &buf),
             reason: try FfiConverterTypeAccountDevicesActivationFfi.read(from: &buf)
             )
-        case 67: return .GroupDisbanding(
+        case 68: return .GroupDisbanding(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 68: return .GroupRemoved(
+        case 69: return .GroupRemoved(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 69: return .GroupCatchingUp(
+        case 70: return .GroupCatchingUp(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 70: return .GroupCommitUndelivered(
+        case 71: return .GroupCommitUndelivered(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 71: return .GroupCommitPending(
+        case 72: return .GroupCommitPending(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 72: return .MemberNotInGroup(
+        case 73: return .MemberNotInGroup(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 73: return .AlreadyAdmin(
+        case 74: return .AlreadyAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 74: return .NotAdmin(
+        case 75: return .NotAdmin(
             groupIdHex: try FfiConverterString.read(from: &buf),
             memberIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 75: return .StorageBusy(
+        case 76: return .StorageBusy(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 76: return .StorageClosed(
+        case 77: return .StorageClosed(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 77: return .StorageFull(
+        case 78: return .StorageFull(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 78: return .SecretNotFound(
+        case 79: return .SecretNotFound(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 79: return .KeystoreUnavailable(
+        case 80: return .KeystoreUnavailable(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 80: return .EmptyPassphrase
-        case 81: return .EncryptionFailed(
+        case 81: return .EmptyPassphrase
+        case 82: return .EncryptionFailed(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 82: return .Io(
+        case 83: return .Io(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 83: return .ExternalSignerUnavailable(
+        case 84: return .ExternalSignerUnavailable(
             account: try FfiConverterString.read(from: &buf)
             )
-        case 84: return .ExternalSignerUnanswered(
+        case 85: return .ExternalSignerUnanswered(
             account: try FfiConverterString.read(from: &buf)
             )
-        case 85: return .ExternalSignerMismatch
-        case 86: return .Nip46(
+        case 86: return .ExternalSignerMismatch
+        case 87: return .Nip46(
             reason: try FfiConverterTypeNip46ErrorFfi.read(from: &buf)
             )
-        case 87: return .ExternalSignerRejected
-        case 88: return .GroupSendQueueFull(
+        case 88: return .ExternalSignerRejected
+        case 89: return .GroupSendQueueFull(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 89: return .GroupUnrecoverableRepairRequired(
+        case 90: return .GroupUnrecoverableRepairRequired(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 90: return .InvalidSticker(
+        case 91: return .InvalidSticker(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 91: return .StickerNotFound
-        case 92: return .StickerNetwork(
+        case 92: return .StickerNotFound
+        case 93: return .StickerNetwork(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 93: return .StickerImport(
+        case 94: return .StickerImport(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 94: return .StickerImportUnsupported
-        case 95: return .InvalidEmojiSet(
+        case 95: return .StickerImportUnsupported
+        case 96: return .InvalidEmojiSet(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 96: return .EmojiSetNotFound
-        case 97: return .EmojiSetNetwork(
+        case 97: return .EmojiSetNotFound
+        case 98: return .EmojiSetNetwork(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 98: return .EmojiImageTooLarge(
+        case 99: return .EmojiImageTooLarge(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 99: return .EmojiImageUnsupported(
+        case 100: return .EmojiImageUnsupported(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 100: return .EmojiSetLimit(
+        case 101: return .EmojiSetLimit(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 101: return .EmojiSetChanged(
+        case 102: return .EmojiSetChanged(
             currentEventIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 102: return .EmojiSetInstallCancelled
-        case 103: return .AccountUnlinked(
+        case 103: return .EmojiSetInstallCancelled
+        case 104: return .AccountUnlinked(
             accountRef: try FfiConverterString.read(from: &buf)
             )
-        case 104: return .GroupRecoveryUnsettled(
+        case 105: return .GroupRecoveryUnsettled(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 105: return .GroupRecoverySourceMismatch(
+        case 106: return .GroupRecoverySourceMismatch(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 106: return .Runtime(
+        case 107: return .Runtime(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 107: return .AccountWorkerBusy
-        case 108: return .AccountWorkerResponseTimedOut
-        case 109: return .ChatWindowInvalidLimit
-        case 110: return .ChatWindowStale
-        case 111: return .ChatWindowAnchorOutside
-        case 112: return .ChatWindowClosed
-        case 113: return .ChatWindowQuery(
+        case 108: return .AccountWorkerBusy
+        case 109: return .AccountWorkerResponseTimedOut
+        case 110: return .ChatWindowInvalidLimit
+        case 111: return .ChatWindowStale
+        case 112: return .ChatWindowAnchorOutside
+        case 113: return .ChatWindowClosed
+        case 114: return .ChatWindowQuery(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 114: return .InvalidChatListQuery(
+        case 115: return .InvalidChatListQuery(
             reason: try FfiConverterTypeChatListQueryErrorFfi.read(from: &buf)
             )
-        case 115: return .ConversationWindowInvalidLimit
-        case 116: return .MessageDraftRevisionConflict
-        case 117: return .ConversationWindowStale
-        case 118: return .ConversationWindowWrongGeneration
-        case 119: return .ConversationWindowAnchorOutside
-        case 120: return .ConversationWindowClosed
-        case 121: return .ConversationWindowNotReady
-        case 122: return .ConversationWindowTimedOut
-        case 123: return .ConversationWindowInvalidTarget
-        case 124: return .ConversationWindowQuery(
+        case 116: return .ConversationWindowInvalidLimit
+        case 117: return .MessageDraftRevisionConflict
+        case 118: return .ConversationWindowStale
+        case 119: return .ConversationWindowWrongGeneration
+        case 120: return .ConversationWindowAnchorOutside
+        case 121: return .ConversationWindowClosed
+        case 122: return .ConversationWindowNotReady
+        case 123: return .ConversationWindowTimedOut
+        case 124: return .ConversationWindowInvalidTarget
+        case 125: return .ConversationWindowQuery(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 125: return .ConversationWindowPresentation(
+        case 126: return .ConversationWindowPresentation(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 126: return .ConversationWindowMessageNotRetained
-        case 127: return .InvalidAppComponent(
+        case 127: return .ConversationWindowMessageNotRetained
+        case 128: return .InvalidAppComponent(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 128: return .ReactionNotFound
-        case 129: return .IncompatibleKeyPackage
-        case 130: return .RelayCheckRunning
+        case 129: return .ReactionNotFound
+        case 130: return .IncompatibleKeyPackage
+        case 131: return .RelayCheckRunning
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -61481,454 +63213,458 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .InvalidHex(details):
+        case .HeldForBlockedAccount:
             writeInt(&buf, Int32(34))
-            FfiConverterString.write(details, into: &buf)
 
 
-        case let .InvalidIdentity(details):
+        case let .InvalidHex(details):
             writeInt(&buf, Int32(35))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .InvalidKeyPackageEvent(details):
+        case let .InvalidIdentity(details):
             writeInt(&buf, Int32(36))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .MissingKeyPackage(account,reason):
+        case let .InvalidKeyPackageEvent(details):
             writeInt(&buf, Int32(37))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case let .MissingKeyPackage(account,reason):
+            writeInt(&buf, Int32(38))
             FfiConverterString.write(account, into: &buf)
             FfiConverterTypeMissingKeyPackageReasonFfi.write(reason, into: &buf)
 
 
         case let .MissingMemberInboxRoute(account):
-            writeInt(&buf, Int32(38))
-            FfiConverterString.write(account, into: &buf)
-
-
-        case let .DirectoryLookupIncomplete(account):
             writeInt(&buf, Int32(39))
             FfiConverterString.write(account, into: &buf)
 
 
-        case let .Publish(details):
+        case let .DirectoryLookupIncomplete(account):
             writeInt(&buf, Int32(40))
+            FfiConverterString.write(account, into: &buf)
+
+
+        case let .Publish(details):
+            writeInt(&buf, Int32(41))
             FfiConverterString.write(details, into: &buf)
 
 
         case let .EventTooLarge(artifact,sizeClass):
-            writeInt(&buf, Int32(41))
+            writeInt(&buf, Int32(42))
             FfiConverterTypeOversizedArtifactFfi.write(artifact, into: &buf)
             FfiConverterTypeEventSizeClassFfi.write(sizeClass, into: &buf)
 
 
         case .NoUsableRelay:
-            writeInt(&buf, Int32(42))
-
-
-        case .RatchetTreeBlobUploadFailed:
             writeInt(&buf, Int32(43))
 
 
-        case .FollowListUnavailable:
+        case .RatchetTreeBlobUploadFailed:
             writeInt(&buf, Int32(44))
 
 
-        case .FollowListTooLarge:
+        case .FollowListUnavailable:
             writeInt(&buf, Int32(45))
 
 
-        case .TransportClosed:
+        case .FollowListTooLarge:
             writeInt(&buf, Int32(46))
 
 
-        case .RuntimeBusy:
+        case .TransportClosed:
             writeInt(&buf, Int32(47))
 
 
-        case .AccountSessionBusy:
+        case .RuntimeBusy:
             writeInt(&buf, Int32(48))
 
 
-        case .AccountSetupRecoveryRequired:
+        case .AccountSessionBusy:
             writeInt(&buf, Int32(49))
 
 
-        case .AccountSetupRetryRequired:
+        case .AccountSetupRecoveryRequired:
             writeInt(&buf, Int32(50))
 
 
-        case .OnboardingActionUnavailable:
+        case .AccountSetupRetryRequired:
             writeInt(&buf, Int32(51))
 
 
-        case .OnboardingRequired:
+        case .OnboardingActionUnavailable:
             writeInt(&buf, Int32(52))
 
 
-        case .AccountSetupResetNotApplicable:
+        case .OnboardingRequired:
             writeInt(&buf, Int32(53))
 
 
-        case .AccountSetupKeyPackageRecoveryAvailable:
+        case .AccountSetupResetNotApplicable:
             writeInt(&buf, Int32(54))
 
 
-        case .RuntimeStopping:
+        case .AccountSetupKeyPackageRecoveryAvailable:
             writeInt(&buf, Int32(55))
 
 
-        case .AttachmentModeRequired:
+        case .RuntimeStopping:
             writeInt(&buf, Int32(56))
 
 
-        case .AttachmentAccountSignedOut:
+        case .AttachmentModeRequired:
             writeInt(&buf, Int32(57))
 
 
-        case let .AccountCatchUp(details):
+        case .AttachmentAccountSignedOut:
             writeInt(&buf, Int32(58))
+
+
+        case let .AccountCatchUp(details):
+            writeInt(&buf, Int32(59))
             FfiConverterString.write(details, into: &buf)
 
 
         case let .NotGroupAdmin(groupIdHex):
-            writeInt(&buf, Int32(59))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .AdminCannotSelfRemove(groupIdHex):
             writeInt(&buf, Int32(60))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .LeaveAlreadyRequested(groupIdHex):
+        case let .AdminCannotSelfRemove(groupIdHex):
             writeInt(&buf, Int32(61))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .LeaveNotBlocked(groupIdHex):
+        case let .LeaveAlreadyRequested(groupIdHex):
             writeInt(&buf, Int32(62))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .WouldRemoveLastAdmin(groupIdHex):
+        case let .LeaveNotBlocked(groupIdHex):
             writeInt(&buf, Int32(63))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .DisbandingUnsupportedMembers(groupIdHex,memberIdsHex):
+        case let .WouldRemoveLastAdmin(groupIdHex):
             writeInt(&buf, Int32(64))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case let .DisbandingUnsupportedMembers(groupIdHex,memberIdsHex):
+            writeInt(&buf, Int32(65))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterSequenceString.write(memberIdsHex, into: &buf)
 
 
         case let .DisbandingNotEnabled(groupIdHex):
-            writeInt(&buf, Int32(65))
+            writeInt(&buf, Int32(66))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
         case let .AccountDevicesActivationRefused(groupIdHex,reason):
-            writeInt(&buf, Int32(66))
+            writeInt(&buf, Int32(67))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterTypeAccountDevicesActivationFfi.write(reason, into: &buf)
 
 
         case let .GroupDisbanding(groupIdHex):
-            writeInt(&buf, Int32(67))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .GroupRemoved(groupIdHex):
             writeInt(&buf, Int32(68))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .GroupCatchingUp(groupIdHex):
+        case let .GroupRemoved(groupIdHex):
             writeInt(&buf, Int32(69))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .GroupCommitUndelivered(groupIdHex):
+        case let .GroupCatchingUp(groupIdHex):
             writeInt(&buf, Int32(70))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .GroupCommitPending(groupIdHex):
+        case let .GroupCommitUndelivered(groupIdHex):
             writeInt(&buf, Int32(71))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .MemberNotInGroup(groupIdHex,memberIdHex):
+        case let .GroupCommitPending(groupIdHex):
             writeInt(&buf, Int32(72))
             FfiConverterString.write(groupIdHex, into: &buf)
-            FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .AlreadyAdmin(groupIdHex,memberIdHex):
+        case let .MemberNotInGroup(groupIdHex,memberIdHex):
             writeInt(&buf, Int32(73))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .NotAdmin(groupIdHex,memberIdHex):
+        case let .AlreadyAdmin(groupIdHex,memberIdHex):
             writeInt(&buf, Int32(74))
             FfiConverterString.write(groupIdHex, into: &buf)
             FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .StorageBusy(details):
+        case let .NotAdmin(groupIdHex,memberIdHex):
             writeInt(&buf, Int32(75))
-            FfiConverterString.write(details, into: &buf)
+            FfiConverterString.write(groupIdHex, into: &buf)
+            FfiConverterString.write(memberIdHex, into: &buf)
 
 
-        case let .StorageClosed(details):
+        case let .StorageBusy(details):
             writeInt(&buf, Int32(76))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .StorageFull(details):
+        case let .StorageClosed(details):
             writeInt(&buf, Int32(77))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .SecretNotFound(details):
+        case let .StorageFull(details):
             writeInt(&buf, Int32(78))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .KeystoreUnavailable(details):
+        case let .SecretNotFound(details):
             writeInt(&buf, Int32(79))
             FfiConverterString.write(details, into: &buf)
 
 
-        case .EmptyPassphrase:
+        case let .KeystoreUnavailable(details):
             writeInt(&buf, Int32(80))
-
-
-        case let .EncryptionFailed(details):
-            writeInt(&buf, Int32(81))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .Io(details):
+        case .EmptyPassphrase:
+            writeInt(&buf, Int32(81))
+
+
+        case let .EncryptionFailed(details):
             writeInt(&buf, Int32(82))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .ExternalSignerUnavailable(account):
+        case let .Io(details):
             writeInt(&buf, Int32(83))
-            FfiConverterString.write(account, into: &buf)
+            FfiConverterString.write(details, into: &buf)
 
 
-        case let .ExternalSignerUnanswered(account):
+        case let .ExternalSignerUnavailable(account):
             writeInt(&buf, Int32(84))
             FfiConverterString.write(account, into: &buf)
 
 
-        case .ExternalSignerMismatch:
+        case let .ExternalSignerUnanswered(account):
             writeInt(&buf, Int32(85))
+            FfiConverterString.write(account, into: &buf)
+
+
+        case .ExternalSignerMismatch:
+            writeInt(&buf, Int32(86))
 
 
         case let .Nip46(reason):
-            writeInt(&buf, Int32(86))
+            writeInt(&buf, Int32(87))
             FfiConverterTypeNip46ErrorFfi.write(reason, into: &buf)
 
 
         case .ExternalSignerRejected:
-            writeInt(&buf, Int32(87))
+            writeInt(&buf, Int32(88))
 
 
         case let .GroupSendQueueFull(groupIdHex):
-            writeInt(&buf, Int32(88))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .GroupUnrecoverableRepairRequired(groupIdHex):
             writeInt(&buf, Int32(89))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .InvalidSticker(details):
+        case let .GroupUnrecoverableRepairRequired(groupIdHex):
             writeInt(&buf, Int32(90))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case let .InvalidSticker(details):
+            writeInt(&buf, Int32(91))
             FfiConverterString.write(details, into: &buf)
 
 
         case .StickerNotFound:
-            writeInt(&buf, Int32(91))
+            writeInt(&buf, Int32(92))
 
 
         case let .StickerNetwork(details):
-            writeInt(&buf, Int32(92))
-            FfiConverterString.write(details, into: &buf)
-
-
-        case let .StickerImport(details):
             writeInt(&buf, Int32(93))
             FfiConverterString.write(details, into: &buf)
 
 
-        case .StickerImportUnsupported:
+        case let .StickerImport(details):
             writeInt(&buf, Int32(94))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case .StickerImportUnsupported:
+            writeInt(&buf, Int32(95))
 
 
         case let .InvalidEmojiSet(details):
-            writeInt(&buf, Int32(95))
+            writeInt(&buf, Int32(96))
             FfiConverterString.write(details, into: &buf)
 
 
         case .EmojiSetNotFound:
-            writeInt(&buf, Int32(96))
+            writeInt(&buf, Int32(97))
 
 
         case let .EmojiSetNetwork(details):
-            writeInt(&buf, Int32(97))
-            FfiConverterString.write(details, into: &buf)
-
-
-        case let .EmojiImageTooLarge(details):
             writeInt(&buf, Int32(98))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .EmojiImageUnsupported(details):
+        case let .EmojiImageTooLarge(details):
             writeInt(&buf, Int32(99))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .EmojiSetLimit(details):
+        case let .EmojiImageUnsupported(details):
             writeInt(&buf, Int32(100))
             FfiConverterString.write(details, into: &buf)
 
 
-        case let .EmojiSetChanged(currentEventIdHex):
+        case let .EmojiSetLimit(details):
             writeInt(&buf, Int32(101))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case let .EmojiSetChanged(currentEventIdHex):
+            writeInt(&buf, Int32(102))
             FfiConverterString.write(currentEventIdHex, into: &buf)
 
 
         case .EmojiSetInstallCancelled:
-            writeInt(&buf, Int32(102))
+            writeInt(&buf, Int32(103))
 
 
         case let .AccountUnlinked(accountRef):
-            writeInt(&buf, Int32(103))
+            writeInt(&buf, Int32(104))
             FfiConverterString.write(accountRef, into: &buf)
 
 
         case let .GroupRecoveryUnsettled(groupIdHex):
-            writeInt(&buf, Int32(104))
-            FfiConverterString.write(groupIdHex, into: &buf)
-
-
-        case let .GroupRecoverySourceMismatch(groupIdHex):
             writeInt(&buf, Int32(105))
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .Runtime(details):
+        case let .GroupRecoverySourceMismatch(groupIdHex):
             writeInt(&buf, Int32(106))
+            FfiConverterString.write(groupIdHex, into: &buf)
+
+
+        case let .Runtime(details):
+            writeInt(&buf, Int32(107))
             FfiConverterString.write(details, into: &buf)
 
 
         case .AccountWorkerBusy:
-            writeInt(&buf, Int32(107))
-
-
-        case .AccountWorkerResponseTimedOut:
             writeInt(&buf, Int32(108))
 
 
-        case .ChatWindowInvalidLimit:
+        case .AccountWorkerResponseTimedOut:
             writeInt(&buf, Int32(109))
 
 
-        case .ChatWindowStale:
+        case .ChatWindowInvalidLimit:
             writeInt(&buf, Int32(110))
 
 
-        case .ChatWindowAnchorOutside:
+        case .ChatWindowStale:
             writeInt(&buf, Int32(111))
 
 
-        case .ChatWindowClosed:
+        case .ChatWindowAnchorOutside:
             writeInt(&buf, Int32(112))
 
 
-        case let .ChatWindowQuery(details):
+        case .ChatWindowClosed:
             writeInt(&buf, Int32(113))
+
+
+        case let .ChatWindowQuery(details):
+            writeInt(&buf, Int32(114))
             FfiConverterString.write(details, into: &buf)
 
 
         case let .InvalidChatListQuery(reason):
-            writeInt(&buf, Int32(114))
+            writeInt(&buf, Int32(115))
             FfiConverterTypeChatListQueryErrorFfi.write(reason, into: &buf)
 
 
         case .ConversationWindowInvalidLimit:
-            writeInt(&buf, Int32(115))
-
-
-        case .MessageDraftRevisionConflict:
             writeInt(&buf, Int32(116))
 
 
-        case .ConversationWindowStale:
+        case .MessageDraftRevisionConflict:
             writeInt(&buf, Int32(117))
 
 
-        case .ConversationWindowWrongGeneration:
+        case .ConversationWindowStale:
             writeInt(&buf, Int32(118))
 
 
-        case .ConversationWindowAnchorOutside:
+        case .ConversationWindowWrongGeneration:
             writeInt(&buf, Int32(119))
 
 
-        case .ConversationWindowClosed:
+        case .ConversationWindowAnchorOutside:
             writeInt(&buf, Int32(120))
 
 
-        case .ConversationWindowNotReady:
+        case .ConversationWindowClosed:
             writeInt(&buf, Int32(121))
 
 
-        case .ConversationWindowTimedOut:
+        case .ConversationWindowNotReady:
             writeInt(&buf, Int32(122))
 
 
-        case .ConversationWindowInvalidTarget:
+        case .ConversationWindowTimedOut:
             writeInt(&buf, Int32(123))
 
 
-        case let .ConversationWindowQuery(details):
+        case .ConversationWindowInvalidTarget:
             writeInt(&buf, Int32(124))
-            FfiConverterString.write(details, into: &buf)
 
 
-        case let .ConversationWindowPresentation(details):
+        case let .ConversationWindowQuery(details):
             writeInt(&buf, Int32(125))
             FfiConverterString.write(details, into: &buf)
 
 
-        case .ConversationWindowMessageNotRetained:
+        case let .ConversationWindowPresentation(details):
             writeInt(&buf, Int32(126))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case .ConversationWindowMessageNotRetained:
+            writeInt(&buf, Int32(127))
 
 
         case let .InvalidAppComponent(details):
-            writeInt(&buf, Int32(127))
+            writeInt(&buf, Int32(128))
             FfiConverterString.write(details, into: &buf)
 
 
         case .ReactionNotFound:
-            writeInt(&buf, Int32(128))
-
-
-        case .IncompatibleKeyPackage:
             writeInt(&buf, Int32(129))
 
 
-        case .RelayCheckRunning:
+        case .IncompatibleKeyPackage:
             writeInt(&buf, Int32(130))
+
+
+        case .RelayCheckRunning:
+            writeInt(&buf, Int32(131))
 
         }
     }
@@ -65497,6 +67233,100 @@ extension PeriodicMaintenancePolicyFfi: Equatable, Hashable {}
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Typed reason an attachment transfer is in `AttachmentTransferStateFfi::PolicyBlocked`.
+ */
+
+public enum PolicyBlockReasonFfi {
+
+    case networkOrCategory
+    case untrustedSender
+    case untrustedHost
+    case sizeLimit
+    case disabled
+}
+
+
+#if compiler(>=6)
+extension PolicyBlockReasonFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePolicyBlockReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = PolicyBlockReasonFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PolicyBlockReasonFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .networkOrCategory
+
+        case 2: return .untrustedSender
+
+        case 3: return .untrustedHost
+
+        case 4: return .sizeLimit
+
+        case 5: return .disabled
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PolicyBlockReasonFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .networkOrCategory:
+            writeInt(&buf, Int32(1))
+
+
+        case .untrustedSender:
+            writeInt(&buf, Int32(2))
+
+
+        case .untrustedHost:
+            writeInt(&buf, Int32(3))
+
+
+        case .sizeLimit:
+            writeInt(&buf, Int32(4))
+
+
+        case .disabled:
+            writeInt(&buf, Int32(5))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePolicyBlockReasonFfi_lift(_ buf: RustBuffer) throws -> PolicyBlockReasonFfi {
+    return try FfiConverterTypePolicyBlockReasonFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePolicyBlockReasonFfi_lower(_ value: PolicyBlockReasonFfi) -> RustBuffer {
+    return FfiConverterTypePolicyBlockReasonFfi.lower(value)
+}
+
+
+extension PolicyBlockReasonFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
 public enum PollTypeFfi {
 
@@ -67773,6 +69603,100 @@ extension RetentionSweepStatusFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Runtime-only OS network classification reported by the host.
+ */
+
+public enum RuntimeNetworkClassFfi {
+
+    case unknown
+    case offline
+    case metered
+    case unmetered
+    case restricted
+}
+
+
+#if compiler(>=6)
+extension RuntimeNetworkClassFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRuntimeNetworkClassFfi: FfiConverterRustBuffer {
+    typealias SwiftType = RuntimeNetworkClassFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RuntimeNetworkClassFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .unknown
+
+        case 2: return .offline
+
+        case 3: return .metered
+
+        case 4: return .unmetered
+
+        case 5: return .restricted
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RuntimeNetworkClassFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .unknown:
+            writeInt(&buf, Int32(1))
+
+
+        case .offline:
+            writeInt(&buf, Int32(2))
+
+
+        case .metered:
+            writeInt(&buf, Int32(3))
+
+
+        case .unmetered:
+            writeInt(&buf, Int32(4))
+
+
+        case .restricted:
+            writeInt(&buf, Int32(5))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuntimeNetworkClassFfi_lift(_ buf: RustBuffer) throws -> RuntimeNetworkClassFfi {
+    return try FfiConverterTypeRuntimeNetworkClassFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuntimeNetworkClassFfi_lower(_ value: RuntimeNetworkClassFfi) -> RustBuffer {
+    return FfiConverterTypeRuntimeNetworkClassFfi.lower(value)
+}
+
+
+extension RuntimeNetworkClassFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Why an update was emitted, so a host can show traversal progress without
  * tracking the search itself.
  */
@@ -69895,6 +71819,30 @@ fileprivate struct FfiConverterOptionTypeCreatedGroupFfi: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeDeviceGroupSecurityFfi: FfiConverterRustBuffer {
+    typealias SwiftType = DeviceGroupSecurityFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDeviceGroupSecurityFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDeviceGroupSecurityFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeEmojiSetFfi: FfiConverterRustBuffer {
     typealias SwiftType = EmojiSetFfi?
 
@@ -71263,6 +73211,30 @@ fileprivate struct FfiConverterOptionTypeOversizedArtifactFfi: FfiConverterRustB
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePolicyBlockReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = PolicyBlockReasonFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePolicyBlockReasonFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePolicyBlockReasonFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeReInitSuccessorStatusFfi: FfiConverterRustBuffer {
     typealias SwiftType = ReInitSuccessorStatusFfi?
 
@@ -72580,6 +74552,31 @@ fileprivate struct FfiConverterSequenceTypeConversationReactionFfi: FfiConverter
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDeviceGroupDeviceKeyFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [DeviceGroupDeviceKeyFfi]
+
+    public static func write(_ value: [DeviceGroupDeviceKeyFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDeviceGroupDeviceKeyFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DeviceGroupDeviceKeyFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DeviceGroupDeviceKeyFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDeviceGroupDeviceKeyFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDeviceGroupMoveSiblingFfi: FfiConverterRustBuffer {
     typealias SwiftType = [DeviceGroupMoveSiblingFfi]
 
@@ -72772,6 +74769,31 @@ fileprivate struct FfiConverterSequenceTypeEmojiSkipFfi: FfiConverterRustBuffer 
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeEmojiSkipFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeExternalTreeInviteHostFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [ExternalTreeInviteHostFfi]
+
+    public static func write(_ value: [ExternalTreeInviteHostFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeExternalTreeInviteHostFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ExternalTreeInviteHostFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ExternalTreeInviteHostFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeExternalTreeInviteHostFfi.read(from: &buf))
         }
         return seq
     }
@@ -73097,6 +75119,31 @@ fileprivate struct FfiConverterSequenceTypeInviteDeviceDeliveryFfi: FfiConverter
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeInviteDeviceDeliveryFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeKeyPackageSlotStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [KeyPackageSlotStatusFfi]
+
+    public static func write(_ value: [KeyPackageSlotStatusFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeKeyPackageSlotStatusFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [KeyPackageSlotStatusFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [KeyPackageSlotStatusFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeKeyPackageSlotStatusFfi.read(from: &buf))
         }
         return seq
     }
@@ -73705,6 +75752,31 @@ fileprivate struct FfiConverterSequenceTypePeerPqKeyAlertFfi: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePendingExternalTreeInviteFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [PendingExternalTreeInviteFfi]
+
+    public static func write(_ value: [PendingExternalTreeInviteFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePendingExternalTreeInviteFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PendingExternalTreeInviteFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PendingExternalTreeInviteFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePendingExternalTreeInviteFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePendingWelcomeDeliveryFfi: FfiConverterRustBuffer {
     typealias SwiftType = [PendingWelcomeDeliveryFfi]
 
@@ -73922,6 +75994,31 @@ fileprivate struct FfiConverterSequenceTypePublicEventPreviewFfi: FfiConverterRu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePublicEventPreviewFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePushServerKemFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [PushServerKemFfi]
+
+    public static func write(_ value: [PushServerKemFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePushServerKemFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PushServerKemFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PushServerKemFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePushServerKemFfi.read(from: &buf))
         }
         return seq
     }
@@ -74874,8 +76971,8 @@ public func marmotDeploymentNeutral() -> MarmotDeploymentFfi  {
 /**
  * White Noise's deployment: its recovery relays, discovery indexers, media
  * and image servers, Vertex Open Ranking, moderation label namespace,
- * keychain service `com.marmot.whitenoise` and its relays' 2 MiB event
- * limit.
+ * keychain service `com.marmot.whitenoise`, its relays' 2 MiB event
+ * limit and its staging and production push servers' `marmot-push-v2` keys.
  * White Noise apps pass it to every constructor.
  */
 public func marmotDeploymentWhiteNoise() -> MarmotDeploymentFfi  {
@@ -74945,7 +77042,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_func_marmot_deployment_neutral() != 64004) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_func_marmot_deployment_white_noise() != 51635) {
+    if (uniffi_marmot_uniffi_checksum_func_marmot_deployment_white_noise() != 34194) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_func_max_file_media_ciphertext_bytes() != 26159) {
@@ -75077,6 +77174,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_abandon_uploaded_media() != 61208) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_accept_external_tree_invite() != 43833) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_accept_group_invite() != 61156) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -75194,6 +77294,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_audit_log_settings() != 34729) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_automatic_fetch_policy() != 53200) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_backup_history_availability() != 36103) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -75203,13 +77306,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_backup_settings() != 16609) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_begin_attachment_permission_update() != 37953) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_begin_attachment_permission_update() != 59035) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_begin_backup_restore() != 30607) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_begin_external_signer_onboarding() != 43082) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_begin_network_class_update() != 49388) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_begin_onboarding() != 30241) {
@@ -75302,6 +77408,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_clear_push_registration() != 22663) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_clear_trusted_fetch_senders() != 32889) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_collect_notifications_after_wake() != 273) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -75317,7 +77426,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_group_rejoin() != 6199) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_peer_pq_key() != 12485) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_peer_pq_key() != 23737) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_recovery_words() != 10586) {
@@ -75371,6 +77480,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_decline_device_link() != 64986) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_decline_external_tree_invite() != 32528) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_decline_group_invite() != 24239) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -75402,6 +77514,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_device_link_snapshot() != 33425) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_device_security_status() != 51626) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_disband_group() != 1732) {
@@ -75440,10 +77555,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_download_group_blossom_image() != 5312) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_download_media() != 9950) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_download_media() != 47194) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_download_profile_image() != 9636) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_download_profile_image() != 9954) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_edit_local_message_with_client_token() != 8069) {
@@ -75728,7 +77843,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_pause_maintenance() != 32058) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 49263) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 32158) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_pending_external_tree_invites() != 6741) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_pending_welcome_deliveries() != 28618) {
@@ -75846,6 +77964,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_refresh_profile() != 33641) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_refresh_profiles() != 64231) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_refresh_user_relay_lists() != 64760) {
@@ -75995,6 +78116,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_custom_event() != 39139) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_send_custom_event_to_members_with_client_token() != 6781) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_custom_event_with_client_token() != 56176) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -76064,6 +78188,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_audit_otlp_config_v5() != 5274) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_automatic_fetch_policy() != 43381) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_backup_background_conditions() != 12366) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -76112,7 +78239,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_runtime_backup_background_conditions() != 42859) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_runtime_network_class() != 51593) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_startup_diagnostics_enabled() != 2865) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_trusted_fetch_sender() != 8129) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_usage_diagnostics_consent() != 34489) {
@@ -76239,6 +78372,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_timeline_messages() != 50662) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_trusted_fetch_senders() != 4801) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_turn_off_backups() != 48327) {

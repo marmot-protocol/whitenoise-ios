@@ -822,7 +822,7 @@ private nonisolated final class RecordingAttachmentDemandRequester: AttachmentDe
                                     target: AttachmentLocalTargetFfi) async throws -> AutomaticAttachmentRequestFfi {
         record(.automatic, accountRef, groupIdHex, target)
         return AutomaticAttachmentRequestFfi(status: AttachmentTransferStatusFfi(reference: reference,
-            state: automaticState, attempt: 0, received: 0, total: nil, retryAt: nil), newlyQueued: true)
+            state: automaticState, policyBlockReason: nil, attempt: 0, received: 0, total: nil, retryAt: nil), newlyQueued: true)
     }
 
     func requestExplicitAttachment(accountRef: String, groupIdHex: String,

@@ -392,6 +392,8 @@ struct GroupDetailsView: View {
             try await viewModel.playbackFileURL(for: media)
         } admitAutomaticAttachment: { media in
             await viewModel.admitAutomaticAttachment(for: media)
+        } verifiedKind: { media in
+            viewModel.verifiedKind(for: media)
         }
     }
 

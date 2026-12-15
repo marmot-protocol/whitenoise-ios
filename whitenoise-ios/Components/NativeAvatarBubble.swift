@@ -15,6 +15,7 @@ struct NativeAvatarBubble: View {
     let title: String
     let asset: AvatarAssetFfi?
     var maxPixelSize = NativeAvatarImageCache.thumbnailPixelSize
+    @State private var lockdownMode = LockdownModeStore.shared
     @State private var rendered: Rendered?
 
     private struct Request: Hashable {
@@ -26,6 +27,7 @@ struct NativeAvatarBubble: View {
         let erasureGeneration: Int
         let maxPixelSize: Int
         let requestsAssets: Bool
+        let lockdownModeEnabled: Bool
     }
 
     private struct Rendered {
@@ -40,7 +42,7 @@ struct NativeAvatarBubble: View {
                 asset: asset, erasing: appState.isErasingAppData || AvatarCacheErasure.isInProgress,
                 runtimeReady: appState.canUseRuntimeForLocalForegroundWork,
                 erasureGeneration: AvatarCacheErasure.generation, maxPixelSize: maxPixelSize,
-                requestsAssets: requestsAvatars)
+                requestsAssets: requestsAvatars, lockdownModeEnabled: lockdownMode.isEnabled)
     }
 
     var body: some View {
@@ -51,7 +53,7 @@ struct NativeAvatarBubble: View {
     }
 
     private func image(for current: Request) -> UIImage? {
-        guard !current.erasing else { return nil }
+        guard !current.erasing, !current.lockdownModeEnabled else { return nil }
         if let rendered,
            rendered.request.account == current.account,
            rendered.request.generation == current.generation,
@@ -142,7 +144,8 @@ struct NativeAvatarBubble: View {
 
     private func load(_ current: Request) async {
         if image(for: current) == nil { rendered = nil }
-        guard current.runtimeReady, !current.erasing, let asset = current.asset, let account = current.account else {
+        guard !current.lockdownModeEnabled,
+              current.runtimeReady, !current.erasing, let asset = current.asset, let account = current.account else {
             return
         }
         do {

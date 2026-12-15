@@ -6057,6 +6057,8 @@ struct ConversationView: View {
             return try await scope.stillRetains(target, in: appState) && isPresented()
         } admitAutomaticAttachment: { media in
             await viewModel.admitAutomaticAttachment(for: media)
+        } verifiedKind: { media in
+            viewModel.verifiedKind(for: media)
         }
     }
 

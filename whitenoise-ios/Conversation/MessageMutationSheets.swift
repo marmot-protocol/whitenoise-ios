@@ -119,7 +119,9 @@ struct ForwardMessageSheet: View {
                         AvatarBubble(
                             seed: destination.id,
                             title: destination.title,
-                            pictureURL: destination.avatarURL
+                            pictureURL: destination.avatarURL,
+                            profileAccountIdHex: destination.avatarAccountIdHex,
+                            groupAvatarIdHex: destination.isGroupChat ? destination.id : nil
                         )
                         .frame(width: 42, height: 42)
 
