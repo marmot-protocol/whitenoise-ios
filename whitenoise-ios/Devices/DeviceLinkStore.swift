@@ -54,6 +54,13 @@ final class DeviceLinkStore {
     private(set) var compromiseWarning: [CompromiseWarningItemFfi] = []
     private(set) var startedFresh = false
     private(set) var keyPackageRefreshOverdue = false
+    /// Incremented whenever MDK reports a linked-device or key-package change
+    /// that can alter `deviceSecurityStatus` for the active account.
+    private(set) var deviceSecurityRefreshToken = 0
+
+    func notifyDeviceSecurityMayHaveChanged() {
+        deviceSecurityRefreshToken &+= 1
+    }
     /// Chats whose history from another device is arriving or arrived, by group id.
     private(set) var historyImports: [String: ChatHistoryImportStateFfi] = [:]
     typealias DeviceLinkSnapshotReader = @Sendable (
@@ -356,6 +363,9 @@ final class DeviceLinkStore {
                 Task { await self.refreshOtherProfiles(only: accountID, using: appState) }
             }
             return
+        }
+        if part == .devices || part == .keyPackage {
+            deviceSecurityRefreshToken += 1
         }
         Task {
             guard self.prepareScope(using: appState) else { return }
