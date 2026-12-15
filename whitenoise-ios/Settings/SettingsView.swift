@@ -256,33 +256,6 @@ struct SettingsView: View {
                     .contentShape(.rect)
             }
             .listRowBackground(rowBackground(.addProfile))
-        } else if inactiveAccounts.count == 1, let alternate = inactiveAccounts.first {
-            Button {
-                selectedRow = .switchProfile
-                showAccounts = true
-            } label: {
-                HStack {
-                    AvatarBubble(
-                        seed: alternate.accountIdHex,
-                        title: appState.displayName(forAccountIdHex: alternate.accountIdHex),
-                        pictureURL: appState.avatarURL(forAccountIdHex: alternate.accountIdHex)
-                    )
-                    .frame(width: 32, height: 32)
-                    .accessibilityHidden(true)
-                    Text(appState.displayName(forAccountIdHex: alternate.accountIdHex))
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-                .foregroundStyle(SidebarPalette.label)
-                .contentShape(.rect)
-            }
-            .accessibilityValue(appState.shortNpub(forAccountIdHex: alternate.accountIdHex))
-            .listRowBackground(rowBackground(.switchProfile))
         } else {
             Button {
                 selectedRow = .switchProfile
