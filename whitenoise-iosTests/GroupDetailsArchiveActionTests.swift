@@ -57,6 +57,47 @@ struct GroupDetailsArchiveActionTests {
         #expect(changedRecords.map(\.archived) == [true])
     }
 
+    /// Archiving runs while `membershipActionInFlight` is true; refreshing
+    /// visible debug state during/after that edit must not blank cached
+    /// `mlsState` (which drives the chat encryption status section).
+    @Test func setArchivedPreservesMlsStateAcrossInFlightMutation() async {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-1"
+        let groupIdHex = String(repeating: "ab", count: 32)
+        let conversation = ConversationViewModel(
+            appState: appState,
+            group: archiveTestGroup(groupIdHex: groupIdHex, archived: false)
+        )
+        let marmot = GroupDetailsMarmotDouble()
+        let model = groupDetailsModel(marmot: marmot)
+        let cachedMlsState = AppGroupMlsStateFfi(
+            groupIdHex: groupIdHex,
+            protocolProfile: .current,
+            lifecycleState: .stable,
+            epoch: 3,
+            memberCount: 2,
+            unrecoverable: false,
+            requiredAppComponents: [0x8010, 0x8011],
+            disbandingEnabled: false,
+            disbanding: false,
+            hasDisbandingBlockers: false,
+            ownAccountBlocksDisbanding: false,
+            disbandingBlockers: [],
+            disbandRequest: nil,
+            convergenceParked: false
+        )
+        model.conversation = conversation
+        model.mlsState = cachedMlsState
+        marmot.setGroupArchived = { _, _, archived in
+            archiveTestGroup(groupIdHex: groupIdHex, archived: archived)
+        }
+
+        await model.setArchived(true, using: appState)
+
+        #expect(model.mlsState == cachedMlsState)
+        #expect(!model.membershipActionInFlight)
+    }
+
     @Test(.marmotRuntimeConcurrencyLimit) func profileUpdateRejectsConcurrentPublishUntilFirstCompletes() async throws {
         try await withTestClient { client in
             let appState = AppState.test(client: client)

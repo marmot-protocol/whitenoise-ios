@@ -222,11 +222,47 @@ extension KeyPackageRelayPreviewTests {
             isCurrent: false
         )
         #expect(presentation.isCurrentEvent(pqHistoryEvent))
-        #expect(presentation.classifyKind(eventIdHex: "PQ-EVT", keyPackageId: "slot-pq", bytes: 16_400) == .postQuantum)
-        // Same PQ d-tag identifies a previous PQ event even if byte size is small.
-        #expect(presentation.classifyKind(eventIdHex: "old-pq-evt", keyPackageId: "slot-pq", bytes: 999) == .postQuantum)
-        // Unmatched relay events fall back to the 4 KiB payload heuristic.
-        #expect(presentation.classifyKind(eventIdHex: "other-device-pq", keyPackageId: "other-slot", bytes: 16_000) == .postQuantum)
-        #expect(presentation.classifyKind(eventIdHex: "other-device-cl", keyPackageId: "other-slot", bytes: 1_200) == .classical)
+        #expect(presentation.classifyKind(eventIdHex: "PQ-EVT", keyPackageId: "slot-pq") == .postQuantum)
+        // Same PQ d-tag identifies a previous PQ event for this device's slot.
+        #expect(presentation.classifyKind(eventIdHex: "old-pq-evt", keyPackageId: "slot-pq") == .postQuantum)
+        // Unmatched relay events (e.g. classical packages carrying an 8 KB V3 proof)
+        // stay unknown rather than being guessed from byte size.
+        #expect(presentation.classifyKind(eventIdHex: "other-device-event", keyPackageId: "other-slot") == .unknown)
+    }
+
+    @Test func unpublishedSlotDoesNotMarkHistoryEventAsCurrent() {
+        let securityStatus = DeviceSecurityStatusFfi(
+            deviceGroup: nil,
+            accountPqKeyHashHex: "pqkey1234",
+            keyPackageSlots: [
+                KeyPackageSlotStatusFfi(
+                    ciphersuite: 0x0020,
+                    primary: false,
+                    slotIdHex: "slot-pq",
+                    published: false,
+                    eventIdHex: "pending-evt",
+                    publishedAt: nil,
+                    replacementPending: true,
+                    accountPqKeyHashHex: "pqkey1234"
+                ),
+            ]
+        )
+        let presentation = KeyPackagesPresentation(
+            packages: [],
+            currentReference: nil,
+            currentEventID: nil,
+            securityStatus: securityStatus
+        )
+        let historyEvent = AccountKeyPackageRelayEventFfi(
+            accountIdHex: "account",
+            keyPackageId: "slot-pq",
+            keyPackageRefHex: "ref",
+            eventIdHex: "pending-evt",
+            createdAt: 20,
+            keyPackageBytes: 16_400,
+            sourceRelays: [],
+            isCurrent: false
+        )
+        #expect(!presentation.isCurrentEvent(historyEvent))
     }
 }

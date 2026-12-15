@@ -16,10 +16,6 @@ protocol KeyPackageRuntime: AnyObject {
     func deleteAccountKeyPackage(accountRef: String, eventIdHex: String, relays: [String]) async throws -> UInt64
 }
 
-extension KeyPackageRuntime {
-    func keyPackageDeviceSecurityStatus(accountRef: String) async throws -> DeviceSecurityStatusFfi? { nil }
-}
-
 nonisolated extension MarmotClient: KeyPackageRuntime {
     /// The local read is a synchronous FFI call, so it runs off the caller's actor.
     func localKeyPackages(accountRef: String) async throws -> [AccountKeyPackageInventoryEntryFfi] {
@@ -127,9 +123,11 @@ final class KeyPackagesViewModel {
             let client = try runtime(appState)
             let local = try await client.localKeyPackages(accountRef: ref)
             guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
+            let initialSecurityStatus = try? await client.keyPackageDeviceSecurityStatus(accountRef: ref)
+            guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
             inventory = local
             packages = local.map(\.record)
-            presentation = KeyPackagesPresentation(inventory: local)
+            presentation = KeyPackagesPresentation(inventory: local, securityStatus: initialSecurityStatus)
             hasLoaded = true
             loadedRef = ref
             let loadedLists = try await client.keyPackageRelayLists(accountRef: ref)
@@ -158,8 +156,6 @@ final class KeyPackagesViewModel {
                 loadedMaintenanceError = UserFacingError.message(for: error)
             }
             guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
-            let loadedSecurityStatus = try? await client.keyPackageDeviceSecurityStatus(accountRef: ref)
-            guard !Task.isCancelled, reloadTicket == ticket, appState.activeAccountRef == ref else { return }
             let history: [AccountKeyPackageRelayEventFfi]
             let historyError: String?
             do {
@@ -179,7 +175,7 @@ final class KeyPackagesViewModel {
             presentation = KeyPackagesPresentation(
                 inventory: loadedInventory,
                 status: loadedMaintenanceStatus,
-                securityStatus: loadedSecurityStatus
+                securityStatus: initialSecurityStatus
             )
             hasLoaded = true
             maintenanceLoadError = loadedMaintenanceError

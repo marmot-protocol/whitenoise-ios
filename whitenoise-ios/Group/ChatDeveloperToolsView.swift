@@ -51,7 +51,7 @@ nonisolated enum ChatDeveloperToolsPresentation {
         case 0xf2e1: "Ratchet Tree Reference"
         case 0xf2e3: "Push Notifications v2"
         case 0xf2f1: "Legacy Identity Proof"
-        default: "Unknown"
+        default: L10n.string("Unknown")
         }
         return RequiredComponentDisplay(name: name, hexID: hexID)
     }

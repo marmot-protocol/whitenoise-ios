@@ -115,7 +115,7 @@ final class GroupDetailsViewModel {
                 )
             }
             conversation.applyGroupMutation(result)
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             // No summary: nobody requested was available and nothing was committed.
             let summary = try result.invite.requireSummary()
             let skipped = GroupMemberOutcomePresentation.skipped(result.invite.memberOutcomes)
@@ -164,7 +164,7 @@ final class GroupDetailsViewModel {
                 )
             }
             conversation.applyGroupMutation(result)
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             Haptics.success()
             appState.present(.warning(L10n.string("Member removed"), message: publishMessage(for: result.summary)))
         } catch {
@@ -200,7 +200,7 @@ final class GroupDetailsViewModel {
                 }
             }
             conversation.applyGroupMutation(result)
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             Haptics.success()
             appState.present(
                 admin
@@ -230,7 +230,7 @@ final class GroupDetailsViewModel {
                 )
             }
             conversation.applyGroupMutation(result)
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             Haptics.success()
             appState.present(.warning(L10n.string("You stepped down as admin"), message: publishMessage(for: result.summary)))
         } catch {
@@ -309,7 +309,7 @@ final class GroupDetailsViewModel {
                 )
             }
             await refreshGroupManagementAndNotify()
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             Haptics.success()
             appState.present(.success(L10n.string("Group info updated"), message: publishMessage(for: summary)))
             return true
@@ -470,7 +470,7 @@ final class GroupDetailsViewModel {
                     )
                 }
                 await refreshGroupManagementAndNotify()
-                await refreshVisibleDebugState(using: appState)
+                await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
                 Haptics.success()
                 onProgress(nil)
                 appState.present(.success(
@@ -564,7 +564,7 @@ final class GroupDetailsViewModel {
                 )
             }
             await refreshGroupManagementAndNotify()
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             await conversation.refreshTimelineWindowAfterLocalPrune()
             invalidateLinkSummary(using: appState)
             Haptics.success()
@@ -590,7 +590,7 @@ final class GroupDetailsViewModel {
         )
         if let errorMessage {
             actionError = errorMessage
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
         } else {
             actionError = nil
         }
@@ -700,7 +700,7 @@ final class GroupDetailsViewModel {
             let record = try await marmotCalls.setGroupArchived(appState, accountRef, conversation.group.groupIdHex, archived)
             conversation.applyGroupRecord(record)
             onGroupChanged(record)
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             Haptics.success()
             appState.present(archived ? .warning(L10n.string("Group archived")) : .success(L10n.string("Group unarchived")))
         } catch {
@@ -844,7 +844,7 @@ final class GroupDetailsViewModel {
             }
             conversation.markDisbandRequested(request)
             onGroupChanged(conversation.group)
-            await refreshVisibleDebugState(using: appState)
+            await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
             Haptics.warning()
             appState.present(.warning(
                 L10n.string("Ending group…"),
@@ -898,6 +898,7 @@ final class GroupDetailsViewModel {
             await appState.conversationDraftStore.pauseForGroupReset(accountRef: accountRef, groupIdHex: groupId)
             _ = try await marmotCalls.forgetGroupLocal(lease.client, accountRef, groupId)
             localResetCompleted = true
+            clearVisibleDebugState()
             appState.conversationDraftStore.finishGroupReset(accountRef: accountRef, groupIdHex: groupId, succeeded: true)
             sharedMediaLoadGeneration &+= 1
             cancelSharedMediaLoad()
@@ -1078,7 +1079,7 @@ final class GroupDetailsViewModel {
     private func refreshAfterFailedMutation(using appState: AppState) async {
         guard let conversation else { return }
         _ = await conversation.refreshGroupManagement()
-        await refreshVisibleDebugState(using: appState)
+        await refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
     }
 
     func refreshGroupManagementAndNotify() async {
@@ -1157,20 +1158,52 @@ final class GroupDetailsViewModel {
         transcriptExportURL = nil
     }
 
-    func refreshVisibleDebugState(using appState: AppState) async {
-        guard !membershipActionInFlight, !localResetCompleted else {
-            mlsState = nil
-            pushDebugInfo = nil
-            pushDebugError = nil
-            maintenanceStatus = nil
-            maintenanceStatusError = nil
+    private func clearVisibleDebugState() {
+        mlsState = nil
+        pushDebugInfo = nil
+        pushDebugError = nil
+        maintenanceStatus = nil
+        maintenanceStatusError = nil
+    }
+
+    private func canApplyVisibleDebugState(
+        accountRef: String,
+        groupID: String,
+        runtimeGeneration: Int,
+        allowDuringInFlightMutation: Bool,
+        using appState: AppState
+    ) -> Bool {
+        !Task.isCancelled
+            && !localResetCompleted
+            && (allowDuringInFlightMutation || !membershipActionInFlight)
+            && appState.activeAccountRef == accountRef
+            && appState.runtimeGeneration == runtimeGeneration
+            && conversation?.group.groupIdHex == groupID
+    }
+
+    func refreshVisibleDebugState(
+        using appState: AppState,
+        allowDuringInFlightMutation: Bool = false
+    ) async {
+        if localResetCompleted {
+            clearVisibleDebugState()
             return
         }
+        // Keep the last known MLS/debug state while another mutation is in
+        // flight so ordinary edits don't blank the encryption status section.
+        guard allowDuringInFlightMutation || !membershipActionInFlight else { return }
         guard let conversation, let accountRef = appState.activeAccountRef,
               let client = try? appState.currentMarmotClient() else { return }
         let groupID = conversation.group.groupIdHex
+        let runtimeGeneration = appState.runtimeGeneration
         let mls = try? await client.groupMlsState(accountRef: accountRef, groupIdHex: groupID)
-        guard !membershipActionInFlight, !localResetCompleted else { return }
+        guard canApplyVisibleDebugState(
+            accountRef: accountRef,
+            groupID: groupID,
+            runtimeGeneration: runtimeGeneration,
+            allowDuringInFlightMutation: allowDuringInFlightMutation,
+            using: appState
+        ) else { return }
         mlsState = mls
         guard appState.developerMode else {
             pushDebugInfo = nil
@@ -1189,19 +1222,45 @@ final class GroupDetailsViewModel {
         )
         do {
             let push = try await pushResult
-            guard !membershipActionInFlight, !localResetCompleted else { return }
+            guard canApplyVisibleDebugState(
+                accountRef: accountRef,
+                groupID: groupID,
+                runtimeGeneration: runtimeGeneration,
+                allowDuringInFlightMutation: allowDuringInFlightMutation,
+                using: appState
+            ) else { return }
             pushDebugInfo = push
             pushDebugError = nil
         } catch {
+            guard canApplyVisibleDebugState(
+                accountRef: accountRef,
+                groupID: groupID,
+                runtimeGeneration: runtimeGeneration,
+                allowDuringInFlightMutation: allowDuringInFlightMutation,
+                using: appState
+            ) else { return }
             pushDebugInfo = nil
             pushDebugError = UserFacingError.message(for: error)
         }
         do {
             let maintenance = try await maintenanceResult
-            guard !membershipActionInFlight, !localResetCompleted else { return }
+            guard canApplyVisibleDebugState(
+                accountRef: accountRef,
+                groupID: groupID,
+                runtimeGeneration: runtimeGeneration,
+                allowDuringInFlightMutation: allowDuringInFlightMutation,
+                using: appState
+            ) else { return }
             maintenanceStatus = maintenance
             maintenanceStatusError = nil
         } catch {
+            guard canApplyVisibleDebugState(
+                accountRef: accountRef,
+                groupID: groupID,
+                runtimeGeneration: runtimeGeneration,
+                allowDuringInFlightMutation: allowDuringInFlightMutation,
+                using: appState
+            ) else { return }
             maintenanceStatus = nil
             maintenanceStatusError = UserFacingError.message(for: error)
         }

@@ -101,7 +101,7 @@ struct KeyPackagesView: View {
                 Spacer(minLength: 4)
                 Text(slotStatusLabel(slot))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(slot.published ? .green : .secondary)
+                    .foregroundStyle(slot.published ? QuantumSafePalette.accent : .secondary)
             }
 
             Text(verbatim: slot.ciphersuiteSummary)
@@ -112,10 +112,10 @@ struct KeyPackagesView: View {
                 labeledHexRow(label: "d-tag", value: slotID)
             }
             if let eventID = slot.eventID {
-                labeledHexRow(label: "Event", value: eventID)
+                labeledHexRow(label: L10n.string("Event"), value: eventID)
             }
             if let pqKey = slot.pqKeyHashHex {
-                labeledHexRow(label: "PQ Key", value: pqKey)
+                labeledHexRow(label: L10n.string("Quantum-Safe Key"), value: pqKey)
             }
 
             metadataLine(publishedAt: slot.publishedAt, bytes: slot.bytes)
@@ -134,8 +134,7 @@ struct KeyPackagesView: View {
         let isCurrent = model.presentation.isCurrentEvent(event)
         let kind = model.presentation.classifyKind(
             eventIdHex: event.eventIdHex,
-            keyPackageId: event.keyPackageId,
-            bytes: event.keyPackageBytes
+            keyPackageId: event.keyPackageId
         )
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
@@ -143,12 +142,12 @@ struct KeyPackagesView: View {
                 Spacer(minLength: 4)
                 Text(isCurrent ? L10n.string("Current") : L10n.string("Previous key"))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(isCurrent ? .green : .secondary)
+                    .foregroundStyle(isCurrent ? QuantumSafePalette.accent : .secondary)
             }
             if !event.keyPackageId.isEmpty {
                 labeledHexRow(label: "d-tag", value: event.keyPackageId)
             }
-            labeledHexRow(label: "Event", value: event.eventIdHex)
+            labeledHexRow(label: L10n.string("Event"), value: event.eventIdHex)
             metadataLine(publishedAt: event.createdAt, bytes: event.keyPackageBytes)
             if !event.sourceRelays.isEmpty {
                 Text(Self.sanitizedRelays(event.sourceRelays))
@@ -166,12 +165,19 @@ struct KeyPackagesView: View {
         case .postQuantum:
             Label("Quantum-Safe", systemImage: "checkmark.shield.fill")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.green)
+                .foregroundStyle(QuantumSafePalette.accent)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(.green.opacity(0.14), in: Capsule())
+                .background(QuantumSafePalette.badgeFill, in: Capsule())
         case .classical:
             Label("Classical", systemImage: "key")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color(.tertiarySystemFill), in: Capsule())
+        case .unknown:
+            Label(L10n.string("Unknown"), systemImage: "key")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
@@ -231,8 +237,7 @@ struct KeyPackagesView: View {
         let isDeleting = model.deletingEventIds.contains(package.eventIdHex)
         let kind = model.presentation.classifyKind(
             eventIdHex: package.eventIdHex,
-            keyPackageId: package.keyPackageId,
-            bytes: package.keyPackageBytes
+            keyPackageId: package.keyPackageId
         )
         let localState = model.inventory.first(where: { $0.record.eventIdHex == package.eventIdHex })?.localState
         return VStack(alignment: .leading, spacing: 5) {
@@ -248,7 +253,7 @@ struct KeyPackagesView: View {
             if !package.keyPackageId.isEmpty {
                 labeledHexRow(label: "d-tag", value: package.keyPackageId)
             }
-            labeledHexRow(label: "Event", value: package.eventIdHex)
+            labeledHexRow(label: L10n.string("Event"), value: package.eventIdHex)
             metadataLine(publishedAt: package.publishedAt, bytes: package.keyPackageBytes)
             if !package.sourceRelays.isEmpty {
                 Text(Self.sanitizedRelays(package.sourceRelays))

@@ -167,7 +167,10 @@ struct SettingsView: View {
             guard chatsViewModel != nil, let id = appState.activeAccount?.accountIdHex else { return }
             await appState.reloadProfileProjection(forAccountIdHex: id)
         }
-        .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
+        .task(
+            id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/"
+                + "\(appState.canUseLiveRuntime)/\(appState.deviceLinks.deviceSecurityRefreshToken)"
+        ) {
             await refreshQuantumChatReadiness()
         }
         .task(id: supportRequestID) {
@@ -271,9 +274,9 @@ struct SettingsView: View {
                     } label: {
                         Image(systemName: "checkmark.shield.fill")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(QuantumSafePalette.accent)
                             .frame(width: 28, height: 28)
-                            .background(.green.opacity(0.14), in: Circle())
+                            .background(QuantumSafePalette.badgeFill, in: Circle())
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(.rect)
                     }
@@ -514,20 +517,31 @@ private struct AccountAvatarStack: View {
     }
 }
 
+enum QuantumSafePalette {
+    /// Adaptive high-contrast green (>= 4.5:1 on light backgrounds and pills; systemGreen on dark).
+    static let accent = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? .systemGreen
+            : UIColor(red: 0.08, green: 0.48, blue: 0.20, alpha: 1.0)
+    })
+
+    static let badgeFill = Color.green.opacity(0.14)
+}
+
 nonisolated enum QuantumChatReadinessPresentation {
-    /// Post-quantum MLS ciphersuites operated by MDK (`0x0020`, `0x0021`, `0x0022`).
-    private static let postQuantumCiphersuites: Set<UInt16> = [0x0020, 0x0021, 0x0022]
+    /// Post-quantum MLS ciphersuites actively operated by MDK (`0x0020`).
+    /// Retired secondary suites (`0x0021`, `0x0022`) are excluded.
+    private static let operatedQuantumSafeCiphersuites: Set<UInt16> = [0x0020]
 
     static func isPostQuantumCiphersuite(_ ciphersuite: UInt16) -> Bool {
-        postQuantumCiphersuites.contains(ciphersuite)
+        operatedQuantumSafeCiphersuites.contains(ciphersuite)
     }
 
     static func isReady(for status: DeviceSecurityStatusFfi) -> Bool {
-        let hasAccountPqKey = hasNonEmptyKey(status.accountPqKeyHashHex)
-        return status.keyPackageSlots.contains { slot in
+        status.keyPackageSlots.contains { slot in
             isPostQuantumCiphersuite(slot.ciphersuite)
                 && slot.published
-                && (hasNonEmptyKey(slot.accountPqKeyHashHex) || hasAccountPqKey)
+                && hasNonEmptyKey(slot.accountPqKeyHashHex)
         }
     }
 
@@ -545,7 +559,7 @@ private struct QuantumChatReadyTooltip: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(.primary)
             .multilineTextAlignment(.center)
-            .frame(width: textWidth)
+            .frame(maxWidth: min(textWidth, 280))
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

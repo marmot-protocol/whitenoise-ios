@@ -346,6 +346,7 @@ struct GroupDetailsView: View {
         }
         .task(id: accountDevicesActivationKey) {
             await viewModel.refreshAccountDevicesActivation()
+            await model.refreshVisibleDebugState(using: appState)
         }
         .alert("Turn On Linked Devices Now?", isPresented: $model.confirmsEnableAccountDevices) {
             Button("Turn On Now") { Task { await model.enableAccountDevices(using: appState) } }
@@ -1107,7 +1108,19 @@ struct GroupDetailsView: View {
 
     @ViewBuilder
     private var encryptionStatusSection: some View {
-        if let status = ChatEncryptionStatus.resolve(group: viewModel.group, mlsState: model.mlsState) {
+        let effectiveSuccessorStatus: ReInitSuccessorStatusFfi? =
+            viewModel.recovery.reinitSuccessorNotReceived ? .notReceived : viewModel.group.successorStatus
+        let isActiveGroup = viewModel.isActiveParticipant
+            && !viewModel.isGroupDisbanding
+            && !viewModel.isGroupDisbanded
+            && !viewModel.isGroupUnrecoverable
+            && viewModel.departureStatus != .leaving
+        if let status = ChatEncryptionStatus.resolve(
+            isReinitialized: viewModel.isGroupReinitialized,
+            effectiveSuccessorStatus: effectiveSuccessorStatus,
+            isActiveGroup: isActiveGroup,
+            mlsState: model.mlsState
+        ) {
             Section {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: status.symbolName)
@@ -1484,62 +1497,78 @@ enum GroupDetailsActionError: Equatable, LocalizedError {
 }
 
 nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
-    case postQuantum(upgraded: Bool)
+    case upgradedToQuantumSafe
     case upgrading
-    case standard
+    case upgradeNotReceived
+    case upgradedPredecessor
 
-    private static let identityProofV3ComponentID: UInt16 = 0x8011
-    private static let groupReInitComponentID: UInt16 = 0x8010
+    /// GroupReInitOriginV1 (`0x8010`). MDK's `is_allowed_reinit_upgrade`
+    /// only allows strictly upward ciphersuite upgrades (`0x0001 -> 0x0020`),
+    /// so an active group carrying `0x8010` is proven to be a quantum-safe
+    /// upgrade successor. By contrast, `0x8011` (Identity Proof v3) can also
+    /// be required on classical `0x0001` groups and is not used here.
+    static let groupReInitComponentID: UInt16 = 0x8010
 
     static func resolve(
-        group: AppGroupRecordFfi,
+        isReinitialized: Bool,
+        effectiveSuccessorStatus: ReInitSuccessorStatusFfi?,
+        isActiveGroup: Bool,
         mlsState: AppGroupMlsStateFfi?
     ) -> ChatEncryptionStatus? {
-        if group.reinitialized, group.successorStatus == .awaiting {
-            return .upgrading
+        if isReinitialized {
+            switch effectiveSuccessorStatus {
+            case .awaiting:
+                return .upgrading
+            case .notReceived:
+                return .upgradeNotReceived
+            case .dismissed, nil:
+                return .upgradedPredecessor
+            }
         }
-        guard let mlsState else { return nil }
-        if mlsState.requiredAppComponents.contains(identityProofV3ComponentID) {
-            let upgraded = mlsState.requiredAppComponents.contains(groupReInitComponentID)
-            return .postQuantum(upgraded: upgraded)
+        guard isActiveGroup, let mlsState else { return nil }
+        if mlsState.requiredAppComponents.contains(groupReInitComponentID) {
+            return .upgradedToQuantumSafe
         }
-        return .standard
+        return nil
     }
 
     var symbolName: String {
         switch self {
-        case .postQuantum: "checkmark.shield.fill"
+        case .upgradedToQuantumSafe, .upgradedPredecessor: "checkmark.shield.fill"
         case .upgrading: "arrow.triangle.2.circlepath"
-        case .standard: "lock.shield"
+        case .upgradeNotReceived: "exclamationmark.shield.fill"
         }
     }
 
     var tintColor: Color {
         switch self {
-        case .postQuantum: .green
+        case .upgradedToQuantumSafe, .upgradedPredecessor: QuantumSafePalette.accent
         case .upgrading: .blue
-        case .standard: .secondary
+        case .upgradeNotReceived: .orange
         }
     }
 
     var title: String {
         switch self {
-        case .postQuantum: L10n.string("Quantum-safe encryption")
-        case .upgrading: L10n.string("Upgrading to quantum-safe…")
-        case .standard: L10n.string("Standard encryption")
+        case .upgradedToQuantumSafe:
+            L10n.string("Quantum-safe encryption")
+        case .upgrading:
+            L10n.string("Upgrading to quantum-safe…")
+        case .upgradeNotReceived, .upgradedPredecessor:
+            L10n.string("Upgraded to quantum-safe encryption")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .postQuantum(let upgraded):
-            upgraded
-                ? L10n.string("Upgraded to quantum-safe encryption.")
-                : L10n.string("Protected with quantum-safe encryption.")
+        case .upgradedToQuantumSafe:
+            L10n.string("Upgraded to quantum-safe encryption.")
         case .upgrading:
             L10n.string("Waiting for the updated chat to arrive.")
-        case .standard:
-            L10n.string("Not yet upgraded to quantum-safe. Upgrades automatically once everyone updates.")
+        case .upgradeNotReceived:
+            L10n.string("The updated chat didn’t arrive.")
+        case .upgradedPredecessor:
+            L10n.string("This chat was replaced by an upgraded chat.")
         }
     }
 }

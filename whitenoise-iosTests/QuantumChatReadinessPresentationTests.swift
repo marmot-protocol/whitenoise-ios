@@ -38,6 +38,29 @@ struct QuantumChatReadinessPresentationTests {
         #expect(!QuantumChatReadinessPresentation.isReady(for: status))
     }
 
+    @Test func notReadyWhenPublishedSlotLacksAccountPqKeyHash() {
+        let status = DeviceSecurityStatusFfi(
+            deviceGroup: nil,
+            accountPqKeyHashHex: "abcd1234",
+            keyPackageSlots: [
+                makeSlot(ciphersuite: 0x0020, primary: false, published: true, pqKeyHash: nil)
+            ]
+        )
+        #expect(!QuantumChatReadinessPresentation.isReady(for: status))
+    }
+
+    @Test func notReadyForRetiredPostQuantumCiphersuites() {
+        let status = DeviceSecurityStatusFfi(
+            deviceGroup: nil,
+            accountPqKeyHashHex: "abcd1234",
+            keyPackageSlots: [
+                makeSlot(ciphersuite: 0x0021, primary: false, published: true, pqKeyHash: "abcd1234"),
+                makeSlot(ciphersuite: 0x0022, primary: false, published: true, pqKeyHash: "abcd1234")
+            ]
+        )
+        #expect(!QuantumChatReadinessPresentation.isReady(for: status))
+    }
+
     private func makeSlot(
         ciphersuite: UInt16,
         primary: Bool,

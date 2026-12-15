@@ -5,6 +5,7 @@ struct KeyPackagesPresentation {
     enum KeyPackageKind: Equatable, Sendable {
         case postQuantum
         case classical
+        case unknown
     }
 
     struct CurrentPackage {
@@ -36,11 +37,6 @@ struct KeyPackagesPresentation {
         }
     }
 
-    /// Post-quantum KeyPackages carry ML-KEM / ML-DSA material (~16 KB), while
-    /// classical 0x0001 packages are ~0.5–2 KB. Used only when a historical or
-    /// other-device relay event isn't matched to one of this device's slots.
-    private static let postQuantumByteThreshold: UInt64 = 4_096
-
     var current: CurrentPackage?
     var currentSlots: [CurrentSlot] = []
     var otherRelayPackages: [AccountKeyPackageFfi] = []
@@ -62,14 +58,14 @@ struct KeyPackagesPresentation {
         QuantumChatReadinessPresentation.isPostQuantumCiphersuite(ciphersuite) ? .postQuantum : .classical
     }
 
-    func classifyKind(eventIdHex: String, keyPackageId: String, bytes: UInt64) -> KeyPackageKind {
+    func classifyKind(eventIdHex: String, keyPackageId: String) -> KeyPackageKind {
         if let kind = slotKindByEventID[eventIdHex.lowercased()] {
             return kind
         }
         if !keyPackageId.isEmpty, let kind = slotKindBySlotID[keyPackageId.lowercased()] {
             return kind
         }
-        return bytes >= Self.postQuantumByteThreshold ? .postQuantum : .classical
+        return .unknown
     }
 
     func isCurrentEvent(_ event: AccountKeyPackageRelayEventFfi) -> Bool {
@@ -147,7 +143,9 @@ struct KeyPackagesPresentation {
                 if let resolvedEventID {
                     let normalized = resolvedEventID.lowercased()
                     slotKindByEventID[normalized] = kind
-                    currentEventIDs.insert(normalized)
+                    if slot.published {
+                        currentEventIDs.insert(normalized)
+                    }
                 }
                 if let slotID {
                     slotKindBySlotID[slotID.lowercased()] = kind
