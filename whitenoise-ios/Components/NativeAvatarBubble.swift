@@ -31,6 +31,28 @@ nonisolated enum AvatarExplicitFallbackPolicy {
             || (avatarScope == .contacts && attachmentScope == .acceptedChats)
     }
 
+    /// Request-key slice for mixed-scope fallback. Non-mixed scopes zero out
+    /// reconciliation, connectivity, and permission revision so default-scope
+    /// avatar loads are never dropped or restarted by unrelated policy syncs.
+    struct MixedFallbackTaskState: Hashable, Sendable {
+        let usesMixedAvatarFallback: Bool
+        let policyReconciled: Bool
+        let isOnline: Bool
+        let permissionRevision: UInt64
+
+        init(
+            usesMixedAvatarFallback: Bool,
+            policyReconciled: Bool,
+            isOnline: Bool,
+            permissionRevision: UInt64
+        ) {
+            self.usesMixedAvatarFallback = usesMixedAvatarFallback
+            self.policyReconciled = usesMixedAvatarFallback && policyReconciled
+            self.isOnline = usesMixedAvatarFallback && isOnline
+            self.permissionRevision = usesMixedAvatarFallback ? permissionRevision : 0
+        }
+    }
+
     static func shouldFetchExplicitly(
         allowsAvatar: Bool,
         requestsAssets: Bool,
@@ -84,10 +106,7 @@ struct NativeAvatarBubble: View {
         let requestsAssets: Bool
         let allowsAvatar: Bool
         let isManuallyRevealed: Bool
-        let usesMixedAvatarFallback: Bool
-        let policyReconciled: Bool
-        let isOnline: Bool
-        let permissionRevision: UInt64
+        let mixedFallback: AvatarExplicitFallbackPolicy.MixedFallbackTaskState
         let ownerAccountIdHex: String?
         let groupIdHex: String?
         let fallbackRemoteURL: URL?
@@ -129,9 +148,12 @@ struct NativeAvatarBubble: View {
             avatarScope: lockdownMode.avatarScope,
             attachmentScope: lockdownMode.attachmentScope
         )
-        let permissionRevision = mediaAutoDownload.permissionRevision
-        let policyReconciled = appState.isAttachmentPolicyReconciled
-        let isOnline = mediaAutoDownload.isOnline
+        let mixedFallback = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
+            usesMixedAvatarFallback: usesMixedFallback,
+            policyReconciled: usesMixedFallback ? appState.isAttachmentPolicyReconciled : false,
+            isOnline: usesMixedFallback ? mediaAutoDownload.isOnline : false,
+            permissionRevision: usesMixedFallback ? mediaAutoDownload.permissionRevision : 0
+        )
         return Request(
             account: viewerRef,
             generation: appState.runtimeGeneration,
@@ -143,10 +165,7 @@ struct NativeAvatarBubble: View {
             requestsAssets: requestsAvatars,
             allowsAvatar: allowsAvatar,
             isManuallyRevealed: revealed,
-            usesMixedAvatarFallback: usesMixedFallback,
-            policyReconciled: policyReconciled,
-            isOnline: isOnline,
-            permissionRevision: usesMixedFallback ? permissionRevision : 0,
+            mixedFallback: mixedFallback,
             ownerAccountIdHex: resolvedOwner,
             groupIdHex: resolvedGroup,
             fallbackRemoteURL: fallbackRemoteURL,
@@ -193,9 +212,9 @@ struct NativeAvatarBubble: View {
             isManuallyRevealed: current.isManuallyRevealed,
             asset: current.asset,
             hasFallbackSource: hasFallbackSource,
-            usesMixedAvatarFallback: current.usesMixedAvatarFallback,
-            policyReconciled: current.policyReconciled,
-            isOnline: current.isOnline
+            usesMixedAvatarFallback: current.mixedFallback.usesMixedAvatarFallback,
+            policyReconciled: current.mixedFallback.policyReconciled,
+            isOnline: current.mixedFallback.isOnline
         )
         if allowsFallbackCache {
             if let url = current.fallbackRemoteURL, let cacheProfile = fallbackCacheProfile,
@@ -320,106 +339,152 @@ struct NativeAvatarBubble: View {
         return (LoadResult(reference: result.reference, revision: result.contentRevision, image: image), available)
     }
 
+    static func resolveOrFallback(
+        asset: AvatarAssetFfi?,
+        account: String,
+        generation: Int,
+        maxPixelSize: Int,
+        cache: NativeAvatarImageCache? = nil,
+        allowsAvatar: Bool,
+        requestsAssets: Bool,
+        isManuallyRevealed: Bool,
+        hasFallbackSource: Bool,
+        usesMixedAvatarFallback: Bool,
+        isCurrent: () -> Bool,
+        isPolicyReconciled: () -> Bool,
+        isOnline: () -> Bool,
+        requestAssets: (String, [String]) async throws -> [AvatarAssetFfi],
+        readAssets: (String, [String], UInt64) async throws -> [AvatarBytesFfi],
+        decodeImage: (Data, Int) async -> UIImage? = { data, maxPixelSize in
+            await RemoteImageDecoder.downsampledImage(from: data, maxPixelSize: maxPixelSize, scale: 1)
+        },
+        fetchFallback: () async throws -> LoadResult?
+    ) async throws -> LoadResult? {
+        var latestAsset = asset
+        if let asset {
+            let outcome = try await resolveAsset(
+                asset: asset,
+                account: account,
+                generation: generation,
+                maxPixelSize: maxPixelSize,
+                cache: cache,
+                requestsAssets: requestsAssets,
+                requestAssets: requestAssets,
+                readAssets: readAssets,
+                decodeImage: decodeImage,
+                isCurrent: isCurrent
+            )
+            latestAsset = outcome.latestAsset
+            if let resolved = outcome.result {
+                return resolved
+            }
+        }
+        try Task.checkCancellation()
+        guard isCurrent() else { return nil }
+        guard AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: allowsAvatar,
+            requestsAssets: requestsAssets,
+            isManuallyRevealed: isManuallyRevealed,
+            asset: latestAsset,
+            hasFallbackSource: hasFallbackSource,
+            usesMixedAvatarFallback: usesMixedAvatarFallback,
+            policyReconciled: isPolicyReconciled(),
+            isOnline: isOnline()
+        ) else { return nil }
+        let fallbackResult = try await fetchFallback()
+        try Task.checkCancellation()
+        guard isCurrent() else { return nil }
+        return fallbackResult
+    }
+
     private func load(_ current: Request) async {
         if image(for: current) == nil { rendered = nil }
         guard current.allowsAvatar,
               current.runtimeReady, !current.erasing, let account = current.account else {
             return
         }
+        let fallbackCacheProfile = current.ownerAccountIdHex ?? current.groupIdHex.map { "group:\($0)" }
+        let hasFallbackSource = (current.fallbackRemoteURL != nil && fallbackCacheProfile != nil)
+            || (current.groupIdHex != nil && current.fallbackImageHashHex?.isEmpty == false)
         do {
-            var latestAsset = current.asset
-            if let asset = current.asset {
-                let outcome = try await Self.resolveAsset(
-                    asset: asset,
-                    account: account,
-                    generation: current.generation,
-                    maxPixelSize: current.maxPixelSize,
-                    requestsAssets: current.requestsAssets,
-                    requestAssets: { accountRef, targets in
-                        let client = try appState.currentMarmotClient()
-                        return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
-                    },
-                    readAssets: { accountRef, references, maxBytes in
-                        let client = try appState.currentMarmotClient()
-                        return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
-                    },
-                    isCurrent: { request == current && !AvatarCacheErasure.isInProgress }
-                )
-                latestAsset = outcome.latestAsset
-                if let resolved = outcome.result {
-                    rendered = Rendered(
-                        request: current,
-                        reference: resolved.reference,
-                        revision: resolved.revision,
-                        image: resolved.image
-                    )
-                    return
-                }
-            }
-
-            // Explicit fallback when MDK holds automatic avatar fetches (for example
-            // under `.restricted` on manual reveal, or `.heldForPolicy` in mixed
-            // avatar/attachment scopes while reconciled and online).
-            let fallbackCacheProfile = current.ownerAccountIdHex ?? current.groupIdHex.map { "group:\($0)" }
-            let hasFallbackSource = (current.fallbackRemoteURL != nil && fallbackCacheProfile != nil)
-                || (current.groupIdHex != nil && current.fallbackImageHashHex?.isEmpty == false)
-            guard AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            let resolved = try await Self.resolveOrFallback(
+                asset: current.asset,
+                account: account,
+                generation: current.generation,
+                maxPixelSize: current.maxPixelSize,
                 allowsAvatar: current.allowsAvatar,
                 requestsAssets: current.requestsAssets,
                 isManuallyRevealed: current.isManuallyRevealed,
-                asset: latestAsset,
                 hasFallbackSource: hasFallbackSource,
-                usesMixedAvatarFallback: current.usesMixedAvatarFallback,
-                policyReconciled: current.policyReconciled,
-                isOnline: current.isOnline
-            ) else { return }
-            let client = try appState.currentMarmotClient()
-            if let url = current.fallbackRemoteURL, let cacheProfile = fallbackCacheProfile {
-                // Profile avatars pass the profile's pubkey so MDK enforces block checks;
-                // multi-member group URL avatars have no single owner pubkey and route
-                // through MDK's dial-safe downloader under the active account.
-                let downloadProfileRef = current.ownerAccountIdHex ?? account
-                let image = try await RemoteAvatarImageLoader.image(
-                    for: url,
-                    maxPixelSize: current.maxPixelSize,
-                    scale: 1,
-                    viewerAccountRef: account,
-                    profileAccountIdHex: cacheProfile,
-                    fetch: { url in
-                        try await client.downloadProfileImage(
-                            accountRef: account,
-                            profileAccountIdHex: downloadProfileRef,
-                            url: url.absoluteString,
-                            maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
+                usesMixedAvatarFallback: current.mixedFallback.usesMixedAvatarFallback,
+                isCurrent: { request == current && !AvatarCacheErasure.isInProgress },
+                isPolicyReconciled: { appState.isAttachmentPolicyReconciled },
+                isOnline: { mediaAutoDownload.isOnline },
+                requestAssets: { accountRef, targets in
+                    let client = try appState.currentMarmotClient()
+                    return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
+                },
+                readAssets: { accountRef, references, maxBytes in
+                    let client = try appState.currentMarmotClient()
+                    return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
+                },
+                fetchFallback: {
+                    let client = try appState.currentMarmotClient()
+                    if let url = current.fallbackRemoteURL, let cacheProfile = fallbackCacheProfile {
+                        // Profile avatars pass the profile's pubkey so MDK enforces block checks;
+                        // multi-member group URL avatars have no single owner pubkey and route
+                        // through MDK's dial-safe downloader under the active account.
+                        let downloadProfileRef = current.ownerAccountIdHex
+                            ?? appState.activeAccount?.accountIdHex
+                            ?? account
+                        let image = try await RemoteAvatarImageLoader.image(
+                            for: url,
+                            maxPixelSize: current.maxPixelSize,
+                            scale: 1,
+                            viewerAccountRef: account,
+                            profileAccountIdHex: cacheProfile,
+                            fetch: { url in
+                                try await client.downloadProfileImage(
+                                    accountRef: account,
+                                    profileAccountIdHex: downloadProfileRef,
+                                    url: url.absoluteString,
+                                    maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
+                                )
+                            }
+                        )
+                        return LoadResult(
+                            reference: "remote:\(url.absoluteString)",
+                            revision: 0,
+                            image: image
+                        )
+                    } else if let groupId = current.groupIdHex,
+                              let hash = current.fallbackImageHashHex, !hash.isEmpty {
+                        let image = try await GroupAvatarImageLoader.image(
+                            request: GroupAvatarImageRequest(
+                                accountRef: account,
+                                groupIdHex: groupId,
+                                imageHashHex: hash,
+                                maxPixelSize: current.maxPixelSize
+                            ),
+                            scale: 1,
+                            priority: .foreground,
+                            client: client
+                        )
+                        return LoadResult(
+                            reference: "group:\(hash)",
+                            revision: 0,
+                            image: image
                         )
                     }
-                )
-                guard !Task.isCancelled, request == current, !AvatarCacheErasure.isInProgress else { return }
+                    return nil
+                }
+            )
+            if let resolved {
                 rendered = Rendered(
                     request: current,
-                    reference: "remote:\(url.absoluteString)",
-                    revision: 0,
-                    image: image
-                )
-            } else if let groupId = current.groupIdHex,
-                      let hash = current.fallbackImageHashHex, !hash.isEmpty {
-                let image = try await GroupAvatarImageLoader.image(
-                    request: GroupAvatarImageRequest(
-                        accountRef: account,
-                        groupIdHex: groupId,
-                        imageHashHex: hash,
-                        maxPixelSize: current.maxPixelSize
-                    ),
-                    scale: 1,
-                    priority: .foreground,
-                    client: client
-                )
-                guard !Task.isCancelled, request == current, !AvatarCacheErasure.isInProgress else { return }
-                rendered = Rendered(
-                    request: current,
-                    reference: "group:\(hash)",
-                    revision: 0,
-                    image: image
+                    reference: resolved.reference,
+                    revision: resolved.revision,
+                    image: resolved.image
                 )
             }
         } catch {

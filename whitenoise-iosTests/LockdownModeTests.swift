@@ -589,6 +589,76 @@ struct LockdownModeTests {
             asset: asset(.heldForPolicy), hasFallbackSource: false,
             usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
+
+        // Non-mixed request-key state ignores reconciliation/connectivity/revision churn.
+        let defaultBeforeSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
+            usesMixedAvatarFallback: false, policyReconciled: true, isOnline: true, permissionRevision: 1
+        )
+        let defaultDuringSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
+            usesMixedAvatarFallback: false, policyReconciled: false, isOnline: false, permissionRevision: 2
+        )
+        #expect(defaultBeforeSync == defaultDuringSync)
+
+        // Mixed-scope request-key state reflects reconciliation and permission revision changes.
+        let mixedBeforeSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true, permissionRevision: 1
+        )
+        let mixedAfterSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true, permissionRevision: 2
+        )
+        #expect(mixedBeforeSync != mixedAfterSync)
+    }
+
+    @Test func avatarExplicitFallbackAbortsWhenReconciliationRevokesMidRequest() async throws {
+        let heldAsset = AvatarAssetFfi(
+            target: "profile:abc",
+            reference: nil,
+            availability: .missing,
+            acquisition: .heldForPolicy,
+            contentRevision: 0,
+            byteCount: 0
+        )
+        let entered = TestLatch()
+        let release = TestLatch()
+        var reconciled = true
+        var fallbackCalls = 0
+
+        let task = Task { @MainActor in
+            try await NativeAvatarBubble.resolveOrFallback(
+                asset: heldAsset,
+                account: "acct-1",
+                generation: 1,
+                maxPixelSize: 64,
+                allowsAvatar: true,
+                requestsAssets: true,
+                isManuallyRevealed: false,
+                hasFallbackSource: true,
+                usesMixedAvatarFallback: true,
+                isCurrent: { true },
+                isPolicyReconciled: { reconciled },
+                isOnline: { true },
+                requestAssets: { _, _ in
+                    entered.signal()
+                    try await release.wait()
+                    return [heldAsset]
+                },
+                readAssets: { _, _, _ in [] },
+                fetchFallback: {
+                    fallbackCalls += 1
+                    return nil
+                }
+            )
+        }
+
+        // Wait until `requestAvatarAssets` is suspended, then revoke reconciliation
+        // before releasing it: the explicit fallback downloader must never run.
+        try await entered.wait()
+        reconciled = false
+        release.signal()
+
+        let result = try await task.value
+        #expect(result == nil)
+        #expect(fallbackCalls == 0)
     }
 
     @Test func customEmojiStoreAllowsFetchWhenLockdownAttachmentScopeIsEnabled() async throws {
