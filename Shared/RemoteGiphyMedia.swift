@@ -22,24 +22,32 @@ nonisolated struct RemoteGiphyMedia: Equatable, Sendable {
         CGFloat(max(1, width)) / CGFloat(max(1, height))
     }
 
+    private static let whitespaces = CharacterSet.whitespaces
+    private static let httpsPrefixUTF8: [UInt8] = Array("https://".utf8)
+
     static func parse(wireText: String) -> RemoteGiphyMedia? {
-        let bounded = String(wireText.prefix(maximumWireTextLength + 1))
-        guard bounded.count <= maximumWireTextLength else { return nil }
-        let lines = bounded.split(
-            separator: "\n",
-            maxSplits: 1,
-            omittingEmptySubsequences: false
-        ).map(String.init)
-        guard lines.count == 2,
-              let url = validatedMediaURL(lines[0]),
-              lines[1] == "via GIPHY" || lines[1].hasPrefix("via GIPHY · ")
+        let utf8 = wireText.utf8
+        guard hasHTTPSPrefix(utf8, from: utf8.startIndex),
+              wireText.index(
+                  wireText.startIndex,
+                  offsetBy: maximumWireTextLength + 1,
+                  limitedBy: wireText.endIndex
+              ) == nil,
+              utf8.contains(0x0A),
+              let splitIndex = wireText.firstIndex(of: "\n")
+        else { return nil }
+
+        let firstLine = wireText[..<splitIndex]
+        let secondLine = wireText[wireText.index(after: splitIndex)...]
+        guard secondLine == "via GIPHY" || secondLine.hasPrefix("via GIPHY · "),
+              let url = validatedMediaURL(String(firstLine))
         else { return nil }
 
         let attribution: String?
-        if lines[1] == "via GIPHY" {
+        if secondLine == "via GIPHY" {
             attribution = nil
         } else {
-            let raw = String(lines[1].dropFirst("via GIPHY · ".count))
+            let raw = String(secondLine.dropFirst("via GIPHY · ".count))
             guard let sanitized = ContentSanitizer.singleLine(
                 raw,
                 maxLength: maximumAttributionLength
@@ -62,10 +70,56 @@ nonisolated struct RemoteGiphyMedia: Equatable, Sendable {
     /// clipped upstream still has to degrade to the label instead of rendering
     /// the remote CDN URL as message text.
     static func isEnvelopeText(_ text: String) -> Bool {
-        let bounded = String(text.prefix(maximumWireTextLength + 1))
-        guard bounded.count <= maximumWireTextLength else { return false }
-        let firstLine = bounded.prefix { $0 != "\n" }
-        return isMediaURLShape(String(firstLine).trimmingCharacters(in: .whitespaces))
+        guard let contentStart = firstNonWhitespaceIndex(in: text),
+              hasHTTPSPrefix(text.utf8, from: contentStart),
+              text.index(
+                  text.startIndex,
+                  offsetBy: maximumWireTextLength + 1,
+                  limitedBy: text.endIndex
+              ) == nil
+        else { return false }
+
+        let firstLineEnd = text.firstIndex(of: "\n") ?? text.endIndex
+        let trimmedFirstLine = String(text[contentStart..<firstLineEnd]).trimmingCharacters(in: .whitespaces)
+        return isMediaURLShape(trimmedFirstLine)
+    }
+
+    /// Advances past leading `.whitespaces` (not newlines) without allocating,
+    /// returning `nil` if leading whitespace alone exceeds `maximumWireTextLength`.
+    private static func firstNonWhitespaceIndex(in text: String) -> String.Index? {
+        let utf8 = text.utf8
+        var index = utf8.startIndex
+        var skipped = 0
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            if byte == 0x20 || byte == 0x09 {
+                skipped += 1
+                if skipped > maximumWireTextLength { return nil }
+                index = utf8.index(after: index)
+            } else if byte < 0x80 {
+                break
+            } else {
+                let scalar = text.unicodeScalars[index]
+                guard whitespaces.contains(scalar) else { break }
+                skipped += 1
+                if skipped > maximumWireTextLength { return nil }
+                index = text.unicodeScalars.index(after: index)
+            }
+        }
+        return index
+    }
+
+    private static func hasHTTPSPrefix(_ utf8: String.UTF8View, from start: String.Index) -> Bool {
+        var index = start
+        let end = utf8.endIndex
+        for expected in httpsPrefixUTF8 {
+            guard index < end else { return false }
+            let byte = utf8[index]
+            let normalized = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+            guard normalized == expected else { return false }
+            index = utf8.index(after: index)
+        }
+        return true
     }
 
     /// Scheme/host shape of an envelope's media URL, without the path checks

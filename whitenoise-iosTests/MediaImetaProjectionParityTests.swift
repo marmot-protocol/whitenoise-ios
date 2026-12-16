@@ -56,9 +56,9 @@ struct MediaImetaProjectionParityTests {
         ),
         Case(
             name: "valid thumbhash preserved",
-            imeta: [imetaValues(file: "a.png", ciphertext: c, plaintext: p, nonce: n, mediaType: "image/png", dim: nil, extra: ["thumbhash Abc123+/=_-"])],
+            imeta: [imetaValues(file: "a.png", ciphertext: c, plaintext: p, nonce: n, mediaType: "image/png", dim: nil, extra: ["thumbhash 1QcSHQRnh493V4dIh4eXh1h4kJUI"])],
             sourceEpoch: 9,
-            expected: [ref(file: "a.png", ciphertext: c, plaintext: p, nonce: n, mediaType: "image/png", sourceEpoch: 9, dim: nil, thumbhash: "Abc123+/=_-")]
+            expected: [ref(file: "a.png", ciphertext: c, plaintext: p, nonce: n, mediaType: "image/png", sourceEpoch: 9, dim: nil, thumbhash: "1QcSHQRnh493V4dIh4eXh1h4kJUI")]
         ),
         Case(
             name: "encrypted-media-v2 is accepted and remains typed v2",

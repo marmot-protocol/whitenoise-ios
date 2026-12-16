@@ -284,6 +284,8 @@ nonisolated enum GroupSystemEventPresentation {
                     )
                 case "group_disbanded":
                     return groupDisbandedText(actor: resolvedActor)
+                case "group_reinitialized":
+                    return L10n.string("This chat was upgraded to quantum-safe encryption")
                 default:
                     break
                 }

@@ -73,6 +73,8 @@ final class ScreenPrivacyObserverView: UIView {
     init(notificationCenter: NotificationCenter = .default) {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
         registerForTraitChanges([UITraitSceneCaptureState.self, UITraitUserInterfaceStyle.self]) {
             (view: ScreenPrivacyObserverView, _: UITraitCollection) in
             view.refresh()
@@ -120,5 +122,18 @@ final class ScreenPrivacyObserverView: UIView {
     @objc private func sceneDidDisconnect(_ notification: Notification) {
         guard notification.object as? UIWindowScene === window?.windowScene else { return }
         protection.removeShield()
+    }
+}
+
+extension View {
+    /// Shields the hosting scene with the non-key privacy overlay during screen
+    /// capture and app-switcher snapshots, regardless of the app-wide
+    /// "Block Screenshots" preference.
+    func screenCaptureExcluded() -> some View {
+        background {
+            ScreenPrivacyProtection(isEnabled: true)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }

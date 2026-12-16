@@ -122,6 +122,50 @@ struct MessageRetentionSweepTests {
 
         #expect(!removed)
     }
+
+    @Test func nextWakeDelayFollowsEarliestDueWithBoundsAndFailureBackoff() {
+        let nowMs: UInt64 = 1_700_000_000_000
+
+        // Earliest due across accounts drives the wake delay.
+        let dueSoon = MessageRetentionSweepPolicy.nextWakeNanoseconds(
+            dueAtMsValues: [nowMs + 45_000, nowMs + 12_000, nil],
+            hadFailure: false,
+            nowMs: nowMs
+        )
+        #expect(dueSoon == 12_000_000_000)
+
+        // Already-due timestamps clamp to the minimum wake gap so deferred groups never spin.
+        let dueNow = MessageRetentionSweepPolicy.nextWakeNanoseconds(
+            dueAtMsValues: [nowMs - 500],
+            hadFailure: false,
+            nowMs: nowMs
+        )
+        #expect(dueNow == MessageRetentionSweepPolicy.minimumWakeGapNanoseconds)
+
+        // Distant deadlines clamp to the maximum wake interval.
+        let dueFar = MessageRetentionSweepPolicy.nextWakeNanoseconds(
+            dueAtMsValues: [nowMs + 3_600_000],
+            hadFailure: false,
+            nowMs: nowMs
+        )
+        #expect(dueFar == MessageRetentionSweepPolicy.maxWakeIntervalNanoseconds)
+
+        // Nothing expiring uses the idle poll interval.
+        let idle = MessageRetentionSweepPolicy.nextWakeNanoseconds(
+            dueAtMsValues: [nil, nil],
+            hadFailure: false,
+            nowMs: nowMs
+        )
+        #expect(idle == MessageRetentionSweepPolicy.idlePollIntervalNanoseconds)
+
+        // A failed prune backs off regardless of due time.
+        let failed = MessageRetentionSweepPolicy.nextWakeNanoseconds(
+            dueAtMsValues: [nowMs],
+            hadFailure: true,
+            nowMs: nowMs
+        )
+        #expect(failed == MessageRetentionSweepPolicy.failureBackoffNanoseconds)
+    }
 }
 
 private func sweepTestAccount(label: String, signedOut: Bool) -> AccountSummaryFfi {

@@ -71,6 +71,11 @@ extension AppState {
         navigation.endViewingChat(route)
     }
 
+    @MainActor
+    func followReinitializedChat(from oldGroupIdHex: String, to newGroupIdHex: String) {
+        navigation.followReinitializedChat(from: oldGroupIdHex, to: newGroupIdHex)
+    }
+
     func isViewingNotificationDestination(accountRef: String, groupIdHex: String) -> Bool {
         navigation.isViewingNotificationDestination(
             accountRef: accountRef,

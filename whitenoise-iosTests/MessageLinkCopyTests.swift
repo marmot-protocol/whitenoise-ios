@@ -28,7 +28,8 @@ struct MessageLinkCopyTests {
     @Test func autolinkCopiesItsDestination() throws {
         let targets = MessageLinkTarget.targets(in: try blocks([
             .text(content: "see "),
-            .autolink(url: "www.example.com/path", kind: .www, classification: .web),
+            .autolink(url: "www.example.com/path", kind: .www, classification: .web,
+                      verdict: externalLinkVerdict("https://www.example.com/path")),
         ]))
 
         #expect(targets.map(\.copyText) == ["https://www.example.com/path"])
@@ -37,7 +38,8 @@ struct MessageLinkCopyTests {
     @Test func explicitLabelLinkCopiesDestinationNotLabel() throws {
         let text = try paragraph([
             .text(content: "read "),
-            .link(dest: "https://example.com/article", title: nil, children: [.text(content: "this post")], classification: .web),
+            .link(dest: "https://example.com/article", title: nil, children: [.text(content: "this post")], classification: .web,
+                  verdict: externalLinkVerdict("https://example.com/article")),
             .text(content: " later"),
         ])
 
@@ -49,10 +51,12 @@ struct MessageLinkCopyTests {
 
     @Test func linksInsideQuotesAndListsAreFoundInTraversalOrder() throws {
         let quoted = try paragraph([
-            .autolink(url: "https://quote.example.com", kind: .uri, classification: .web),
+            .autolink(url: "https://quote.example.com", kind: .uri, classification: .web,
+                      verdict: externalLinkVerdict("https://quote.example.com")),
         ])
         let listed = try paragraph([
-            .autolink(url: "https://list.example.com", kind: .uri, classification: .web),
+            .autolink(url: "https://list.example.com", kind: .uri, classification: .web,
+                      verdict: externalLinkVerdict("https://list.example.com")),
         ])
         let nested: [MarkdownDisplayBlock] = [
             .blockQuote([.paragraph(quoted)]),
@@ -65,11 +69,13 @@ struct MessageLinkCopyTests {
 
     @Test func rejectedDestinationsAreNeverCopyable() throws {
         #expect(MessageLinkTarget.targets(in: try blocks([
-            .link(dest: "javascript:alert(1)", title: nil, children: [.text(content: "label")], classification: .dangerous),
+            .link(dest: "javascript:alert(1)", title: nil, children: [.text(content: "label")], classification: .dangerous,
+                  verdict: .inert),
         ])).isEmpty)
 
         let blockedByPolicy = try paragraph([
-            .link(dest: "\(DeepLink.scheme)://chat/abc", title: nil, children: [.text(content: "chat")], classification: .web),
+            .link(dest: "\(DeepLink.scheme)://chat/abc", title: nil, children: [.text(content: "chat")], classification: .web,
+                  verdict: .inApp(url: "\(DeepLink.scheme)://chat/abc")),
         ])
         #expect(blockedByPolicy.runs.first?.link != nil)
         #expect(MessageLinkSegment.segments(of: blockedByPolicy).allSatisfy { $0.target == nil })
@@ -86,11 +92,14 @@ struct MessageLinkCopyTests {
 
     @Test func accessibilityOffersOneCopyActionPerDistinctLink() throws {
         let targets = MessageLinkTarget.targets(in: try blocks([
-            .autolink(url: "https://example.com", kind: .uri, classification: .web),
+            .autolink(url: "https://example.com", kind: .uri, classification: .web,
+                      verdict: externalLinkVerdict("https://example.com")),
             .text(content: " and "),
-            .link(dest: "https://example.com", title: nil, children: [.text(content: "again")], classification: .web),
+            .link(dest: "https://example.com", title: nil, children: [.text(content: "again")], classification: .web,
+                  verdict: externalLinkVerdict("https://example.com")),
             .text(content: " and "),
-            .autolink(url: "a@b.com", kind: .email, classification: .contact),
+            .autolink(url: "a@b.com", kind: .email, classification: .contact,
+                      verdict: externalLinkVerdict("mailto:a@b.com", host: "b.com")),
         ]))
 
         #expect(targets.map(\.copyText) == ["https://example.com", "mailto:a@b.com"])
@@ -173,7 +182,8 @@ struct MessageLinkCopyTests {
 
         func makeItem(url: String, messageId: String = "msg-1") -> TimelineItem {
             let doc = MarkdownDocumentFfi(
-                blocks: [.paragraph(inlines: [.autolink(url: url, kind: .uri, classification: .web)])],
+                blocks: [.paragraph(inlines: [.autolink(url: url, kind: .uri, classification: .web,
+                                                        verdict: externalLinkVerdict(url))])],
                 truncated: false
             )
             let record = AppMessageRecordFfi(

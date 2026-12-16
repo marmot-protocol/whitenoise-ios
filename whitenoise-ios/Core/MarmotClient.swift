@@ -806,12 +806,39 @@ nonisolated final class MarmotClient: Sendable {
             request: request, control: control)
     }
 
-    func downloadMedia(accountRef: String, groupIdHex: String, reference: MediaAttachmentReferenceFfi) async throws -> MediaDownloadResultFfi {
-        try await marmot.downloadMedia(accountRef: accountRef, groupIdHex: groupIdHex, reference: reference)
+    func downloadMedia(
+        accountRef: String,
+        groupIdHex: String,
+        messageIdHex: String,
+        reference: MediaAttachmentReferenceFfi
+    ) async throws -> MediaDownloadResultFfi {
+        try await marmot.downloadMedia(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            messageIdHex: messageIdHex,
+            reference: reference
+        )
     }
 
-    func inviteMembersDetailed(accountRef: String, groupIdHex: String, memberRefs: [String]) async throws -> GroupInviteResultFfi {
-        try await marmot.inviteMembersDetailed(accountRef: accountRef, groupIdHex: groupIdHex, memberRefs: memberRefs)
+    func inviteMembersDetailed(
+        accountRef: String,
+        groupIdHex: String,
+        memberRefs: [String],
+        initialAdminRefs: [String] = []
+    ) async throws -> GroupInviteResultFfi {
+        if initialAdminRefs.isEmpty {
+            return try await marmot.inviteMembersDetailed(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                memberRefs: memberRefs
+            )
+        }
+        return try await marmot.inviteMembersDetailedWithInitialAdmins(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            memberRefs: memberRefs,
+            initialAdminRefs: initialAdminRefs
+        )
     }
 
     func acceptGroupInvite(accountRef: String, groupIdHex: String) async throws -> AppGroupRecordFfi {
@@ -899,8 +926,18 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.downloadGroupBlossomImage(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
-    func downloadProfileImage(url: String, maxBytes: UInt64) async throws -> Data {
-        try await marmot.downloadProfileImage(url: url, maxBytes: maxBytes)
+    func downloadProfileImage(
+        accountRef: String,
+        profileAccountIdHex: String,
+        url: String,
+        maxBytes: UInt64
+    ) async throws -> Data {
+        try await marmot.downloadProfileImage(
+            accountRef: accountRef,
+            profileAccountIdHex: profileAccountIdHex,
+            url: url,
+            maxBytes: maxBytes
+        )
     }
 
     func updateMessageRetention(accountRef: String, groupIdHex: String, disappearingMessageSecs: UInt64) async throws -> SendSummaryFfi {
@@ -916,6 +953,48 @@ nonisolated final class MarmotClient: Sendable {
         nowMs: UInt64
     ) async throws -> RetentionSweepReportFfi {
         try await marmot.sweepExpiredRetention(accountRef: accountRef, nowMs: nowMs)
+    }
+
+    func nextRetentionSweepDue(
+        accountRef: String,
+        nowMs: UInt64
+    ) async throws -> RetentionSweepDueFfi {
+        try await marmot.nextRetentionSweepDue(accountRef: accountRef, nowMs: nowMs)
+    }
+
+    func dismissReinitSuccessorNotice(
+        accountRef: String,
+        groupIdHex: String
+    ) async throws {
+        try await marmot.dismissReinitSuccessorNotice(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
+    func peerPqKeyAlerts(accountRef: String) async throws -> [PeerPqKeyAlertFfi] {
+        try await marmot.peerPqKeyAlerts(accountRef: accountRef)
+    }
+
+    func confirmPeerPqKey(
+        accountRef: String,
+        peerAccountIdHex: String,
+        observedPqKeyHashHex: String?
+    ) async throws {
+        try await marmot.confirmPeerPqKey(
+            accountRef: accountRef,
+            peerAccountIdHex: peerAccountIdHex,
+            observedPqKeyHashHex: observedPqKeyHashHex
+        )
+    }
+
+    func dismissPeerPqKeyAlert(
+        accountRef: String,
+        peerAccountIdHex: String,
+        observedPqKeyHashHex: String?
+    ) async throws {
+        try await marmot.dismissPeerPqKeyAlert(
+            accountRef: accountRef,
+            peerAccountIdHex: peerAccountIdHex,
+            observedPqKeyHashHex: observedPqKeyHashHex
+        )
     }
 
     func leaveGroup(accountRef: String, groupIdHex: String) async throws -> SendSummaryFfi {
@@ -1196,6 +1275,10 @@ nonisolated final class MarmotClient: Sendable {
         accountRef: String
     ) async throws -> KeyPackageMaintenanceStatusFfi? {
         try await marmot.keyPackageMaintenanceStatus(accountRef: accountRef)
+    }
+
+    func deviceSecurityStatus(accountRef: String) async throws -> DeviceSecurityStatusFfi {
+        try await marmot.deviceSecurityStatus(accountRef: accountRef)
     }
 
     func deleteAccountKeyPackage(accountRef: String, eventIdHex: String, relays: [String]) async throws -> UInt64 {

@@ -283,6 +283,8 @@ final class ConversationViewModel {
     var suppressesInitialUnreadDivider = false
     var visibleUnreadDividerID: String? { suppressesInitialUnreadDivider ? nil : initialWindowUnreadMessageId }
     private(set) var initialWindowUnreadMessageId: String?
+    /// Observed token bumped when the conversation's read anchor advances.
+    private(set) var readAnchorGeneration = 0
     enum WindowRuntime: Equatable { case ready(Int), failed(Int) }
     private(set) var windowRuntime: WindowRuntime?
     private(set) var conversationWindow: ConversationWindowSnapshotFfi?
@@ -318,6 +320,7 @@ final class ConversationViewModel {
     @ObservationIgnored var windowDidChange: (() -> Void)?
     private(set) var windowIdentities: [String: ConversationIdentityFfi] = [:]
     private(set) var windowReactions: [String: ConversationReactionsFfi] = [:]
+    private(set) var windowMentionsViewer: Set<String> = []
     @ObservationIgnored private let mediaDownloader = ConversationMediaDownloader()
     /// Captures no view model: a fetch can outlast the conversation's screen.
     @ObservationIgnored private lazy var mediaPrefetcher = ConversationMediaPrefetcher {
@@ -457,6 +460,9 @@ final class ConversationViewModel {
             timelineStore?.historyOrderKey(forMessageIdHex: messageIdHex)
         },
         onChatListRowUpdated: onChatListRowUpdated,
+        onReadBoundaryChanged: { [weak self] in
+            self?.readAnchorGeneration &+= 1
+        },
         sleep: readMarkerSleep,
         markRead: readMarkerMarkRead
     )
@@ -649,8 +655,13 @@ final class ConversationViewModel {
         conversationWindow.map { $0.header.lifecycle == .disbanded } ?? (group.disbanded || managementState?.lifecycleState == .disbanded)
     }
 
+    var isGroupReinitialized: Bool {
+        conversationWindow.map { $0.header.lifecycle == .reinitialized }
+            ?? (group.reinitialized || managementState?.lifecycleState == .reinitialized)
+    }
+
     var isGroupDisbandingOrDisbanded: Bool {
-        isGroupDisbanding || isGroupDisbanded
+        isGroupDisbanding || isGroupDisbanded || isGroupReinitialized
     }
 
     var isGroupUnrecoverable: Bool {
@@ -767,6 +778,13 @@ final class ConversationViewModel {
     var inactiveGroupMessage: String? {
         guard !canSendMessages else { return nil }
         if !timelineStore.canStageOutgoingMessage { return L10n.string("Waiting for pending messages to resolve.") }
+        if isGroupReinitialized {
+            let effectiveStatus: ReInitSuccessorStatusFfi? =
+                recovery.reinitSuccessorNotReceived ? .notReceived : group.successorStatus
+            return GroupManagementPresentation.reinitializedComposerMessage(
+                successorStatus: effectiveStatus
+            )
+        }
         if isGroupDisbanded {
             return GroupManagementPresentation.disbandedComposerMessage
         }
@@ -1191,12 +1209,27 @@ final class ConversationViewModel {
             messages: messages, captions: captions, allowsEmptyWindow: allowsEmptyWindow)
     }
 
+    private(set) var verifiedMediaKindsByHash: [String: AttachmentKindFfi] = [:]
+
     func mediaItems(for item: TimelineItem) -> [MessageMediaAttachment] {
-        timelineStore.mediaItems(for: item)
+        applyingVerifiedKinds(to: timelineStore.mediaItems(for: item))
     }
 
     func mediaItems(for record: AppMessageRecordFfi) -> [MessageMediaAttachment] {
-        timelineStore.mediaItems(for: record)
+        applyingVerifiedKinds(to: timelineStore.mediaItems(for: record))
+    }
+
+    private func applyingVerifiedKinds(to items: [MessageMediaAttachment]) -> [MessageMediaAttachment] {
+        guard !verifiedMediaKindsByHash.isEmpty else { return items }
+        return items.map { item in
+            guard item.verifiedKind == nil,
+                  let hash = item.reference?.plaintextSha256.lowercased(),
+                  let verified = verifiedMediaKindsByHash[hash]
+            else { return item }
+            var updated = item
+            updated.verifiedKind = verified
+            return updated
+        }
     }
 
     // Timeline drive points — forwarded to `timelineStore`.
@@ -1330,6 +1363,9 @@ final class ConversationViewModel {
         composer.onError = { [weak self] message in self?.error = message }
         timelineStore.onAgentProjectionUpdated = { [weak self] in
             self?.reconcileAgentInteractions()
+        }
+        mediaDownloader.onVerifiedKind = { [weak self] hash, kind in
+            self?.verifiedMediaKindsByHash[hash] = kind
         }
     }
 
@@ -1489,6 +1525,45 @@ final class ConversationViewModel {
         readMarker.advanceWatermark(to: record, isDeleted: false)
     }
 
+    /// Unread messages in the loaded timeline that mention the active user,
+    /// ordered oldest-first past the current read anchor.
+    func unreadMentionMessageIDs(excluding visitedMessageIDs: Set<String>) -> [String] {
+        _ = timelineProjectionGeneration
+        _ = readAnchorGeneration
+        let readBoundary = readMarker.readBoundary
+        let readState = conversationWindow?.readState
+        let firstUnreadMessageIdHex = readState?.firstUnreadMessageIdHex ?? initialWindowUnreadMessageId
+        let candidates = timelineStore.timeline.compactMap { item -> UnreadMentionProjection.Candidate? in
+            guard case .message(let record, _) = item.kind else { return nil }
+            let mentionedIds = (!timelineStore.markdownProjections.isTruncated(for: item)
+                ? timelineStore.markdownProjections.mentionedAccountIds(for: item)
+                : nil) ?? UnreadMentionProjection.mentionedAccountIds(in: record.contentTokens)
+            return UnreadMentionProjection.Candidate(
+                messageIdHex: record.messageIdHex,
+                isFromMe: MessageOwnership.isMine(direction: record.direction, sender: record.sender, myAccountId: myAccountId),
+                isDeleted: isDeleted(record.messageIdHex),
+                isReadableMessage: ConversationReadMarker.canAdvanceWatermark(kind: record.kind, tags: record.tags),
+                mentionedAccountIds: mentionedIds,
+                mentionsViewer: windowMentionsViewer.contains(record.messageIdHex),
+                orderKey: timelineStore.historyOrderKey(forMessageIdHex: record.messageIdHex)
+            )
+        }
+        return UnreadMentionProjection.unreadMentionMessageIDs(
+            in: candidates,
+            myAccountIdHex: myAccountId,
+            readBoundary: readBoundary,
+            readAnchorMessageIdHex: readState?.lastReadMessageIdHex,
+            firstUnreadMessageIdHex: firstUnreadMessageIdHex,
+            unplacedFirstUnreadOrderKey: readBoundary.unplacedSavedMarker?.firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
+            firstUnreadOrderKey: firstUnreadMessageIdHex
+                .flatMap { timelineStore.historyOrderKey(forMessageIdHex: $0) },
+            hasMoreAfter: conversationWindow?.hasMoreAfter ?? false,
+            hasKnownUnreadMessages: (readState?.unreadCount ?? 0) > 0 || (readState?.unreadMentionCount ?? 0) > 0,
+            visitedMessageIDs: visitedMessageIDs
+        )
+    }
+
     func flushPendingReadMarksIfNeeded() {
         readMarker.flushIfNeeded()
     }
@@ -1551,6 +1626,7 @@ final class ConversationViewModel {
             endsAt: submission.endsAt,
             messageTags: ComposerModel.replyTags(to: replyTarget)
         )
+        guard appState.activeAccountRef == accountRef, appState.client === client else { return }
         clearReply(ifTargeting: replyTarget)
     }
 
@@ -2058,6 +2134,7 @@ final class ConversationViewModel {
         windowIdentities = nextIdentities
         let previousReactions = windowReactions
         windowReactions = Dictionary(snapshot.messages.map { ($0.timeline.messageIdHex, $0.references.reactions) }, uniquingKeysWith: { _, latest in latest })
+        windowMentionsViewer = Set(snapshot.messages.compactMap { $0.references.mentionsViewer ? $0.timeline.messageIdHex : nil })
         timelineStore.reactionProjections.prunePrepared(keeping: Set(windowReactions.keys))
         for message in snapshot.messages where previousReactions[message.timeline.messageIdHex] != message.references.reactions {
             timelineStore.reactionProjections.installPrepared(message.references.reactions,
@@ -2699,23 +2776,43 @@ final class ConversationViewModel {
         )
     }
 
+    func agentSlashCommandSessionToken(
+        for draft: String,
+        selectionUTF16: NSRange?
+    ) -> String? {
+        let sources = eligibleAgentSlashCommandSources()
+        guard let session = activeAgentSlashCommandSession(
+            for: draft,
+            selectionUTF16: selectionUTF16,
+            sources: sources
+        ) else {
+            return nil
+        }
+        let account = appState?.activeAccountRef ?? ""
+        let addressed = session.addressedAgentAccountIdHex ?? ""
+        return "\(account)|\(group.groupIdHex)|\(addressed)|/\(session.query)"
+    }
+
     func agentSlashCommandCandidates(
         for draft: String,
         selectionUTF16: NSRange?
     ) -> [AgentSlashCommandCandidate] {
-        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+        let sources = eligibleAgentSlashCommandSources()
+        guard !sources.isEmpty,
+              let session = activeAgentSlashCommandSession(
+                  for: draft,
+                  selectionUTF16: selectionUTF16,
+                  sources: sources
+              ) else {
             return []
         }
-        let sources: [AgentSlashCommandQuery.SourceSession] = latestAgentSessions.compactMap { proj in
-            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
-            return AgentSlashCommandQuery.SourceSession(
-                agentAccountIdHex: proj.sender,
-                agentDisplayName: windowDisplayName(for: proj.sender),
-                commands: body.commands
-            )
-        }
-        guard !sources.isEmpty else { return [] }
-        return AgentSlashCommandQuery.candidates(from: sources, matching: session.query)
+        let multiAgent = isMultiAgentChat(sources: sources)
+        return AgentSlashCommandQuery.candidates(
+            from: sources,
+            matching: session.query,
+            addressedAgentAccountIdHex: session.addressedAgentAccountIdHex,
+            showsAgentName: multiAgent
+        )
     }
 
     func applyAgentSlashCommand(
@@ -2723,16 +2820,157 @@ final class ConversationViewModel {
         to draft: inout String,
         selectionUTF16: NSRange?
     ) -> Int? {
-        guard let session = AgentSlashCommandQuery.active(in: draft, selectionUTF16: selectionUTF16) else {
+        let sources = eligibleAgentSlashCommandSources()
+        guard let session = activeAgentSlashCommandSession(
+            for: draft,
+            selectionUTF16: selectionUTF16,
+            sources: sources
+        ) else {
             return nil
         }
+        let candidateKey = candidate.agentAccountIdHex.lowercased()
+        // Reject stale candidate taps if the leading mention addresses a different agent
+        // or the agent is no longer eligible in this conversation.
+        if let addressed = session.addressedAgentAccountIdHex, addressed != candidateKey {
+            return nil
+        }
+        guard let matchedSource = sources.first(where: { $0.agentAccountIdHex.lowercased() == candidateKey }) else {
+            return nil
+        }
+
+        let explicitDisplayName: String? = if session.addressedAgentAccountIdHex == nil,
+                                              isMultiAgentChat(sources: sources) {
+            matchedSource.agentDisplayName
+        } else {
+            nil
+        }
+
+        let oldDraft = draft
         let result = AgentSlashCommandQuery.replacing(
             session: session,
-            in: draft,
-            with: candidate.name
+            in: oldDraft,
+            with: candidate.name,
+            explicitAgentDisplayName: explicitDisplayName,
+            explicitAgentAccountIdHex: candidate.agentAccountIdHex
         )
         draft = result.text
+
+        let candidateNpub = IdentityPresentation.canonicalNpub(accountIdHex: candidate.agentAccountIdHex) ?? ""
+        var leadingMention: (displayName: String, npub: String)?
+        if let insertedName = result.insertedLeadingMentionDisplayName, !candidateNpub.isEmpty {
+            leadingMention = (insertedName, candidateNpub)
+        } else if session.addressedAgentAccountIdHex == candidateKey,
+                  !candidateNpub.isEmpty,
+                  !mentionController.selectedMentions.contains(where: { $0.utf16Location == 0 }),
+                  NostrMentionScanner.canonicalNpub(in: result.text, at: result.text.startIndex) == nil {
+            // If the user free-typed `@DisplayName /cmd` (any casing) without picking from
+            // the `@` menu, bind that exact leading token to the selected agent's npub so
+            // ComposerMentionCanonicalizer serializes it reliably on send.
+            let nsResult = result.text as NSString
+            let safeStart = min(max(0, session.tokenStartUTF16), nsResult.length)
+            let leadingSlice = nsResult.substring(to: safeStart)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if leadingSlice.hasPrefix("@") {
+                let typedName = String(leadingSlice.dropFirst())
+                if !typedName.isEmpty {
+                    leadingMention = (typedName, candidateNpub)
+                }
+            }
+        }
+        mentionController.applyProgrammaticReplacement(
+            replacedRangeUTF16: result.replacedRangeUTF16,
+            replacementUTF16Length: result.replacementUTF16Length,
+            leadingMention: leadingMention,
+            from: oldDraft,
+            to: result.text
+        )
         return result.caretUTF16Location
+    }
+
+    private func activeAgentSlashCommandSession(
+        for draft: String,
+        selectionUTF16: NSRange?,
+        sources: [AgentSlashCommandQuery.SourceSession]
+    ) -> AgentSlashCommandQuery.Session? {
+        guard AgentSlashCommandQuery.mightContainActiveToken(in: draft) else { return nil }
+        let selectedMentions = mentionController.captureDraftState(for: draft).selectedMentions
+        var leadingCandidates: [AgentSlashCommandQuery.LeadingMentionCandidate] = []
+        var seenAccounts: Set<String> = []
+        for source in sources {
+            let key = source.agentAccountIdHex.lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(accountIdHex: key, displayName: source.agentDisplayName))
+            }
+        }
+        // Include non-agent members as well so free-typing `@Human /cmd` resolves
+        // to that member and returns no agent commands instead of falling back.
+        for member in groupMemberDetails where !member.isSelf {
+            let key = GroupMemberDetailsPresentation.profileAccountIdHex(for: member).lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(
+                    accountIdHex: key,
+                    displayName: windowDisplayName(for: key)
+                ))
+            }
+        }
+        for member in members where !member.local {
+            let key = (member.account ?? member.memberIdHex).lowercased()
+            if seenAccounts.insert(key).inserted {
+                leadingCandidates.append(.init(
+                    accountIdHex: key,
+                    displayName: windowDisplayName(for: key)
+                ))
+            }
+        }
+        return AgentSlashCommandQuery.active(
+            in: draft,
+            selectionUTF16: selectionUTF16,
+            selectedMentions: selectedMentions,
+            leadingMentionCandidates: leadingCandidates
+        )
+    }
+
+    private func eligibleAgentSlashCommandSources() -> [AgentSlashCommandQuery.SourceSession] {
+        let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
+        return latestAgentSessions.compactMap { proj in
+            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
+            let senderKey = proj.sender.lowercased()
+            if enforceRoster, !rosterIds.contains(senderKey) { return nil }
+            return AgentSlashCommandQuery.SourceSession(
+                agentAccountIdHex: proj.sender,
+                agentDisplayName: windowDisplayName(for: proj.sender),
+                commands: body.commands
+            )
+        }
+    }
+
+    private func currentNonLocalMemberAccountIds() -> Set<String> {
+        if !groupMemberDetails.isEmpty {
+            return Set(
+                groupMemberDetails
+                    .filter { !$0.isSelf }
+                    .map { GroupMemberDetailsPresentation.profileAccountIdHex(for: $0).lowercased() }
+            )
+        }
+        return Set(
+            members
+                .filter { !$0.local }
+                .map { ($0.account ?? $0.memberIdHex).lowercased() }
+        )
+    }
+
+    private func isMultiAgentChat(sources: [AgentSlashCommandQuery.SourceSession]) -> Bool {
+        var agentIds = Set(sources.map { $0.agentAccountIdHex.lowercased() })
+        let rosterIds = currentNonLocalMemberAccountIds()
+        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
+        for participant in agentChatParticipants {
+            let key = participant.agentAccountIdHex.lowercased()
+            if !enforceRoster || rosterIds.contains(key) {
+                agentIds.insert(key)
+            }
+        }
+        return agentIds.count >= 2
     }
 
     var latestAgentSessions: [AgentItemProjection] {
@@ -3115,6 +3353,10 @@ final class ConversationViewModel {
         return await mediaDownloader.admitAutomaticAttachment(for: media, groupIdHex: group.groupIdHex, appState: appState)
     }
 
+    func verifiedKind(for media: MessageMediaAttachment) -> AttachmentKindFfi? {
+        mediaDownloader.verifiedKind(for: media)
+    }
+
     /// Requests the images in rows just beyond the viewport under the same
     /// automatic policy a visible row uses, so they are held by the time the
     /// reader reaches them.
@@ -3486,6 +3728,7 @@ final class ConversationViewModel {
         let previousAdmins = Set(group.admins)
         let wasDisbanding = group.disbanding
         let wasDisbanded = group.disbanded
+        let previousGroupID = group.groupIdHex
         let needsTimelineRefresh = Self.groupSnapshotNeedsTimelineTailRefresh(
             previousName: previousName,
             previousArchived: wasArchived,
@@ -3498,6 +3741,7 @@ final class ConversationViewModel {
         applyGroupMlsTrackedChanges {
             group = record
         }
+        followSuccessorIfNeeded(from: previousGroupID, to: record)
 
         if needsTimelineRefresh {
             scheduleTimelineTailRefresh()
@@ -3642,9 +3886,32 @@ final class ConversationViewModel {
     }
 
     func applyGroupRecord(_ record: AppGroupRecordFfi) {
+        let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: record.leaveRequestPending)
         applyGroupMlsTrackedChanges {
             group = record
+        }
+        followSuccessorIfNeeded(from: previousGroupID, to: record)
+    }
+
+    private func followSuccessorIfNeeded(from previousGroupID: String, to record: AppGroupRecordFfi) {
+        if record.groupIdHex != previousGroupID {
+            if let myAccountId {
+                ChatMuteStore.migrateGroup(
+                    accountIdHex: myAccountId,
+                    from: previousGroupID,
+                    to: record.groupIdHex
+                )
+            }
+            if let appState, appState.visibleChat?.groupIdHex == previousGroupID {
+                appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
+            }
+        } else if record.reinitialized, let successorID = record.successorGroupIdHex, let myAccountId {
+            ChatMuteStore.copyGroup(
+                accountIdHex: myAccountId,
+                from: record.groupIdHex,
+                to: successorID
+            )
         }
     }
 
@@ -3747,8 +4014,10 @@ final class ConversationViewModel {
         if announceRosterChanges && membersChanged {
             appState?.present(.success(L10n.string("Group membership updated")))
         }
+        let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: details.group.leaveRequestPending)
         group = details.group
+        followSuccessorIfNeeded(from: previousGroupID, to: details.group)
         groupMemberDetails = details.members
         managementState = state
         members = nextMembers
@@ -3904,6 +4173,14 @@ final class ConversationViewModel {
                 appState.present(UserFacingError.toast(
                     title: L10n.string("Couldn't confirm invitation"),
                     error: error
+                ))
+                return nil
+            } catch MarmotKitError.PeerPqKeyUnconfirmed {
+                await appState.peerPqKeyAlerts.refresh(using: appState)
+                Haptics.error()
+                appState.present(UserFacingError.toast(
+                    title: L10n.string("Security key needs confirmation"),
+                    error: MarmotKitError.PeerPqKeyUnconfirmed
                 ))
                 return nil
             } catch MarmotKitError.GroupInviteNotPending {

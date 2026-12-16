@@ -33,14 +33,18 @@ nonisolated final class AttachmentHandoffLease: Sendable {
     let target: AttachmentLocalTargetFfi?
     /// The type the sender declared, which nothing checks against the bytes or `url`'s extension.
     let declaredMediaType: String?
+    /// MDK's byte-verified attachment classification, when available.
+    let verification: AttachmentVerificationFfi?
     private let lease: String
     private let releaser: any AttachmentHandoffReleasing
     private let isReleased = Mutex(false)
 
     init(lease: String, path: String, target: AttachmentLocalTargetFfi? = nil, declaredMediaType: String? = nil,
+         verification: AttachmentVerificationFfi? = nil,
          releaser: any AttachmentHandoffReleasing) {
         self.target = target
         self.declaredMediaType = declaredMediaType
+        self.verification = verification
         url = URL(fileURLWithPath: path, isDirectory: false)
         self.lease = lease
         self.releaser = releaser
@@ -48,7 +52,7 @@ nonisolated final class AttachmentHandoffLease: Sendable {
 
     convenience init(_ handoff: AttachmentHandoffFfi, target: AttachmentLocalTargetFfi? = nil, releaser: any AttachmentHandoffReleasing) {
         self.init(lease: handoff.lease, path: handoff.path, target: target, declaredMediaType: handoff.mediaType,
-                  releaser: releaser)
+                  verification: handoff.verification, releaser: releaser)
     }
 
     /// MDK writes the copy owner-only under the default Data Protection class, which
@@ -246,7 +250,11 @@ struct AttachmentShareFile: Identifiable {
     init(lease: AttachmentHandoffLease) {
         url = lease.url
         self.lease = lease
-        warning = AttachmentHandoffWarning(fileURL: lease.url, declaredMediaType: lease.declaredMediaType)
+        warning = AttachmentHandoffWarning(
+            fileURL: lease.url,
+            declaredMediaType: lease.declaredMediaType,
+            verification: lease.verification
+        )
     }
 
     init(hostURL: URL) {
@@ -267,6 +275,9 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
     /// The sender declared an image, video, audio, text or PDF, but the extension
     /// names another kind of file, which is how other apps will open it.
     case typeMismatch(fileExtension: String)
+    /// MDK inspected the decrypted bytes and found a different kind than the
+    /// sender declared.
+    case contentMismatch(verifiedKind: AttachmentKindFfi)
 
     /// Extensions whose files install, run or configure something when opened on
     /// iOS, or on a Mac, PC or Android device the file is passed on to.
@@ -289,8 +300,19 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
         "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam",
     ]
 
-    init?(fileURL: URL, declaredMediaType: String?) {
+    init?(fileURL: URL, declaredMediaType: String?, verification: AttachmentVerificationFfi? = nil) {
         let fileExtension = fileURL.pathExtension.lowercased()
+        if let verification {
+            let label = fileExtension.isEmpty ? verification.kind.displayExtension : fileExtension
+            if verification.openClass == .runsCode {
+                self = .riskyType(fileExtension: label)
+                return
+            }
+            if verification.declaredMatch == .differs {
+                self = .contentMismatch(verifiedKind: verification.kind)
+                return
+            }
+        }
         guard !fileExtension.isEmpty else { return nil }
         if Self.riskyExtensions.contains(fileExtension) {
             self = .riskyType(fileExtension: fileExtension)
@@ -314,5 +336,81 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
         if canonical.hasPrefix("text/") { return .text }
         if canonical == "application/pdf" { return .pdf }
         return nil
+    }
+}
+
+nonisolated extension AttachmentKindFfi {
+    var isImage: Bool {
+        switch self {
+        case .jpeg, .png, .gif, .webp, .heic, .avif: true
+        default: false
+        }
+    }
+
+    /// The `UTType` permitted for automatic ImageIO decoding when MDK verified
+    /// this attachment's bytes, or `nil` for formats that must not decode
+    /// automatically (including `.avif`, non-image formats, and `.unknown`).
+    var allowedAutomaticImageType: UTType? {
+        switch self {
+        case .jpeg: .jpeg
+        case .png: .png
+        case .gif: .gif
+        case .webp: .webP
+        case .heic: .heic
+        default: nil
+        }
+    }
+
+    var isAudio: Bool {
+        switch self {
+        case .mp3, .m4a, .ogg, .wave: true
+        default: false
+        }
+    }
+
+    /// Canonical MIME type derived from MDK's byte-verified kind, or `nil` for
+    /// `.unknown` so callers can fall back to generic file presentation.
+    var verifiedMediaType: String? {
+        switch self {
+        case .jpeg: "image/jpeg"
+        case .png: "image/png"
+        case .gif: "image/gif"
+        case .webp: "image/webp"
+        case .heic: "image/heic"
+        case .avif: "image/avif"
+        case .mp4: "video/mp4"
+        case .mp3: "audio/mpeg"
+        case .m4a: "audio/mp4"
+        case .ogg: "audio/ogg"
+        case .wave: "audio/wav"
+        case .pdf: "application/pdf"
+        case .plainText: "text/plain"
+        case .zip: "application/zip"
+        case .apk: "application/vnd.android.package-archive"
+        case .executable: "application/octet-stream"
+        case .unknown: nil
+        }
+    }
+
+    var displayExtension: String {
+        switch self {
+        case .jpeg: "jpg"
+        case .png: "png"
+        case .gif: "gif"
+        case .webp: "webp"
+        case .heic: "heic"
+        case .avif: "avif"
+        case .mp4: "mp4"
+        case .mp3: "mp3"
+        case .m4a: "m4a"
+        case .ogg: "ogg"
+        case .wave: "wav"
+        case .pdf: "pdf"
+        case .plainText: "txt"
+        case .zip: "zip"
+        case .apk: "apk"
+        case .executable: "bin"
+        case .unknown: "bin"
+        }
     }
 }

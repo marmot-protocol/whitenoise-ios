@@ -110,7 +110,10 @@ struct ContentSanitizerTests {
         #expect(ContentSanitizer.imageURL(huge) == nil)
         // Leading/trailing whitespace is trimmed before the length check, so a
         // valid URL padded with whitespace still passes.
-        #expect(ContentSanitizer.imageURL("  https://example.com/a.png  ") != nil)
+        let url = "https://example.com/a.png"
+        for padding in ["  ", "\u{000B}\u{000C}", "\u{00A0}\u{3000}"] {
+            #expect(ContentSanitizer.imageURL(padding + url + padding)?.absoluteString == url)
+        }
     }
 
     @Test func imageURLRejectsDangerousSchemes() {
@@ -608,5 +611,56 @@ struct ContentSanitizerTests {
 
     @Test @MainActor func emptyMissingListYieldsNoLabels() {
         #expect(RelaySettings.missingRelayLabels([]).isEmpty)
+    }
+
+    @Test func singleLineSurfacesRespectWhitespaceAndLengthLimits() {
+        let cases: [(String, Int, String?)] = [
+            ("abcde", 5, "abcde"), ("abcdef", 5, "abcde"),
+            ("hello  world", 80, "hello world"), ("hello ", 80, "hello"),
+            ("\u{00A0}alpha\u{00A0}\u{202F}beta\u{3000}gamma\u{202F}", 80, "alpha beta gamma"),
+            ("\u{00A0}\u{202F}\u{3000}", 80, nil)
+        ]
+        for (raw, limit, expected) in cases {
+            #expect(ContentSanitizer.singleLine(raw, maxLength: limit) == expected)
+            #expect(ContentSanitizer.compactSingleLine(raw, maxLength: limit) == expected)
+            #expect(ContentSanitizer.relayDisplayLine(raw, maxLength: limit) == expected)
+            #expect(ContentSanitizer.messagePreviewLine(raw, maxLength: limit) == expected)
+        }
+        #expect(ContentSanitizer.compactSingleLine("abc", maxLength: 0) == nil)
+        #expect(ContentSanitizer.relayDisplayLine("abc", maxLength: 0) == nil)
+        #expect(ContentSanitizer.messagePreviewLine("abc", maxLength: 0) == nil)
+
+        // Unsafe control/separator scalars are stripped before whitespace collapsing.
+        #expect(ContentSanitizer.singleLine("a\u{000B}b\u{000C}c\u{0085}d\u{2028}e\u{2029}f", maxLength: 80) == "abcdef")
+        #expect(ContentSanitizer.compactSingleLine("a\u{000B}b\u{0085}c\u{2028}d", maxLength: 80) == "abcd")
+        #expect(ContentSanitizer.messagePreviewLine("a\u{000B}b\u{0085}c\u{2028}d", maxLength: 80) == "abcd")
+    }
+
+    @Test func messageBodyBlankLineNormalizationPreservesStripBeforeClampOrder() {
+        #expect(ContentSanitizer.messageBody("a\r\u{200B}\nb") == "a\nb")
+        #expect(ContentSanitizer.messageBody("a\r\r\nb") == "a\n\nb")
+        #expect(ContentSanitizer.messageBody("a\r\r\rb") == "a\n\nb")
+        #expect(ContentSanitizer.messageBody("é\n\n\n東京") == "é\n\n東京")
+        #expect(ContentSanitizer.messageBody("é\r\n\r\n\r\nb") == "é\n\nb")
+        #expect(ContentSanitizer.messageBody("a\n\r\nb") == "a\n\nb")
+        #expect(ContentSanitizer.messageBody("a\r\n\n\rb") == "a\n\nb")
+        // Preserve the platform's Unicode matching around combining marks.
+        for raw in ["a\r\u{0301}b", "a\r\n\u{0301}b"] {
+            let expected = raw.replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            #expect(ContentSanitizer.messageBody(raw) == expected)
+        }
+    }
+
+    @Test func joinerRemovalRespectsCompactLimitAndPreservesPreviewEmoji() {
+        #expect(ContentSanitizer.compactSingleLine("👩‍💻", maxLength: 1) == "👩")
+        let family = "Hi 👨‍👩‍👧!"
+        #expect(ContentSanitizer.messagePreviewLine(family, maxLength: 80) == family)
+
+        let flags = "🏴󠁧󠁢󠁥󠁮󠁧󠁿 🏴󠁧󠁢󠁳󠁣󠁴󠁿 🏴󠁧󠁢󠁷󠁬󠁳󠁿"
+        #expect(ContentSanitizer.messagePreviewLine(flags, maxLength: 80) == flags)
+
+        let mixedPreview = "👨‍👩‍👧\u{3164}\u{2060}ok"
+        #expect(ContentSanitizer.messagePreviewLine(mixedPreview, maxLength: 80) == "👨‍👩‍👧ok")
     }
 }

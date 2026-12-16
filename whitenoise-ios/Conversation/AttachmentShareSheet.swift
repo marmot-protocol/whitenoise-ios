@@ -58,6 +58,8 @@ struct AttachmentShareSheet: View {
             L10n.string("Files like this can install software, run code or change settings when they’re opened. Continue only if you trust the sender and expected this file.")
         case .typeMismatch(let fileExtension):
             L10n.formatted("This file’s name ends in .%@, but the sender described it as a different kind of file. Other apps open files by their name, so it may not be what it seems. Continue only if you trust the sender.", fileExtension)
+        case .contentMismatch:
+            L10n.string("This file’s contents don’t match the type the sender declared. Continue only if you trust the sender.")
         }
     }
 }

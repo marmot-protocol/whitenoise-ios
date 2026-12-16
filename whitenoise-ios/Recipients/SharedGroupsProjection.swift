@@ -4,7 +4,7 @@ import Foundation
 /// direct-message chats. Derived from the same screen-lifetime snapshots the
 /// recipient directory loads.
 nonisolated enum SharedGroupsProjection {
-    struct SharedGroup: Equatable, Identifiable {
+    struct SharedGroup: Equatable, Hashable, Identifiable {
         let groupIdHex: String
         let title: String
         let avatarUrl: String?

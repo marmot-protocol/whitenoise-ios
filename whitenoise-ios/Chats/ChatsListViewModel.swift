@@ -201,6 +201,7 @@ final class ChatsListViewModel {
         var isArchived: Bool { row.archived }
         var isDisbanding: Bool { row.disbanding }
         var isDisbanded: Bool { row.lifecycleState == .disbanded }
+        var isReinitialized: Bool { row.lifecycleState == .reinitialized }
         var selfMembership: SelfMembershipFfi { row.selfMembership }
         var isActiveMember: Bool {
             !leaveRequestPending
@@ -224,7 +225,7 @@ final class ChatsListViewModel {
                 leaveRequestPending: leaveRequestPending
             )
         }
-        var belongsToLeft: Bool { !isActiveMember || isDisbanding || isDisbanded }
+        var belongsToLeft: Bool { !isActiveMember || isDisbanding || isDisbanded || isReinitialized }
         var firstUnreadMessageIdHex: String? { row.firstUnreadMessageIdHex }
         var lastMessage: ChatListMessagePreviewFfi? { previewExpired ? nil : row.lastMessage }
         var projectedGroup: AppGroupRecordFfi {
@@ -260,6 +261,7 @@ final class ChatsListViewModel {
                 disbanding: row.disbanding,
                 disbandRequest: row.disbandRequest,
                 disbanded: row.lifecycleState == .disbanded,
+                reinitialized: row.lifecycleState == .reinitialized,
                 welcomerAccountIdHex: inviterAccountIdHex,
                 viaWelcomeMessageIdHex: nil
             )
@@ -675,7 +677,8 @@ final class ChatsListViewModel {
         let muteLookup = currentMuteLookup()
         return snapshot.rows.filter {
             !$0.row.pendingConfirmation && $0.row.selfMembership == .member
-                && !$0.row.leaveRequestPending && !$0.row.disbanding && $0.row.lifecycleState != .disbanded
+                && !$0.row.leaveRequestPending && !$0.row.disbanding
+                && $0.row.lifecycleState != .disbanded && $0.row.lifecycleState != .reinitialized
                 && ($0.row.hasUnread || $0.row.manuallyMarkedUnread)
         }.map { makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0) }
     }
@@ -1792,7 +1795,7 @@ final class ChatsListViewModel {
             pinnedPosition: nil,
             archived: group.archived,
             pendingConfirmation: group.pendingConfirmation,
-            lifecycleState: group.disbanded ? .disbanded : .stable,
+            lifecycleState: group.disbanded ? .disbanded : (group.reinitialized ? .reinitialized : .stable),
             disbanding: group.disbanding,
             disbandRequest: group.disbandRequest,
             title: title,

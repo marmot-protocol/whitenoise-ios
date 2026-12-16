@@ -94,9 +94,11 @@ nonisolated enum DeviceLinkEndPresentation {
         case .timedOut:
             L10n.string("Linking took too long and stopped. Try again with both devices open.")
         case .answeredElsewhere:
-            L10n.string("Another of your devices answered this request.")
+            L10n.string("Another of your devices answered this request. Continue on that device, or try again to approve on the intended device.")
         case .cannotLink:
-            L10n.string("These devices can’t be linked. One of them may need to update White Noise.")
+            L10n.string("This profile’s device group needs a reset before new devices can join.")
+        case .updateOtherDevice:
+            L10n.string("Update White Noise on your other device first, then try linking again.")
         case .rejected:
             L10n.string("This sign-in was marked as not you, so it wasn’t linked.")
         case .linkFailed:
@@ -158,7 +160,7 @@ nonisolated enum DeviceLinkPromptPresentation {
     /// which explain why once opened).
     static func needsAttention(_ state: DeviceLinkPromptStateFfi) -> Bool {
         switch state {
-        case .preparing, .comparing, .competingRequests, .rateLimited, .cannotLink, .tooManyDevices, .linking: true
+        case .preparing, .comparing, .competingRequests, .rateLimited, .cannotLink, .updateNewDevice, .updateThisDevice, .tooManyDevices, .linking: true
         case .linked, .addedElsewhere, .ended: false
         }
     }
@@ -166,7 +168,7 @@ nonisolated enum DeviceLinkPromptPresentation {
     /// Not Now is offered while the request still waits on this device's answer.
     static func canDecline(_ state: DeviceLinkPromptStateFfi) -> Bool {
         switch state {
-        case .preparing, .comparing, .competingRequests, .rateLimited, .cannotLink, .tooManyDevices: true
+        case .preparing, .comparing, .competingRequests, .rateLimited, .cannotLink, .updateNewDevice, .updateThisDevice, .tooManyDevices: true
         case .linking, .linked, .addedElsewhere, .ended: false
         }
     }
@@ -192,7 +194,11 @@ nonisolated enum DeviceLinkPromptPresentation {
                 DeviceTimePresentation.relative(unixSeconds: retryAt, now: now)
             )
         case .cannotLink:
-            L10n.string("This device can’t be linked. It may need to update White Noise.")
+            L10n.string("This device can’t be linked. This profile’s device group may need to be reset first.")
+        case .updateNewDevice:
+            L10n.string("Update White Noise on the new device first, then try linking again.")
+        case .updateThisDevice:
+            L10n.string("Update White Noise on this device first, then try linking again.")
         case .tooManyDevices:
             L10n.string("Your profile already has 20 devices. Remove one before linking another.")
         case .linking:
@@ -446,6 +452,13 @@ nonisolated enum UnrecognizedSignInPresentation {
         return parts.joined(separator: " · ")
     }
 
+    static func otherPqKeyMessage(_ signIn: UnrecognizedSignInFfi) -> String? {
+        guard signIn.otherPqKey else { return nil }
+        return L10n.string(
+            "Another device is using your account with a different quantum-safe key. Link it from this device, or your contacts will see a security warning."
+        )
+    }
+
     /// Dismiss only ends a sign-in another device already answered.
     static func answeredElsewhere(_ signIn: UnrecognizedSignInFfi) -> Bool {
         signIn.state == .linkedElsewhere || signIn.state == .rejectedElsewhere
@@ -455,6 +468,46 @@ nonisolated enum UnrecognizedSignInPresentation {
     /// sign-ins found by its first check.
     static func offersStartFresh(signIns: [UnrecognizedSignInFfi], hasDeviceGroup: Bool, startedFresh: Bool) -> Bool {
         !hasDeviceGroup && !startedFresh && signIns.contains { $0.beforeThisDevice && $0.state == .prompt }
+    }
+}
+
+/// Result state of an explicit `resetDeviceGroupForRepair` action.
+nonisolated enum DeviceGroupResetResult: Equatable {
+    case success
+    case resetSucceededRotationFailed(String)
+    case busy(String)
+    case refused(DeviceGroupRefusal)
+    case unclear(String)
+
+    static func fromError(_ error: Error) -> DeviceGroupResetResult {
+        if let refusal = DeviceGroupRefusal(error: error) {
+            if refusal.reason == "device_group_busy" {
+                return .busy(refusal.message)
+            }
+            return .refused(refusal)
+        }
+        return .unclear(
+            UserFacingError.message(
+                for: error,
+                fallbackMessage: L10n.string("Couldn’t confirm whether the device group reset finished. Refresh Devices and try again.")
+            )
+        )
+    }
+
+    var message: String {
+        switch self {
+        case .success:
+            L10n.string("This device’s hidden device group was reset. Link your devices again to sync.")
+        case .resetSucceededRotationFailed(let detail):
+            L10n.formatted(
+                "This device’s hidden device group was reset, but publishing a fresh messaging key failed (%@). Try linking again once you’re online.",
+                detail
+            )
+        case .busy(let message), .unclear(let message):
+            message
+        case .refused(let refusal):
+            refusal.message
+        }
     }
 }
 

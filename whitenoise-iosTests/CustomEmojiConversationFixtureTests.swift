@@ -74,7 +74,7 @@ struct CustomEmojiConversationFixtureTests {
         row.plaintext = "[here](https://example.com/:party:)"
         row.contentTokens = MarkdownDocumentFfi(blocks: [.paragraph(inlines: [
             .link(dest: "https://example.com/:party:", title: nil, children: [.text(content: "here")],
-                  classification: .web),
+                  classification: .web, verdict: externalLinkVerdict("https://example.com/:party:")),
         ])], truncated: false)
         install(row)
         let linked = try #require(model.timeline.first { $0.id == "msg:\(messageID)" })
