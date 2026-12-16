@@ -46,7 +46,8 @@ nonisolated struct AccountAttachmentItem: Identifiable, Equatable, Sendable {
             id: id,
             attachment: attachment,
             timestamp: timestamp,
-            messageIdHex: messageIdHex
+            messageIdHex: messageIdHex,
+            senderAccountIdHex: senderPubkeyHex
         )
     }
 }
@@ -178,14 +179,14 @@ nonisolated enum AccountAttachmentLibraryPresentation {
 
     /// Authorizes non-user-initiated reads (automatic grid thumbnails, passive
     /// preload, video admission) only when automatic loads are permitted,
-    /// Lockdown Mode is off, and the item does not belong to a metadata-limited
-    /// pending invite.
+    /// the unified attachment auto-load scope permits the sender, and the item
+    /// does not belong to a metadata-limited pending invite.
     static func allowsAutomaticRead(
         for item: AccountAttachmentItem,
         allowsAutomaticMediaLoads: Bool,
-        isLockdownModeEnabled: Bool
+        allowsAttachmentScope: Bool
     ) -> Bool {
-        allowsAutomaticMediaLoads && !isLockdownModeEnabled && !item.metadataLimited
+        allowsAutomaticMediaLoads && allowsAttachmentScope && !item.metadataLimited
     }
 
     /// Bounds automatic image reads to `MediaDraftProcessor.maxImageSourceBytes`

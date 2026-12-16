@@ -383,6 +383,7 @@ struct SharedMediaLibraryView: View {
                             ForEach(section.items) { item in
                                 GroupSharedMediaThumbnail(
                                     item: item.attachment,
+                                    senderAccountIdHex: item.senderAccountIdHex,
                                     onLoadMedia: mediaLoader
                                 ) { initialData in
                                     let attachments = visual.map(\.attachment)

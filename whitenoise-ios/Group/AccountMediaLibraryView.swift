@@ -177,6 +177,19 @@ struct AccountMediaLibraryView: View {
         }
     }
 
+    private func allowsAttachmentScope(for item: AccountAttachmentItem) -> Bool {
+        let viewerAccountIdHex = appState.activeAccount?.accountIdHex
+        let isFromMe = viewerAccountIdHex.map {
+            item.senderPubkeyHex.caseInsensitiveCompare($0) == .orderedSame
+        } ?? false
+        return LockdownModeStore.shared.allowsSender(
+            scope: LockdownModeStore.shared.attachmentScope,
+            senderAccountIdHex: item.senderPubkeyHex,
+            isFromMe: isFromMe,
+            viewerAccountKey: viewerAccountIdHex
+        )
+    }
+
     private var mediaLoader: ConversationMediaLoader {
         let allowsAuto = allowsAutomaticMediaLoads
         return ConversationMediaLoader { media in
@@ -187,7 +200,7 @@ struct AccountMediaLibraryView: View {
                !AccountAttachmentLibraryPresentation.allowsAutomaticRead(
                    for: item,
                    allowsAutomaticMediaLoads: allowsAuto,
-                   isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+                   allowsAttachmentScope: allowsAttachmentScope(for: item)
                ) {
                 throw AttachmentReadError.unavailable
             }
@@ -201,7 +214,7 @@ struct AccountMediaLibraryView: View {
                !AccountAttachmentLibraryPresentation.allowsAutomaticRead(
                    for: item,
                    allowsAutomaticMediaLoads: allowsAuto,
-                   isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+                   allowsAttachmentScope: allowsAttachmentScope(for: item)
                ) {
                 throw AttachmentReadError.unavailable
             }
@@ -221,7 +234,7 @@ struct AccountMediaLibraryView: View {
                   AccountAttachmentLibraryPresentation.allowsAutomaticRead(
                       for: item,
                       allowsAutomaticMediaLoads: allowsAuto,
-                      isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+                      allowsAttachmentScope: allowsAttachmentScope(for: item)
                   ) else {
                 return nil
             }
@@ -328,6 +341,7 @@ struct AccountMediaLibraryView: View {
                                     && (accountItem?.metadataLimited == false)
                                 GroupSharedMediaThumbnail(
                                     item: sectionItem.attachment,
+                                    senderAccountIdHex: sectionItem.senderAccountIdHex,
                                     onLoadMedia: mediaLoader
                                 ) { initialData in
                                     openGallery(initialItem: sectionItem.attachment, initialData: initialData)

@@ -354,17 +354,18 @@ struct AccountAttachmentLibraryTests {
             ).map(\.id) == [accepted.id, inviteOne.id]
         )
 
+        #expect(accepted.groupSharedMediaItem.senderAccountIdHex == accepted.senderPubkeyHex)
         #expect(AccountAttachmentLibraryPresentation.allowsAutomaticRead(
-            for: accepted, allowsAutomaticMediaLoads: true, isLockdownModeEnabled: false
+            for: accepted, allowsAutomaticMediaLoads: true, allowsAttachmentScope: true
         ))
         #expect(!AccountAttachmentLibraryPresentation.allowsAutomaticRead(
-            for: accepted, allowsAutomaticMediaLoads: true, isLockdownModeEnabled: true
+            for: accepted, allowsAutomaticMediaLoads: true, allowsAttachmentScope: false
         ))
         #expect(!AccountAttachmentLibraryPresentation.allowsAutomaticRead(
-            for: accepted, allowsAutomaticMediaLoads: false, isLockdownModeEnabled: false
+            for: accepted, allowsAutomaticMediaLoads: false, allowsAttachmentScope: true
         ))
         #expect(!AccountAttachmentLibraryPresentation.allowsAutomaticRead(
-            for: inviteOne, allowsAutomaticMediaLoads: true, isLockdownModeEnabled: false
+            for: inviteOne, allowsAutomaticMediaLoads: true, allowsAttachmentScope: true
         ))
 
         var automaticImage = accepted.attachment

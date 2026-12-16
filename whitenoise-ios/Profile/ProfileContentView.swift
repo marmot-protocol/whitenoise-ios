@@ -55,6 +55,7 @@ struct ProfileContentView: View {
     @State private var blockedUsers = BlockedUsersModel()
     @State private var blockReload = 0
     @State private var showsAvatarViewer = false
+    @State private var lockdownMode = LockdownModeStore.shared
 
     var body: some View {
         List {
@@ -169,14 +170,30 @@ struct ProfileContentView: View {
                 bottomPadding: 0,
                 showsIdentityValues: about == nil
             ) { size in
-                Button {
-                    showsAvatarViewer = true
-                } label: {
-                    profileAvatar.frame(width: size, height: size)
+                if isAvatarSuppressedByLockdown {
+                    Button {
+                        appState.avatarManualReveals.revealProfile(
+                            account: appState.activeAccountRef,
+                            profileAccountIdHex: model.hex
+                        )
+                    } label: {
+                        profileAvatar
+                            .frame(width: size, height: size)
+                            .overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.string("Photo"))
+                    .accessibilityHint(L10n.string("Tap to load"))
+                } else {
+                    Button {
+                        showsAvatarViewer = true
+                    } label: {
+                        profileAvatar.frame(width: size, height: size)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.string("Photo"))
+                    .disabled(profilePictureURL == nil)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.string("Photo"))
-                .disabled(profilePictureURL == nil)
             }
             .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
                 profileAvatar.frame(width: size, height: size)
@@ -201,6 +218,20 @@ struct ProfileContentView: View {
             else { return nil }
         }
         return ContentSanitizer.imageURL(effectiveProfile?.picture)
+    }
+
+    private var isAvatarSuppressedByLockdown: Bool {
+        guard profilePictureURL != nil else { return false }
+        let revealed = appState.avatarManualReveals.isProfileRevealed(
+            account: appState.activeAccountRef,
+            profileAccountIdHex: model.hex
+        )
+        return !lockdownMode.allowsAvatar(
+            viewerAccountKey: appState.activeAccountRef,
+            viewerAccountIdHex: appState.activeAccount?.accountIdHex,
+            ownerAccountIdHex: model.hex,
+            isManuallyRevealed: revealed
+        )
     }
 
     private var profileAvatar: some View {

@@ -24,6 +24,13 @@ struct StickerPresentationTests {
                                                       inPendingInvite: true))
     }
 
+    /// When Chat Attachments is Off (including Lockdown Mode defaults), even an
+    /// uncached own sticker waits for a tap rather than contacting the pack server.
+    @Test func noStickerLoadsByItselfWhenAttachmentScopeIsOff() {
+        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: true, packInstalled: true, autoDownloadImages: true,
+                                                      inPendingInvite: false, attachmentScopeOff: true))
+    }
+
     @Test func aStickerStandsAloneOnlyWhenItsMessageCarriesNothingElse() {
         #expect(StickerBubbleLayout.standsAlone(plaintext: "", hasReply: false, hasMedia: false))
         #expect(StickerBubbleLayout.standsAlone(plaintext: " \n", hasReply: false, hasMedia: false))

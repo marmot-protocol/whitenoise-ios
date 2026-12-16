@@ -8,16 +8,19 @@ nonisolated struct ConversationReplyPreview: Equatable {
     let text: String
     let media: MessageMediaAttachment?
     let isPoll: Bool
+    let senderAccountIdHex: String?
 
-    init(name: String, text: String, media: MessageMediaAttachment?, isPoll: Bool = false) {
+    init(name: String, text: String, media: MessageMediaAttachment?, isPoll: Bool = false, senderAccountIdHex: String? = nil) {
         self.isPoll = isPoll
         self.name = name
         self.media = media
+        self.senderAccountIdHex = senderAccountIdHex
         self.text = text.isEmpty ? (media?.rejectionMessage ?? media?.fileName ?? "") : text
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.name == rhs.name && lhs.text == rhs.text && lhs.isPoll == rhs.isPoll && lhs.media == rhs.media
+            && lhs.senderAccountIdHex == rhs.senderAccountIdHex
             && lhs.media?.localTarget == rhs.media?.localTarget && lhs.media?.sourceHint == rhs.media?.sourceHint
     }
 
@@ -644,7 +647,7 @@ final class TimelineStore {
                     resolveMissingSource: true
                 ).first
             let value = ConversationReplyPreview(
-                name: name, text: text, media: media, isPoll: isPoll
+                name: name, text: text, media: media, isPoll: isPoll, senderAccountIdHex: preview.sender
             )
             replyPreviewDisplayCache[record.messageIdHex] = ReplyPreviewDisplayCacheEntry(key: key, value: value)
             return value
@@ -685,7 +688,7 @@ final class TimelineStore {
                 for: target,
                 ownerId: "reply:\(record.messageIdHex):\(targetId)"
             ).first
-        let value = ConversationReplyPreview(name: name, text: text, media: media, isPoll: isPoll)
+        let value = ConversationReplyPreview(name: name, text: text, media: media, isPoll: isPoll, senderAccountIdHex: target.sender)
         replyPreviewDisplayCache[record.messageIdHex] = ReplyPreviewDisplayCacheEntry(key: key, value: value)
         return value
     }

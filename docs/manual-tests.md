@@ -246,7 +246,7 @@ before every release tag.
       the tax/recurring copy with legal/accounting and repeat the App Store build
       on a signed physical device.
 
-## Data Usage
+## Data & Storage
 
 - [ ] At the default auto-download settings, Reset Auto-Download Settings is
       hidden. Change one media type: Reset appears. Tap it: the default choices
@@ -262,7 +262,7 @@ before every release tag.
       Reading the preference leaves the stored legacy value unchanged; choosing
       Standard or High saves that choice. Existing Standard and High selections
       stay unchanged.
-- [ ] Data Usage has no Download Storage entry. Previously saved MDK download
+- [ ] Data & Storage has no Download Storage entry. Previously saved MDK download
       limits remain in effect; removing the entry does not reset those limits.
 
 ## Hold to dictate
@@ -502,7 +502,7 @@ microphone on a Mac without one.
 
 ### Manage Storage
 
-- [ ] Open Settings → Manage Storage with a profile that has downloaded photos,
+- [ ] Open Settings → Data & Storage → Manage Storage with a profile that has downloaded photos,
       videos, voice notes and files in several chats. Storage Used shows
       Attachments (with a count) and Messages and Chat Data; Cache shows Profile
       and Group Pictures. Chats are listed largest first with their real names
@@ -562,8 +562,8 @@ microphone on a Mac without one.
 - [ ] With Keep Media at 30 Days, download one of the removed attachments
       again. It stays after the app is backgrounded and reopened (a later
       download restarts its age).
-- [ ] Settings → Data Usage no longer offers Download Storage. Keep Media and
-      attachment removal remain available in Settings → Manage Storage.
+- [ ] Settings → Data & Storage no longer offers Download Storage. Keep Media and
+      attachment removal remain available in Settings → Data & Storage → Manage Storage.
 - [ ] Check VoiceOver on chat and attachment rows (name, count/date and size
       read together; Remove is offered as an action), Dynamic Type at an
       accessibility size, and light and dark appearance.
@@ -1402,12 +1402,13 @@ iOS 26 and UIKit takes over the navigation bar when a native field activates.
 - [ ] Search for a phrase containing spaces or punctuation, choose a result,
       and confirm visible search tiles begin looping promptly. Choose a result
       and confirm it sends as one message whose bubble loops without sound.
-- [ ] On the receiving device, opening the chat does not contact or load the
-      GIF. Tapping **Load GIF** loads and loops it; the chat-list preview says
+- [ ] Under Lockdown Mode (or with Settings → Privacy & Security → Remote GIFs
+      set to Off), opening a chat does not contact or load the GIF. Tapping
+      **Load GIF** loads and loops it; the chat-list preview says
       **GIF via GIPHY** instead of exposing the media URL.
-- [ ] Enable Settings → Data & Storage → Automatically Load Remote GIFs and
-      confirm received GIFs then load on opening a chat. Disable it and confirm
-      the tap-to-load behavior returns.
+- [ ] Set Settings → Privacy & Security → Remote GIFs to Contacts or Accepted
+      Chats and confirm matching received GIFs load on opening a chat. Set it
+      back to Off and confirm the tap-to-load behavior returns.
 - [ ] Reply to a message and choose a GIF. Confirm the reply context remains
       attached and the GIF bubble renders without shifting nearby rows.
 - [ ] Send landscape, square, and portrait GIFs. Confirm each follows its
@@ -2118,7 +2119,7 @@ Marmot root. Automated simulator checks do not replace these device checks.
       Pending invitations must never start automatic attachment acquisition.
 - [ ] On an upgraded installation with previously customized download limits,
       those MDK limits still apply to the same profiles after switching profiles
-      and relaunching. Download Storage is no longer exposed in Data Usage.
+      and relaunching. Download Storage is no longer exposed in Data & Storage.
       Full storage pauses new work without evicting existing retained files.
 - [ ] Compare author and admin deletions in the timeline, replies, chat previews,
       moderation and transcript export. Historical unknown provenance stays generic.

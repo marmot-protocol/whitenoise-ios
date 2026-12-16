@@ -872,6 +872,18 @@ final class ChatsListViewModel {
     }
 
     private func applyPresentedRows(_ rows: [PresentedChatRowFfi]) {
+        let previousDirectPeers = Set(
+            preparedRowsByGroupId.values.compactMap { entry -> String? in
+                guard entry.row.conversationKind == .direct,
+                      !entry.row.pendingConfirmation,
+                      entry.row.selfMembership == .member,
+                      let peer = entry.presentation.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                      !peer.isEmpty
+                else { return nil }
+                return peer
+            }
+        )
+        let hadPreparedRows = !preparedRowsByGroupId.isEmpty
         preparedRowsByGroupId = Dictionary(rows.map { ($0.row.groupIdHex, $0) }, uniquingKeysWith: { _, latest in latest })
         avatarAssetsByGroupId = Dictionary(rows.compactMap { row in
             row.avatarAsset.map { (row.row.groupIdHex, $0) }
@@ -881,6 +893,20 @@ final class ChatsListViewModel {
         )
         for row in rows {
             directPeerAccountIdByGroupId[row.row.groupIdHex] = row.presentation.peerId
+        }
+        let nextDirectPeers = Set(
+            rows.compactMap { entry -> String? in
+                guard entry.row.conversationKind == .direct,
+                      !entry.row.pendingConfirmation,
+                      entry.row.selfMembership == .member,
+                      let peer = entry.presentation.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                      !peer.isEmpty
+                else { return nil }
+                return peer
+            }
+        )
+        if hadPreparedRows, previousDirectPeers != nextDirectPeers {
+            appState?.attachmentPolicyBridge.refreshContactsIfChanged()
         }
         applyChatListSnapshot(rows.map(\.row))
         for id in destinationItems.keys {
