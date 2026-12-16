@@ -3,26 +3,15 @@ import Foundation
 import LocalAuthentication
 
 /// The answer to "Did you start this?", asked before any emoji are shown.
+/// Refusal choices stop the link immediately instead of advancing the gate.
 nonisolated enum DeviceLinkOwnershipAnswer: Equatable, Sendable {
     case newDeviceIsWithMe
-    case didNotStartThis
-    case someoneAskedMe
 }
 
 /// Why the user refused a device-link request at the ownership prompt.
 nonisolated enum DeviceLinkRefusalReason: Equatable, Sendable {
     case didNotStartThis
     case someoneAskedMe
-
-    /// Both refusal choices mean the user did not initiate the sign-in on a
-    /// device they own, so MDK should reject the sign-in slot and raise the
-    /// compromise warning when the prompt carries a verified slot.
-    var rejectsSignIn: Bool {
-        switch self {
-        case .didNotStartThis, .someoneAskedMe:
-            true
-        }
-    }
 }
 
 /// Decides when the emoji may appear and when the approval may go ahead.
@@ -147,10 +136,6 @@ nonisolated struct DeviceLinkApprovalGateState: Equatable, Sendable {
             reset(to: currentScope)
         }
         ownershipAnswer = answer
-        if answer != .newDeviceIsWithMe {
-            authenticated = false
-            linkReadyKey = nil
-        }
     }
 
     /// Applies an authentication outcome only if the approval scope still
@@ -206,11 +191,15 @@ nonisolated enum DeviceOwnerAuthentication {
     static func authenticate(reason: String) async -> DeviceOwnerAuthenticationResult {
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return .unavailable }
-        do {
-            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            return ok ? .succeeded : .failed
-        } catch {
-            return .failed
+        return await withTaskCancellationHandler {
+            do {
+                let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+                return ok ? .succeeded : .failed
+            } catch {
+                return .failed
+            }
+        } onCancel: {
+            context.invalidate()
         }
     }
 }

@@ -129,7 +129,10 @@ final class DeviceLinkStore {
     var otherDevices: [LinkedDeviceFfi] { devices.filter { !$0.isThisDevice } }
     var thisDevice: LinkedDeviceFfi? { devices.first { $0.isThisDevice } }
     var newDeviceStep: NewDeviceLinkStep { NewDeviceLinkStep(snapshot?.newDevice) }
-    var pendingPrompts: [DeviceLinkPromptFfi] { DeviceLinkPromptPolicy.pending(snapshot?.prompts ?? []) }
+    var pendingPrompts: [DeviceLinkPromptFfi] {
+        DeviceLinkPromptPolicy.pending(snapshot?.prompts ?? [])
+            .filter { !refusingPromptIDs.contains($0.promptId) }
+    }
     var deviceGroupStalled: Bool { snapshot?.deviceGroupStalled ?? false }
     var moves: [DeviceGroupMoveViewFfi] { snapshot?.moves ?? [] }
     var chatProgress: [LinkChatProgressFfi] { snapshot?.chatProgress ?? [] }
@@ -283,10 +286,6 @@ final class DeviceLinkStore {
     }
 
     // MARK: - Sheets
-
-    func isRefusing(promptID: String) -> Bool {
-        refusingPromptIDs.contains(promptID)
-    }
 
     func present(_ sheet: Sheet) {
         if case .approve(let promptID) = sheet, refusingPromptIDs.contains(promptID) {
@@ -709,6 +708,16 @@ final class DeviceLinkStore {
         }
     }
 
+    /// Sign-in refusal reasons from `answerSignIn(..., .reject)` that should
+    /// still proceed to `declineDeviceLink`: a live pairing prompt's slot may
+    /// not yet be cataloged in `unrecognized_sign_ins`, or may already have
+    /// been answered on a prior attempt or another device.
+    private static let ignorableSignInRejectionRefusals: Set<String> = [
+        "sign_in_unknown",
+        "sign_in_answered",
+        "sign_in_answered_elsewhere",
+    ]
+
     /// Existing device: user said they did not start the link or someone asked
     /// them to. Rejects the prompt's sign-in slot in MDK when available so the
     /// compromise warning is recorded, declines the prompt, dismisses the
@@ -731,16 +740,23 @@ final class DeviceLinkStore {
         }
         do {
             let next: DeviceLinkSnapshotFfi? = try await mutate(in: scope, using: appState) { marmot, account in
-                if reason.rejectsSignIn, let promptSlotID {
-                    try await self.calls.answerSignIn(marmot, account, promptSlotID, .reject)
+                var rejectedSignIn = false
+                if let promptSlotID {
                     do {
-                        return try await self.calls.decline(marmot, account, promptID)
-                    } catch where DeviceGroupRefusal(error: error)?.reason == "unknown_prompt" {
-                        // Rejecting the sign-in may already have cleared the pairing prompt in MDK.
-                        return nil
+                        try await self.calls.answerSignIn(marmot, account, promptSlotID, .reject)
+                        rejectedSignIn = true
+                    } catch where Self.ignorableSignInRejectionRefusals.contains(
+                        DeviceGroupRefusal(error: error)?.reason ?? ""
+                    ) {
+                        // Continue to decline so live prompts or retries still stop the link.
                     }
                 }
-                return try await self.calls.decline(marmot, account, promptID)
+                do {
+                    return try await self.calls.decline(marmot, account, promptID)
+                } catch where rejectedSignIn && DeviceGroupRefusal(error: error)?.reason == "unknown_prompt" {
+                    // Rejecting the sign-in may already have cleared the pairing prompt in MDK.
+                    return nil
+                }
             }
             // Discard completion feedback if the user switched accounts or erased data.
             guard sameAccount(scope, using: appState) else { return }

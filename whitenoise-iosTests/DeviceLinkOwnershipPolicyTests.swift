@@ -11,12 +11,6 @@ struct DeviceLinkOwnershipPolicyTests {
         #expect(!DeviceLinkOwnershipPolicy.revealsCode(answer: .newDeviceIsWithMe, authenticated: false))
     }
 
-    @Test func refusingAnswersNeverRevealTheEmoji() {
-        for answer in [DeviceLinkOwnershipAnswer.didNotStartThis, .someoneAskedMe] {
-            #expect(!DeviceLinkOwnershipPolicy.revealsCode(answer: answer, authenticated: true))
-        }
-    }
-
     @Test func emojiAppearOnlyAfterTheAnswerAndAuthentication() {
         #expect(DeviceLinkOwnershipPolicy.revealsCode(answer: .newDeviceIsWithMe, authenticated: true))
     }

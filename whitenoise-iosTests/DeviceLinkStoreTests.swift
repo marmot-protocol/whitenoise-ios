@@ -779,6 +779,88 @@ extension DeviceLinkStoreTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
+    func refusingPromptStillDeclinesOnExpectedSignInRefusalsAndRetryAfterDeclineFailure() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+
+            // Live scam links or sign-ins already answered elsewhere may return one of
+            // these refusals from answerSignIn; refusal must still decline the prompt.
+            for refusalReason in ["sign_in_unknown", "sign_in_answered", "sign_in_answered_elsewhere"] {
+                let promptID = "p-\(refusalReason)"
+                let slot = hex("c1")
+                f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                    prompts: [linkPrompt(promptID, .comparing(code: linkCode()), slot: slot)]
+                )
+                await store.refresh(using: f.appState)
+                store.present(.approve(promptID: promptID))
+
+                var declinedPromptIDs: [String] = []
+                f.answerSignIn = { _, _, _ in
+                    throw MarmotKitError.Runtime(details: "device group refused: \(refusalReason)")
+                }
+                f.decline = { account, id in
+                    declinedPromptIDs.append(id)
+                    f.snapshots[account] = deviceLinkSnapshot(prompts: [])
+                    return deviceLinkSnapshot(prompts: [])
+                }
+
+                try await store.refuseLink(promptID: promptID, reason: .didNotStartThis, using: f.appState)
+
+                #expect(declinedPromptIDs == [promptID])
+                #expect(store.sheet == nil)
+                #expect(store.pendingPrompts.isEmpty)
+                store.presentPendingLinkStoppedAlert()
+                #expect(store.showsLinkStoppedAlert)
+                store.dismissLinkStoppedAlert()
+            }
+
+            // Retry after an initial decline failure: answerSignIn succeeded on attempt 1
+            // (so attempt 2 throws sign_in_unknown), and the retry still declines the prompt.
+            let retrySlot = hex("c2")
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("p-retry", .comparing(code: linkCode()), slot: retrySlot)]
+            )
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "p-retry"))
+
+            var rejectAttempts = 0
+            var declineAttempts = 0
+            f.answerSignIn = { _, _, _ in
+                rejectAttempts += 1
+                if rejectAttempts > 1 {
+                    throw MarmotKitError.Runtime(details: "device group refused: sign_in_unknown")
+                }
+            }
+            f.decline = { account, _ in
+                declineAttempts += 1
+                if declineAttempts == 1 {
+                    throw MarmotKitError.Runtime(details: "transient decline failure")
+                }
+                f.snapshots[account] = deviceLinkSnapshot(prompts: [])
+                return deviceLinkSnapshot(prompts: [])
+            }
+
+            await #expect(throws: Error.self) {
+                try await store.refuseLink(promptID: "p-retry", reason: .someoneAskedMe, using: f.appState)
+            }
+            #expect(store.sheet == .approve(promptID: "p-retry"))
+            #expect(store.pendingPrompts.map(\.promptId) == ["p-retry"])
+            store.presentPendingLinkStoppedAlert()
+            #expect(!store.showsLinkStoppedAlert)
+
+            try await store.refuseLink(promptID: "p-retry", reason: .someoneAskedMe, using: f.appState)
+            #expect(rejectAttempts == 2)
+            #expect(declineAttempts == 2)
+            #expect(store.sheet == nil)
+            #expect(store.pendingPrompts.isEmpty)
+            store.presentPendingLinkStoppedAlert()
+            #expect(store.showsLinkStoppedAlert)
+            store.dismissLinkStoppedAlert()
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
     func refusingPromptShowsAlertImmediatelyIfSheetDismissedInFlightAndSkipsOnFailure() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)
@@ -834,7 +916,11 @@ extension DeviceLinkStoreTests {
                 try await store.refuseLink(promptID: "p1", reason: .didNotStartThis, using: f.appState)
             }
             await checkpoint.waitUntilPaused()
-            #expect(store.isRefusing(promptID: "p1"))
+            // While refusal is in flight, pendingPrompts and the banner hide the prompt
+            // so the user never sees a dead Review button, and direct present/duplicate
+            // actions on the same prompt are ignored.
+            #expect(store.pendingPrompts.isEmpty)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == nil)
             store.sheetDismissed(promptID: "p1")
             store.present(.approve(promptID: "p1"))
             #expect(store.sheet == nil)
@@ -846,7 +932,7 @@ extension DeviceLinkStoreTests {
             #expect(!store.showsLinkStoppedAlert)
             await checkpoint.release()
             try await refuseTask.value
-            #expect(!store.isRefusing(promptID: "p1"))
+            #expect(store.pendingPrompts.isEmpty)
             #expect(store.showsLinkStoppedAlert)
 
             // Clearing on account switch clears any active or pending alert.
