@@ -536,31 +536,31 @@ struct ConversationVoicePlaybackCoordinatorTests {
         #expect(coordinator.activeKey == nil)
     }
 
-    @Test func lockdownModeBlocksVoiceAutoplayEvenForLocallyRetainedAttachments() {
+    @Test func attachmentScopeBlocksVoiceAutoplayEvenForLocallyRetainedAttachments() {
         #expect(!VoiceNoteAutoplayPolicy.allowsAutoplay(
             allowsAutomaticMediaLoads: true,
             hasLocalData: true,
-            isLockdownModeEnabled: true
+            allowsAttachmentScope: false
         ))
         #expect(!VoiceNoteAutoplayPolicy.allowsAutoplay(
             allowsAutomaticMediaLoads: true,
             hasLocalData: false,
-            isLockdownModeEnabled: true
+            allowsAttachmentScope: false
         ))
         #expect(VoiceNoteAutoplayPolicy.allowsAutoplay(
             allowsAutomaticMediaLoads: true,
             hasLocalData: false,
-            isLockdownModeEnabled: false
+            allowsAttachmentScope: true
         ))
         #expect(VoiceNoteAutoplayPolicy.allowsAutoplay(
             allowsAutomaticMediaLoads: false,
             hasLocalData: true,
-            isLockdownModeEnabled: false
+            allowsAttachmentScope: true
         ))
         #expect(!VoiceNoteAutoplayPolicy.allowsAutoplay(
             allowsAutomaticMediaLoads: false,
             hasLocalData: false,
-            isLockdownModeEnabled: false
+            allowsAttachmentScope: true
         ))
     }
 

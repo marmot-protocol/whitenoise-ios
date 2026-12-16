@@ -143,7 +143,7 @@ struct AttachmentGIFPlayback<Content: View>: View {
 
     private var taskID: TaskID {
         TaskID(contentID: data == nil ? nil : contentID,
-            isEligible: activity == .active && scenePhase == .active && !reduceMotion && !lockdownMode.isEnabled)
+            isEligible: activity == .active && scenePhase == .active && !reduceMotion && lockdownMode.attachmentScope != .off)
     }
 
     var body: some View {

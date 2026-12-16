@@ -2420,6 +2420,7 @@ struct ConversationView: View {
                 : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
             title: title,
             pictureURL: viewModel.selectedAvatarURL,
+            profileAccountIdHex: viewModel.headerAvatarOwnerAccountIdHex,
             nativeAsset: !viewModel.showsAvatars ? nil
                 : (viewModel.conversationWindow != nil
                     ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
@@ -4190,6 +4191,9 @@ struct ConversationView: View {
     private func acceptInvite(viewModel: ConversationViewModel) {
         Task {
             guard let updated = await viewModel.acceptInvite() else { return }
+            if MediaAutoDownloadStore.shared.needsContactsSync {
+                AttachmentPolicyBridge.shared.policyDidChange()
+            }
             onGroupChanged?(updated)
         }
     }
@@ -6148,8 +6152,8 @@ struct ConversationView: View {
     }
 
     private func nextVoiceAutoplayTarget(after completed: VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget? {
-        guard !LockdownModeStore.shared.isEnabled, let model = viewModel else { return nil }
-        var attachmentLookup: [VoicePlaybackItemKey: MessageMediaAttachment] = [:]
+        guard LockdownModeStore.shared.attachmentScope != .off, let model = viewModel else { return nil }
+        var attachmentLookup: [VoicePlaybackItemKey: (item: MessageMediaAttachment, sender: String)] = [:]
         let rows: [VoiceAutoplayRow] = model.timeline.map { row in
             switch row.kind {
             case .systemEvent:
@@ -6164,22 +6168,33 @@ struct ConversationView: View {
                     mediaItems: model.mediaItems(for: row)
                 )
                 for audioItem in projected.eligibleAudio {
-                    attachmentLookup[VoicePlaybackItemKey(messageIdHex: record.messageIdHex, attachmentID: audioItem.id)] = audioItem
+                    attachmentLookup[VoicePlaybackItemKey(messageIdHex: record.messageIdHex, attachmentID: audioItem.id)] =
+                        (item: audioItem, sender: record.sender)
                 }
                 return projected.row
             }
         }
         guard let nextKey = VoiceNoteAutoplayPolicy.nextTarget(after: completed, in: rows),
-              let nextItem = attachmentLookup[nextKey]
+              let nextEntry = attachmentLookup[nextKey]
         else { return nil }
+        let viewerAccountIdHex = appState.activeAccount?.accountIdHex
+        let isFromMe = viewerAccountIdHex.map {
+            nextEntry.sender.caseInsensitiveCompare($0) == .orderedSame
+        } ?? false
+        let allowsAttachmentScope = LockdownModeStore.shared.allowsSender(
+            scope: LockdownModeStore.shared.attachmentScope,
+            senderAccountIdHex: nextEntry.sender,
+            isFromMe: isFromMe,
+            viewerAccountKey: viewerAccountIdHex
+        )
         guard VoiceNoteAutoplayPolicy.allowsAutoplay(
             allowsAutomaticMediaLoads: model.allowsAutomaticMediaLoads,
-            hasLocalData: nextItem.localData != nil,
-            isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+            hasLocalData: nextEntry.item.localData != nil,
+            allowsAttachmentScope: allowsAttachmentScope
         ) else { return nil }
         return VoicePlaybackAutoplayTarget(
             key: nextKey,
-            item: nextItem,
+            item: nextEntry.item,
             loader: mediaLoader(for: model)
         )
     }

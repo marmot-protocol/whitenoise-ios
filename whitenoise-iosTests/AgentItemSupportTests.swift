@@ -3312,6 +3312,115 @@ struct AgentItemSupportTests {
         #expect(viewModel.latestAgentSessions.isEmpty)
     }
 
+    @Test func activityBarLeadingStatusPrecedenceAndEmptyState() throws {
+        let agent = hex("ab")
+        func projection(
+            id: String,
+            type: String,
+            title: String,
+            harness: String = "codex",
+            fieldsJson: String
+        ) -> AgentItemProjection {
+            let item = makeAgentItem(
+                itemId: id,
+                itemType: type,
+                state: .running,
+                title: title,
+                harness: harness,
+                fieldsJson: fieldsJson
+            )
+            return AgentItemProjection(
+                messageIdHex: hex(id),
+                sender: agent,
+                item: item,
+                firstEventMissing: false,
+                thread: nil,
+                plaintext: "",
+                body: AgentItemBody.parse(fieldsJson: fieldsJson, expectedType: type),
+                cuts: [],
+                subagentTag: nil
+            )
+        }
+
+        let runningTurn = projection(
+            id: "11",
+            type: "turn",
+            title: "Running tests",
+            fieldsJson: #"{"type":"turn","body":{}}"#
+        )
+        let liveness = projection(
+            id: "12",
+            type: "notice",
+            title: "Online",
+            fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":1000,"heartbeat_secs":900}}}"#
+        )
+        let livenessBody = try #require(liveness.livenessBody)
+        let titledSession = projection(
+            id: "13",
+            type: "session",
+            title: "Session",
+            fieldsJson: #"{"type":"session","body":{"title":"Workspace"}}"#
+        )
+        let untitledSession = projection(
+            id: "14",
+            type: "session",
+            title: "Session",
+            harness: "claude-code",
+            fieldsJson: #"{"type":"session","body":{}}"#
+        )
+        let emptyHarnessSession = projection(
+            id: "15",
+            type: "session",
+            title: "Session",
+            harness: "",
+            fieldsJson: #"{"type":"session","body":{}}"#
+        )
+
+        func participant(
+            session: AgentItemProjection? = nil,
+            runningTurn: AgentItemProjection? = nil,
+            liveness: AgentItemProjection? = nil
+        ) -> AgentChatParticipant {
+            AgentChatParticipant(
+                agentAccountIdHex: agent,
+                session: session,
+                sessionRequests: [],
+                runningTurn: runningTurn,
+                runningTurnRequests: [],
+                livenessNotice: liveness,
+                activeSubagents: [],
+                waitingInteractions: []
+            )
+        }
+
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: titledSession, runningTurn: runningTurn, liveness: liveness)
+            ) == .runningTurn(runningTurn)
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: titledSession, liveness: liveness)
+            ) == .liveness(livenessBody)
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: titledSession)
+            ) == .sessionTitle("Workspace")
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: untitledSession)
+            ) == .harness("claude-code")
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: emptyHarnessSession)
+            ) == nil
+        )
+        #expect(AgentActivityBarPresentation.leadingStatus(for: participant()) == nil)
+    }
+
     // MARK: - Helpers
 
     private func appRecord(
@@ -3349,6 +3458,7 @@ struct AgentItemSupportTests {
         itemType: String,
         state: AgentItemStateFfi,
         title: String,
+        harness: String = "codex",
         fieldsJson: String,
         settles: [String] = [],
         alerts: Bool = false
@@ -3357,7 +3467,7 @@ struct AgentItemSupportTests {
             version: version,
             state: state,
             title: title,
-            harness: "codex",
+            harness: harness,
             itemId: itemId,
             seq: 1,
             itemType: itemType,

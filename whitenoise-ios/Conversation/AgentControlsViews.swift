@@ -10,7 +10,7 @@ struct AgentContextMeterView: View {
     private var fillTint: Color {
         if context.percentage >= 95 { return .red }
         if context.percentage >= 85 { return .orange }
-        return .primary.opacity(0.65)
+        return .primary.opacity(0.75)
     }
 
     private var tokenBreakdown: String {
@@ -25,7 +25,7 @@ struct AgentContextMeterView: View {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.primary.opacity(0.16))
+                            .fill(Color.primary.opacity(0.18))
                         Capsule()
                             .fill(fillTint)
                             .frame(width: max(2, proxy.size.width * context.fraction))
@@ -33,8 +33,8 @@ struct AgentContextMeterView: View {
                 }
                 .frame(width: 28, height: 4)
                 Text("\(context.percentage)%")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(context.percentage >= 85 ? fillTint : .secondary)
+                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: true, vertical: false)
             }
             .accessibilityElement(children: .ignore)
@@ -67,6 +67,29 @@ struct AgentContextMeterView: View {
 
 /// Pure formatting helpers for liveness status labels & mid-turn inline hints.
 nonisolated enum AgentActivityBarPresentation {
+    enum LeadingStatus: Equatable {
+        case runningTurn(AgentItemProjection)
+        case liveness(AgentItemBody.NoticeLiveness)
+        case sessionTitle(String)
+        case harness(String)
+    }
+
+    static func leadingStatus(for participant: AgentChatParticipant) -> LeadingStatus? {
+        if let runningTurn = participant.runningTurn {
+            return .runningTurn(runningTurn)
+        }
+        if let liveness = participant.livenessNotice?.livenessBody {
+            return .liveness(liveness)
+        }
+        if let title = participant.sessionTitle {
+            return .sessionTitle(title)
+        }
+        if let harness = participant.session?.item.harness, !harness.isEmpty {
+            return .harness(harness)
+        }
+        return nil
+    }
+
     static func livenessLabel(_ state: AgentItemBody.AgentLivenessState) -> String {
         switch state {
         case .running: L10n.string("Online")
@@ -106,9 +129,22 @@ nonisolated enum AgentActivityBarPresentation {
     }
 }
 
-/// Single-line persistent bottom activity bar sitting directly above the composer
+/// Persistent bottom activity bar sitting directly above the composer
 /// whenever the conversation has an agent participant.
 struct AgentBottomActivityBar: View {
+    private enum Metrics {
+        static let itemSpacing: CGFloat = 8
+        static let stackedRowSpacing: CGFloat = 8
+        static let pillHorizontalPadding: CGFloat = 11
+        static let compactPillHorizontalPadding: CGFloat = 10
+        static let pillVerticalPadding: CGFloat = 6
+        static let pillMinHeight: CGFloat = 36
+        static let interactiveMinWidth: CGFloat = 44
+        static let interactiveHitExpansion: CGFloat = 4
+        static let topPadding: CGFloat = 6
+        static let bottomPadding: CGFloat = 2
+    }
+
     let participant: AgentChatParticipant
     let activeSubagents: [AgentActiveSubagent]
     let waitingInteractions: [AgentWaitingInteraction]
@@ -125,69 +161,34 @@ struct AgentBottomActivityBar: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = UInt64(max(0, context.date.timeIntervalSince1970))
-            HStack(spacing: 8) {
-                leadingStatusCluster(nowUnixSeconds: now)
-
-                Spacer(minLength: 4)
-
-                if !waitingInteractions.isEmpty, let firstWaiting = waitingInteractions.first {
-                    Button {
-                        Haptics.tap()
-                        onTapWaiting(firstWaiting)
-                    } label: {
-                        Text(L10n.formatted("Waiting for you: %lld", Int64(waitingInteractions.count)))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.orange.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(2)
+            let leadingStatus = AgentActivityBarPresentation.leadingStatus(for: participant)
+            bottomInputGlassContainer(spacing: Metrics.itemSpacing) {
+                ViewThatFits(in: .horizontal) {
+                    singleRowContent(
+                        leadingStatus: leadingStatus,
+                        nowUnixSeconds: now,
+                        showsMidTurnHint: true
+                    )
+                    singleRowContent(
+                        leadingStatus: leadingStatus,
+                        nowUnixSeconds: now,
+                        showsMidTurnHint: false
+                    )
+                    stackedRowContent(
+                        leadingStatus: leadingStatus,
+                        nowUnixSeconds: now,
+                        showsMidTurnHint: true
+                    )
+                    compactStackedRowContent(
+                        leadingStatus: leadingStatus,
+                        nowUnixSeconds: now
+                    )
                 }
-
-                if !activeSubagents.isEmpty {
-                    Button {
-                        Haptics.tap()
-                        if activeSubagents.count == 1, let only = activeSubagents.first {
-                            onOpenSubagentThread(only.task)
-                        } else {
-                            showActiveSubagentsSheet = true
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Image(systemName: "person.2.wave.2")
-                                .font(.caption2)
-                            Text("\(activeSubagents.count)")
-                                .font(.caption2.monospacedDigit().weight(.semibold))
-                        }
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(2)
-                    .accessibilityLabel(L10n.plural("%lld subagents running", Int64(activeSubagents.count)))
-                }
-
-                if let sessionContext = participant.context {
-                    AgentContextMeterView(context: sessionContext, compact: true)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                }
-
-                sessionPillButton
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(2)
             }
+            .wnChromeDynamicType()
             .padding(.horizontal, ComposerInputChrome.horizontalInset)
-            .padding(.vertical, 6)
+            .padding(.top, Metrics.topPadding)
+            .padding(.bottom, Metrics.bottomPadding)
             .frame(maxWidth: .infinity)
         }
         .sheet(isPresented: $showActiveSubagentsSheet) {
@@ -205,51 +206,245 @@ struct AgentBottomActivityBar: View {
         }
     }
 
-    @ViewBuilder
-    private func leadingStatusCluster(nowUnixSeconds: UInt64) -> some View {
-        if let runningTurn = participant.runningTurn {
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .fixedSize()
+    private func singleRowContent(
+        leadingStatus: AgentActivityBarPresentation.LeadingStatus?,
+        nowUnixSeconds: UInt64,
+        showsMidTurnHint: Bool
+    ) -> some View {
+        HStack(spacing: Metrics.itemSpacing) {
+            if let leadingStatus {
+                leadingStatusCluster(
+                    leadingStatus,
+                    nowUnixSeconds: nowUnixSeconds,
+                    showsMidTurnHint: showsMidTurnHint
+                )
+            }
 
-                Text(runningTurn.sanitizedTitle)
-                    .font(.caption.weight(.medium))
+            Spacer(minLength: 4)
+
+            if !waitingInteractions.isEmpty, let firstWaiting = waitingInteractions.first {
+                waitingPillButton(firstWaiting)
+            }
+
+            if !activeSubagents.isEmpty {
+                activeSubagentsPillButton
+            }
+
+            if let sessionContext = participant.context {
+                contextMeterPill(sessionContext)
+            }
+
+            sessionPillButton
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+        }
+    }
+
+    private func stackedRowContent(
+        leadingStatus: AgentActivityBarPresentation.LeadingStatus?,
+        nowUnixSeconds: UInt64,
+        showsMidTurnHint: Bool
+    ) -> some View {
+        VStack(spacing: Metrics.stackedRowSpacing) {
+            if leadingStatus != nil || !waitingInteractions.isEmpty {
+                HStack(spacing: Metrics.itemSpacing) {
+                    if let leadingStatus {
+                        leadingStatusCluster(
+                            leadingStatus,
+                            nowUnixSeconds: nowUnixSeconds,
+                            showsMidTurnHint: showsMidTurnHint
+                        )
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if !waitingInteractions.isEmpty, let firstWaiting = waitingInteractions.first {
+                        waitingPillButton(firstWaiting)
+                    }
+                }
+            }
+
+            HStack(spacing: Metrics.itemSpacing) {
+                if !activeSubagents.isEmpty {
+                    activeSubagentsPillButton
+                }
+
+                Spacer(minLength: 4)
+
+                if let sessionContext = participant.context {
+                    contextMeterPill(sessionContext)
+                }
+
+                sessionPillButton
+                    .layoutPriority(2)
+            }
+        }
+    }
+
+    private func compactStackedRowContent(
+        leadingStatus: AgentActivityBarPresentation.LeadingStatus?,
+        nowUnixSeconds: UInt64
+    ) -> some View {
+        VStack(spacing: Metrics.stackedRowSpacing) {
+            if let leadingStatus {
+                HStack(spacing: Metrics.itemSpacing) {
+                    leadingStatusCluster(
+                        leadingStatus,
+                        nowUnixSeconds: nowUnixSeconds,
+                        showsMidTurnHint: false
+                    )
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if !waitingInteractions.isEmpty, let firstWaiting = waitingInteractions.first {
+                HStack(spacing: Metrics.itemSpacing) {
+                    Spacer(minLength: 0)
+                    waitingPillButton(firstWaiting, allowsTruncation: true)
+                }
+            }
+
+            HStack(spacing: Metrics.itemSpacing) {
+                if !activeSubagents.isEmpty {
+                    activeSubagentsPillButton
+                }
+
+                Spacer(minLength: 4)
+
+                if let sessionContext = participant.context {
+                    contextMeterPill(sessionContext)
+                }
+
+                sessionPillButton
+                    .layoutPriority(2)
+            }
+        }
+    }
+
+    private func waitingPillButton(
+        _ firstWaiting: AgentWaitingInteraction,
+        allowsTruncation: Bool = false
+    ) -> some View {
+        Button {
+            Haptics.tap()
+            onTapWaiting(firstWaiting)
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(L10n.formatted("Waiting for you: %lld", Int64(waitingInteractions.count)))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .layoutPriority(1)
+            }
+            .agentActivityBarPill(
+                horizontalPadding: Metrics.compactPillHorizontalPadding,
+                verticalPadding: Metrics.pillVerticalPadding,
+                minWidth: Metrics.interactiveMinWidth,
+                minHeight: Metrics.pillMinHeight,
+                interactive: true
+            )
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle().inset(by: -Metrics.interactiveHitExpansion))
+        .fixedSize(horizontal: !allowsTruncation, vertical: false)
+        .layoutPriority(2)
+    }
 
-                if canSendMessages, participant.canInterrupt {
-                    let pending = participant.isStopPending
-                    Button {
-                        Haptics.tap()
-                        onStopRunningTurn(runningTurn)
-                    } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(pending ? Color.secondary : Color.red)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(pending)
-                    .fixedSize()
-                    .layoutPriority(3)
-                    .accessibilityLabel(L10n.string("Stop"))
-                }
+    private var activeSubagentsPillButton: some View {
+        Button {
+            Haptics.tap()
+            if activeSubagents.count == 1, let only = activeSubagents.first {
+                onOpenSubagentThread(only.task)
+            } else {
+                showActiveSubagentsSheet = true
+            }
+        } label: {
+            HStack(spacing: 4) {
+                ProgressView()
+                    .controlSize(.mini)
+                Image(systemName: "person.2.wave.2")
+                    .font(.caption2)
+                Text("\(activeSubagents.count)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+            }
+            .foregroundStyle(.primary)
+            .agentActivityBarPill(
+                horizontalPadding: Metrics.compactPillHorizontalPadding,
+                verticalPadding: Metrics.pillVerticalPadding,
+                minWidth: Metrics.interactiveMinWidth,
+                minHeight: Metrics.pillMinHeight,
+                interactive: true
+            )
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle().inset(by: -Metrics.interactiveHitExpansion))
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(2)
+        .accessibilityLabel(L10n.plural("%lld subagents running", Int64(activeSubagents.count)))
+    }
 
-                if let inlineHint = AgentActivityBarPresentation.midTurnInlineHint(participant.midTurnBehavior) {
-                    Text(inlineHint)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+    private func contextMeterPill(_ sessionContext: AgentItemBody.SessionContext) -> some View {
+        AgentContextMeterView(context: sessionContext, compact: true)
+            .agentActivityBarPill(
+                horizontalPadding: Metrics.compactPillHorizontalPadding,
+                verticalPadding: Metrics.pillVerticalPadding,
+                minWidth: nil,
+                minHeight: Metrics.pillMinHeight,
+                interactive: false
+            )
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+    }
+
+    @ViewBuilder
+    private func leadingStatusCluster(
+        _ status: AgentActivityBarPresentation.LeadingStatus,
+        nowUnixSeconds: UInt64,
+        showsMidTurnHint: Bool
+    ) -> some View {
+        switch status {
+        case .runningTurn(let runningTurn):
+            HStack(spacing: Metrics.itemSpacing) {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .fixedSize()
+
+                    Text(runningTurn.sanitizedTitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .layoutPriority(-1)
+                        .layoutPriority(1)
+
+                    if showsMidTurnHint,
+                       let inlineHint = AgentActivityBarPresentation.midTurnInlineHint(participant.midTurnBehavior) {
+                        Text(inlineHint)
+                            .font(.caption2)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(-1)
+                    }
+                }
+                .frame(minWidth: 0, alignment: .leading)
+                .agentActivityBarPill(
+                    horizontalPadding: Metrics.pillHorizontalPadding,
+                    verticalPadding: Metrics.pillVerticalPadding,
+                    minWidth: nil,
+                    minHeight: Metrics.pillMinHeight,
+                    interactive: false
+                )
+
+                if canSendMessages, participant.canInterrupt {
+                    stopRunningTurnButton(runningTurn)
                 }
             }
-            .frame(minWidth: 0, alignment: .leading)
-        } else if let liveness = participant.livenessNotice?.livenessBody {
+        case .liveness(let liveness):
             let state = liveness.evaluatedState(nowUnixSeconds: nowUnixSeconds)
             let updatedDate = Date(timeIntervalSince1970: TimeInterval(state.updatedAt))
             HStack(spacing: 5) {
@@ -259,23 +454,67 @@ struct AgentBottomActivityBar: View {
                     .accessibilityHidden(true)
                 Text(AgentActivityBarPresentation.livenessLabel(state))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(state == .stale(updatedAt: state.updatedAt) ? Color.orange : Color.secondary)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
             }
+            .agentActivityBarPill(
+                horizontalPadding: Metrics.pillHorizontalPadding,
+                verticalPadding: Metrics.pillVerticalPadding,
+                minWidth: nil,
+                minHeight: Metrics.pillMinHeight,
+                interactive: false
+            )
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityElement(children: .combine)
             .accessibilityValue(RelativeTime.chatList(updatedDate))
-        } else if let title = participant.sessionTitle {
+        case .sessionTitle(let title):
             Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-        } else if let harness = participant.session?.item.harness, !harness.isEmpty {
+                .agentActivityBarPill(
+                    horizontalPadding: Metrics.pillHorizontalPadding,
+                    verticalPadding: Metrics.pillVerticalPadding,
+                    minWidth: nil,
+                    minHeight: Metrics.pillMinHeight,
+                    interactive: false
+                )
+        case .harness(let harness):
             Text(harness)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .agentActivityBarPill(
+                    horizontalPadding: Metrics.pillHorizontalPadding,
+                    verticalPadding: Metrics.pillVerticalPadding,
+                    minWidth: nil,
+                    minHeight: Metrics.pillMinHeight,
+                    interactive: false
+                )
         }
+    }
+
+    private func stopRunningTurnButton(_ runningTurn: AgentItemProjection) -> some View {
+        let pending = participant.isStopPending
+        return Button {
+            Haptics.tap()
+            onStopRunningTurn(runningTurn)
+        } label: {
+            Image(systemName: "stop.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(pending ? Color.secondary : Color.red)
+                .frame(width: Metrics.pillMinHeight, height: Metrics.pillMinHeight)
+                .contentShape(Circle())
+                .compatibleInputCircleChrome(interactive: true)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Circle().inset(by: -Metrics.interactiveHitExpansion))
+        .disabled(pending)
+        .fixedSize()
+        .layoutPriority(3)
+        .accessibilityLabel(L10n.string("Stop"))
     }
 
     private var sessionPillButton: some View {
@@ -297,11 +536,16 @@ struct AgentBottomActivityBar: View {
                     .truncationMode(.middle)
             }
             .foregroundStyle(.primary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.08), in: Capsule())
+            .agentActivityBarPill(
+                horizontalPadding: Metrics.pillHorizontalPadding,
+                verticalPadding: Metrics.pillVerticalPadding,
+                minWidth: Metrics.interactiveMinWidth,
+                minHeight: Metrics.pillMinHeight,
+                interactive: true
+            )
         }
         .buttonStyle(.plain)
+        .contentShape(Rectangle().inset(by: -Metrics.interactiveHitExpansion))
         .accessibilityLabel(participant.modelName ?? L10n.string("Agent Session"))
         .accessibilityValue(participant.modelParametersSubtitle ?? "")
     }
@@ -315,6 +559,22 @@ struct AgentBottomActivityBar: View {
     }
 }
 
+private extension View {
+    func agentActivityBarPill(
+        horizontalPadding: CGFloat,
+        verticalPadding: CGFloat,
+        minWidth: CGFloat?,
+        minHeight: CGFloat,
+        interactive: Bool
+    ) -> some View {
+        padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(minWidth: minWidth, minHeight: minHeight)
+            .contentShape(Capsule())
+            .compatibleInputCapsuleChrome(interactive: interactive)
+    }
+}
+
 /// Subtle warning shown only when attachments conflict with `session.capabilities.files_in`.
 struct AgentAttachmentWarningBanner: View {
     let message: String
@@ -324,14 +584,19 @@ struct AgentAttachmentWarningBanner: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption2)
                 .foregroundStyle(.orange)
+                .accessibilityHidden(true)
             Text(message)
-                .font(.caption2)
-                .foregroundStyle(.orange)
-                .lineLimit(2)
-            Spacer(minLength: 0)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .compatibleInputRoundedChrome(cornerRadius: 15, interactive: false)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, ComposerInputChrome.horizontalInset)
-        .padding(.bottom, 2)
+        .padding(.top, 6)
+        .accessibilityElement(children: .combine)
     }
 }
 

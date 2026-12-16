@@ -40,9 +40,9 @@ nonisolated enum VoiceNoteAutoplayPolicy {
     static func allowsAutoplay(
         allowsAutomaticMediaLoads: Bool,
         hasLocalData: Bool,
-        isLockdownModeEnabled: Bool
+        allowsAttachmentScope: Bool
     ) -> Bool {
-        guard !isLockdownModeEnabled else { return false }
+        guard allowsAttachmentScope else { return false }
         return allowsAutomaticMediaLoads || hasLocalData
     }
 

@@ -3,7 +3,6 @@ import SwiftUI
 struct AppearanceSettingsView: View {
     @Environment(AppAppearanceStore.self) private var appearance
     @State private var languageRawValue = AppLanguage.currentRawValue
-    @State private var linkPreviewSettings = LinkPreviewSettingsStore.shared
     @State private var isPickingDoubleTapReaction = false
 
     var body: some View {
@@ -79,23 +78,6 @@ struct AppearanceSettingsView: View {
                 .accessibilityIdentifier("appearance.doubleTapReaction")
             } footer: {
                 Text("Double-tap a message to react with this emoji.")
-            }
-
-            Section {
-                WNToggle(
-                    "Show Link Previews",
-                    isOn: Binding(
-                        get: { linkPreviewSettings.showsPreviews },
-                        set: { linkPreviewSettings.setShowsPreviews($0) }
-                    )
-                )
-                .disabled(linkPreviewSettings.isRestrictedByLockdownMode)
-            } footer: {
-                if linkPreviewSettings.isRestrictedByLockdownMode {
-                    Text("Link previews are off while Lockdown Mode is on.")
-                } else {
-                    Text("Show link titles and images in chats. Loading previews shares your IP address with the linked website and image host.")
-                }
             }
 
             if #available(iOS 26.0, *) {

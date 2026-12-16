@@ -748,6 +748,7 @@ final class GroupDetailsViewModel {
             let client = try appState.currentMarmotClient()
             appState.present(.warning(L10n.string("Leaving group…"), message: L10n.string("Publishing group update.")))
             _ = try await marmotCalls.leaveGroup(client, accountRef, groupIdHex)
+            appState.attachmentPolicyBridge.refreshContactsIfChanged()
             conversation.markSelfLeft()
             onGroupChanged(conversation.group)
             Haptics.warning()
@@ -946,6 +947,7 @@ final class GroupDetailsViewModel {
             await conversation.prepareForLocalGroupRemoval()
             preparedForRemoval = true
             _ = try await marmotCalls.deleteGroupLocal(appState, accountRef, groupIdHex)
+            appState.attachmentPolicyBridge.refreshContactsIfChanged()
             Haptics.warning()
             dismiss()
             onGroupDeleted(groupIdHex)
