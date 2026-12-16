@@ -32,6 +32,20 @@ nonisolated enum AppContainerConfig {
         }
         return identifier
     }()
+
+    // Reuse the suite, never its values. A failed lookup must be retried.
+    private static let sharedUserDefaultsLock = NSLock()
+    nonisolated(unsafe) private static var cachedSharedUserDefaults: UserDefaults?
+
+    static var sharedUserDefaults: UserDefaults? {
+        sharedUserDefaultsLock.withLock {
+            if cachedSharedUserDefaults == nil {
+                cachedSharedUserDefaults = UserDefaults(suiteName: appGroupIdentifier)
+            }
+            return cachedSharedUserDefaults
+        }
+    }
+
     static let productDirectoryName = "White Noise"
     static let legacyMarmotDirectoryName = "Marmot"
     static let marmotDirectoryName = "Marmot"

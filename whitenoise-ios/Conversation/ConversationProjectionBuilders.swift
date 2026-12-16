@@ -17,7 +17,7 @@ nonisolated struct ConversationProjectionBuilders: Sendable {
     /// Media display items from a row's own attachment tags, for rows with no
     /// resolved outcomes yet.
     var mediaFromReferences: @MainActor (
-        [MediaAttachmentReferenceFfi], _ ownerId: String
+        [MediaAttachmentReferenceFfi], _ ownerId: String, _ messageId: String
     ) -> [MessageMediaAttachment]
     /// A group system row's display text, from its projected event when Marmot
     /// supplied one, otherwise from its payload; nil for any other message.
@@ -43,8 +43,8 @@ nonisolated struct ConversationProjectionBuilders: Sendable {
                 fromOutcomes: outcomes, ownerId: ownerId, messageId: messageId, sourceMessageId: sourceMessageId
             )
         },
-        mediaFromReferences: { references, ownerId in
-            MessageMediaAttachment.displayItems(from: references, ownerId: ownerId)
+        mediaFromReferences: { references, ownerId, messageId in
+            MessageMediaAttachment.displayItems(from: references, ownerId: ownerId, messageId: messageId)
         },
         groupSystemText: { record, groupSystem, currentAccountIdHex, displayName in
             GroupSystemEventPresentation.displayText(

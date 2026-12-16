@@ -270,7 +270,7 @@ struct ReinitSuccessorNotReceivedBanner: View {
                     .font(.subheadline.weight(.semibold))
                 Text(
                     error ?? L10n.string(
-                        "This chat upgraded to post-quantum encryption, but the updated chat didn’t arrive. Your saved history stays read-only."
+                        "This chat upgraded to quantum-safe encryption, but the updated chat didn’t arrive. Your saved history stays read-only."
                     )
                 )
                 .font(.footnote)

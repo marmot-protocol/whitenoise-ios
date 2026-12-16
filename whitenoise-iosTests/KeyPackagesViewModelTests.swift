@@ -188,9 +188,11 @@ extension KeyPackagesViewModelTests {
         await older.value
 
         expectShowing(model, runtime.packageId(for: "account", version: 2, refreshed: true))
-        // The older reload stopped at its next check: each later step ran once, for the newer reload.
+        // The older reload stopped at its next check: each later step ran only for the newer reload
+        // (security runs twice on refresh: once with local packages and once after refreshKeyPackages).
         for later in FakeKeyPackageRuntime.Step.allCases.drop(while: { $0 != step }).dropFirst() {
-            #expect(runtime.calls[later] == 1)
+            let expectedCalls = later == .security ? 2 : 1
+            #expect(runtime.calls[later] == expectedCalls)
         }
         #expect(model.lists == runtime.lists(for: "account", version: 2))
         #expect(model.relayHistory.map(\.eventIdHex) == [runtime.historyId(for: "account", version: 2)])
@@ -199,7 +201,7 @@ extension KeyPackagesViewModelTests {
 
     /// The account changed while a step was pending and no reload for the new
     /// one has started yet: the old account's load commits nothing more.
-    @Test(arguments: FakeKeyPackageRuntime.Step.allCases.filter { $0 != .local })
+    @Test(arguments: FakeKeyPackageRuntime.Step.allCases.filter { $0 != .local && $0 != .security })
     func aReloadWhoseAccountChangedCommitsNothingMore(_ step: FakeKeyPackageRuntime.Step) async throws {
         let runtime = FakeKeyPackageRuntime()
         let model = KeyPackagesViewModel(runtime: { _ in runtime })
@@ -220,12 +222,13 @@ extension KeyPackagesViewModelTests {
         expectShowing(model, runtime.packageId(for: "account", version: 1))
     }
 
-    @Test func aReloadWhoseAccountChangedDuringTheLocalReadCommitsNothing() async throws {
+    @Test(arguments: [FakeKeyPackageRuntime.Step.local, .security])
+    func aReloadWhoseAccountChangedBeforeInitialCommitCommitsNothing(_ step: FakeKeyPackageRuntime.Step) async throws {
         let runtime = FakeKeyPackageRuntime()
         let model = KeyPackagesViewModel(runtime: { _ in runtime })
         let appState = AppState.test()
         appState.activeAccountRef = "account"
-        let hold = runtime.hold(.local)
+        let hold = runtime.hold(step)
 
         let reload = Task { await model.reload(using: appState) }
         try await hold.entered.wait()
@@ -255,7 +258,7 @@ extension KeyPackagesViewModelTests {
         expectNoLaterSteps(after: step, in: runtime)
         #expect(model.lists == nil)
         #expect(model.relayHistory.isEmpty)
-        if step == .local {
+        if step == .local || step == .security {
             #expect(model.packages.isEmpty)
         } else {
             expectShowing(model, runtime.packageId(for: "account", version: 1))
@@ -522,6 +525,49 @@ extension KeyPackagesViewModelTests {
         #expect(runtime.refreshRelays.count == 1)
     }
 
+    /// The initial local commit already includes device security slots so a
+    /// current quantum-safe package is never exposed under "Other Key Packages"
+    /// with Delete enabled while network reads are still in flight.
+    @Test func initialCommitIncludesSecuritySlotsBeforeNetworkReadsFinish() async throws {
+        let runtime = FakeKeyPackageRuntime()
+        var pqPackage = keyPackage(eventId: "pq-current", publishedAt: 20, local: true, relay: true)
+        pqPackage.keyPackageId = "slot-pq"
+        runtime.customLocalInventory = [
+            AccountKeyPackageInventoryEntryFfi(record: keyPackage(eventId: "cl-current", publishedAt: 10, local: true, relay: true),
+                                               localState: .current),
+            AccountKeyPackageInventoryEntryFfi(record: pqPackage, localState: .notLocal),
+        ]
+        runtime.securityStatus = DeviceSecurityStatusFfi(
+            deviceGroup: nil,
+            accountPqKeyHashHex: "pqhash",
+            keyPackageSlots: [
+                KeyPackageSlotStatusFfi(
+                    ciphersuite: 0x0020,
+                    primary: false,
+                    slotIdHex: "slot-pq",
+                    published: true,
+                    eventIdHex: "pq-current",
+                    publishedAt: 20,
+                    replacementPending: false,
+                    accountPqKeyHashHex: "pqhash"
+                ),
+            ]
+        )
+        let model = KeyPackagesViewModel(runtime: { _ in runtime })
+        let appState = AppState.test()
+        appState.activeAccountRef = "account"
+        let hold = runtime.hold(.lists)
+
+        let reload = Task { await model.reload(using: appState) }
+        try await hold.entered.wait()
+
+        #expect(model.presentation.currentSlots.map(\.ciphersuite) == [0x0020])
+        #expect(!model.presentation.otherRelayPackages.contains { $0.eventIdHex == "pq-current" })
+
+        hold.release.signal()
+        await reload.value
+    }
+
     @Test func aFailedDeleteShowsAnErrorAndReleasesThePackage() async throws {
         let runtime = FakeKeyPackageRuntime()
         runtime.failing = [.delete]
@@ -542,9 +588,9 @@ extension KeyPackagesViewModelTests {
 /// test releases it.
 @MainActor
 final class FakeKeyPackageRuntime: KeyPackageRuntime {
-    nonisolated enum Step: CaseIterable, Sendable { case local, lists, refresh, maintenance, history }
+    nonisolated enum Step: CaseIterable, Sendable { case local, security, lists, refresh, maintenance, history }
     enum Action { case publish, delete }
-    nonisolated enum Failure: Hashable, Sendable { case lists, refresh, maintenance, history, publish, delete }
+    nonisolated enum Failure: Hashable, Sendable { case security, lists, refresh, maintenance, history, publish, delete }
     struct Hold { let entered = TestLatch(); let release = TestLatch() }
     struct Failed: Error {}
 
@@ -554,6 +600,8 @@ final class FakeKeyPackageRuntime: KeyPackageRuntime {
     /// The relay-list read fails only for a reload that began at this version.
     var failingListsVersion: Int?
     var localState: AccountKeyPackageLocalStateFfi = .current
+    var customLocalInventory: [AccountKeyPackageInventoryEntryFfi]?
+    var securityStatus: DeviceSecurityStatusFfi?
     /// The maintenance status names the local package as current.
     var statusNamesLocalPackage = false
     private var holds: [String: Hold] = [:]
@@ -598,7 +646,15 @@ final class FakeKeyPackageRuntime: KeyPackageRuntime {
         calls[.local, default: 0] += 1
         let version = version
         try await pass("\(Step.local)")
+        if let customLocalInventory { return customLocalInventory }
         return inventory(packageId(for: accountRef, version: version))
+    }
+
+    func keyPackageDeviceSecurityStatus(accountRef: String) async throws -> DeviceSecurityStatusFfi? {
+        calls[.security, default: 0] += 1
+        try await pass("\(Step.security)")
+        if failing.contains(.security) { throw Failed() }
+        return securityStatus
     }
 
     func keyPackageRelayLists(accountRef: String) async throws -> AccountRelayListsFfi {

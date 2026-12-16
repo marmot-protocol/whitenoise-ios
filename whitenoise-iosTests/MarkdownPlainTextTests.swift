@@ -112,6 +112,35 @@ struct MarkdownPlainTextTests {
         #expect(flattened?.allSatisfy { $0 == "a" } == true)
     }
 
+    @Test func manyNodesRespectCharacterAndScalarBudgetsWithUnicodeWhitespace() throws {
+        let inlines = Array(repeating: MarkdownInlineFfi.text(content: "word"), count: 600)
+        let flattened = try #require(MarkdownPlainText.flatten(doc([.paragraph(inlines: inlines)])))
+        #expect(flattened.count <= 1000)
+        #expect(flattened.hasPrefix("word word"))
+        #expect(flattened.hasSuffix("word"))
+
+        let spaced = MarkdownPlainText.flatten(doc([
+            .paragraph(inlines: [
+                .text(content: "\u{00A0} alpha \r\n\t\u{2003} beta \n"),
+                .text(content: "   "),
+                .text(content: "gamma"),
+            ])
+        ]))
+        #expect(spaced == "alpha beta gamma")
+
+        // Leading whitespace past the 8x scalar budget is dropped before reaching trailing text.
+        let whitespaceFlood = String(repeating: " ", count: 9_000) + "tail"
+        #expect(MarkdownPlainText.flatten(doc([.paragraph(inlines: [.text(content: whitespaceFlood)])])) == nil)
+    }
+
+    @Test func combiningMarkAfterSpaceFitsInTheLastThreeCharacters() {
+        let prefix = String(repeating: "x", count: 996)
+        let result = MarkdownPlainText.flatten(doc([.paragraph(inlines: [
+            .text(content: prefix), .text(content: "a \u{301}b"),
+        ])]))
+        #expect(result == prefix + " a \u{301}b")
+    }
+
     @Test func nostrEntitiesTruncate() {
         let bech32 = "npub1" + String(repeating: "q", count: 58)
         let flattened = MarkdownPlainText.flatten(doc([

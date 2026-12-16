@@ -22,7 +22,7 @@ nonisolated enum AppLanguage: String, CaseIterable, Identifiable {
         if let testDefaults {
             return testDefaults
         }
-        return UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
+        return AppContainerConfig.sharedUserDefaults
     }
 
     static let supportedAppLanguages: [AppLanguage] = [
@@ -122,9 +122,11 @@ nonisolated enum AppLanguage: String, CaseIterable, Identifiable {
         }
     }
 
-    var locale: Locale? {
-        localeIdentifier.map(Locale.init(identifier:))
-    }
+    private static let locales = Dictionary(uniqueKeysWithValues: supportedAppLanguages.map {
+        ($0, Locale(identifier: $0.rawValue))
+    })
+
+    var locale: Locale? { Self.locales[self] }
 
     var displayName: String {
         switch self {

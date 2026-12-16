@@ -22,13 +22,13 @@ nonisolated enum GroupManagementPresentation {
     static let disbandingComposerMessage = L10n.string("This group is ending. New messages are disabled.")
     static let disbandedComposerMessage = L10n.string("This group has ended. New messages are disabled.")
     static let reinitializedAwaitingComposerMessage = L10n.string(
-        "This chat is upgrading to post-quantum encryption. Waiting for the updated chat to arrive…"
+        "This chat is upgrading to quantum-safe encryption. Waiting for the updated chat to arrive…"
     )
     static let reinitializedNotReceivedComposerMessage = L10n.string(
-        "This chat upgraded to post-quantum encryption, but the updated chat didn’t arrive."
+        "This chat upgraded to quantum-safe encryption, but the updated chat didn’t arrive."
     )
     static let reinitializedComposerMessage = L10n.string(
-        "This chat was upgraded to post-quantum encryption. New messages are disabled here."
+        "This chat was upgraded to quantum-safe encryption. New messages are disabled here."
     )
     static let disbandConfirmationMessage = L10n.string(
         "Everyone will be removed and the group will be permanently disbanded. No one will be able to send new messages. This can't be undone."

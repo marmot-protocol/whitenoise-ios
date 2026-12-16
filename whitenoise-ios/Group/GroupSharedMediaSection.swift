@@ -576,7 +576,8 @@ struct GroupSharedMediaThumbnail: View {
             guard let decoded = await MessageMediaThumbnailDecoder.image(
                 data: data,
                 maxPixelSize: maxPixelSize,
-                scale: displayScale
+                scale: displayScale,
+                verifiedKind: onLoadMedia.verifiedKind(for: item)
             ) else {
                 if loads.owns(load) { didFail = demand.failureOffersRetry }
                 return
