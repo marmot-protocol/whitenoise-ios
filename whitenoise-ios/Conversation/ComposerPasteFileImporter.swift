@@ -142,10 +142,12 @@ nonisolated enum ComposerPasteFilePolicy {
         guard !identifiers.isEmpty else { return .inlineText }
 
         let hasFileURL = identifiers.contains(UTType.fileURL.identifier)
+        let hasWebURL = identifiers.contains(UTType.url.identifier)
         let isRichTextClipboard = identifiers.contains(where: { richTextClipboardIdentifiers.contains($0) })
+        let allowsSuggestedNameFileSignal = !isRichTextClipboard && !hasWebURL
         let hasFileSignal = hasFileURL
             || !descriptor.openInPlaceTypeIdentifiers.isEmpty
-            || hasExplicitFileName(descriptor.suggestedName, isRichTextClipboard: isRichTextClipboard)
+            || hasExplicitFileName(descriptor.suggestedName, allowed: allowsSuggestedNameFileSignal)
         let hasInlineText = identifiers.contains(where: { inlineTextIdentifiers.contains($0) })
 
         if hasInlineText, !hasFileSignal {
@@ -160,9 +162,12 @@ nonisolated enum ComposerPasteFilePolicy {
         }
 
         if hasFileURL {
+            // Only fall back to a text representation explicitly advertised as an
+            // open-in-place file representation so an unreadable `file://` URL never
+            // silently stages a Finder/Files filename surrogate (e.g. "notes.txt").
             return .fileURL(
                 fallbackTextTypeIdentifier: firstSupportedInlineTextDocumentIdentifier(
-                    in: identifiers,
+                    in: descriptor.openInPlaceTypeIdentifiers,
                     suggestedName: descriptor.suggestedName
                 )
             )
@@ -183,10 +188,10 @@ nonisolated enum ComposerPasteFilePolicy {
         return .inlineText
     }
 
-    /// Decides whether an explicit paste should route through file attachment
-    /// staging or stay on the existing text / `#861` image-and-RTFD path.
-    static func route(descriptors: [ComposerPasteItemDescriptor]) -> PasteboardRoute {
-        guard !descriptors.isEmpty else { return .defaultPaste }
+    static func routeWithClassifications(
+        descriptors: [ComposerPasteItemDescriptor]
+    ) -> (route: PasteboardRoute, classifications: [ItemClassification]) {
+        guard !descriptors.isEmpty else { return (.defaultPaste, []) }
         let classifications = descriptors.map(classify)
         var fileIndices: [Int] = []
         var captionIndices: [Int] = []
@@ -207,8 +212,14 @@ nonisolated enum ComposerPasteFilePolicy {
             }
         }
 
-        guard !fileIndices.isEmpty, hasNonImageFile else { return .defaultPaste }
-        return .fileAttachments(fileIndices: fileIndices, captionIndices: captionIndices)
+        guard !fileIndices.isEmpty, hasNonImageFile else { return (.defaultPaste, classifications) }
+        return (.fileAttachments(fileIndices: fileIndices, captionIndices: captionIndices), classifications)
+    }
+
+    /// Decides whether an explicit paste should route through file attachment
+    /// staging or stay on the existing text / `#861` image-and-RTFD path.
+    static func route(descriptors: [ComposerPasteItemDescriptor]) -> PasteboardRoute {
+        routeWithClassifications(descriptors: descriptors).route
     }
 
     /// Returns a safe filename for our private staging directory, preserving
@@ -255,9 +266,9 @@ nonisolated enum ComposerPasteFilePolicy {
 
     private static func hasExplicitFileName(
         _ suggestedName: String?,
-        isRichTextClipboard: Bool
+        allowed: Bool
     ) -> Bool {
-        guard !isRichTextClipboard,
+        guard allowed,
               let name = normalizedBaseName(suggestedName)
         else { return false }
         return MediaAttachmentPolicy.safeFileExtension(from: name) != nil
@@ -395,6 +406,8 @@ nonisolated enum ComposerPasteFilePolicy {
 /// validates and attaches them through the same path as the Files picker.
 nonisolated enum ComposerPasteFileImporter {
     static let maxFileURLRepresentationBytes = 8 * 1024
+    static let stagingContainerName = "WhiteNoisePastedMedia"
+    static let staleStagingAge: TimeInterval = 3600
 
     struct StagingResult: Sendable {
         let stagingDirectory: URL?
@@ -404,12 +417,36 @@ nonisolated enum ComposerPasteFileImporter {
     }
 
     /// Single-resume gate guarding an `NSItemProvider` completion against task
-    /// cancellation.
-    private final class TransferGate: Sendable {
-        private let state = Mutex<(progress: Progress?, finished: Bool, cancelled: Bool)>((nil, false, false))
+    /// cancellation. Retains the continuation so `cancel()` resumes immediately
+    /// with `CancellationError()` even if a provider never calls back.
+    private final class TransferGate<Value: Sendable>: Sendable {
+        private struct State {
+            var progress: Progress?
+            var continuation: CheckedContinuation<Value, Error>?
+            var finished = false
+            var cancelled = false
+        }
 
-        var isCancelled: Bool {
-            state.withLock { $0.cancelled }
+        private let state = Mutex(State())
+
+        var isInactive: Bool {
+            state.withLock { $0.cancelled || $0.finished }
+        }
+
+        func install(continuation: CheckedContinuation<Value, Error>) -> Bool {
+            let resumeImmediately = state.withLock { current -> CheckedContinuation<Value, Error>? in
+                if current.cancelled || current.finished {
+                    current.finished = true
+                    return continuation
+                }
+                current.continuation = continuation
+                return nil
+            }
+            if let resumeImmediately {
+                resumeImmediately.resume(throwing: CancellationError())
+                return false
+            }
+            return true
         }
 
         func setProgress(_ value: Progress) {
@@ -426,31 +463,44 @@ nonisolated enum ComposerPasteFileImporter {
         }
 
         func cancel() {
-            let current = state.withLock { current -> Progress? in
+            let (progress, continuation) = state.withLock { current -> (Progress?, CheckedContinuation<Value, Error>?) in
                 current.cancelled = true
-                return current.progress
+                let progress = current.progress
+                guard !current.finished else { return (progress, nil) }
+                current.finished = true
+                let continuation = current.continuation
+                current.continuation = nil
+                return (progress, continuation)
             }
-            current?.cancel()
+            progress?.cancel()
+            continuation?.resume(throwing: CancellationError())
         }
 
-        func claimFinish() -> Bool {
-            state.withLock { current in
-                guard !current.finished else { return false }
+        func finish(_ result: Result<Value, Error>) {
+            let continuation = state.withLock { current -> CheckedContinuation<Value, Error>? in
+                guard !current.finished else { return nil }
                 current.finished = true
-                return true
+                let continuation = current.continuation
+                current.continuation = nil
+                return continuation
             }
+            continuation?.resume(with: result)
         }
     }
 
     /// Stages up to `maxFiles` supported clipboard file items into a private
-    /// temp directory. Unsupported items are reported via `firstFailure`
+    /// temp directory. Unsupported or failed items are reported via `firstFailure`
     /// without consuming `maxFiles` slots.
     @concurrent
     static func stageFiles(
         _ items: [ComposerPastedFileItem],
         maxFiles: Int,
-        stagingRoot: URL = FileManager.default.temporaryDirectory
+        stagingRoot: URL = FileManager.default.temporaryDirectory,
+        now: Date = Date()
     ) async -> StagingResult {
+        let containerRoot = stagingRoot.appendingPathComponent(stagingContainerName, isDirectory: true)
+        MediaUploadSourceFiles.removeStale(in: containerRoot, olderThan: staleStagingAge, now: now)
+
         var firstFailure: (any Error & Sendable)?
         var eligible: [ComposerPastedFileItem] = []
         for item in items {
@@ -464,31 +514,38 @@ nonisolated enum ComposerPasteFileImporter {
         }
 
         let cappedMax = max(0, maxFiles)
-        let hadOverflow = eligible.count > cappedMax
-        let selected = Array(eligible.prefix(cappedMax))
-        guard !selected.isEmpty else {
+        guard !eligible.isEmpty else {
             return StagingResult(
                 stagingDirectory: nil,
                 stagedURLs: [],
-                hadOverflow: hadOverflow,
+                hadOverflow: false,
+                firstFailure: firstFailure
+            )
+        }
+        guard cappedMax > 0 else {
+            return StagingResult(
+                stagingDirectory: nil,
+                stagedURLs: [],
+                hadOverflow: true,
                 firstFailure: firstFailure
             )
         }
 
         let stagingDirectory: URL
         do {
-            stagingDirectory = try createPrivateStagingDirectory(in: stagingRoot)
+            stagingDirectory = try createPrivateStagingDirectory(in: containerRoot)
         } catch {
             return StagingResult(
                 stagingDirectory: nil,
                 stagedURLs: [],
-                hadOverflow: hadOverflow,
+                hadOverflow: eligible.count > cappedMax,
                 firstFailure: firstFailure ?? MediaFileUploadFailure.sourceUnavailable
             )
         }
 
         var stagedURLs: [URL] = []
-        for item in selected {
+        var hadOverflow = false
+        for item in eligible {
             if Task.isCancelled {
                 removeStagingDirectory(stagingDirectory)
                 return StagingResult(
@@ -497,6 +554,10 @@ nonisolated enum ComposerPasteFileImporter {
                     hadOverflow: false,
                     firstFailure: nil
                 )
+            }
+            if stagedURLs.count >= cappedMax {
+                hadOverflow = true
+                break
             }
             do {
                 let staged = try await stageItem(item, stagingDirectory: stagingDirectory)
@@ -609,37 +670,36 @@ nonisolated enum ComposerPasteFileImporter {
         typeIdentifier: String,
         handle: @escaping @Sendable (URL) throws -> T
     ) async throws -> T {
-        let gate = TransferGate()
+        let gate = TransferGate<T>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                guard gate.install(continuation: continuation) else { return }
+                if Task.isCancelled {
+                    gate.cancel()
+                    return
+                }
                 let progress = provider.loadFileRepresentation(
                     forTypeIdentifier: typeIdentifier
                 ) { tempURL, error in
-                    guard gate.claimFinish() else { return }
-                    if gate.isCancelled {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
+                    guard !gate.isInactive else { return }
                     if error != nil {
-                        continuation.resume(throwing: MediaFileUploadFailure.sourceUnavailable)
+                        gate.finish(.failure(MediaFileUploadFailure.sourceUnavailable))
                         return
                     }
                     guard let tempURL else {
-                        continuation.resume(throwing: MediaFileUploadFailure.sourceUnavailable)
+                        gate.finish(.failure(MediaFileUploadFailure.sourceUnavailable))
                         return
                     }
                     do {
-                        continuation.resume(returning: try handle(tempURL))
+                        let value = try handle(tempURL)
+                        gate.finish(.success(value))
                     } catch {
-                        continuation.resume(throwing: error)
+                        gate.finish(.failure(error))
                     }
                 }
                 gate.setProgress(progress)
                 if Task.isCancelled {
                     gate.cancel()
-                    if gate.claimFinish() {
-                        continuation.resume(throwing: CancellationError())
-                    }
                 }
             }
         } onCancel: {
@@ -653,10 +713,10 @@ nonisolated enum ComposerPasteFileImporter {
             typeIdentifier: UTType.fileURL.identifier
         ) { tempURL in
             let values = try tempURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard values.isRegularFile != false else {
-                throw MediaFileUploadFailure.sourceUnavailable
-            }
-            if let fileSize = values.fileSize, fileSize > maxFileURLRepresentationBytes {
+            guard values.isRegularFile == true,
+                  let fileSize = values.fileSize,
+                  fileSize <= maxFileURLRepresentationBytes
+            else {
                 throw MediaFileUploadFailure.sourceUnavailable
             }
             let data = try Data(contentsOf: tempURL, options: .mappedIfSafe)
@@ -682,7 +742,7 @@ nonisolated enum ComposerPasteFileImporter {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .contentTypeKey, .nameKey])
-        guard values.isDirectory != true, values.isRegularFile != false else {
+        guard values.isDirectory != true, values.isRegularFile == true else {
             throw MediaDraftProcessor.Failure.unsupportedAttachment
         }
         let fileName = suggestedName ?? values.name ?? url.lastPathComponent
@@ -705,7 +765,7 @@ nonisolated enum ComposerPasteFileImporter {
         stagingDirectory: URL
     ) throws -> URL {
         let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isDirectoryKey, .contentTypeKey])
-        guard values.isDirectory != true, values.isRegularFile != false else {
+        guard values.isDirectory != true, values.isRegularFile == true else {
             throw MediaDraftProcessor.Failure.unsupportedAttachment
         }
         let candidateFileName = suggestedName ?? sourceURL.lastPathComponent
@@ -737,12 +797,12 @@ nonisolated enum ComposerPasteFileImporter {
               ), MediaAttachmentPolicy.isSupported(mediaType: mediaType, fileName: candidateFileName) else {
             throw MediaDraftProcessor.Failure.unsupportedAttachment
         }
-        if let fileSize = values.fileSize {
-            guard fileSize > 0 else { throw MediaFileUploadFailure.sourceUnavailable }
-            let limit = MediaDraftProcessor.maxSourceBytes(for: effectiveKind)
-            guard fileSize <= limit else {
-                throw MediaDraftProcessor.Failure.attachmentTooLarge(fileSize)
-            }
+        guard let fileSize = values.fileSize, fileSize > 0 else {
+            throw MediaFileUploadFailure.sourceUnavailable
+        }
+        let limit = MediaDraftProcessor.maxSourceBytes(for: effectiveKind)
+        guard fileSize <= limit else {
+            throw MediaDraftProcessor.Failure.attachmentTooLarge(fileSize)
         }
 
         let safeName = ComposerPasteFilePolicy.sanitizedStagingFileName(
@@ -759,6 +819,9 @@ nonisolated enum ComposerPasteFileImporter {
                 attributes: [.protectionKey: FileProtectionType.complete]
             )
             try FileManager.default.copyItem(at: sourceURL, to: stagedURL)
+            guard MediaUploadSourceFiles.isRegularFile(at: stagedURL) else {
+                throw MediaFileUploadFailure.sourceUnavailable
+            }
             try FileManager.default.setAttributes(
                 [.protectionKey: FileProtectionType.complete],
                 ofItemAtPath: stagedURL.path

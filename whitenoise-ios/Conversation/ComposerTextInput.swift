@@ -472,7 +472,8 @@ final class ImagePasteTextView: UITextView {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)),
            UIPasteboard.general.hasImages
-           || UIPasteboard.general.contains(pasteboardTypes: ComposerPasteFilePolicy.pasteboardCheckTypes) {
+           || (onPasteFiles != nil
+               && UIPasteboard.general.contains(pasteboardTypes: ComposerPasteFilePolicy.pasteboardCheckTypes)) {
             return true
         }
         return super.canPerformAction(action, withSender: sender)
@@ -488,14 +489,13 @@ final class ImagePasteTextView: UITextView {
         if let onPasteFiles {
             let providers = pasteboard.itemProviders
             let descriptors = providers.map(ComposerPasteItemDescriptor.init)
-            if case .fileAttachments(let fileIndices, let captionIndices) = ComposerPasteFilePolicy.route(
-                descriptors: descriptors
-            ) {
+            let routed = ComposerPasteFilePolicy.routeWithClassifications(descriptors: descriptors)
+            if case .fileAttachments(let fileIndices, let captionIndices) = routed.route {
                 let items: [ComposerPastedFileItem] = fileIndices.map { index in
                     let provider = providers[index]
                     return ComposerPastedFileItem(
                         provider: provider,
-                        classification: ComposerPasteFilePolicy.classify(descriptors[index]),
+                        classification: routed.classifications[index],
                         suggestedName: provider.suggestedName
                     )
                 }
@@ -534,26 +534,37 @@ final class ImagePasteTextView: UITextView {
 
     private static func captionText(from pasteboard: UIPasteboard, itemIndices: [Int]) -> String? {
         guard !itemIndices.isEmpty else { return nil }
-        let indexSet = IndexSet(itemIndices)
-        let types = [UTType.utf8PlainText.identifier, UTType.plainText.identifier]
-        for type in types {
-            guard let values = pasteboard.values(forPasteboardType: type, inItemSet: indexSet) else {
-                continue
-            }
-            let parts = values.compactMap { value -> String? in
+        let candidateTypes: [(identifier: String, encoding: String.Encoding)] = [
+            (UTType.utf8PlainText.identifier, .utf8),
+            (UTType.plainText.identifier, .utf8),
+            (UTType.utf16PlainText.identifier, .utf16),
+            (UTType.utf16ExternalPlainText.identifier, .utf16),
+            (UTType.url.identifier, .utf8),
+        ]
+        var parts: [String] = []
+        for index in itemIndices {
+            let indexSet = IndexSet(integer: index)
+            for (type, encoding) in candidateTypes {
+                guard let value = pasteboard.values(forPasteboardType: type, inItemSet: indexSet)?.first else {
+                    continue
+                }
+                let extracted: String?
                 if let text = value as? String {
-                    return ComposerImagePasteText.text(string: text, url: nil)
+                    extracted = ComposerImagePasteText.text(string: text, url: nil)
+                } else if let url = value as? URL {
+                    extracted = ComposerImagePasteText.text(string: nil, url: url)
+                } else if let data = value as? Data, let text = String(data: data, encoding: encoding) {
+                    extracted = ComposerImagePasteText.text(string: text, url: nil)
+                } else {
+                    extracted = nil
                 }
-                if let data = value as? Data, let text = String(data: data, encoding: .utf8) {
-                    return ComposerImagePasteText.text(string: text, url: nil)
+                if let extracted {
+                    parts.append(extracted)
+                    break
                 }
-                return nil
-            }
-            if !parts.isEmpty {
-                return parts.joined(separator: "\n")
             }
         }
-        return nil
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 }
 

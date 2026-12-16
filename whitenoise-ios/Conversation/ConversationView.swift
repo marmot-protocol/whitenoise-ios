@@ -4710,8 +4710,12 @@ struct ConversationView: View {
                 presentMaxAttachmentWarning()
             }
             guard !staging.stagedURLs.isEmpty else { return }
-            let beforeCount = composer.mediaDrafts.count
-            let adding = addFileAttachments(staging.stagedURLs, onlyWhileTakingIncomingFiles: true)
+            var addedCount = 0
+            let adding = addFileAttachments(
+                staging.stagedURLs,
+                onlyWhileTakingIncomingFiles: true,
+                onCommitted: { addedCount += 1 }
+            )
             if let adding {
                 _ = await withTaskCancellationHandler {
                     await adding.value
@@ -4720,7 +4724,6 @@ struct ConversationView: View {
                 }
             }
             guard !Task.isCancelled else { return }
-            let addedCount = composer.mediaDrafts.count - beforeCount
             if addedCount > 0 {
                 UIAccessibility.post(
                     notification: .announcement,
@@ -4889,7 +4892,11 @@ struct ConversationView: View {
     }
 
     @discardableResult
-    private func addFileAttachments(_ urls: [URL], onlyWhileTakingIncomingFiles: Bool = false) -> Task<[URL], Never>? {
+    private func addFileAttachments(
+        _ urls: [URL],
+        onlyWhileTakingIncomingFiles: Bool = false,
+        onCommitted: (@MainActor () -> Void)? = nil
+    ) -> Task<[URL], Never>? {
         guard let viewModel, viewModel.canAddMediaAttachments else {
             appState.present(.warning(L10n.string("Media is not available in this group")))
             return nil
@@ -4915,6 +4922,7 @@ struct ConversationView: View {
                 }
             }
             for (index, url) in selected.enumerated() {
+                if Task.isCancelled { return Array(selected[index...]) }
                 let isSecurityScoped = url.startAccessingSecurityScopedResource()
                 defer {
                     if isSecurityScoped {
@@ -4940,8 +4948,15 @@ struct ConversationView: View {
                 }
                 do {
                     let attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
+                    if Task.isCancelled { return Array(selected[index...]) }
                     if onlyWhileTakingIncomingFiles, !composerTakesIncomingFiles { return Array(selected[index...]) }
-                    try appendMediaDraft(attachment)
+                    if attachment.kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
+                        skippedAudio = true
+                        continue
+                    }
+                    if try appendMediaDraft(attachment) {
+                        onCommitted?()
+                    }
                 } catch is CancellationError {
                     return Array(selected[index...])
                 } catch {

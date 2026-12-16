@@ -105,6 +105,16 @@ struct ComposerFilePasteTests {
         )
         #expect(
             ComposerPasteFilePolicy.classify(notesWithFileURL)
+                == .fileURL(fallbackTextTypeIdentifier: nil)
+        )
+
+        let notesWithOpenInPlaceFallback = ComposerPasteItemDescriptor(
+            registeredTypeIdentifiers: [UTType.utf8PlainText.identifier, UTType.fileURL.identifier],
+            openInPlaceTypeIdentifiers: [UTType.utf8PlainText.identifier],
+            suggestedName: "notes.txt"
+        )
+        #expect(
+            ComposerPasteFilePolicy.classify(notesWithOpenInPlaceFallback)
                 == .fileURL(fallbackTextTypeIdentifier: UTType.utf8PlainText.identifier)
         )
 
@@ -269,7 +279,7 @@ struct ComposerFilePasteTests {
         }
         let notesDescriptor = ComposerPasteItemDescriptor(provider: notesProvider)
         let notesClassification = ComposerPasteFilePolicy.classify(notesDescriptor)
-        #expect(notesClassification == .fileURL(fallbackTextTypeIdentifier: UTType.utf8PlainText.identifier))
+        #expect(notesClassification == .fileURL(fallbackTextTypeIdentifier: nil))
 
         let notesItem = ComposerPastedFileItem(
             provider: notesProvider,
@@ -286,7 +296,7 @@ struct ComposerFilePasteTests {
         defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
         #expect(!staging.hadOverflow)
         #expect(staging.firstFailure == nil)
-        #expect(staging.stagedURLs.count == 2)
+        try #require(staging.stagedURLs.count == 2)
 
         let pdfAttachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[0])
         #expect(pdfAttachment.mediaType == "application/pdf")
@@ -547,7 +557,7 @@ struct ComposerFilePasteTests {
         let stagingDir = try #require(staging.stagingDirectory)
         defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
         #expect(staging.firstFailure == nil)
-        #expect(staging.stagedURLs.count == 2)
+        try #require(staging.stagedURLs.count == 2)
 
         let preparedPDF = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[0])
         #expect(preparedPDF.mediaType == "application/pdf")
@@ -593,12 +603,165 @@ struct ComposerFilePasteTests {
         let stagingDir = try #require(staging.stagingDirectory)
         defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
         #expect(staging.firstFailure == nil)
-        #expect(staging.stagedURLs.count == 1)
+        try #require(staging.stagedURLs.count == 1)
 
         let prepared = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[0])
         #expect(prepared.mediaType == "text/plain")
         #expect(prepared.fileName == "notes.txt")
         #expect(prepared.data == fallbackBody)
+    }
+
+    @Test func unreadableFileURLWithFilenameSurrogateDoesNotStageSurrogateText() async throws {
+        let workDir = try makeTemporaryDirectory()
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let missingURL = workDir.appendingPathComponent("missing-notes.txt")
+        let provider = NSItemProvider()
+        provider.suggestedName = "notes.txt"
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .all) { completion in
+            completion(Data(missingURL.absoluteString.utf8), nil)
+            return nil
+        }
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
+            completion(Data("notes.txt".utf8), nil)
+            return nil
+        }
+        let descriptor = ComposerPasteItemDescriptor(provider: provider)
+        let classification = ComposerPasteFilePolicy.classify(descriptor)
+        #expect(classification == .fileURL(fallbackTextTypeIdentifier: nil))
+
+        let staging = await ComposerPasteFileImporter.stageFiles(
+            [ComposerPastedFileItem(provider: provider, classification: classification, suggestedName: "notes.txt")],
+            maxFiles: 10,
+            stagingRoot: stagingRoot
+        )
+        #expect(staging.stagingDirectory == nil)
+        #expect(staging.stagedURLs.isEmpty)
+        #expect((staging.firstFailure as? MediaFileUploadFailure) == .sourceUnavailable)
+        #expect(try remainingItems(in: stagingRoot).isEmpty)
+    }
+
+    @Test func cancelledTransferResumesImmediatelyWhenProviderNeverCallsBack() async throws {
+        let workDir = try makeTemporaryDirectory()
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let pdfURL = workDir.appendingPathComponent("first.pdf")
+        try Data("%PDF-1.4\n%%EOF\n".utf8).write(to: pdfURL)
+        let firstProvider = try #require(NSItemProvider(contentsOf: pdfURL))
+        firstProvider.suggestedName = "first.pdf"
+
+        let started = TestLatch()
+        let silentProvider = NSItemProvider()
+        silentProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.pdf.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { _ in
+            // Intentionally never invoke completion after cancellation.
+            started.signal()
+            return Progress(totalUnitCount: 100)
+        }
+
+        let importTask = Task {
+            await ComposerPasteFileImporter.stageFiles(
+                [
+                    ComposerPastedFileItem(
+                        provider: firstProvider,
+                        classification: .supportedFile(typeIdentifier: UTType.pdf.identifier, kind: .document),
+                        suggestedName: "first.pdf"
+                    ),
+                    ComposerPastedFileItem(
+                        provider: silentProvider,
+                        classification: .supportedFile(typeIdentifier: UTType.pdf.identifier, kind: .document),
+                        suggestedName: "silent.pdf"
+                    ),
+                ],
+                maxFiles: 10,
+                stagingRoot: stagingRoot
+            )
+        }
+        try await started.wait()
+        importTask.cancel()
+
+        let result = await importTask.value
+        #expect(result.stagingDirectory == nil)
+        #expect(result.stagedURLs.isEmpty)
+        #expect(result.firstFailure == nil)
+        #expect(try remainingItems(in: stagingRoot).isEmpty)
+    }
+
+    @Test func unsupportedFileURLDoesNotConsumeLastSlotAndWebURLWithFileSuffixStaysInlineText() async throws {
+        let workDir = try makeTemporaryDirectory()
+        let stagingRoot = workDir.appendingPathComponent("staging-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        // Web URL with document-looking suggestedName stays inline text.
+        let webDescriptor = ComposerPasteItemDescriptor(
+            registeredTypeIdentifiers: [UTType.url.identifier, UTType.utf8PlainText.identifier],
+            openInPlaceTypeIdentifiers: [],
+            suggestedName: "page.html"
+        )
+        #expect(ComposerPasteFilePolicy.classify(webDescriptor) == .inlineText)
+
+        // Stale leftover staging directory is swept on entry.
+        let containerRoot = stagingRoot.appendingPathComponent(
+            ComposerPasteFileImporter.stagingContainerName,
+            isDirectory: true
+        )
+        let staleDir = containerRoot.appendingPathComponent("wn-paste-stale", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -ComposerPasteFileImporter.staleStagingAge - 60)],
+            ofItemAtPath: staleDir.path
+        )
+
+        // URL-only installer.dmg followed by report.pdf with maxFiles == 1 stages the PDF.
+        let dmgURL = workDir.appendingPathComponent("installer.dmg")
+        try Data("dmg".utf8).write(to: dmgURL)
+        let dmgProvider = NSItemProvider()
+        dmgProvider.suggestedName = "installer.dmg"
+        dmgProvider.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .all) { completion in
+            completion(Data(dmgURL.absoluteString.utf8), nil)
+            return nil
+        }
+        let pdfURL = workDir.appendingPathComponent("report.pdf")
+        try Data("%PDF-1.4\n%%EOF\n".utf8).write(to: pdfURL)
+        let pdfProvider = try #require(NSItemProvider(contentsOf: pdfURL))
+        pdfProvider.suggestedName = "report.pdf"
+
+        let staging = await ComposerPasteFileImporter.stageFiles(
+            [
+                ComposerPastedFileItem(
+                    provider: dmgProvider,
+                    classification: .fileURL(fallbackTextTypeIdentifier: nil),
+                    suggestedName: "installer.dmg"
+                ),
+                ComposerPastedFileItem(
+                    provider: pdfProvider,
+                    classification: .supportedFile(typeIdentifier: UTType.pdf.identifier, kind: .document),
+                    suggestedName: "report.pdf"
+                ),
+            ],
+            maxFiles: 1,
+            stagingRoot: stagingRoot
+        )
+        let stagingDir = try #require(staging.stagingDirectory)
+        defer { ComposerPasteFileImporter.removeStagingDirectory(stagingDir) }
+        #expect(!FileManager.default.fileExists(atPath: staleDir.path))
+        #expect(!staging.hadOverflow)
+        if case .unsupportedAttachment = staging.firstFailure as? MediaDraftProcessor.Failure {
+            // Expected unsupported .fileURL failure.
+        } else {
+            Issue.record("Expected unsupportedAttachment failure, got \(String(describing: staging.firstFailure))")
+        }
+        try #require(staging.stagedURLs.count == 1)
+        let prepared = try await MediaDraftProcessor.preparedAttachment(fromFileURL: staging.stagedURLs[0])
+        #expect(prepared.fileName == "report.pdf")
     }
 
     @Test func cancelledTransferDropsLateCompletionOnBackgroundThreadWithoutStaging() async throws {
@@ -758,7 +921,11 @@ struct ComposerFilePasteTests {
     }
 
     private func remainingItems(in directory: URL) throws -> [URL] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let container = directory.appendingPathComponent(
+            ComposerPasteFileImporter.stagingContainerName,
+            isDirectory: true
+        )
+        guard FileManager.default.fileExists(atPath: container.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: container, includingPropertiesForKeys: nil)
     }
 }
