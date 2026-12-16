@@ -116,6 +116,7 @@ struct SharedUserProfileCard: View {
     let user: SharedUser
     let isFromMe: Bool
     let avatarAsset: AvatarAssetFfi?
+    var fallbackRemoteURL: URL? = nil
     let onOpen: () -> Void
 
     private var resolvedKnownName: String? {
@@ -150,7 +151,9 @@ struct SharedUserProfileCard: View {
                 NativeAvatarBubble(
                     seed: user.accountIdHex,
                     title: displayTitle,
-                    asset: avatarAsset
+                    asset: avatarAsset,
+                    ownerAccountIdHex: user.accountIdHex,
+                    fallbackRemoteURL: fallbackRemoteURL
                 )
                 .frame(width: 40, height: 40)
 

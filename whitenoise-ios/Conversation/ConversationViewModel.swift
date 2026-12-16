@@ -880,11 +880,42 @@ final class ConversationViewModel {
         ) ?? !hasPendingInvite
     }
 
-    /// Whether the header offers a tap to load: avatars are held and the chat
-    /// or someone in it has a picture.
+    /// The peer account id when this chat's header avatar represents a person
+    /// (direct message), or nil for a multi-member group avatar.
+    var headerAvatarOwnerAccountIdHex: String? {
+        conversationWindow?.header.selected.peerId
+            ?? (groupDisplay.isDirectMessage ? otherMember : nil)
+    }
+
+    var isHeaderAvatarSuppressedByLockdown: Bool {
+        let viewerRef = appState?.activeAccountRef
+        let viewerIdHex = appState?.activeAccount?.accountIdHex
+        let owner = headerAvatarOwnerAccountIdHex
+        let revealed = (appState?.avatarManualReveals.isChatRevealed(
+            account: viewerRef,
+            groupIdHex: group.groupIdHex
+        ) == true) || (appState?.avatarManualReveals.isProfileRevealed(
+            account: viewerRef,
+            profileAccountIdHex: owner
+        ) == true)
+        return !LockdownModeStore.shared.allowsAvatar(
+            viewerAccountKey: viewerRef,
+            viewerAccountIdHex: viewerIdHex,
+            ownerAccountIdHex: owner,
+            isManuallyRevealed: revealed
+        )
+    }
+
+    /// Whether the header offers a tap to load: avatars are held by a pending
+    /// invite or Lockdown Mode and the chat or someone in it has a picture.
     var offersAvatarReveal: Bool {
-        !showsAvatars && (conversationWindow?.header.avatarAsset != nil || group.imageHashHex != nil
-            || windowIdentities.values.contains { $0.avatarAsset != nil })
+        let hasAnyPicture = conversationWindow?.header.avatarAsset != nil
+            || group.imageHashHex != nil
+            || selectedAvatarURL != nil
+            || windowIdentities.values.contains { $0.avatarAsset != nil }
+        guard hasAnyPicture else { return false }
+        if !showsAvatars { return true }
+        return isHeaderAvatarSuppressedByLockdown
     }
 
     /// MDK holds the avatars of a chat this account left or was removed from,
@@ -909,6 +940,11 @@ final class ConversationViewModel {
 
     func revealAvatars() {
         appState?.pendingInviteAvatarReveals.reveal(account: appState?.activeAccountRef, groupIdHex: group.groupIdHex)
+        appState?.avatarManualReveals.revealChat(
+            account: appState?.activeAccountRef,
+            groupIdHex: group.groupIdHex,
+            directPeerAccountIdHex: headerAvatarOwnerAccountIdHex
+        )
     }
 
     func identityAvatarAsset(for accountId: String) -> AvatarAssetFfi? {
@@ -3361,7 +3397,7 @@ final class ConversationViewModel {
     /// automatic policy a visible row uses, so they are held by the time the
     /// reader reaches them.
     func prefetchMedia(nearVisibleRowKeys visibleRowKeys: Set<String>) {
-        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else {
+        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.canAutoDownloadAny(.image) else {
             mediaPrefetcher.update(candidates: [])
             return
         }
@@ -3370,7 +3406,21 @@ final class ConversationViewModel {
             rowKeys: rows.lazy.map(\.rowFrameKey), visibleRowKeys: visibleRowKeys
         ) else { return }
         let candidates = TimelineMediaLookahead.rowIndices(rowCount: rows.count, visible: visible)
-            .flatMap { prefetchableImages(in: rows[$0]) }
+            .flatMap { index -> [MessageMediaAttachment] in
+                let row = rows[index]
+                if case .message(let record, _) = row.kind {
+                    guard MediaAutoDownloadStore.shared.shouldAutoDownload(
+                        .image,
+                        senderAccountIdHex: record.sender,
+                        isFromMe: MessageOwnership.isMine(
+                            direction: record.direction,
+                            sender: record.sender,
+                            myAccountId: myAccountId
+                        )
+                    ) else { return [] }
+                }
+                return prefetchableImages(in: row)
+            }
         mediaPrefetcher.update(candidates: candidates)
     }
 

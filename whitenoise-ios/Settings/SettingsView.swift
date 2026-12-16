@@ -8,8 +8,7 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
     case notifications
     case appearance
     case privacyAndSecurity
-    case dataUsage
-    case manageStorage
+    case dataAndStorage
     case relays
     case aiAgents
     case support
@@ -24,8 +23,7 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
         case .notifications: "Notifications"
         case .appearance: "Appearance"
         case .privacyAndSecurity: "Privacy & Security"
-        case .dataUsage: "Data Usage"
-        case .manageStorage: "Manage Storage"
+        case .dataAndStorage: "Data & Storage"
         case .relays: "Relays"
         case .aiAgents: "AI Agents"
         case .support: "Chat with support"
@@ -42,8 +40,7 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
         case .notifications: "bell"
         case .appearance: "circle.lefthalf.filled"
         case .privacyAndSecurity: "hand.raised"
-        case .dataUsage: "externaldrive"
-        case .manageStorage: "internaldrive"
+        case .dataAndStorage: "externaldrive"
         case .relays: "antenna.radiowaves.left.and.right"
         case .aiAgents: "sparkles"
         case .support: "message"
@@ -102,11 +99,16 @@ struct SettingsView: View {
                 .profile,
                 .profileKeys,
                 .devices,
+            ])
+
+            destinationSection([
                 .notifications,
                 .appearance,
+            ])
+
+            destinationSection([
                 .privacyAndSecurity,
-                .dataUsage,
-                .manageStorage,
+                .dataAndStorage,
                 .relays,
                 .aiAgents,
             ])
@@ -406,8 +408,7 @@ struct SettingsView: View {
         case .notifications: NotificationSettingsView()
         case .appearance: AppearanceSettingsView()
         case .privacyAndSecurity: PrivacySecuritySettingsView()
-        case .dataUsage: DataAndStorageView()
-        case .manageStorage: ManageStorageView()
+        case .dataAndStorage: DataAndStorageView()
         case .relays: RelaysView()
         case .aiAgents: AIAgentsSettingsView()
         case .support: EmptyView() // Support resolves its destination before pushing.

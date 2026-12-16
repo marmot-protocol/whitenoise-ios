@@ -54,6 +54,29 @@ struct MediaAutoDownloadMatrixTests {
         #expect(legacy?.level(for: .document) == .never)
     }
 
+    @Test @MainActor func mediaScopesAndContactChangesInvalidateVisibleAndHeldLoads() throws {
+        let suite = "MediaPolicyTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let mode = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let store = MediaAutoDownloadStore(defaults: defaults, lockdownMode: mode)
+        let account = String(repeating: "a", count: 64)
+        store.setActiveAccount(account)
+
+        let initial = store.attachmentPolicyRevision
+        mode.setAvatarScope(.contacts)
+        let contactsOnly = store.attachmentPolicyRevision
+        #expect(contactsOnly != initial)
+        mode.setAttachmentScope(.contacts)
+        let beforeContact = store.attachmentPolicyRevision
+        let held = store.attachmentPolicyRevision(allowingAutomaticLoads: false)
+        #expect(beforeContact != contactsOnly)
+        mode.updateContacts([String(repeating: "b", count: 64)], forAccountIdHex: account)
+        #expect(store.attachmentPolicyRevision != beforeContact)
+        #expect(store.attachmentPolicyRevision(allowingAutomaticLoads: false) != held)
+        #expect(store.attachmentPolicyRevision(allowingAutomaticLoads: false) != store.attachmentPolicyRevision)
+    }
+
     @Test @MainActor func freshNativePermissionRestartsVisibleAutomaticLoads() {
         let suiteName = "media-permission-refresh-\(UUID())"
         let defaults = UserDefaults(suiteName: suiteName)!

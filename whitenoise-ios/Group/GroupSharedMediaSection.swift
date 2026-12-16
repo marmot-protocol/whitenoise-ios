@@ -7,6 +7,8 @@ nonisolated struct GroupSharedMediaItem: Identifiable, Equatable {
     let timestamp: UInt64
     /// Owning message, when the record carries one — powers jump-to-message.
     let messageIdHex: String?
+    /// Author pubkey hex, when available, for per-sender auto-download scopes.
+    var senderAccountIdHex: String? = nil
 
     var isVisual: Bool {
         attachment.isImage || attachment.isVideo
@@ -50,7 +52,8 @@ nonisolated enum GroupSharedMediaPresentation {
                 case .accepted(let slot, _), .rejected(let slot, _): index = slot
                 }
                 return GroupSharedMediaItem(id: "\(entry.messageIdHex):\(index)", attachment: attachment,
-                    timestamp: entry.timelineAt, messageIdHex: entry.messageIdHex)
+                    timestamp: entry.timelineAt, messageIdHex: entry.messageIdHex,
+                    senderAccountIdHex: entry.sender)
             }
         }
     }
@@ -82,7 +85,8 @@ nonisolated enum GroupSharedMediaPresentation {
                 id: ownerID,
                 attachment: attachment,
                 timestamp: max(record.recordedAt, record.receivedAt),
-                messageIdHex: record.messageIdHex.isEmpty ? nil : record.messageIdHex
+                messageIdHex: record.messageIdHex.isEmpty ? nil : record.messageIdHex,
+                senderAccountIdHex: record.sender
             )
         }
         .sorted { lhs, rhs in
@@ -360,6 +364,7 @@ struct GroupSharedMediaSection: View {
                 ForEach(visualItems.prefix(Self.previewCount)) { item in
                     GroupSharedMediaThumbnail(
                         item: item.attachment,
+                        senderAccountIdHex: item.senderAccountIdHex,
                         onLoadMedia: onLoadMedia
                     ) { initialData in
                         let attachments = visualItems.map(\.attachment)
@@ -417,9 +422,11 @@ nonisolated struct GroupSharedMediaThumbnailLoadGate: Equatable {
 
 struct GroupSharedMediaThumbnail: View {
     let item: MessageMediaAttachment
+    var senderAccountIdHex: String? = nil
     let onLoadMedia: ConversationMediaLoader
     let onOpen: (Data?) -> Void
 
+    @Environment(AppState.self) private var appState: AppState?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @State private var thumbnail: UIImage?
@@ -509,17 +516,29 @@ struct GroupSharedMediaThumbnail: View {
         }
         .task(id: [item.id, MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)]) {
             let hasCached = restoreCachedThumbnail()
+            let senderIsMe = senderAccountIdHex.map { sender in
+                guard let myId = appState?.activeAccount?.accountIdHex else { return false }
+                return sender.caseInsensitiveCompare(myId) == .orderedSame
+            } ?? false
             if item.isVideo {
                 _ = await onLoadMedia.prefetchVideo(
                     item,
                     isVisible: true,
-                    allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.video)
+                    allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
+                        .video,
+                        senderAccountIdHex: senderAccountIdHex,
+                        isFromMe: senderIsMe
+                    )
                 )
                 return
             }
             guard !hasCached else { return }
             let autoDownloadAllowed = allowsAutomaticMediaLoads
-                && MediaAutoDownloadStore.shared.shouldAutoDownload(.image)
+                && MediaAutoDownloadStore.shared.shouldAutoDownload(
+                    .image,
+                    senderAccountIdHex: senderAccountIdHex,
+                    isFromMe: senderIsMe
+                )
             guard let demand = GroupSharedMediaThumbnailDemand.onAppear(autoDownloadAllowed: autoDownloadAllowed) else {
                 awaitingManualDownload = !didFail
                 return

@@ -114,10 +114,14 @@ struct DeveloperToolsSettingsView: View {
                         get: { appState.streamingDebugMode },
                         set: { appState.streamingDebugMode = $0 }
                     ))
+                    WNToggle("Simulate Lockdown Mode", isOn: Binding(
+                        get: { LockdownModeStore.shared.isSimulated },
+                        set: { LockdownModeStore.shared.setSimulated($0) }
+                    ))
                 } header: {
                     Text("Chat Debugging")
                 } footer: {
-                    Text("Chat Debug Mode adds technical conversation details intended for development and testing.")
+                    Text("Chat Debug Mode adds technical conversation details. Simulate Lockdown Mode applies Lockdown Mode media, avatar, link preview, and GIF restrictions on this device for testing.")
                 }
 
                 Section {

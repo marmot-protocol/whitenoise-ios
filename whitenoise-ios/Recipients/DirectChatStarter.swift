@@ -163,6 +163,7 @@ final class DirectChatStarter {
             accountRef: accountRef,
             peerAccountId: memberRef
         )
+        appState.attachmentPolicyBridge.refreshContactsIfChanged()
         let row = try? await client.chatListRow(accountRef: accountRef, groupIdHex: groupIdHex)
         return StartedDirectChat(groupIdHex: groupIdHex, chatListRow: row ?? nil)
     }
