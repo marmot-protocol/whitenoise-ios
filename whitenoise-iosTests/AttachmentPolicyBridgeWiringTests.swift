@@ -687,7 +687,7 @@ struct AttachmentPolicyBridgeWiringTests {
         #expect(bridge.isAttached(to: runtime))
     }
 
-    @Test func refreshContactsIfChangedTriggersResyncOnlyWhenContactsChange() async throws {
+    @Test func refreshContactsIfChangedHandlesUnchangedChangedFailureAndRecovery() async throws {
         let peerA = String(repeating: "1", count: 64)
         let peerB = String(repeating: "2", count: 64)
 
@@ -703,18 +703,48 @@ struct AttachmentPolicyBridgeWiringTests {
         let bridge = AttachmentPolicyBridge(permissions: { permissions })
 
         try await bridge.synchronize(runtime)
+        #expect(runtime.begun.count == 1)
         #expect(runtime.grants.count == 1)
         #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == [peerA, peerB])
 
-        // Leaving the direct chat changes the resolved contacts set and triggers a resync.
+        // 1. Unchanged contacts: checks accounts without revoking or re-granting.
+        let listingsBeforeUnchanged = runtime.listings
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.listings > listingsBeforeUnchanged)
+        #expect(runtime.begun.count == 1)
+        #expect(runtime.grants.count == 1)
+        #expect(bridge.isAttached(to: runtime))
+
+        // 2. Leaving the direct chat changes the resolved contacts set and triggers a resync.
         runtime.presentedChatsByAccount[Self.alice.accountIdHex] = PresentedChatListSnapshotFfi(
             rows: [presentedDirectRow(groupId: "g1", peerId: peerB, pending: false, membership: .left)],
             presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 2)
         )
-        bridge.refreshContactsIfChanged()
-        try await eventually { runtime.grants.count == 2 }
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.begun.count == 2)
+        #expect(runtime.grants.count == 2)
         #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [peerA])
         #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == [peerA])
+
+        // 3. A read failure during refresh routes through fail-closed revocation (no grant, unreconciled).
+        runtime.failingFollows = [Self.alice.accountIdHex]
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.begun.count == 3)
+        #expect(runtime.grants.count == 2)
+        #expect(!bridge.isAttached(to: runtime))
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [peerA])
+
+        // 4. Once the transient error clears, refresh heals reconciliation even if contacts are unchanged.
+        runtime.failingFollows = []
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.grants.count == 3)
+        #expect(bridge.isAttached(to: runtime))
+
+        // 5. Leaving MDK `.contacts` scope clears MDK's trustedFetchSenders allowlist.
+        permissions.syncsMDKTrust = false
+        try await bridge.synchronize(runtime)
+        #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == [])
+        #expect(bridge.isAttached(to: runtime))
     }
 
     @Test func scopeChangeMidFetchPolicyWritePreservesBaselineAndRestoresIt() async throws {
@@ -1071,10 +1101,12 @@ private final class FakePermissionSource: AttachmentPermissionSource {
     private(set) var appliedCount = 0
     var networkClass: RuntimeNetworkClassFfi = .unmetered
     var syncsContacts = false
+    var syncsMDKTrust: Bool?
     private(set) var syncedContacts: [String: Set<String>] = [:]
 
     var runtimeNetworkClass: RuntimeNetworkClassFfi { networkClass }
     var needsContactsSync: Bool { syncsContacts }
+    var needsMDKTrustedSendersSync: Bool { syncsMDKTrust ?? syncsContacts }
 
     func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyUpdate {
         _ = accountID

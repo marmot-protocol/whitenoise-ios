@@ -43,6 +43,7 @@ nonisolated struct AutomaticFetchPolicyUpdate: Equatable, Sendable {
 protocol AttachmentPermissionSource: AnyObject {
     var runtimeNetworkClass: RuntimeNetworkClassFfi { get }
     var needsContactsSync: Bool { get }
+    var needsMDKTrustedSendersSync: Bool { get }
     func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyUpdate
     func didApplyAutomaticFetchPolicy(accountID: String, clearsBaseline: Bool)
     func cachedLockdownContacts(forAccountIdHex accountIdHex: String) -> Set<String>?
@@ -52,6 +53,7 @@ protocol AttachmentPermissionSource: AnyObject {
 
 extension AttachmentPermissionSource {
     var needsContactsSync: Bool { false }
+    var needsMDKTrustedSendersSync: Bool { needsContactsSync }
     func didApplyAutomaticFetchPolicy(accountID: String, clearsBaseline: Bool) {}
     func cachedLockdownContacts(forAccountIdHex accountIdHex: String) -> Set<String>? { nil }
     func updateLockdownContacts(_ contacts: Set<String>, forAccountIdHex accountIdHex: String, accountLabel: String?) {}
@@ -130,46 +132,65 @@ final class AttachmentPolicyBridge {
     }
 
     /// Re-checks follows and accepted 1-on-1 chats when any setting uses the
-    /// `.contacts` scope, triggering a full policy/trust reconciliation only
-    /// when the resolved set differs from the cached contacts (or hasn't been
-    /// cached yet).
-    func refreshContactsIfChanged() {
+    /// `.contacts` scope, triggering a full policy/trust reconciliation when:
+    /// - the prior sync failed to reconcile (`reconciledClient !== client`),
+    /// - any read fails (fail-closed: routes through revocation), or
+    /// - the resolved contacts set differs from the cached contacts.
+    @discardableResult
+    func refreshContactsIfChanged() -> Task<Void, Never>? {
         guard clientAcceptsPolicyChanges,
               let client = currentClient,
-              permissions().needsContactsSync else { return }
+              permissions().needsContactsSync else { return nil }
         let epoch = detachEpoch
         contactsRefreshTask?.cancel()
-        contactsRefreshTask = Task { @MainActor [weak self, weak client] in
+        if reconciledClient !== client {
+            let syncTask = schedule(client, beforeStart: false, updatedLimits: nil)
+            let task = Task { @MainActor in
+                _ = try? await syncTask.value
+            }
+            contactsRefreshTask = task
+            return task
+        }
+        let task = Task { @MainActor [weak self, weak client] in
             guard let self, let client,
                   !Task.isCancelled,
                   self.detachEpoch == epoch,
                   self.clientAcceptsPolicyChanges,
                   self.currentClient === client,
                   self.permissions().needsContactsSync else { return }
-            guard let accounts = try? await client.listAccounts() else { return }
-            var changed = false
-            for account in accounts where !account.signedOut {
-                guard !Task.isCancelled,
-                      self.detachEpoch == epoch,
-                      self.currentClient === client else { return }
-                let checkpoint = try? await client.onboardingSnapshot(accountID: account.accountIdHex)
-                guard Self.configures(onboardingReady: checkpoint?.ready) else { continue }
-                guard let resolved = try? await Self.resolveContacts(client: client, accountRef: account.accountIdHex) else {
-                    continue
+            var needsResync = false
+            do {
+                let accounts = try await client.listAccounts()
+                for account in accounts where !account.signedOut {
+                    try Task.checkCancellation()
+                    guard self.detachEpoch == epoch,
+                          self.currentClient === client else { return }
+                    let checkpoint = try await client.onboardingSnapshot(accountID: account.accountIdHex)
+                    guard Self.configures(onboardingReady: checkpoint?.ready) else { continue }
+                    let resolved = try await Self.resolveContacts(client: client, accountRef: account.accountIdHex)
+                    if self.permissions().cachedLockdownContacts(forAccountIdHex: account.accountIdHex) != resolved {
+                        needsResync = true
+                        break
+                    }
                 }
-                if self.permissions().cachedLockdownContacts(forAccountIdHex: account.accountIdHex) != resolved {
-                    changed = true
-                    break
-                }
+            } catch is CancellationError {
+                return
+            } catch {
+                // Fail closed: route refresh errors through revocation and
+                // reconciliation rather than keeping stale download permissions.
+                needsResync = true
             }
-            guard changed,
+            guard needsResync,
                   !Task.isCancelled,
                   self.detachEpoch == epoch,
                   self.clientAcceptsPolicyChanges,
                   self.currentClient === client,
                   self.permissions().needsContactsSync else { return }
-            self.policyDidChange()
+            let syncTask = self.schedule(client, beforeStart: false, updatedLimits: nil)
+            _ = try? await syncTask.value
         }
+        contactsRefreshTask = task
+        return task
     }
 
     func isAttached(to client: any AttachmentPolicyRuntime) -> Bool {
@@ -287,17 +308,24 @@ final class AttachmentPolicyBridge {
                                                                  policy: update.policy)
                 }
                 guard !Task.isCancelled, revision == event, currentClient === client else { continue }
-                if !beforeStart, permissions().needsContactsSync {
-                    let contacts: Set<String>
+                if !beforeStart {
+                    let syncsContacts = permissions().needsContactsSync
+                    let syncsMDKTrust = permissions().needsMDKTrustedSendersSync
                     do {
-                        contacts = try await Self.resolveContacts(client: client, accountRef: account.accountIdHex)
+                        let resolvedContacts: Set<String>? = if syncsContacts {
+                            try await Self.resolveContacts(client: client, accountRef: account.accountIdHex)
+                        } else {
+                            nil
+                        }
                         guard !Task.isCancelled, revision == event, currentClient === client else { continue }
+                        let desiredMDKTrusted: Set<String> = syncsMDKTrust ? (resolvedContacts ?? []) : []
                         let currentTrusted = try await client.trustedFetchSenders(accountRef: account.accountIdHex)
                         let existingSet = Set(currentTrusted.map { $0.lowercased() })
                         // Remove stale trusted senders before adding new ones so a
                         // partial failure fails conservative rather than leaving a
-                        // former contact trusted.
-                        for pubkey in existingSet.subtracting(contacts).sorted() {
+                        // former contact trusted (or leaving trusted senders behind
+                        // after leaving `.contacts` mode).
+                        for pubkey in existingSet.subtracting(desiredMDKTrusted).sorted() {
                             try Task.checkCancellation()
                             guard revision == event, currentClient === client else { break }
                             _ = try await client.setTrustedFetchSender(
@@ -306,13 +334,21 @@ final class AttachmentPolicyBridge {
                                 trusted: false
                             )
                         }
-                        for pubkey in contacts.subtracting(existingSet).sorted() {
+                        for pubkey in desiredMDKTrusted.subtracting(existingSet).sorted() {
                             try Task.checkCancellation()
                             guard revision == event, currentClient === client else { break }
                             _ = try await client.setTrustedFetchSender(
                                 accountRef: account.accountIdHex,
                                 publicKeyHex: pubkey,
                                 trusted: true
+                            )
+                        }
+                        guard !Task.isCancelled, revision == event, currentClient === client else { continue }
+                        if let resolvedContacts {
+                            permissions().updateLockdownContacts(
+                                resolvedContacts,
+                                forAccountIdHex: account.accountIdHex,
+                                accountLabel: account.label
                             )
                         }
                     } catch is CancellationError {
@@ -324,11 +360,6 @@ final class AttachmentPolicyBridge {
                         continue
                     }
                     guard !Task.isCancelled, revision == event, currentClient === client else { continue }
-                    permissions().updateLockdownContacts(
-                        contacts,
-                        forAccountIdHex: account.accountIdHex,
-                        accountLabel: account.label
-                    )
                 }
                 let existingFetchPolicy = try await client.automaticFetchPolicy(accountRef: account.accountIdHex)
                 let fetchUpdate = permissions().automaticFetchPolicy(

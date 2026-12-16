@@ -504,54 +504,90 @@ struct LockdownModeTests {
             )
         }
 
+        // Only mixed avatar/attachment scopes enable non-manual fallback; default
+        // `.acceptedChats/.acceptedChats` preserves MDK's `TrustedServersOnly` host policy.
+        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .acceptedChats, attachmentScope: .acceptedChats))
+        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .off, attachmentScope: .off))
+        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .contacts, attachmentScope: .contacts))
+        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .acceptedChats, attachmentScope: .off))
+        #expect(AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .acceptedChats, attachmentScope: .contacts))
+        #expect(AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .contacts, attachmentScope: .acceptedChats))
+
         // Blocked accounts never fetch explicitly, even on manual reveal.
         #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.heldForBlockedAccount), hasFallbackSource: true
+            asset: asset(.heldForBlockedAccount), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
         #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.blocked), hasFallbackSource: true
+            asset: asset(.blocked), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
 
         // Pending/unaccepted chats (`requestsAssets == false`) never fetch explicitly.
         #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: false, isManuallyRevealed: true,
-            asset: asset(.heldForPolicy), hasFallbackSource: true
+            asset: asset(.heldForPolicy), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
 
         // Disallowed scope (`allowsAvatar == false`) never fetches explicitly.
         #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: false, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.heldForPolicy), hasFallbackSource: true
+            asset: asset(.heldForPolicy), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
 
-        // Scope-allowed avatar held by MDK policy (`.heldForPolicy`) fetches explicitly without needing manual tap.
+        // Default `.acceptedChats/.acceptedChats` (`usesMixedAvatarFallback == false`) never
+        // overrides MDK's `TrustedServersOnly` host policy without an explicit tap.
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(.heldForPolicy), hasFallbackSource: true,
+            usesMixedAvatarFallback: false, policyReconciled: true, isOnline: true
+        ))
+
+        // Mixed scope held by MDK policy fetches only while policy is reconciled and online.
         #expect(AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.heldForPolicy), hasFallbackSource: true
+            asset: asset(.heldForPolicy), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(.heldForPolicy), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: false, isOnline: true
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(.heldForPolicy), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: false
         ))
 
         // Idle/queued MDK avatar without manual reveal waits for MDK rather than double-fetching.
         #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.idle), hasFallbackSource: true
+            asset: asset(.idle), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
         #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.fetching), hasFallbackSource: true
+            asset: asset(.fetching), hasFallbackSource: true,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
 
-        // Manual reveal triggers explicit fetch even if MDK is idle under `.restricted`.
+        // Manual reveal triggers explicit fetch even under `.restricted` / non-mixed scope.
         #expect(AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.idle), hasFallbackSource: true
+            asset: asset(.idle), hasFallbackSource: true,
+            usesMixedAvatarFallback: false, policyReconciled: true, isOnline: true
         ))
 
         // Without a fallback source URL/hash, never attempts explicit fetch.
         #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
             allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.heldForPolicy), hasFallbackSource: false
+            asset: asset(.heldForPolicy), hasFallbackSource: false,
+            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
         ))
     }
 

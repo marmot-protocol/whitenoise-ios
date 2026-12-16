@@ -202,10 +202,12 @@ final class MediaAutoDownloadStore {
     var isRestrictedByLockdownMode: Bool { lockdownMode.attachmentScope == .off }
     var lockdownAvatarScope: MediaAutoLoadScope { lockdownMode.avatarScope }
     var lockdownAttachmentScope: MediaAutoLoadScope { lockdownMode.attachmentScope }
-    var needsContactsSync: Bool {
+    var needsMDKTrustedSendersSync: Bool {
         lockdownMode.avatarScope == .contacts
             || lockdownMode.attachmentScope == .contacts
-            || externalContactsSyncNeeded()
+    }
+    var needsContactsSync: Bool {
+        needsMDKTrustedSendersSync || externalContactsSyncNeeded()
     }
 
     func cachedLockdownContacts(forAccountIdHex accountIdHex: String) -> Set<String>? {
