@@ -14,7 +14,8 @@ nonisolated enum ContentSanitizer {
     static let maxReactionLength = 8
     static let maxImageURLLength = 2048
 
-    private static let blankLineRunRegex = try! NSRegularExpression(pattern: "\n{3,}")
+    private static let whitespacesAndNewlines = CharacterSet.whitespacesAndNewlines
+    private static let ipv6Brackets = CharacterSet(charactersIn: "[]")
     private static let scalarBudgetMultiplier = 8
     static let maxMessageScalars = maxMessageLength * scalarBudgetMultiplier
 
@@ -23,16 +24,31 @@ nonisolated enum ContentSanitizer {
     /// Returns nil when nothing renderable remains.
     static func singleLine(_ raw: String?, maxLength: Int) -> String? {
         guard let raw else { return nil }
+        if isCleanSingleLineASCII(raw, maxLength: maxLength) {
+            return raw
+        }
         let collapsed = collapsedSingleLine(raw)
         guard !collapsed.isEmpty else { return nil }
         return boundedPrefix(collapsed, maxGraphemes: maxLength)
     }
 
     private static func collapsedSingleLine(_ raw: String) -> String {
-        stripUnsafe(raw)
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        var result = String.UnicodeScalarView()
+        result.reserveCapacity(min(raw.utf8.count, 256))
+        var pendingSpace = false
+        for scalar in raw.unicodeScalars {
+            guard keepsTextScalar(scalar) else { continue }
+            if isWhitespaceOrNewline(scalar) {
+                pendingSpace = !result.isEmpty
+                continue
+            }
+            if pendingSpace {
+                result.append(" ")
+                pendingSpace = false
+            }
+            result.append(scalar)
+        }
+        return String(result)
     }
 
     /// Compact peer-controlled text used in previews, filenames, and other
@@ -57,15 +73,24 @@ nonisolated enum ContentSanitizer {
     }()
 
     static func messagePreviewLine(_ raw: String, maxLength: Int) -> String? {
+        if isCleanSingleLineASCII(raw, maxLength: maxLength) {
+            return raw
+        }
+        let collapsed = collapsedSingleLine(raw)
         var remainingScalars = maxLength * scalarBudgetMultiplier
-        let prefix = collapsedSingleLine(raw).prefix(maxLength).prefix { character in
+        let prefix = collapsed.prefix(maxLength).prefix { character in
             remainingScalars -= character.unicodeScalars.count
             return remainingScalars >= 0
         }
         guard !prefix.isEmpty else { return nil }
-        let line = String(prefix)
+        let line = prefix.endIndex == collapsed.endIndex ? collapsed : String(prefix)
         guard line.unicodeScalars.contains(where: isInvisibleFormat) else { return line }
-        let text = String(String.UnicodeScalarView(line.unicodeScalars.filter { !isInvisibleBlank($0) }))
+        let text: String
+        if line.unicodeScalars.contains(where: isInvisibleBlank) {
+            text = String(String.UnicodeScalarView(line.unicodeScalars.filter { !isInvisibleBlank($0) }))
+        } else {
+            text = line
+        }
         let visible = previewFormatRegex.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1"
         )
@@ -86,12 +111,10 @@ nonisolated enum ContentSanitizer {
     /// the stricter policy lives here rather than being folded into the shared
     /// path. Returns nil when nothing renderable remains.
     static func relayDisplayLine(_ raw: String?, maxLength: Int) -> String? {
-        guard let collapsed = singleLine(raw, maxLength: maxLength) else { return nil }
-        let stripped = String(String.UnicodeScalarView(
-            collapsed.unicodeScalars.filter { !isInvisibleFormat($0) }
-        ))
-        guard !stripped.isEmpty else { return nil }
-        return stripped
+        guard let line = singleLine(raw, maxLength: maxLength), !line.isEmpty else { return nil }
+        guard line.unicodeScalars.contains(where: isInvisibleFormat) else { return line }
+        let stripped = line.unicodeScalars.filter { !isInvisibleFormat($0) }
+        return stripped.isEmpty ? nil : String(String.UnicodeScalarView(stripped))
     }
 
     /// True for invisible Unicode characters that have no place in names or a
@@ -99,7 +122,8 @@ nonisolated enum ContentSanitizer {
     /// always-invisible letter/blank scalars that are not classified as format.
     /// Whitespace is already collapsed away by `singleLine` before this runs.
     private static func isInvisibleFormat(_ scalar: UnicodeScalar) -> Bool {
-        scalar.properties.generalCategory == .format || isInvisibleBlank(scalar)
+        if scalar.value < 0x80 { return false }
+        return scalar.properties.generalCategory == .format || isInvisibleBlank(scalar)
     }
 
     private static func isInvisibleBlank(_ scalar: UnicodeScalar) -> Bool {
@@ -127,8 +151,7 @@ nonisolated enum ContentSanitizer {
         guard let raw else { return nil }
         // Clamp runs of blank lines so an "about" field can't flood the UI with
         // vertical whitespace (#60), matching the message-body policy.
-        let cleaned = clampBlankLineRuns(stripUnsafe(raw))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = trimmingOuterWhitespace(clampBlankLineRuns(stripUnsafe(raw)))
         guard !cleaned.isEmpty else { return nil }
         return boundedPrefix(cleaned, maxGraphemes: maxLength)
     }
@@ -137,14 +160,51 @@ nonisolated enum ContentSanitizer {
     /// newlines to a single blank line. Normalizing first means `\r\n` and `\r`
     /// sequences can't slip past the `\n{3,}` clamp.
     private static func clampBlankLineRuns(_ s: String) -> String {
-        let normalized = s
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        return blankLineRunRegex.stringByReplacingMatches(
-            in: normalized,
-            range: NSRange(normalized.startIndex..., in: normalized),
-            withTemplate: "\n\n"
-        )
+        guard needsBlankLineClamping(s) else { return s }
+
+        // Foundation can leave a CR in place before a combining mark.
+        // After Foundation normalization, only collapse runs of LF.
+        let input: String
+        let useFoundation = s.utf8.contains(0x0D) && !s.utf8.allSatisfy { $0 < 0x80 }
+        if useFoundation {
+            input = s.replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+        } else {
+            input = s
+        }
+        var output: [UInt8] = []
+        output.reserveCapacity(input.utf8.count)
+        var previousWasCR = false
+        var consecutiveLF = 0
+        for byte in input.utf8 {
+            let isCRLF = previousWasCR && byte == 0x0A
+            previousWasCR = !useFoundation && byte == 0x0D
+            if isCRLF { continue }
+            if previousWasCR || byte == 0x0A {
+                guard consecutiveLF < 2 else { continue }
+                consecutiveLF += 1
+                output.append(0x0A)
+            } else {
+                consecutiveLF = 0
+                output.append(byte)
+            }
+        }
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    private static func needsBlankLineClamping(_ s: String) -> Bool {
+        var consecutiveLF = 0
+        for byte in s.utf8 {
+            if byte == 0x0A {
+                consecutiveLF += 1
+                if consecutiveLF >= 3 { return true }
+            } else if byte == 0x0D {
+                return true
+            } else {
+                consecutiveLF = 0
+            }
+        }
+        return false
     }
 
     /// Message body: multi-line-safe. Strips control/bidi (Trojan-Source
@@ -154,8 +214,7 @@ nonisolated enum ContentSanitizer {
     /// length. Returns "" (not nil) so the bubble renders without optional
     /// handling at the call site.
     static func messageBody(_ raw: String) -> String {
-        let trimmed = clampBlankLineRuns(stripUnsafe(raw))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimmingOuterWhitespace(clampBlankLineRuns(stripUnsafe(raw)))
         return boundedPrefix(trimmed, maxGraphemes: maxMessageLength)
     }
 
@@ -173,7 +232,7 @@ nonisolated enum ContentSanitizer {
     /// emoji sequences (#70). Non-optional so the reaction chip renders without
     /// optional handling.
     static func reactionEmoji(_ raw: String) -> String {
-        let stripped = stripUnsafe(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmingOuterWhitespace(stripUnsafe(raw))
         return boundedPrefix(stripped, maxGraphemes: maxReactionLength)
     }
 
@@ -183,7 +242,7 @@ nonisolated enum ContentSanitizer {
     /// never dereferences something dangerous.
     static func imageURL(_ raw: String?) -> URL? {
         guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimmingOuterWhitespace(raw)
         // Bound the peer-controlled string before any parsing. A hostile relay
         // can publish a multi-megabyte `picture`/`avatarUrl`; cap it first so we
         // reject early instead of percent-decoding and host-parsing arbitrary
@@ -210,11 +269,7 @@ nonisolated enum ContentSanitizer {
 
     static func profileAddress(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let collapsed = stripUnsafe(raw)
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let collapsed = collapsedSingleLine(raw)
         guard !collapsed.isEmpty, collapsed.utf8.count <= maxProfileAddressLength else { return nil }
 
         let parts = collapsed.split(separator: "@", omittingEmptySubsequences: false)
@@ -246,7 +301,7 @@ nonisolated enum ContentSanitizer {
 
     private static func isNonPublicHost(_ host: String) -> Bool {
         let normalized = host
-            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .trimmingCharacters(in: ipv6Brackets)
             .lowercased()
         let canonical = strippingTrailingRootDots(normalized)
 
@@ -559,18 +614,71 @@ nonisolated enum ContentSanitizer {
     /// whitespace) so callers can collapse or keep them as appropriate — the
     /// dangerous controls are the *other* C0/C1 codepoints.
     private static func stripUnsafe(_ s: String) -> String {
-        String(String.UnicodeScalarView(s.unicodeScalars.filter(keepsTextScalar)))
+        guard !s.unicodeScalars.allSatisfy(keepsTextScalar) else { return s }
+        return String(String.UnicodeScalarView(s.unicodeScalars.filter(keepsTextScalar)))
     }
 
     /// Uses the same filter as textRun, stopping as soon as there is visible text.
     static func hasNonWhitespaceText(_ text: String) -> Bool {
-        text.unicodeScalars.contains { keepsTextScalar($0) && !CharacterSet.whitespacesAndNewlines.contains($0) }
+        text.unicodeScalars.contains { keepsTextScalar($0) && !isWhitespaceOrNewline($0) }
+    }
+
+    private static func isWhitespaceOrNewline(_ scalar: Unicode.Scalar) -> Bool {
+        let value = scalar.value
+        if value < 0x80 {
+            return value == 0x20 || (0x09...0x0D).contains(value)
+        }
+        return whitespacesAndNewlines.contains(scalar)
+    }
+
+    private static func trimmingOuterWhitespace(_ s: String) -> String {
+        let scalars = s.unicodeScalars
+        var start = scalars.startIndex
+        while start < scalars.endIndex && isWhitespaceOrNewline(scalars[start]) {
+            start = scalars.index(after: start)
+        }
+        if start == scalars.endIndex {
+            return ""
+        }
+        var end = scalars.endIndex
+        while end > start {
+            let previous = scalars.index(before: end)
+            guard isWhitespaceOrNewline(scalars[previous]) else { break }
+            end = previous
+        }
+        if start == scalars.startIndex && end == scalars.endIndex {
+            return s
+        }
+        return String(scalars[start..<end])
+    }
+
+    /// True when `raw` is non-empty printable ASCII within `maxLength` with no
+    /// leading/trailing spaces and no consecutive spaces. Such strings are
+    /// guaranteed unchanged by `stripUnsafe`, whitespace collapsing,
+    /// `isInvisibleFormat` stripping, and `boundedPrefix`.
+    private static func isCleanSingleLineASCII(_ raw: String, maxLength: Int) -> Bool {
+        let utf8 = raw.utf8
+        guard maxLength > 0, !utf8.isEmpty, utf8.count <= maxLength else { return false }
+        var previousWasSpace = true
+        for byte in utf8 {
+            guard byte >= 0x20 && byte <= 0x7E else { return false }
+            if byte == 0x20 {
+                if previousWasSpace { return false }
+                previousWasSpace = true
+            } else {
+                previousWasSpace = false
+            }
+        }
+        return !previousWasSpace
     }
 
     private static func keepsTextScalar(_ scalar: Unicode.Scalar) -> Bool {
-        if scalar == "\n" || scalar == "\t" || scalar == "\r" { return true }
-        if scalar.properties.generalCategory == .control { return false }
-        switch scalar.value {
+        let value = scalar.value
+        if value >= 0x20 && value <= 0x7E { return true }
+        if value == 0x0A || value == 0x09 || value == 0x0D { return true }
+        // Unicode General Category Cc (Control) is permanently U+0000..U+001F and U+007F..U+009F.
+        if value <= 0x1F || (0x7F...0x9F).contains(value) { return false }
+        switch value {
         case 0x200E, 0x200F,        // LRM, RLM
              0x202A...0x202E,       // LRE, RLE, PDF, LRO, RLO
              0x2066...0x2069,       // LRI, RLI, FSI, PDI
@@ -584,20 +692,20 @@ nonisolated enum ContentSanitizer {
     }
 
     private static func visibleSingleLine(_ raw: String?, maxLength: Int) -> String? {
-        guard let collapsed = singleLine(raw, maxLength: maxLength) else { return nil }
-        let stripped = String(String.UnicodeScalarView(
-            collapsed.unicodeScalars.filter { !isInvisibleFormat($0) }
-        ))
-        guard !stripped.isEmpty else { return nil }
-        return boundedPrefix(stripped, maxGraphemes: maxLength)
+        guard let visible = relayDisplayLine(raw, maxLength: maxLength) else { return nil }
+        // Removing a joiner can split one grapheme into several.
+        return boundedPrefix(visible, maxGraphemes: maxLength)
     }
 
     private static func boundedPrefix(_ value: String, maxGraphemes: Int) -> String {
-        let graphemeBounded = String(value.prefix(maxGraphemes))
-        let maxScalars = max(maxGraphemes, maxGraphemes * scalarBudgetMultiplier)
-        guard graphemeBounded.unicodeScalars.count > maxScalars else {
-            return graphemeBounded
+        if maxGraphemes > 0 && value.utf8.count <= maxGraphemes {
+            return value
         }
-        return String(String.UnicodeScalarView(graphemeBounded.unicodeScalars.prefix(maxScalars)))
+        let prefix = value.prefix(maxGraphemes)
+        let maxScalars = max(maxGraphemes, maxGraphemes * scalarBudgetMultiplier)
+        guard prefix.unicodeScalars.count > maxScalars else {
+            return prefix.endIndex == value.endIndex ? value : String(prefix)
+        }
+        return String(String.UnicodeScalarView(prefix.unicodeScalars.prefix(maxScalars)))
     }
 }

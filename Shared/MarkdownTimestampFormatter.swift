@@ -1,5 +1,6 @@
 import Foundation
 import MarmotKit
+import Synchronization
 
 /// Renders MDK's `<t:UNIX_SECONDS:STYLE>` Markdown timestamps with the device's
 /// current locale, time zone and 12/24-hour preference. MDK carries only the
@@ -34,6 +35,8 @@ nonisolated enum MarkdownTimestampFormatter {
         return Locale(components: components)
     }
 
+    private static let formatterCache = MarkdownTimestampFormatterCache()
+
     static func text(
         unixSeconds: Int64,
         style: MarkdownTimestampStyleFfi,
@@ -45,45 +48,13 @@ nonisolated enum MarkdownTimestampFormatter {
             return literalToken(unixSeconds: unixSeconds, style: style)
         }
         let date = Date(timeIntervalSince1970: TimeInterval(unixSeconds))
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = locale
-        calendar.timeZone = timeZone
-
-        let dateStyle: Date.FormatStyle.DateStyle
-        let timeStyle: Date.FormatStyle.TimeStyle
-        switch style {
-        case .shortTime:
-            (dateStyle, timeStyle) = (.omitted, .shortened)
-        case .longTime:
-            (dateStyle, timeStyle) = (.omitted, .standard)
-        case .shortDate:
-            (dateStyle, timeStyle) = (.numeric, .omitted)
-        case .longDate:
-            (dateStyle, timeStyle) = (.long, .omitted)
-        case .shortDateTime:
-            (dateStyle, timeStyle) = (.long, .shortened)
-        case .longDateTime:
-            (dateStyle, timeStyle) = (.complete, .shortened)
-        case .compactDateTime:
-            (dateStyle, timeStyle) = (.numeric, .shortened)
-        case .compactDateTimeSeconds:
-            (dateStyle, timeStyle) = (.numeric, .standard)
-        case .relative:
-            let relative = RelativeDateTimeFormatter()
-            relative.locale = locale
-            relative.calendar = calendar
-            relative.unitsStyle = .full
-            relative.dateTimeStyle = .named
-            relative.formattingContext = .middleOfSentence
-            return relative.localizedString(for: date, relativeTo: now)
-        }
-        return Date.FormatStyle(
-            date: dateStyle,
-            time: timeStyle,
+        return formatterCache.format(
+            date: date,
+            style: style,
+            now: now,
             locale: locale,
-            calendar: calendar,
             timeZone: timeZone
-        ).format(date)
+        )
     }
 
     /// For one-line surfaces that are not refreshed while visible (chat-list
@@ -150,5 +121,94 @@ nonisolated enum MarkdownTimestampFormatter {
         case "R": .relative
         default: nil
         }
+    }
+}
+
+/// Bounded, thread-safe cache of `Date.FormatStyle`s and `RelativeDateTimeFormatter`s
+/// for `MarkdownTimestampFormatter`. Shared with the Notification Service Extension,
+/// so the cap stays tiny and invalidates on locale, time-zone, or language changes.
+nonisolated private final class MarkdownTimestampFormatterCache: Sendable {
+    private struct Key: Hashable {
+        let locale: Locale
+        let hourCycle: Locale.HourCycle
+        let timeZone: TimeZone
+        let style: MarkdownTimestampStyleFfi
+    }
+
+    private enum Formatter {
+        case absolute(Date.FormatStyle)
+        case relative(RelativeDateTimeFormatter)
+    }
+
+    private let entries = Mutex<[Key: Formatter]>([:])
+
+    init() {
+        // This cache lives for the process. A preference change can leave the locale identifier intact.
+        for name in [NSLocale.currentLocaleDidChangeNotification, .NSSystemTimeZoneDidChange, AppLanguage.didChangeNotification] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                self?.entries.withLock { $0.removeAll() }
+            }
+        }
+    }
+
+    func format(date: Date, style: MarkdownTimestampStyleFfi, now: Date, locale: Locale, timeZone: TimeZone) -> String {
+        let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+        let timeZone = timeZone == .autoupdatingCurrent ? TimeZone.current : timeZone
+        let key = Key(locale: locale, hourCycle: locale.hourCycle, timeZone: timeZone, style: style)
+        return entries.withLock { entries in
+            let formatter: Formatter
+            if let cached = entries[key] {
+                formatter = cached
+            } else {
+                if entries.count >= 18 { entries.removeAll(keepingCapacity: true) }
+                formatter = makeFormatter(style: style, locale: locale, timeZone: timeZone)
+                entries[key] = formatter
+            }
+            switch formatter {
+            case .absolute(let format): return format.format(date)
+            case .relative(let format): return format.localizedString(for: date, relativeTo: now)
+            }
+        }
+    }
+
+    private func makeFormatter(style: MarkdownTimestampStyleFfi, locale: Locale, timeZone: TimeZone) -> Formatter {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        calendar.timeZone = timeZone
+        let dateStyle: Date.FormatStyle.DateStyle
+        let timeStyle: Date.FormatStyle.TimeStyle
+        switch style {
+        case .shortTime:
+            (dateStyle, timeStyle) = (.omitted, .shortened)
+        case .longTime:
+            (dateStyle, timeStyle) = (.omitted, .standard)
+        case .shortDate:
+            (dateStyle, timeStyle) = (.numeric, .omitted)
+        case .longDate:
+            (dateStyle, timeStyle) = (.long, .omitted)
+        case .shortDateTime:
+            (dateStyle, timeStyle) = (.long, .shortened)
+        case .longDateTime:
+            (dateStyle, timeStyle) = (.complete, .shortened)
+        case .compactDateTime:
+            (dateStyle, timeStyle) = (.numeric, .shortened)
+        case .compactDateTimeSeconds:
+            (dateStyle, timeStyle) = (.numeric, .standard)
+        case .relative:
+            let relative = RelativeDateTimeFormatter()
+            relative.locale = locale
+            relative.calendar = calendar
+            relative.unitsStyle = .full
+            relative.dateTimeStyle = .named
+            relative.formattingContext = .middleOfSentence
+            return .relative(relative)
+        }
+        return .absolute(Date.FormatStyle(
+            date: dateStyle,
+            time: timeStyle,
+            locale: locale,
+            calendar: calendar,
+            timeZone: timeZone
+        ))
     }
 }

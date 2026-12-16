@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import whitenoise_ios
 
@@ -108,6 +109,37 @@ struct Bech32CharsetLookupTests {
     @Test func referenceLimitAllowsRelayHeavyNprofilePayloads() {
         #expect(NostrProfileReference.isWithinReferenceLimit(String(repeating: "q", count: 4_096)))
         #expect(!NostrProfileReference.isWithinReferenceLimit(String(repeating: "q", count: 4_097)))
+    }
+
+    @Test func bech32RejectsMixedCaseAndRoundTripsEncodedReferences() throws {
+        // BIP-0173 forbids mixed case across HRP and data.
+        let mixedHrp = "NPUB1" + String(npub.dropFirst("npub1".count))
+        let mixedData = "npub1" + String(npub.dropFirst("npub1".count)).uppercased()
+        #expect(NostrProfileReference.pubkeyHex(fromBech32: mixedHrp) == nil)
+        #expect(NostrProfileReference.pubkeyHex(fromBech32: mixedData) == nil)
+        #expect(NostrProfileReference.memberRef(fromReference: mixedHrp) == nil)
+        #expect(NostrProfileReference.memberRef(fromReference: mixedData) == nil)
+
+        // All-uppercase decodes to identical lowercase hex.
+        let lowerHex = try #require(NostrProfileReference.pubkeyHex(fromBech32: npub))
+        let upperHex = try #require(NostrProfileReference.pubkeyHex(fromBech32: npub.uppercased()))
+        #expect(lowerHex == upperHex)
+        #expect(lowerHex.count == 64)
+
+        let key = String(repeating: "b0", count: 32)
+        let uppercase = try #require(NostrProfileReference.npub(fromAccountIdHex: key)).uppercased()
+        let equivalent = uppercase.replacingOccurrences(of: "K", with: "\u{212A}")
+        #expect(NostrProfileReference.pubkeyHex(fromBech32: equivalent) == key)
+
+        // Round-trip UTF-8 bech32 encoder -> decoder for both npub and nprofile.
+        let encodedNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: nprofileHex))
+        #expect(NostrProfileReference.pubkeyHex(fromBech32: encodedNpub) == nprofileHex)
+
+        let encodedNprofile = try #require(NostrProfileReference.nprofile(
+            fromAccountIdHex: nprofileHex,
+            relayHints: ["wss://relay.eu.whitenoise.chat"]
+        ))
+        #expect(NostrProfileReference.pubkeyHex(fromBech32: encodedNprofile) == nprofileHex)
     }
 }
 

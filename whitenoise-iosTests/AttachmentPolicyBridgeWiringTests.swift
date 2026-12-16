@@ -55,7 +55,7 @@ struct AttachmentPolicyBridgeWiringTests {
         #expect(runtime.grants.map(\.generation) == runtime.begun.map(\.generation))
         #expect(runtime.grants.map(\.account) == [Self.alice.accountIdHex, Self.bob.accountIdHex])
         for grant in runtime.grants {
-            #expect(grant.permission == permissions.attachmentPermission(accountID: grant.account))
+            #expect(grant.networkClass == permissions.runtimeNetworkClass)
         }
         #expect(permissions.appliedCount == 1)
     }
@@ -351,19 +351,17 @@ struct AttachmentPolicyBridgeWiringTests {
         #expect(permissions.appliedCount == 1)
     }
 
-    /// Each event grants the preference as it is when the event runs.
+    /// Each event grants the runtime network class as it is when the event runs.
     @Test func aLaterEventGrantsTheChangedPermission() async throws {
         let runtime = FakeAttachmentRuntime(accounts: [Self.alice])
         let permissions = FakePermissionSource()
         let bridge = AttachmentPolicyBridge(permissions: { permissions })
         try await bridge.synchronize(runtime)
-        let changed = AttachmentAutomaticPermissionFfi(images: false, videos: false, audio: false, files: false)
-        permissions.override = changed
+        permissions.networkClass = .restricted
 
         try await bridge.synchronize(runtime)
 
-        #expect(runtime.grants.map(\.permission).last == changed)
-        #expect(runtime.grants.map(\.permission).first != changed)
+        #expect(runtime.grants.map(\.networkClass) == [.unmetered, .restricted])
         #expect(runtime.grants.map(\.generation).last == runtime.begun.map(\.generation).last)
     }
 
@@ -709,7 +707,8 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
     struct Hold { let entered = TestLatch(); let release = TestLatch() }
     struct Begun { let account: String; let generation: String }
     struct Write { let account: String; let policy: AttachmentDownloadPolicyFfi }
-    struct Grant { let account: String; let generation: String; let permission: AttachmentAutomaticPermissionFfi }
+    struct FetchPolicyWrite { let account: String; let policy: AutomaticFetchPolicyFfi }
+    struct Grant { let account: String; let generation: String; let networkClass: RuntimeNetworkClassFfi }
     struct Unreadable: Error {}
     struct RevocationFailed: Error {}
     struct ReadFailed: Error {}
@@ -722,12 +721,14 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
     var failingRead: Set<String> = []
     private let rejectedGrants: Set<String>
     private var stored: [String: AttachmentDownloadPolicyFfi]
+    private var storedFetchPolicies: [String: AutomaticFetchPolicyFfi]
     private var holds: [Step: Hold] = [:]
     private var issued = 0
     private(set) var listings = 0
     private(set) var reads: [String] = []
     private(set) var begun: [Begun] = []
     private(set) var writes: [Write] = []
+    private(set) var fetchPolicyWrites: [FetchPolicyWrite] = []
     private(set) var grants: [Grant] = []
 
     init(accounts: [AccountSummaryFfi], stored: AttachmentDownloadPolicyFfi = attachmentPolicy(),
@@ -736,6 +737,16 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
          rejectedGrants: Set<String> = [], cursorPersistence: CursorPersistenceFfi = .advance) {
         self.accounts = accounts
         self.stored = Dictionary(uniqueKeysWithValues: accounts.map { ($0.accountIdHex, stored) })
+        let defaultFetchPolicy = AutomaticFetchPolicyFfi(
+            images: .always,
+            videos: .unmeteredOnly,
+            audio: .always,
+            files: .never,
+            remoteAvatars: .always,
+            senderAudience: .allMembers,
+            hostPolicy: .trustedServersOnly
+        )
+        self.storedFetchPolicies = Dictionary(uniqueKeysWithValues: accounts.map { ($0.accountIdHex, defaultFetchPolicy) })
         self.checkpoints = checkpoints
         self.signedOutDuringRevocation = signedOutDuringRevocation
         self.failingRevocation = failingRevocation
@@ -785,7 +796,7 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
         return onboardingCheckpoint(accountID: accountID, ready: ready)
     }
 
-    func beginAttachmentPermissionUpdate(accountRef: String) async throws -> String {
+    func beginNetworkClassUpdate(accountRef: String) async throws -> String {
         if signedOutDuringRevocation.contains(accountRef) { throw MarmotKitError.AttachmentAccountSignedOut }
         if failingRevocation.contains(accountRef) { throw RevocationFailed() }
         issued += 1
@@ -808,10 +819,19 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
         stored[accountRef] = policy
     }
 
-    func setAttachmentAutomaticPermission(accountRef: String, generation: String,
-                                          permission: AttachmentAutomaticPermissionFfi) async throws -> Bool {
+    func automaticFetchPolicy(accountRef: String) async throws -> AutomaticFetchPolicyFfi {
+        try #require(storedFetchPolicies[accountRef])
+    }
+
+    func setAutomaticFetchPolicy(accountRef: String, policy: AutomaticFetchPolicyFfi) async throws {
+        fetchPolicyWrites.append(FetchPolicyWrite(account: accountRef, policy: policy))
+        storedFetchPolicies[accountRef] = policy
+    }
+
+    func setRuntimeNetworkClass(accountRef: String, generation: String,
+                                networkClass: RuntimeNetworkClassFfi) async throws -> Bool {
         try await pass(.grant)
-        grants.append(Grant(account: accountRef, generation: generation, permission: permission))
+        grants.append(Grant(account: accountRef, generation: generation, networkClass: networkClass))
         return !rejectedGrants.contains(accountRef)
     }
 }
@@ -819,14 +839,13 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
 @MainActor
 private final class FakePermissionSource: AttachmentPermissionSource {
     private(set) var appliedCount = 0
-    /// When set, every account gets this permission.
-    var override: AttachmentAutomaticPermissionFfi?
+    var networkClass: RuntimeNetworkClassFfi = .unmetered
 
-    /// Differs per account, so a permission forwarded to the wrong account shows.
-    func attachmentPermission(accountID: String) -> AttachmentAutomaticPermissionFfi {
-        if let override { return override }
-        let images = accountID.hasPrefix("a")
-        return AttachmentAutomaticPermissionFfi(images: images, videos: !images, audio: true, files: false)
+    var runtimeNetworkClass: RuntimeNetworkClassFfi { networkClass }
+
+    func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyFfi {
+        _ = accountID
+        return existing
     }
 
     func didApplyAttachmentPermission() {

@@ -16,7 +16,7 @@ nonisolated enum ContactNicknameStore {
     /// fall back to `.standard`: the app and extension have different standard
     /// domains, so that would silently lose cross-process nickname state.
     static var defaults: UserDefaults? {
-        UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
+        AppContainerConfig.sharedUserDefaults
     }
 
     /// Composite storage key. Hex components are normalized so callers that
@@ -44,7 +44,9 @@ nonisolated enum ContactNicknameStore {
         contactAccountIdHex: String,
         in nicknamesByKey: [String: String]
     ) -> String? {
-        guard let key = key(ownerAccountIdHex: ownerAccountIdHex, contactAccountIdHex: contactAccountIdHex) else {
+        guard !nicknamesByKey.isEmpty,
+              let key = key(ownerAccountIdHex: ownerAccountIdHex, contactAccountIdHex: contactAccountIdHex)
+        else {
             return nil
         }
         return ContentSanitizer.displayName(nicknamesByKey[key])

@@ -57,6 +57,93 @@ struct GroupDetailsArchiveActionTests {
         #expect(changedRecords.map(\.archived) == [true])
     }
 
+    /// Archiving runs while `membershipActionInFlight` is true; refreshing
+    /// visible debug state during/after that edit must not blank cached
+    /// `mlsState` (which drives the chat encryption status section).
+    @Test func setArchivedPreservesMlsStateAcrossInFlightMutation() async {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-1"
+        let groupIdHex = String(repeating: "ab", count: 32)
+        let conversation = ConversationViewModel(
+            appState: appState,
+            group: archiveTestGroup(groupIdHex: groupIdHex, archived: false)
+        )
+        let marmot = GroupDetailsMarmotDouble()
+        let model = groupDetailsModel(marmot: marmot)
+        let cachedMlsState = AppGroupMlsStateFfi(
+            groupIdHex: groupIdHex,
+            protocolProfile: .current,
+            lifecycleState: .stable,
+            epoch: 3,
+            memberCount: 2,
+            unrecoverable: false,
+            requiredAppComponents: [0x8010, 0x8011],
+            disbandingEnabled: false,
+            disbanding: false,
+            hasDisbandingBlockers: false,
+            ownAccountBlocksDisbanding: false,
+            disbandingBlockers: [],
+            disbandRequest: nil,
+            convergenceParked: false
+        )
+        model.conversation = conversation
+        model.mlsState = cachedMlsState
+        marmot.setGroupArchived = { _, _, archived in
+            archiveTestGroup(groupIdHex: groupIdHex, archived: archived)
+        }
+
+        await model.setArchived(true, using: appState)
+
+        #expect(model.mlsState == cachedMlsState)
+        #expect(!model.membershipActionInFlight)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit) func refreshVisibleDebugStateKeepsCachedMlsStateOnReadErrorAndAppliesWhenAllowedInFlight() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            appState.activeAccountRef = "account-1"
+            let groupIdHex = String(repeating: "cd", count: 32)
+            let conversation = ConversationViewModel(
+                appState: appState,
+                group: archiveTestGroup(groupIdHex: groupIdHex, archived: false)
+            )
+            let model = groupDetailsModel(marmot: GroupDetailsMarmotDouble())
+            let cachedMlsState = AppGroupMlsStateFfi(
+                groupIdHex: groupIdHex,
+                protocolProfile: .current,
+                lifecycleState: .stable,
+                epoch: 5,
+                memberCount: 2,
+                unrecoverable: false,
+                requiredAppComponents: [0x8010],
+                disbandingEnabled: false,
+                disbanding: false,
+                hasDisbandingBlockers: false,
+                ownAccountBlocksDisbanding: false,
+                disbandingBlockers: [],
+                disbandRequest: nil,
+                convergenceParked: false
+            )
+            model.conversation = conversation
+            model.mlsState = cachedMlsState
+            model.membershipActionInFlight = true
+
+            // A live client whose groupMlsState call fails (missing account/group)
+            // must preserve cached mlsState for the same group rather than blanking it.
+            await model.refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
+            #expect(model.mlsState == cachedMlsState)
+
+            // Switching to a different group clears stale mlsState on read error.
+            let otherGroupIdHex = String(repeating: "ef", count: 32)
+            model.conversation = ConversationViewModel(
+                appState: appState,
+                group: archiveTestGroup(groupIdHex: otherGroupIdHex, archived: false)
+            )
+            await model.refreshVisibleDebugState(using: appState, allowDuringInFlightMutation: true)
+            #expect(model.mlsState == nil)
+        }
+    }
+
     @Test(.marmotRuntimeConcurrencyLimit) func profileUpdateRejectsConcurrentPublishUntilFirstCompletes() async throws {
         try await withTestClient { client in
             let appState = AppState.test(client: client)

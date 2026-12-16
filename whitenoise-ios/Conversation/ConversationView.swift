@@ -718,7 +718,7 @@ final class ConversationComposerState {
     var mediaSelection: ComposerMediaSelection?
     var showFileImporter = false
     var showLocationPicker = false
-    var showPollComposer = false
+    var pollComposerSession: PollComposerSession?
     var showContactPicker = false
     var showUserPicker = false
     var showGiphySearch = false
@@ -1063,14 +1063,25 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                 )
                 .appAppearance()
             }
-            .sheet(isPresented: $composer.showPollComposer) {
+            .sheet(item: $composer.pollComposerSession) { session in
                 PollComposerView(
                     onSend: { submission in
-                        guard let viewModel else { throw PollActionError.unavailable }
+                        guard let viewModel,
+                              session.isCurrent(
+                                activeAccountRef: appState.activeAccountRef,
+                                activeSessionID: composer.pollComposerSession?.id
+                              )
+                        else { throw PollActionError.unavailable }
                         try await viewModel.createPoll(submission)
-                        composer.showPollComposer = false
+                        if composer.pollComposerSession?.id == session.id {
+                            composer.pollComposerSession = nil
+                        }
                     },
-                    onCancel: { composer.showPollComposer = false }
+                    onCancel: {
+                        if composer.pollComposerSession?.id == session.id {
+                            composer.pollComposerSession = nil
+                        }
+                    }
                 )
                 .appAppearance()
             }
@@ -1124,6 +1135,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
 
 struct ConversationView: View {
     @Environment(AppState.self) private var appState
+    @Environment(AppAppearanceStore.self) private var appearance
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceTranscriptMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -3130,6 +3142,15 @@ struct ConversationView: View {
         let fadesSource = actionsCrossfadeExcerpt || reduceTranscriptMotion
         let hidesSource = actionsTarget?.rowId == item.id
             && (actionsPhase == .presented || (actionsPhase == .returning && !fadesSource))
+        let isDeleted = viewModel.isDeleted(record.messageIdHex)
+        let canDoubleTapReact = DoubleTapReactionPolicy.canReact(
+            interactionsEnabled: interactionsEnabled,
+            isNavigating: popTransition.isNavigating,
+            offersSendActions: viewModel.offersSendActions,
+            messageIdHex: record.messageIdHex,
+            status: status,
+            isDeleted: isDeleted
+        )
         messageBubble(
             for: item,
             record: record,
@@ -3137,9 +3158,12 @@ struct ConversationView: View {
             viewModel: viewModel,
             showsSenderIdentity: showsSenderIdentity,
             usesSelectionLayout: isSelectingMessages,
-            showMessageActions: allowsActions && !viewModel.isDeleted(record.messageIdHex) && (!record.messageIdHex.isEmpty || status == .failed) ? { surface in
+            showMessageActions: allowsActions && !isDeleted && (!record.messageIdHex.isEmpty || status == .failed) ? { surface in
                 Haptics.tap()
                 beginActionsPresentation(for: record, status: status, rowId: item.id, rowFrameKey: item.rowFrameKey, pressedSurface: surface)
+            } : nil,
+            onDoubleTapReact: canDoubleTapReact ? {
+                performDoubleTapReaction(on: record, status: status, viewModel: viewModel)
             } : nil
         )
         .environment(\.messageActionHoldsEnabled, interactionsEnabled && !popTransition.isNavigating)
@@ -3212,6 +3236,25 @@ struct ConversationView: View {
                 if canReply(to: record, viewModel: viewModel) {
                     Button("Reply") { beginReply(to: record, viewModel: viewModel) }
                 }
+                if canDoubleTapReact {
+                    let reaction = appearance.doubleTapReaction
+                    let action = DoubleTapReactionPolicy.accessibilityAction(
+                        for: reaction,
+                        reactions: viewModel.reactions(for: record.messageIdHex),
+                        omittedKinds: viewModel.windowReactions[record.messageIdHex]?.omittedKinds ?? 0
+                    )
+                    let label: String = switch action {
+                    case .add:
+                        L10n.formatted("React with %@", reaction)
+                    case .remove:
+                        L10n.formatted("Remove reaction %@", reaction)
+                    case .showDetails:
+                        L10n.string("Reactions")
+                    }
+                    Button(label) {
+                        performDoubleTapReaction(on: record, status: status, viewModel: viewModel)
+                    }
+                }
                 if MessagePreview.canCopyFromMessageMenu(record) {
                     Button("Copy") {
                         SensitiveClipboard.copyLocalOnly(viewModel.copyBody(of: record))
@@ -3262,6 +3305,24 @@ struct ConversationView: View {
         await viewModel.toggleReaction(emoji, on: record)
     }
 
+    private func performDoubleTapReaction(
+        on record: AppMessageRecordFfi,
+        status: MessageStatus,
+        viewModel: ConversationViewModel
+    ) {
+        guard !popTransition.isNavigating else { return }
+        let emoji = appearance.doubleTapReaction
+        if queueReactionIfNotReady(emoji, on: record, status: status, viewModel: viewModel) {
+            Haptics.tap()
+            return
+        }
+        Task { @MainActor in
+            await handlePickedReaction(emoji, on: record, viewModel: viewModel) { details in
+                if let details { reactionDetailsTarget = details }
+            }
+        }
+    }
+
     private func longMessageReader(_ target: LongMessageTarget) -> some View {
         Group {
             if let viewModel, ObjectIdentifier(viewModel) == target.modelID,
@@ -3286,7 +3347,8 @@ struct ConversationView: View {
         usesSelectionLayout: Bool,
         agentActivity: AgentEventPresentation.Display? = nil,
         displaysReader: Bool = false,
-        showMessageActions: ((MessageActionSurface) -> Void)? = nil
+        showMessageActions: ((MessageActionSurface) -> Void)? = nil,
+        onDoubleTapReact: (() -> Void)? = nil
     ) -> some View {
         let debugStyle = appState.streamingDebugEnabled
             ? MessageSemantics.debugStyle(for: record)
@@ -3305,6 +3367,7 @@ struct ConversationView: View {
             record: record,
             status: status,
             showMessageActions: showMessageActions,
+            onDoubleTapReact: onDoubleTapReact,
             debugStyle: debugStyle,
             isDeleted: viewModel.isDeleted(record.messageIdHex),
             deletionSource: viewModel.timelineStore.deletedProjections.source(for: record.messageIdHex),
@@ -4400,7 +4463,7 @@ struct ConversationView: View {
         composer.mediaSelection = nil
         composer.showFileImporter = false
         composer.showLocationPicker = false
-        composer.showPollComposer = false
+        composer.pollComposerSession = nil
         composer.showContactPicker = false
         composer.showUserPicker = false
         composer.showGiphySearch = false
@@ -4581,8 +4644,12 @@ struct ConversationView: View {
     }
 
     private func openPollComposer() {
-        guard composer.editSession == nil, viewModel?.canCreatePolls == true else { return }
-        composer.showPollComposer = true
+        guard composer.editSession == nil,
+              let viewModel,
+              viewModel.canCreatePolls,
+              let accountRef = appState.activeAccountRef
+        else { return }
+        composer.pollComposerSession = PollComposerSession(accountRef: accountRef)
     }
 
     private func openContactPicker() {
@@ -6111,6 +6178,8 @@ struct ConversationView: View {
             return try await scope.stillRetains(target, in: appState) && isPresented()
         } admitAutomaticAttachment: { media in
             await viewModel.admitAutomaticAttachment(for: media)
+        } verifiedKind: { media in
+            viewModel.verifiedKind(for: media)
         }
     }
 

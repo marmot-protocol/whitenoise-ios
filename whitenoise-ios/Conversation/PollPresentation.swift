@@ -98,15 +98,25 @@ nonisolated struct PollDraft: Equatable {
     static let maximumOptions = 10
     static let maximumQuestionBytes = 1_024
     static let maximumOptionBytes = 256
+    static let minimumCustomDurationSeconds: UInt64 = 1
+    static let maximumCustomDurationSeconds: UInt64 = 30 * 24 * 60 * 60
+    static let customDurationRange: ClosedRange<UInt64> =
+        minimumCustomDurationSeconds...maximumCustomDurationSeconds
+    static let customDurationUnits: [GroupRetentionPresentation.CustomUnit] = [
+        .seconds,
+        .minutes,
+        .hours,
+        .days,
+    ]
 
     enum Duration: String, CaseIterable, Identifiable {
-        case none, oneHour, oneDay, oneWeek
+        case none, oneHour, oneDay, oneWeek, custom
 
         var id: String { rawValue }
 
         var seconds: UInt64? {
             switch self {
-            case .none: nil
+            case .none, .custom: nil
             case .oneHour: 60 * 60
             case .oneDay: 24 * 60 * 60
             case .oneWeek: 7 * 24 * 60 * 60
@@ -120,6 +130,7 @@ nonisolated struct PollDraft: Equatable {
         case tooFewOptions
         case optionTooLong
         case duplicateOption
+        case invalidCustomDuration
     }
 
     struct Submission: Equatable {
@@ -133,9 +144,22 @@ nonisolated struct PollDraft: Equatable {
     var options = ["", ""]
     var allowsMultipleAnswers = false
     var duration = Duration.none
+    var customDurationAmount = ""
+    var customDurationUnit: GroupRetentionPresentation.CustomUnit = .minutes
 
     var canAddOption: Bool { options.count < Self.maximumOptions }
     var canRemoveOption: Bool { options.count > Self.minimumOptions }
+
+    /// True once the user has typed a non-empty custom duration that cannot be
+    /// parsed as a positive whole number within 1 second…30 days.
+    var hasInvalidTypedCustomDuration: Bool {
+        duration == .custom
+            && GroupRetentionPresentation.isCustomDraftInvalid(
+                value: customDurationAmount,
+                unit: customDurationUnit,
+                in: Self.customDurationRange
+            )
+    }
 
     mutating func addOption() {
         guard canAddOption else { return }
@@ -161,7 +185,20 @@ nonisolated struct PollDraft: Equatable {
         }
         let folded = labels.map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
         guard Set(folded).count == folded.count else { return .failure(.duplicateOption) }
-        let endsAt = duration.seconds.map { UInt64(max(0, now.timeIntervalSince1970)) + $0 }
+
+        var durationSeconds = duration.seconds
+        if duration == .custom {
+            guard let seconds = GroupRetentionPresentation.customSeconds(
+                value: customDurationAmount,
+                unit: customDurationUnit,
+                in: Self.customDurationRange
+            ) else {
+                return .failure(.invalidCustomDuration)
+            }
+            durationSeconds = seconds
+        }
+        let endsAt = durationSeconds.map { UInt64(max(0, now.timeIntervalSince1970)) + $0 }
+
         return .success(Submission(
             question: question,
             options: labels,

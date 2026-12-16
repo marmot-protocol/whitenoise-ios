@@ -128,6 +128,9 @@ final class BlockedUsersModel {
         revision = snapshot.revision
         users = snapshot.users
         snapshotAccount = ownerAccount
+        if let ownerAccount {
+            RemoteAvatarImageLoader.updateBlockedAccounts(blockedAccountIds, forAccount: ownerAccount)
+        }
         isLoaded = true
         if uncertainIntent == nil { error = nil }
     }
@@ -148,7 +151,10 @@ final class BlockedUsersModel {
                 try lease.client.marmot.getBlockedUsers(accountRef: account)
             }.value
             guard lifetime == owner, appState.activeAccountRef == account else { return }
-            if revision == beforeRead { users = confirmed }
+            if revision == beforeRead {
+                users = confirmed
+                RemoteAvatarImageLoader.updateBlockedAccounts(blockedAccountIds, forAccount: account)
+            }
             uncertainIntent = nil
             error = nil
             Haptics.success()

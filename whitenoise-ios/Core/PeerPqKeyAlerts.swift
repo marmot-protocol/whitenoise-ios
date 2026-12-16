@@ -25,7 +25,7 @@ nonisolated enum PeerPqKeyAlertPresentation {
 
     static func title(for alert: PeerPqKeyAlertFfi, peerName: String) -> String {
         if alert.observedPqKeyHashHex == nil {
-            return L10n.formatted("%@’s post-quantum key is missing", peerName)
+            return L10n.formatted("%@’s quantum-safe key is missing", peerName)
         }
         return L10n.formatted("%@’s security key changed", peerName)
     }
@@ -33,12 +33,12 @@ nonisolated enum PeerPqKeyAlertPresentation {
     static func message(for alert: PeerPqKeyAlertFfi, peerName: String) -> String {
         let base: String = if alert.observedPqKeyHashHex == nil {
             L10n.formatted(
-                "%@ appeared without their post-quantum security key. Check with them to make sure this was expected.",
+                "%@ appeared without their quantum-safe security key. Check with them to make sure this was expected.",
                 peerName
             )
         } else {
             L10n.formatted(
-                "%@ is using a different post-quantum security key. Someone else may have their key, or they may have reset their device. Check with them before confirming.",
+                "%@ is using a different quantum-safe security key. Someone else may have their key, or they may have reset their device. Check with them before confirming.",
                 peerName
             )
         }
@@ -62,7 +62,7 @@ nonisolated enum PeerPqKeyAlertPresentation {
     static func confirmDialogMessage(for alert: PeerPqKeyAlertFfi, peerName: String) -> String {
         if alert.observedPqKeyHashHex == nil {
             return L10n.formatted(
-                "Only confirm if you verified with %@ that they no longer have their previous post-quantum key.",
+                "Only confirm if you verified with %@ that they no longer have their previous quantum-safe key.",
                 peerName
             )
         }
