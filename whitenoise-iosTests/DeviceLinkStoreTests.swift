@@ -737,13 +737,16 @@ extension DeviceLinkStoreTests {
             #expect(!store.showsLinkStoppedAlert)
 
             // "Someone Asked Me to Do This" also rejects the sign-in; if MDK already
-            // removed the prompt on rejection (unknown_prompt), refusal still succeeds.
+            // removed the prompt on rejection (unknown_prompt), refusal suppresses the
+            // stopped prompt even while the follow-up snapshot refresh is still running.
             let slot2 = hex("d1")
+            f.warnings = []
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("p2", .comparing(code: linkCode()), slot: slot2)]
             )
             await store.refresh(using: f.appState)
             store.present(.approve(promptID: "p2"))
+            let refreshCheckpoint = AsyncTestCheckpoint()
             f.answerSignIn = { account, slotID, response in
                 answeredSignIns.append((account, slotID, response))
                 f.snapshots[account] = deviceLinkSnapshot(prompts: [])
@@ -751,8 +754,24 @@ extension DeviceLinkStoreTests {
             f.decline = { _, _ in
                 throw MarmotKitError.Runtime(details: "device group refused: unknown_prompt")
             }
+            f.snapshotRead = { account in
+                await refreshCheckpoint.pause()
+                return f.snapshots[account] ?? deviceLinkSnapshot()
+            }
 
-            try await store.refuseLink(promptID: "p2", reason: .someoneAskedMe, using: f.appState)
+            let unknownPromptRefuse = Task {
+                try await store.refuseLink(promptID: "p2", reason: .someoneAskedMe, using: f.appState)
+            }
+            await refreshCheckpoint.waitUntilPaused()
+            #expect(store.sheet == nil)
+            #expect(store.pendingPrompts.isEmpty)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == nil)
+            store.present(.approve(promptID: "p2"))
+            #expect(store.sheet == nil)
+            await refreshCheckpoint.release()
+            try await unknownPromptRefuse.value
+            f.snapshotRead = nil
+
             try #require(answeredSignIns.count == 2)
             #expect(answeredSignIns[1].1 == slot2)
             #expect(answeredSignIns[1].2 == .reject)

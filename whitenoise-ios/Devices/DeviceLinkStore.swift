@@ -81,6 +81,10 @@ final class DeviceLinkStore {
     private(set) var showsLinkStoppedAlert = false
     private var pendingLinkStoppedAlert = false
     private var refusingPromptIDs: Set<String> = []
+    /// Prompts confirmed stopped without an immediate replacement snapshot
+    /// (e.g., `answerSignIn(.reject)` cleared the prompt so `decline` returned
+    /// `unknown_prompt`); reconciled once a current snapshot stops listing them.
+    private var stoppedPromptIDs: Set<String> = []
     private(set) var unlinkedNotice: UnlinkedNotice?
     /// Further unlinked profiles, raised one at a time after the visible notice.
     private var queuedUnlinkedAccountIDs: [String] = []
@@ -131,7 +135,7 @@ final class DeviceLinkStore {
     var newDeviceStep: NewDeviceLinkStep { NewDeviceLinkStep(snapshot?.newDevice) }
     var pendingPrompts: [DeviceLinkPromptFfi] {
         DeviceLinkPromptPolicy.pending(snapshot?.prompts ?? [])
-            .filter { !refusingPromptIDs.contains($0.promptId) }
+            .filter { !isSuppressed(promptID: $0.promptId) }
     }
     var deviceGroupStalled: Bool { snapshot?.deviceGroupStalled ?? false }
     var moves: [DeviceGroupMoveViewFfi] { snapshot?.moves ?? [] }
@@ -287,8 +291,12 @@ final class DeviceLinkStore {
 
     // MARK: - Sheets
 
+    private func isSuppressed(promptID: String) -> Bool {
+        refusingPromptIDs.contains(promptID) || stoppedPromptIDs.contains(promptID)
+    }
+
     func present(_ sheet: Sheet) {
-        if case .approve(let promptID) = sheet, refusingPromptIDs.contains(promptID) {
+        if case .approve(let promptID) = sheet, isSuppressed(promptID: promptID) {
             return
         }
         self.sheet = sheet
@@ -512,6 +520,10 @@ final class DeviceLinkStore {
 
     private func apply(_ next: DeviceLinkSnapshotFfi) {
         snapshot = next
+        if !stoppedPromptIDs.isEmpty {
+            let pendingIDs = Set(DeviceLinkPromptPolicy.pending(next.prompts).map(\.promptId))
+            stoppedPromptIDs.formIntersection(pendingIDs)
+        }
         if let accountIdHex = scope?.accountIdHex {
             recordPrompts(next.prompts, for: accountIdHex)
         }
@@ -530,6 +542,7 @@ final class DeviceLinkStore {
             pendingLinkStoppedAlert = false
             showsLinkStoppedAlert = false
             refusingPromptIDs.removeAll()
+            stoppedPromptIDs.removeAll()
             startsLinkOnPresent = false
             pendingOwnLabel = nil
             // A new runtime for the same account keeps the roster until it's
@@ -660,7 +673,7 @@ final class DeviceLinkStore {
         promptID: String, label: String, addToAllChats: Bool, bringHistory: Bool,
         thisDeviceLabel: String? = nil, using appState: AppState
     ) async throws {
-        guard !refusingPromptIDs.contains(promptID) else { return }
+        guard !isSuppressed(promptID: promptID) else { return }
         let scope = try actionScope(using: appState)
         let previousOwnLabel = pendingOwnLabel
         if let thisDeviceLabel { pendingOwnLabel = thisDeviceLabel }
@@ -702,7 +715,7 @@ final class DeviceLinkStore {
 
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
-        guard !refusingPromptIDs.contains(promptID) else { return }
+        guard !isSuppressed(promptID: promptID) else { return }
         try await mutateSnapshot(using: appState) { marmot, account in
             try await self.calls.decline(marmot, account, promptID)
         }
@@ -729,7 +742,7 @@ final class DeviceLinkStore {
         reason: DeviceLinkRefusalReason,
         using appState: AppState
     ) async throws {
-        guard !refusingPromptIDs.contains(promptID) else { return }
+        guard !isSuppressed(promptID: promptID) else { return }
         let scope = try actionScope(using: appState)
         let promptSlotID = prompt(promptID)?.slotIdHex.flatMap {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
@@ -762,10 +775,13 @@ final class DeviceLinkStore {
             guard sameAccount(scope, using: appState) else { return }
             let wasPresentingSheet = (sheet != nil)
             pendingLinkStoppedAlert = true
-            refusingPromptIDs.remove(promptID)
             // Keep the stale-snapshot guard: only apply the returned snapshot and
             // refresh if the runtime generation and live runtime still match.
             let isCurrentRuntime = stillIn(scope, using: appState)
+            if !isCurrentRuntime || next == nil {
+                stoppedPromptIDs.insert(promptID)
+            }
+            refusingPromptIDs.remove(promptID)
             if isCurrentRuntime, let next {
                 apply(next)
             }
