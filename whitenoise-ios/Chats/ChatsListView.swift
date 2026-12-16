@@ -1939,6 +1939,7 @@ struct ChatsListView: View {
                 accountRef: ref,
                 groupIdHex: groupIdHex
             )
+            appState.attachmentPolicyBridge.refreshContactsIfChanged()
             viewModel?.removeChatListRow(groupIdHex: groupIdHex)
             path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
             Haptics.warning()
@@ -2070,6 +2071,7 @@ struct ChatsListView: View {
             _ = try await appState.currentMarmotClient().leaveGroup(
                 accountRef: accountRef, groupIdHex: groupIdHex
             )
+            appState.attachmentPolicyBridge.refreshContactsIfChanged()
             didLeave = true
         })
         guard leaveContextIsCurrent(liveContext), !Task.isCancelled else { return .cancelled }

@@ -403,8 +403,13 @@ struct ReactionDetailsSheet: View {
         let isMe = user.sender == viewModel.myAccountId
 
         return HStack(spacing: 12) {
-            NativeAvatarBubble(seed: user.sender, title: name,
-                               asset: viewModel.identityAvatarAsset(for: user.sender))
+            NativeAvatarBubble(
+                seed: user.sender,
+                title: name,
+                asset: viewModel.identityAvatarAsset(for: user.sender),
+                ownerAccountIdHex: user.sender,
+                fallbackRemoteURL: viewModel.windowAvatarURL(for: user.sender)
+            )
                 .frame(width: 44, height: 44)
 
             VStack(alignment: .leading, spacing: 2) {

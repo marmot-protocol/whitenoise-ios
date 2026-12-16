@@ -668,15 +668,18 @@ struct AppStateBootstrapTests {
         final class AllEnabledPermissionSource: AttachmentPermissionSource {
             private(set) var appliedCount = 0
             var runtimeNetworkClass: RuntimeNetworkClassFfi { .unmetered }
-            func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyFfi {
-                AutomaticFetchPolicyFfi(
-                    images: .always,
-                    videos: .always,
-                    audio: .always,
-                    files: .always,
-                    remoteAvatars: existing.remoteAvatars,
-                    senderAudience: existing.senderAudience,
-                    hostPolicy: existing.hostPolicy
+            func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyUpdate {
+                AutomaticFetchPolicyUpdate(
+                    policy: AutomaticFetchPolicyFfi(
+                        images: .always,
+                        videos: .always,
+                        audio: .always,
+                        files: .always,
+                        remoteAvatars: existing.remoteAvatars,
+                        senderAudience: existing.senderAudience,
+                        hostPolicy: existing.hostPolicy
+                    ),
+                    clearsBaseline: false
                 )
             }
             func didApplyAttachmentPermission() {

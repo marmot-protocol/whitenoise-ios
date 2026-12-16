@@ -53,8 +53,9 @@ nonisolated enum StickerLoadPolicy {
     /// allows it. Their own stickers were already loaded to send them. Nothing
     /// loads by itself in an invite the person hasn't accepted.
     static func loadsAutomatically(isFromMe: Bool, packInstalled: Bool, autoDownloadImages: Bool,
-                                   inPendingInvite: Bool) -> Bool {
-        !inPendingInvite && (isFromMe || (packInstalled && autoDownloadImages))
+                                   inPendingInvite: Bool, attachmentScopeOff: Bool = false) -> Bool {
+        guard !inPendingInvite, !attachmentScopeOff else { return false }
+        return isFromMe || (packInstalled && autoDownloadImages)
     }
 
     /// The text that stands in for a sticker: its emoji when the pack names

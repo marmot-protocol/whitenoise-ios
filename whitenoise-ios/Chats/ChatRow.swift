@@ -511,16 +511,21 @@ struct GroupAvatarBubble: View {
     var usesNativeAsset = false
     var nativeMaxPixelSize = NativeAvatarImageCache.thumbnailPixelSize
 
+    @State private var lockdownMode = LockdownModeStore.shared
     @State private var phase = Phase.idle
 
     var body: some View {
         if usesNativeAsset {
-            if let nativeAsset {
-                NativeAvatarBubble(seed: seed, title: title, asset: nativeAsset, maxPixelSize: nativeMaxPixelSize)
-            } else {
-                // A prepared placeholder has no asset to request or read.
-                AvatarBubble(seed: seed, title: title)
-            }
+            NativeAvatarBubble(
+                seed: seed,
+                title: title,
+                asset: nativeAsset,
+                maxPixelSize: nativeMaxPixelSize,
+                ownerAccountIdHex: profileAccountIdHex,
+                groupIdHex: groupIdHex,
+                fallbackRemoteURL: pictureURL,
+                fallbackImageHashHex: imageHashHex
+            )
         } else {
             legacyBody
         }
@@ -552,7 +557,20 @@ struct GroupAvatarBubble: View {
         scale: CGFloat,
         accountRef: String?
     ) -> GroupAvatarImageRequest? {
-        guard !LockdownModeStore.shared.isEnabled,
+        let manuallyRevealed = appState.avatarManualReveals.isChatRevealed(
+            account: accountRef,
+            groupIdHex: groupIdHex
+        ) || appState.avatarManualReveals.isProfileRevealed(
+            account: accountRef,
+            profileAccountIdHex: profileAccountIdHex
+        )
+        let allowed = lockdownMode.allowsAvatar(
+            viewerAccountKey: accountRef,
+            viewerAccountIdHex: appState.activeAccount?.accountIdHex,
+            ownerAccountIdHex: profileAccountIdHex,
+            isManuallyRevealed: manuallyRevealed
+        )
+        guard allowed,
               pictureURL == nil,
               let accountRef,
               let imageHashHex,
@@ -624,6 +642,7 @@ struct AvatarRemoteImage: View {
 
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.avatarGroupIdHex) private var environmentGroupIdHex
     @State private var lockdownMode = LockdownModeStore.shared
     @State private var phase = Phase.loading
 
@@ -639,6 +658,42 @@ struct AvatarRemoteImage: View {
         }
     }
 
+    private var allowsLoad: Bool {
+        let activeAccountRef = appState?.activeAccountRef
+        let activeAccountIdHex = appState?.activeAccount?.accountIdHex
+        let ownerAccountIdHex: String?
+        let isOwnAccount: Bool
+        let groupId: String?
+        switch owner {
+        case .profileAccount(let hex):
+            ownerAccountIdHex = hex
+            isOwnAccount = false
+            groupId = environmentGroupIdHex
+        case .groupAvatar(let id):
+            ownerAccountIdHex = nil
+            isOwnAccount = false
+            groupId = id
+        case .ownDraft:
+            ownerAccountIdHex = activeAccountIdHex
+            isOwnAccount = true
+            groupId = nil
+        }
+        let manuallyRevealed = (appState?.avatarManualReveals.isProfileRevealed(
+            account: activeAccountRef,
+            profileAccountIdHex: ownerAccountIdHex
+        ) == true) || (appState?.avatarManualReveals.isChatRevealed(
+            account: activeAccountRef,
+            groupIdHex: groupId
+        ) == true)
+        return lockdownMode.allowsAvatar(
+            viewerAccountKey: activeAccountRef,
+            viewerAccountIdHex: activeAccountIdHex,
+            ownerAccountIdHex: ownerAccountIdHex,
+            isOwnAccount: isOwnAccount,
+            isManuallyRevealed: manuallyRevealed
+        )
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let request = AvatarRemoteImageRequest(
@@ -646,11 +701,12 @@ struct AvatarRemoteImage: View {
                 maxPixelSize: maxPixelSize(for: proxy.size, scale: displayScale)
             )
             let scope = resolvedCacheScope
+            let allowed = allowsLoad
 
-            content(for: request, scope: scope)
+            content(for: request, scope: scope, allowed: allowed)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .task(id: "\(request.url.absoluteString):\(request.maxPixelSize):\(lockdownMode.isEnabled):\(scope.viewer ?? ""):\(scope.profile ?? "")") {
-                    guard !lockdownMode.isEnabled else {
+                .task(id: "\(request.url.absoluteString):\(request.maxPixelSize):\(allowed):\(scope.viewer ?? ""):\(scope.profile ?? "")") {
+                    guard allowed else {
                         phase = .loading
                         return
                     }
@@ -662,9 +718,10 @@ struct AvatarRemoteImage: View {
     @ViewBuilder
     private func content(
         for request: AvatarRemoteImageRequest,
-        scope: (viewer: String?, profile: String?)
+        scope: (viewer: String?, profile: String?),
+        allowed: Bool
     ) -> some View {
-        if lockdownMode.isEnabled {
+        if !allowed {
             Color.clear
         } else if RemoteAvatarImageLoader.isBlocked(
             profileAccountIdHex: scope.profile,

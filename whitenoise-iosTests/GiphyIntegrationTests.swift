@@ -339,17 +339,32 @@ struct GiphyIntegrationTests {
     }
 
     @MainActor
-    @Test func automaticLoadingIsOffByDefaultAndPersistsExplicitChoice() throws {
+    @Test func automaticLoadingFollowsModeDefaultPersistsExplicitChoiceAndMigratesLegacyBool() throws {
         let suiteName = "GiphyIntegrationTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let initial = RemoteGIFLoadingStore(defaults: defaults)
-        #expect(!initial.automaticallyLoads)
+        let normalLockdown = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let initial = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(initial.scope == .acceptedChats)
+        #expect(initial.automaticallyLoads)
 
-        initial.setAutomaticallyLoads(true)
-        let restored = RemoteGIFLoadingStore(defaults: defaults)
+        let activeLockdown = LockdownModeStore(defaults: defaults, detect: { true }, onChange: {})
+        let underLockdown = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {})
+        #expect(underLockdown.scope == .off)
+        #expect(!underLockdown.automaticallyLoads)
+
+        initial.setScope(.contacts)
+        let restored = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {})
+        #expect(restored.scope == .contacts)
         #expect(restored.automaticallyLoads)
+
+        // Legacy explicit bool key migrates to .off / .acceptedChats.
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(false, forKey: RemoteGIFLoadingStore.storageKey)
+        let migratedOff = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(migratedOff.scope == .off)
+        #expect(!migratedOff.automaticallyLoads)
     }
 
     @MainActor
