@@ -23,6 +23,10 @@ extension EnvironmentValues {
     /// whatever the auto-download settings say.
     @Entry var allowsAutomaticMediaLoads = true
 
+    /// Authenticated sender pubkey hex of the surrounding message bubble, used
+    /// to evaluate Lockdown Mode's Contacts-only auto-download scope.
+    @Entry var mediaSenderAccountIdHex: String? = nil
+
     /// The conversation's file-backed upload progress; nil outside a conversation.
     @Entry var mediaUploadProgress: MediaUploadProgressStore? = nil
 }
@@ -743,7 +747,12 @@ struct MessageBubble: View {
         Self.resolvedLinkPreviewURL(
             markdownBlocks: markdownBlocks,
             allowsLinkPreviews: allowsLinkPreviews,
-            showsLinkPreviews: linkPreviewSettings.showsPreviews,
+            showsLinkPreviews: linkPreviewSettings.showsPreview(
+                forSender: record.sender,
+                isFromMe: isFromMe,
+                viewerAccountKey: appState.activeAccountRef,
+                viewerAccountIdHex: appState.activeAccount?.accountIdHex
+            ),
             hasDebugStyle: debugStyle != nil
         )
     }
@@ -950,6 +959,8 @@ struct MessageBubble: View {
 
             if !isFromMe { Spacer(minLength: oppositeInset) }
         }
+        .environment(\.mediaSenderAccountIdHex, record.sender)
+        .environment(\.avatarGroupIdHex, record.groupIdHex)
         .padding(.horizontal, ChatBubbleMetrics.timelineMargin)
         .fullScreenCover(item: $mediaGallery) { gallery in
             MessageMediaFullscreenGalleryView(
@@ -1237,7 +1248,8 @@ struct MessageBubble: View {
                         SharedUserProfileCard(
                             user: userCard,
                             isFromMe: usesSentBubbleForeground,
-                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex)
+                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex),
+                            fallbackRemoteURL: identityAvatar?(userCard.accountIdHex)
                         ) {
                             if displaysReader {
                                 readerProfile = userCard.npub
@@ -1482,6 +1494,7 @@ struct MessageBubble: View {
                 MessageReplyMediaThumbnail(
                     item: media,
                     isFromMe: isFromMe,
+                    quotedSenderAccountIdHex: preview.senderAccountIdHex,
                     onLoadMedia: onLoadMedia
                 )
                 .id(media.localTarget)
@@ -1999,8 +2012,7 @@ private struct GroupMessageIdentityLane: View {
         GroupMessageAvatar(
             accountIdHex: accountIdHex,
             title: title,
-            pictureURL: usesNativeAsset ? nil
-                : usesProjection ? projectedAvatar : appState.avatarURL(forAccountIdHex: accountIdHex),
+            pictureURL: usesProjection ? projectedAvatar : appState.avatarURL(forAccountIdHex: accountIdHex),
             nativeAsset: nativeAsset,
             usesNativeAsset: usesNativeAsset
         )
@@ -2016,7 +2028,13 @@ private struct GroupMessageAvatar: View {
 
     var body: some View {
         if usesNativeAsset {
-            NativeAvatarBubble(seed: accountIdHex, title: title, asset: nativeAsset)
+            NativeAvatarBubble(
+                seed: accountIdHex,
+                title: title,
+                asset: nativeAsset,
+                ownerAccountIdHex: accountIdHex,
+                fallbackRemoteURL: pictureURL
+            )
         } else {
             AvatarBubble(seed: accountIdHex, title: title, pictureURL: pictureURL)
         }
@@ -2857,6 +2875,7 @@ nonisolated enum MessageAudioBubblePresentation {
 
 private struct MessageMediaTile: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(\.mediaOpenIntent) private var openIntent
     @Environment(AppState.self) private var appState
     let item: MessageMediaAttachment
@@ -2964,7 +2983,11 @@ private struct MessageMediaTile: View {
             let maxPixelSize = max(1, Int(ceil(max(size.width, size.height) * displayScale)))
             if item.isImage,
                MessageMediaThumbnailDecoder.cachedThumbnail(for: thumbnailCacheKey, maxPixelSize: maxPixelSize) == nil,
-               !(allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.image)) {
+               !(allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
+                   .image,
+                   senderAccountIdHex: mediaSenderAccountIdHex,
+                   isFromMe: isFromMe
+               )) {
                 awaitingManualDownload = true
                 return
             }
@@ -3167,9 +3190,12 @@ struct MessageMediaPlaceholderBackground: View {
 private struct MessageReplyMediaThumbnail: View {
     let item: MessageMediaAttachment
     let isFromMe: Bool
+    var quotedSenderAccountIdHex: String? = nil
     let onLoadMedia: ConversationMediaLoader
 
+    @Environment(AppState.self) private var appState
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(\.displayScale) private var displayScale
     @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
     @State private var image: UIImage?
@@ -3242,7 +3268,16 @@ private struct MessageReplyMediaThumbnail: View {
                 loadedItemID = item.id
                 return
             }
-            guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.image) else { return }
+            let effectiveSender = quotedSenderAccountIdHex ?? mediaSenderAccountIdHex
+            let quotedIsFromMe = quotedSenderAccountIdHex.map { sender in
+                guard let myId = appState.activeAccount?.accountIdHex else { return false }
+                return sender.caseInsensitiveCompare(myId) == .orderedSame
+            } ?? isFromMe
+            guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(
+                .image,
+                senderAccountIdHex: effectiveSender,
+                isFromMe: quotedIsFromMe
+            ) else { return }
             guard let data = await mediaData() else { return }
             guard let thumbnail = await MessageMediaThumbnailDecoder.image(
                 data: data,
@@ -3274,7 +3309,11 @@ private struct MessageReplyMediaThumbnail: View {
         _ = await onLoadMedia.prefetchVideo(
             item,
             isVisible: isTimelineRowVisible,
-            allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.video)
+            allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
+                .video,
+                senderAccountIdHex: mediaSenderAccountIdHex,
+                isFromMe: isFromMe
+            )
         )
     }
 
@@ -3401,6 +3440,7 @@ private struct MessageVideoAttachmentView: View {
     let onLoadMedia: ConversationMediaLoader
 
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @State private var previewThumbnail: UIImage?
     @State private var localDuration: Double?
     @State private var lastAdmittedRequest: TimelineMediaTaskID?
@@ -3466,7 +3506,11 @@ private struct MessageVideoAttachmentView: View {
             guard await onLoadMedia.prefetchVideo(
                 item,
                 isVisible: request.isVisible,
-                allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.video),
+                allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
+                    .video,
+                    senderAccountIdHex: mediaSenderAccountIdHex,
+                    isFromMe: isFromMe
+                ),
                 alreadyAdmitted: lastAdmittedRequest == request
             ) != nil, !Task.isCancelled else { return }
             // A local hash overlay can disappear independently of this request.
@@ -3522,6 +3566,7 @@ private struct MessageAudioAttachmentView: View {
     let onLoadMedia: ConversationMediaLoader
 
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @State private var player: AVAudioPlayer?
     @State private var prefetchedAudio: TimelineMediaTaskID?
     @State private var isLoading = false
@@ -3627,7 +3672,11 @@ private struct MessageAudioAttachmentView: View {
         if let metadata { applyMetadata(metadata) }
         // Metadata can come from a different message with the same audio.
         // Automatic acquisition belongs to this row’s original slot.
-        guard player == nil, !isLoading, allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(.audio),
+        guard player == nil, !isLoading, allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(
+            .audio,
+            senderAccountIdHex: mediaSenderAccountIdHex,
+            isFromMe: isFromMe
+        ),
               let byteCount = await onLoadMedia.admitAutomaticAttachment(item), !Task.isCancelled else { return }
         if metadata == nil, byteCount <= MessageMediaAttachment.audioAnalysisByteLimit {
             var preview = item
@@ -3888,6 +3937,7 @@ struct LiftedDocumentDetails: Equatable {
 
 private struct MessageDocumentAttachmentView: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(AppState.self) private var appState
     let messageID: String
     @Environment(\.liftedDocuments) private var liftedDocuments
@@ -4039,8 +4089,16 @@ private struct MessageDocumentAttachmentView: View {
             policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads), source: AttachmentHandoffSource(item))) {
             guard liftedDocuments == nil else { return }
             let scope = DocumentRuntimeScope(appState)
-            let metadata = await onLoadMedia.prefetchDocument(item, isVisible: isTimelineRowVisible,
-                allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(.document), hasContactPreview: contactPreview != nil)
+            let metadata = await onLoadMedia.prefetchDocument(
+                item,
+                isVisible: isTimelineRowVisible,
+                allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
+                    .document,
+                    senderAccountIdHex: mediaSenderAccountIdHex,
+                    isFromMe: isFromMe
+                ),
+                hasContactPreview: contactPreview != nil
+            )
             if !Task.isCancelled, DocumentRuntimeScope(appState) == scope, let metadata {
                 byteCount = metadata.size
                 if let contact = metadata.contact {
