@@ -2406,6 +2406,7 @@ struct ConversationView: View {
                 : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
             title: title,
             pictureURL: viewModel.selectedAvatarURL,
+            profileAccountIdHex: viewModel.headerAvatarOwnerAccountIdHex,
             nativeAsset: !viewModel.showsAvatars ? nil
                 : (viewModel.conversationWindow != nil
                     ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
@@ -4176,6 +4177,9 @@ struct ConversationView: View {
     private func acceptInvite(viewModel: ConversationViewModel) {
         Task {
             guard let updated = await viewModel.acceptInvite() else { return }
+            if MediaAutoDownloadStore.shared.needsContactsSync {
+                AttachmentPolicyBridge.shared.policyDidChange()
+            }
             onGroupChanged?(updated)
         }
     }

@@ -106,7 +106,13 @@ struct PollVotesSheet: View {
             for: voter, identity: viewModel.showsAvatars ? viewModel.windowIdentities[voter.accountIdHex] : nil
         ) {
         case .native(let asset):
-            NativeAvatarBubble(seed: voter.accountIdHex, title: name, asset: asset)
+            NativeAvatarBubble(
+                seed: voter.accountIdHex,
+                title: name,
+                asset: asset,
+                ownerAccountIdHex: voter.accountIdHex,
+                fallbackRemoteURL: viewModel.windowAvatarURL(for: voter.accountIdHex)
+            )
         case .monogram:
             AvatarBubble(seed: voter.accountIdHex, title: name)
         }

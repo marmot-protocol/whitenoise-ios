@@ -162,7 +162,18 @@ struct ShareAndConnectView: View {
             }
             do {
                 var avatar: UIImage?
-                if let avatarURL, !LockdownModeStore.shared.isEnabled {
+                let ownAvatarRevealed = appState.avatarManualReveals.isProfileRevealed(
+                    account: activeAccount,
+                    profileAccountIdHex: accountIdHex
+                )
+                let allowsOwnAvatar = LockdownModeStore.shared.allowsAvatar(
+                    viewerAccountKey: activeAccount,
+                    viewerAccountIdHex: appState.activeAccount?.accountIdHex ?? accountIdHex,
+                    ownerAccountIdHex: accountIdHex,
+                    isOwnAccount: true,
+                    isManuallyRevealed: ownAvatarRevealed
+                )
+                if let avatarURL, allowsOwnAvatar {
                     let client = try appState.currentMarmotClient()
                     let viewerAccount = activeAccount ?? accountIdHex
                     avatar = try await RemoteAvatarImageLoader.image(
@@ -294,6 +305,8 @@ private struct ProfileScannerSurface<Camera: View>: View {
 }
 
 private struct ShareProfileContent: View {
+    @Environment(AppState.self) private var appState
+    @State private var lockdownMode = LockdownModeStore.shared
     let accountIdHex: String
     let displayName: String
     let avatarURL: URL?
@@ -301,6 +314,21 @@ private struct ShareProfileContent: View {
     let qrImage: UIImage?
     var qrUnavailable = false
     var nostrAddress: String?
+
+    private var isAvatarSuppressedByLockdown: Bool {
+        guard avatarURL != nil else { return false }
+        let revealed = appState.avatarManualReveals.isProfileRevealed(
+            account: appState.activeAccountRef,
+            profileAccountIdHex: accountIdHex
+        )
+        return !lockdownMode.allowsAvatar(
+            viewerAccountKey: appState.activeAccountRef,
+            viewerAccountIdHex: appState.activeAccount?.accountIdHex ?? accountIdHex,
+            ownerAccountIdHex: accountIdHex,
+            isOwnAccount: true,
+            isManuallyRevealed: revealed
+        )
+    }
 
     var body: some View {
         Form {
@@ -310,8 +338,24 @@ private struct ShareProfileContent: View {
                     nostrAddress: nostrAddress,
                     compactPublicKey: true
                 ) { size in
-                    AvatarBubble(seed: accountIdHex, title: displayName, pictureURL: avatarURL)
-                        .frame(width: size, height: size)
+                    if isAvatarSuppressedByLockdown {
+                        Button {
+                            appState.avatarManualReveals.revealProfile(
+                                account: appState.activeAccountRef,
+                                profileAccountIdHex: accountIdHex
+                            )
+                        } label: {
+                            AvatarBubble(seed: accountIdHex, title: displayName, pictureURL: avatarURL)
+                                .frame(width: size, height: size)
+                                .overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.string("Photo"))
+                        .accessibilityHint(L10n.string("Tap to load"))
+                    } else {
+                        AvatarBubble(seed: accountIdHex, title: displayName, pictureURL: avatarURL)
+                            .frame(width: size, height: size)
+                    }
                 }
             }
             .listRowBackground(Color.clear)

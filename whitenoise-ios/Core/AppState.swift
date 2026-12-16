@@ -321,6 +321,9 @@ final class AppState {
     var developerMode: Bool {
         didSet {
             HostSettingsSaveTiming.measure { preferenceDefaults.set(developerMode, forKey: Self.developerModeKey) }
+            if !developerMode {
+                LockdownModeStore.shared.setSimulated(false)
+            }
         }
     }
 
@@ -378,30 +381,32 @@ final class AppState {
         NotificationQuickReactionStore.eligibleEmoji(from: quickReactions)
     }
 
+    var publishesNotificationQuickReaction: Bool {
+        preferenceDefaults === UserDefaults.standard
+    }
+
     func addRecentReaction(_ emoji: String) {
         var list = recentReactions.filter { $0 != emoji }
         list.insert(emoji, at: 0)
         recentReactions = Array(list.prefix(12))
         preferenceDefaults.set(recentReactions, forKey: Self.recentReactionsKey)
         if customizedQuickReactions == nil {
-            syncNotificationQuickReaction(reregisterCategories: true)
+            syncNotificationQuickReaction()
         }
     }
 
     func setQuickReactions(_ choices: [String]) {
         let normalized = QuickReactionPreferences.save(choices, to: preferenceDefaults)
         customizedQuickReactions = normalized
-        syncNotificationQuickReaction(reregisterCategories: true)
+        syncNotificationQuickReaction()
     }
 
-    private func syncNotificationQuickReaction(reregisterCategories: Bool) {
-        var changed = true
-        if preferenceDefaults === UserDefaults.standard {
-            changed = NotificationQuickReactionStore.setEmoji(from: quickReactions)
+    private func syncNotificationQuickReaction() {
+        if publishesNotificationQuickReaction,
+           NotificationQuickReactionStore.storedEmoji() == notificationQuickReactionEmoji {
+            return
         }
-        if reregisterCategories && changed {
-            notifications.registerNotificationCategories()
-        }
+        notifications.registerNotificationCategories()
     }
 
     func resetQuickReactions() {
@@ -607,6 +612,7 @@ final class AppState {
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
+    let avatarManualReveals = AvatarManualRevealStore()
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
@@ -645,7 +651,11 @@ final class AppState {
            moderationProjectionRoute?.groupID == update.update.groupIdHex {
             groupProjectionUpdate = GroupRecoveryUpdate(accountID: update.accountIdHex, groupID: update.update.groupIdHex)
         }
+        if case .groupJoined = event {
+            attachmentPolicyBridge.refreshContactsIfChanged()
+        }
         if case .groupStateUpdated(let accountID, let accountLabel, let groupID) = event {
+            attachmentPolicyBridge.refreshContactsIfChanged()
             if activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
                 groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
@@ -675,10 +685,12 @@ final class AppState {
         // deduplicate them, so the open conversation re-reads its snapshot
         // (membership) and recovery state directly.
         if case .groupEvent(let accountID, _, let groupID, let kind) = event,
-           GroupEventPresentationPolicy.refreshesMembershipPresentation(kind),
-           activeAccount?.accountIdHex == accountID,
-           visibleChat?.groupIdHex == groupID {
-            groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+           GroupEventPresentationPolicy.refreshesMembershipPresentation(kind) {
+            attachmentPolicyBridge.refreshContactsIfChanged()
+            if activeAccount?.accountIdHex == accountID,
+               visibleChat?.groupIdHex == groupID {
+                groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+            }
         }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
@@ -833,7 +845,6 @@ final class AppState {
         self.recentReactions = preferenceDefaults.stringArray(forKey: Self.recentReactionsKey)
             ?? Self.defaultReactions
         self.customizedQuickReactions = QuickReactionPreferences.load(from: preferenceDefaults)
-        self.syncNotificationQuickReaction(reregisterCategories: false)
         self.profileStore.appState = self
         self.runtimeLifecycle.configure(appState: self)
         self.conversationDraftStore.configure(persistence: self)
@@ -1209,6 +1220,17 @@ final class AppState {
         var localCleanupFailures: [WipeFailureItem] = []
         if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
         pendingInviteAvatarReveals.clear(account: removedRef)
+        avatarManualReveals.clear(account: removedRef)
+        if let removedAccountIdHex {
+            avatarManualReveals.clear(account: removedAccountIdHex)
+        }
+        LockdownModeStore.shared.clearContacts(forAccount: removedRef, accountIdHex: removedAccountIdHex)
+        if destructive {
+            if let removedAccountIdHex {
+                MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedAccountIdHex)
+            }
+            MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedRef)
+        }
         // Hold the avatar-cache erasure gate across disk cleanup, account
         // refresh, and routing so a still-displayed departing profile cannot
         // repopulate the cleared avatar cache while `refreshAccounts()` awaits.
@@ -1461,6 +1483,12 @@ final class AppState {
     var attachmentPolicyBridge: AttachmentPolicyBridge { runtimeLifecycle.attachmentPolicyBridge }
 
     @MainActor
+    var isAttachmentPolicyReconciled: Bool {
+        guard let client = try? currentMarmotClient() else { return false }
+        return attachmentPolicyBridge.isAttached(to: client)
+    }
+
+    @MainActor
     var allowsAutomaticAttachmentPolicySync: Bool {
         canUseLiveRuntime && isCurrentClientStarted && !blocksAccountWork
     }
@@ -1555,9 +1583,11 @@ final class AppState {
             resetQuickReactions()
             appLock.reset()
             MediaAutoDownloadStore.shared.resetToDefaults()
+            MediaAutoDownloadStore.shared.clearAllLockdownBaselines()
+            LockdownModeStore.shared.resetOverrides()
             MediaQualityStore.setQuality(.standard)
-            RemoteGIFLoadingStore.shared.setAutomaticallyLoads(false)
-            LinkPreviewSettingsStore.shared.setShowsPreviews(false)
+            RemoteGIFLoadingStore.shared.resetToDefault()
+            LinkPreviewSettingsStore.shared.resetToDefault()
             LinkPreviewLoader.clearCaches()
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)
@@ -1600,6 +1630,7 @@ final class AppState {
         checkedRetainedUndeliveredChanges = false
         toastState.discardAllQueued()
         pendingInviteAvatarReveals.clearAll()
+        avatarManualReveals.clearAll()
     }
 
     private func finishErasureRuntimeTransition() async {
@@ -1838,6 +1869,7 @@ final class AppState {
     func setAppSceneActive(_ active: Bool) {
         if active {
             LockdownModeStore.shared.refresh()
+            attachmentPolicyBridge.refreshContactsIfChanged()
         }
         runtimeLifecycle.setAppSceneActive(active)
     }

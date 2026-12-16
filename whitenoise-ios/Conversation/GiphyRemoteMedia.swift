@@ -1,4 +1,5 @@
 import ImageIO
+import MarmotKit
 import OSLog
 import SwiftUI
 import UIKit
@@ -14,28 +15,83 @@ nonisolated private enum GiphyPlaybackDiagnostics {
 @MainActor
 @Observable
 final class RemoteGIFLoadingStore {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     static let shared = RemoteGIFLoadingStore()
     static let storageKey = "media.automaticallyLoadRemoteGIFs"
+    static let scopeStorageKey = "media.remoteGIFScope"
 
     private let defaults: UserDefaults
     private let lockdownMode: LockdownModeStore
-    private(set) var storedAutomaticallyLoads: Bool
+    @ObservationIgnored private let onChange: @MainActor () -> Void
+    private(set) var storedScope: MediaAutoLoadScope?
 
-    var isRestrictedByLockdownMode: Bool { lockdownMode.isEnabled }
-    var automaticallyLoads: Bool { !lockdownMode.isEnabled && storedAutomaticallyLoads }
+    var scope: MediaAutoLoadScope { storedScope ?? lockdownMode.defaultScope }
+    var hasCustomScope: Bool { storedScope != nil }
+    var automaticallyLoads: Bool { scope != .off }
 
     init(
         defaults: UserDefaults = .standard,
-        lockdownMode: LockdownModeStore = .shared
+        lockdownMode: LockdownModeStore? = nil,
+        onChange: @escaping @MainActor () -> Void = { AttachmentPolicyBridge.shared.policyDidChange() }
     ) {
         self.defaults = defaults
-        self.lockdownMode = lockdownMode
-        self.storedAutomaticallyLoads = defaults.bool(forKey: Self.storageKey)
+        self.lockdownMode = lockdownMode ?? .shared
+        self.onChange = onChange
+        if let raw = defaults.string(forKey: Self.scopeStorageKey),
+           let parsed = MediaAutoLoadScope(rawValue: raw) {
+            self.storedScope = parsed
+        } else if defaults.object(forKey: Self.storageKey) != nil {
+            self.storedScope = defaults.bool(forKey: Self.storageKey) ? .acceptedChats : .off
+        } else {
+            self.storedScope = nil
+        }
+    }
+
+    func loadsAutomatically(
+        forSender senderAccountIdHex: String?,
+        isFromMe: Bool,
+        viewerAccountKey: String?,
+        viewerAccountIdHex: String? = nil
+    ) -> Bool {
+        lockdownMode.allowsSender(
+            scope: scope,
+            senderAccountIdHex: senderAccountIdHex,
+            isFromMe: isFromMe,
+            viewerAccountKey: viewerAccountKey,
+            viewerAccountIdHex: viewerAccountIdHex
+        )
+    }
+
+    func setScope(_ scope: MediaAutoLoadScope) {
+        guard storedScope != scope else { return }
+        let previous = self.scope
+        storedScope = scope
+        HostSettingsSaveTiming.measure {
+            defaults.set(scope.rawValue, forKey: Self.scopeStorageKey)
+            defaults.removeObject(forKey: Self.storageKey)
+        }
+        if scope == .contacts || previous == .contacts {
+            onChange()
+        }
     }
 
     func setAutomaticallyLoads(_ enabled: Bool) {
-        storedAutomaticallyLoads = enabled
-        HostSettingsSaveTiming.measure { defaults.set(enabled, forKey: Self.storageKey) }
+        setScope(enabled ? .acceptedChats : .off)
+    }
+
+    func resetToDefault() {
+        let previous = scope
+        storedScope = nil
+        HostSettingsSaveTiming.measure {
+            defaults.removeObject(forKey: Self.scopeStorageKey)
+            defaults.removeObject(forKey: Self.storageKey)
+        }
+        if previous == .contacts {
+            onChange()
+        }
     }
 }
 
@@ -486,12 +542,16 @@ struct GiphySearchPreviewView: View {
     var loadRequested: Bool = false
 
     private let playbackBudget = GiphyPlaybackBudget.shared
-    @State private var lockdownMode = LockdownModeStore.shared
+    @State private var remoteGIFStore = RemoteGIFLoadingStore.shared
     @State private var playback: GiphyPlaybackSession?
+
+    private var requiresExplicitLoad: Bool {
+        remoteGIFStore.scope == .off
+    }
 
     private var canLoadPreview: Bool {
         GiphySearchPreviewPolicy.allowsAutomaticLoad(
-            lockdownModeEnabled: lockdownMode.isEnabled,
+            lockdownModeEnabled: requiresExplicitLoad,
             loadRequested: loadRequested
         )
     }
@@ -556,7 +616,7 @@ struct GiphySearchPreviewView: View {
                 loadState = .failed(with: error)
             }
         }
-        .onChange(of: lockdownMode.isEnabled) { _, restricted in
+        .onChange(of: requiresExplicitLoad) { _, restricted in
             if restricted {
                 stopPlayback()
             }
@@ -589,6 +649,8 @@ struct RemoteGiphyMediaView: View {
     @State private var failureState: GiphyPlaybackLoadState?
     @State private var playback: GiphyPlaybackSession?
     @State private var displayGeometry: StableGiphyDisplayGeometry
+    @Environment(AppState.self) private var appState: AppState?
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
 
@@ -601,9 +663,13 @@ struct RemoteGiphyMediaView: View {
     }
 
     private var loadsAutomatically: Bool {
-        !loadingStore.isRestrictedByLockdownMode
-            && allowsAutomaticMediaLoads
-            && (mayLoadAutomatically || loadingStore.automaticallyLoads)
+        allowsAutomaticMediaLoads
+            && loadingStore.loadsAutomatically(
+                forSender: mediaSenderAccountIdHex,
+                isFromMe: mayLoadAutomatically,
+                viewerAccountKey: appState?.activeAccountRef,
+                viewerAccountIdHex: appState?.activeAccount?.accountIdHex
+            )
     }
 
     private var shouldLoad: Bool {
@@ -658,8 +724,8 @@ struct RemoteGiphyMediaView: View {
         .onChange(of: isTimelineRowVisible) { _, isVisible in
             if !isVisible { stopPlayback() }
         }
-        .onChange(of: loadingStore.isRestrictedByLockdownMode) { _, restricted in
-            if restricted {
+        .onChange(of: loadingStore.scope) { _, nextScope in
+            if nextScope == .off {
                 loadRequested = false
                 stopPlayback()
             }

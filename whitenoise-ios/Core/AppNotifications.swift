@@ -118,8 +118,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func registerNotificationCategories() {
         let centerReference = centerReference
+        let currentEmoji = appState?.notificationQuickReactionEmoji
+        let publishQuickReaction = appState?.publishesNotificationQuickReaction == true ? currentEmoji : nil
         let emojis = NotificationQuickReactionStore.registeredEmojis(
-            current: appState?.notificationQuickReactionEmoji
+            current: currentEmoji
         )
         var categorySet: Set<UNNotificationCategory> = [Self.messageNotificationCategory()]
         for emoji in emojis {
@@ -128,6 +130,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         let categories = Mutex<Set<UNNotificationCategory>>(categorySet)
         centerMutationQueue.async {
             categories.withLock { centerReference.value.setNotificationCategories($0) }
+            if let publishQuickReaction {
+                _ = NotificationQuickReactionStore.setEmoji(from: [publishQuickReaction])
+            }
         }
     }
 
