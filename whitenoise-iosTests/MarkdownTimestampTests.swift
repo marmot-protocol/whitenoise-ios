@@ -87,6 +87,31 @@ struct MarkdownTimestampTests {
         #expect(format(.shortDate, locale: enUS, timeZone: TimeZone(identifier: "Pacific/Kiritimati")!) == "1/2/2026")
     }
 
+    @Test func formatterCacheSeparatesHourCycleTimeZonesAndEvictsCleanly() throws {
+        let en24 = Locale(identifier: "en_US@hours=h23")
+        let now = Date(timeIntervalSince1970: TimeInterval(instant) + 7_200)
+
+        #expect(format(.shortTime, locale: enUS, timeZone: utc) == "1:05 PM")
+        #expect(format(.shortTime, locale: en24, timeZone: utc) == "13:05")
+        #expect(format(.relative, locale: enUS, timeZone: utc, now: now) == "2 hours ago")
+        #expect(format(.relative, locale: deDE, timeZone: utc, now: now) == "vor 2 Stunden")
+
+        // Cycle through different zones before returning to the original formatting context.
+        let zoneIDs = [
+            "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
+            "Europe/London", "Europe/Berlin", "Asia/Tokyo", "Australia/Sydney", "Pacific/Auckland",
+        ]
+        for zoneID in zoneIDs {
+            let zone = try #require(TimeZone(identifier: zoneID))
+            _ = format(.shortTime, locale: enUS, timeZone: zone)
+            _ = format(.relative, locale: enUS, timeZone: zone, now: now)
+        }
+
+        #expect(format(.shortTime, locale: enUS, timeZone: utc) == "1:05 PM")
+        #expect(format(.shortTime, locale: en24, timeZone: utc) == "13:05")
+        #expect(format(.relative, locale: deDE, timeZone: utc, now: now) == "vor 2 Stunden")
+    }
+
     @Test func appLanguageReplacesOnlyTheLanguageOfTheDeviceLocale() {
         var device = Locale.Components(locale: Locale(identifier: "en_US"))
         device.hourCycle = .zeroToTwentyThree
