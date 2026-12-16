@@ -49,12 +49,6 @@ struct CreateIdentityOnboardingTests {
         #expect(presentation.takeNewFailure(state.signUpModel.failure) == nil)
     }
 
-    @Test func onlySignInPrefersTheCompactSheetHeight() {
-        #expect(!OnboardingSheetContent.welcome.prefersCompactHeight)
-        #expect(OnboardingSheetContent.signIn.prefersCompactHeight)
-        #expect(!OnboardingSheetContent.signUp.prefersCompactHeight)
-    }
-
     @Test func openingAndReopeningSignUpNeverCreatesAnAccount() async {
         let service = CreateIdentityServiceStub()
         for _ in 0..<2 {

@@ -109,23 +109,53 @@ struct GiphySearchView: View {
 private struct GiphySearchResultTile: View {
     let result: GiphySearchResult
     let onSelect: () -> Void
+    @State private var lockdownMode = LockdownModeStore.shared
+    @State private var loadRequested = false
     @State private var loadState = GiphyPlaybackLoadState.loading
+
+    private var needsExplicitLoad: Bool {
+        !GiphySearchPreviewPolicy.allowsAutomaticLoad(
+            lockdownModeEnabled: lockdownMode.isEnabled,
+            loadRequested: loadRequested
+        )
+    }
+
+    private var isTileEnabled: Bool {
+        GiphySearchPreviewPolicy.isTileEnabled(
+            lockdownModeEnabled: lockdownMode.isEnabled,
+            loadRequested: loadRequested,
+            loadState: loadState
+        )
+    }
 
     var body: some View {
         Button {
-            guard loadState.canSelect else { return }
-            onSelect()
+            if needsExplicitLoad {
+                loadRequested = true
+                loadState = .loading
+            } else if loadState.canSelect {
+                onSelect()
+            }
         } label: {
             preview
         }
         .buttonStyle(.plain)
-        .disabled(!loadState.canSelect)
+        .disabled(!isTileEnabled)
+        .onChange(of: lockdownMode.isEnabled) { _, restricted in
+            if restricted {
+                loadRequested = false
+            }
+        }
         .accessibilityLabel(result.title)
     }
 
     private var preview: some View {
         ZStack {
-            GiphySearchPreviewView(media: result.media, loadState: $loadState)
+            GiphySearchPreviewView(
+                media: result.media,
+                loadState: $loadState,
+                loadRequested: loadRequested
+            )
 
             if let attribution = result.media.attribution {
                 Text(attribution)

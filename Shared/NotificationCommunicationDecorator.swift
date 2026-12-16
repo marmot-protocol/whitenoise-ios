@@ -83,16 +83,19 @@ nonisolated enum NotificationCommunicationDecorator {
     }
 
     /// `INImage(imageData:)` accepts arbitrary bytes and defers interpretation
-    /// to system services. Sniff the payload locally and allow only decodable
-    /// raster image sources before crossing that boundary.
+    /// to system services. Sniff the payload locally against the short image
+    /// allowlist and pass the matching ImageIO type hint before crossing that
+    /// boundary.
     static func isAllowedAvatarData(_ data: Data) -> Bool {
         guard !data.isEmpty,
               data.count <= maxAvatarBytes,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let expectedType = AllowedImageFormat.sniff(data),
+              let source = CGImageSourceCreateWithData(
+                  data as CFData,
+                  AllowedImageFormat.sourceOptions(hint: expectedType) as CFDictionary
+              ),
               let typeIdentifier = CGImageSourceGetType(source),
-              let type = UTType(typeIdentifier as String),
-              type.conforms(to: .image),
-              !type.conforms(to: .svg)
+              AllowedImageFormat.matches(detectedType: typeIdentifier, expected: expectedType)
         else { return false }
 
         let frameCount = CGImageSourceGetCount(source)

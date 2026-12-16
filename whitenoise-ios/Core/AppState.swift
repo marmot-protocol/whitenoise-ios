@@ -1834,6 +1834,9 @@ final class AppState {
     /// (`appState.setAppSceneActive`/`startForegroundActivation`/
     /// `startRuntimeSuspension`) unchanged.
     func setAppSceneActive(_ active: Bool) {
+        if active {
+            LockdownModeStore.shared.refresh()
+        }
         runtimeLifecycle.setAppSceneActive(active)
     }
 

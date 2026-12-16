@@ -389,7 +389,7 @@ func conversationMessage(
 ) -> ConversationMessageFfi {
     ConversationMessageFfi(timeline: record, references: ConversationMessageReferencesFfi(
         messageIdHex: record.messageIdHex, sender: record.sender, replyAuthor: nil, mentions: [],
-        mentionsTruncated: false, replyMentions: [], replyMentionsTruncated: false, system: nil,
+        mentionsTruncated: false, mentionsViewer: false, replyMentions: [], replyMentionsTruncated: false, system: nil,
         reactions: reactions
     ))
 }

@@ -7,7 +7,7 @@ nonisolated enum MessageHideStore {
     private static let storageLock = NSLock()
 
     static var defaults: UserDefaults? {
-        UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
+        AppContainerConfig.sharedUserDefaults
     }
 
     static func conversationKey(accountRef: String, groupIdHex: String) -> String? {

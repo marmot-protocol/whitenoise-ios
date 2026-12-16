@@ -13,6 +13,7 @@ nonisolated enum UnreadMentionProjection {
         let isDeleted: Bool
         let isReadableMessage: Bool
         let mentionedAccountIds: Set<String>
+        var mentionsViewer: Bool = false
         let orderKey: TimelineHistoryOrderKey?
     }
 
@@ -95,7 +96,8 @@ nonisolated enum UnreadMentionProjection {
                   !candidate.isDeleted,
                   candidate.isReadableMessage,
                   isPastReadAnchor(candidate: candidate, index: index, anchors: anchors),
-                  candidate.mentionedAccountIds.contains(where: { $0.lowercased() == myAccountIdHex })
+                  candidate.mentionsViewer
+                      || candidate.mentionedAccountIds.contains(where: { $0.lowercased() == myAccountIdHex })
             else { continue }
             result.append(candidate.messageIdHex)
         }
@@ -255,7 +257,7 @@ nonisolated enum UnreadMentionProjection {
                 }
             case .emph(let children), .strong(let children), .strikethrough(let children):
                 collectMentions(in: children, into: &ids)
-            case .link(_, _, let children, _):
+            case .link(_, _, let children, _, _):
                 collectMentions(in: children, into: &ids)
             case .image(_, _, let alt, _):
                 collectMentions(in: alt, into: &ids)

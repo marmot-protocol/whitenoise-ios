@@ -16,6 +16,25 @@ struct DataAndStorageView: View {
 
     var body: some View {
         Form {
+            if store.isRestrictedByLockdownMode {
+                Section {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Lockdown Mode Is On")
+                                .font(.headline)
+                            Text("Automatic media downloads, GIF autoplay, and remote previews are paused while Lockdown Mode is on. Tap an item in a chat to load it.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } icon: {
+                        Image(systemName: "lock.shield")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
             Section {
                 ForEach(MediaAutoDownloadType.allCases, id: \.self) { type in
                     NavigationLink {
@@ -24,13 +43,16 @@ struct DataAndStorageView: View {
                         HStack {
                             Text(typeTitle(type))
                             Spacer()
-                            Text(Self.levelTitle(store.matrix.level(for: type)))
+                            Text(store.isRestrictedByLockdownMode
+                                 ? L10n.string("Off (Lockdown Mode)")
+                                 : Self.levelTitle(store.matrix.level(for: type)))
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .disabled(store.isRestrictedByLockdownMode)
                     .accessibilityFocused($focusedAutoDownload, equals: .media(type))
                 }
-                if store.matrix != .defaultMatrix {
+                if !store.isRestrictedByLockdownMode, store.matrix != .defaultMatrix {
                     Button {
                         if focusedAutoDownload == .reset {
                             focusedAutoDownload = .media(.image)
@@ -44,7 +66,11 @@ struct DataAndStorageView: View {
             } header: {
                 Text("Auto-Download")
             } footer: {
-                Text("Media that doesn’t download automatically can be downloaded by tapping it.")
+                if store.isRestrictedByLockdownMode {
+                    Text("Automatic downloads are turned off while Lockdown Mode is on. Tap media in a chat to download it.")
+                } else {
+                    Text("Media that doesn’t download automatically can be downloaded by tapping it.")
+                }
             }
 
             Section {
@@ -55,10 +81,15 @@ struct DataAndStorageView: View {
                         set: { remoteGIFStore.setAutomaticallyLoads($0) }
                     )
                 )
+                .disabled(remoteGIFStore.isRestrictedByLockdownMode)
             } header: {
                 Text("Remote Media")
             } footer: {
-                Text("Loading GIFs shares your IP address and the requested GIF with GIPHY. When off, tap a GIF to load it.")
+                if remoteGIFStore.isRestrictedByLockdownMode {
+                    Text("Remote GIF auto-loading and autoplay are off while Lockdown Mode is on. Tap a GIF to load it.")
+                } else {
+                    Text("Loading GIFs shares your IP address and the requested GIF with GIPHY. When off, tap a GIF to load it.")
+                }
             }
 
             Section {

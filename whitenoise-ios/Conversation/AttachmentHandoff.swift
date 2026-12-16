@@ -347,6 +347,20 @@ nonisolated extension AttachmentKindFfi {
         }
     }
 
+    /// The `UTType` permitted for automatic ImageIO decoding when MDK verified
+    /// this attachment's bytes, or `nil` for formats that must not decode
+    /// automatically (including `.avif`, non-image formats, and `.unknown`).
+    var allowedAutomaticImageType: UTType? {
+        switch self {
+        case .jpeg: .jpeg
+        case .png: .png
+        case .gif: .gif
+        case .webp: .webP
+        case .heic: .heic
+        default: nil
+        }
+    }
+
     var isAudio: Bool {
         switch self {
         case .mp3, .m4a, .ogg, .wave: true

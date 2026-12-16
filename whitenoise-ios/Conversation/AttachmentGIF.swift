@@ -100,7 +100,10 @@ nonisolated enum AttachmentGIF {
               (1...Int(maxPixelEdge)).contains(canvas.width),
               (1...Int(maxPixelEdge)).contains(canvas.height)
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData,
+            AllowedImageFormat.sourceOptions(hint: type) as CFDictionary
+        ),
               CGImageSourceGetType(source) as String? == type.identifier
         else { throw MediaDraftProcessor.Failure.unsupportedImage }
         let count = CGImageSourceGetCount(source)
@@ -130,6 +133,7 @@ struct AttachmentGIFPlayback<Content: View>: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lockdownMode = LockdownModeStore.shared
     @State private var playback: AttachmentGIF.Playback?
 
     private struct TaskID: Equatable {
@@ -139,7 +143,7 @@ struct AttachmentGIFPlayback<Content: View>: View {
 
     private var taskID: TaskID {
         TaskID(contentID: data == nil ? nil : contentID,
-            isEligible: activity == .active && scenePhase == .active && !reduceMotion)
+            isEligible: activity == .active && scenePhase == .active && !reduceMotion && !lockdownMode.isEnabled)
     }
 
     var body: some View {
