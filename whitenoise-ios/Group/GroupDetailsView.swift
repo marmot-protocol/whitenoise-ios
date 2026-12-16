@@ -564,7 +564,8 @@ struct GroupDetailsView: View {
     }
 
     private var contactFallbackAvatarURL: URL? {
-        viewModel.selectedAvatarURL ?? contactAccountIdHex.flatMap { appState.avatarURL(forAccountIdHex: $0) }
+        guard viewModel.fetchesAvatars else { return nil }
+        return viewModel.selectedAvatarURL ?? contactAccountIdHex.flatMap { appState.avatarURL(forAccountIdHex: $0) }
     }
 
     private func contactAvatar(maxPixelSize: Int = NativeAvatarImageCache.thumbnailPixelSize) -> some View {

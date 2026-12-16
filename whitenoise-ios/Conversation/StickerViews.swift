@@ -156,7 +156,8 @@ struct StickerMessageContent: View {
                     senderAccountIdHex: mediaSenderAccountIdHex,
                     isFromMe: isFromMe
                 ),
-                inPendingInvite: !allowsAutomaticMediaLoads
+                inPendingInvite: !allowsAutomaticMediaLoads,
+                attachmentScopeOff: MediaAutoDownloadStore.shared.lockdownAttachmentScope == .off
             ),
             messageIsFromMe: isFromMe
         )

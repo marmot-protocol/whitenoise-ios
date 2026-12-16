@@ -280,6 +280,13 @@ final class LockdownModeStore {
         }
     }
 
+    func cachedContacts(forAccount accountKey: String?) -> Set<String>? {
+        guard let account = accountKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !account.isEmpty
+        else { return nil }
+        return contactsByAccountKey[account]
+    }
+
     func isContact(_ pubkeyHex: String?, forAccount accountKey: String?) -> Bool {
         guard let pubkey = pubkeyHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !pubkey.isEmpty,

@@ -377,7 +377,11 @@ struct LockdownModeTests {
 
         var enabled = true
         let lockdown = LockdownModeStore(defaults: defaults, detect: { enabled }, onChange: {})
-        let store = MediaAutoDownloadStore(defaults: defaults, lockdownMode: lockdown)
+        let store = MediaAutoDownloadStore(
+            defaults: defaults,
+            lockdownMode: lockdown,
+            externalContactsSyncNeeded: { false }
+        )
         let account = String(repeating: "1", count: 64)
         let contact = String(repeating: "2", count: 64)
         let stranger = String(repeating: "3", count: 64)
@@ -404,7 +408,9 @@ struct LockdownModeTests {
         lockdown.setAvatarScope(.contacts)
         #expect(store.runtimeNetworkClass == .unmetered)
         #expect(store.isRestrictedByLockdownMode)
-        let avatarsOnlyPolicy = store.automaticFetchPolicy(accountID: account, existing: baseline)
+        let avatarsOnlyUpdate = store.automaticFetchPolicy(accountID: account, existing: baseline)
+        #expect(!avatarsOnlyUpdate.clearsBaseline)
+        let avatarsOnlyPolicy = avatarsOnlyUpdate.policy
         #expect(avatarsOnlyPolicy.images == .never)
         #expect(avatarsOnlyPolicy.videos == .never)
         #expect(avatarsOnlyPolicy.audio == .never)
@@ -421,39 +427,132 @@ struct LockdownModeTests {
         #expect(store.shouldAutoDownload(.image, senderAccountIdHex: contact))
         #expect(store.shouldAutoDownload(.image, senderAccountIdHex: stranger, isFromMe: true))
         #expect(!store.shouldAutoDownload(.image, senderAccountIdHex: stranger))
-        let contactsAttachmentsPolicy = store.automaticFetchPolicy(accountID: account, existing: avatarsOnlyPolicy)
+        let contactsAttachmentsUpdate = store.automaticFetchPolicy(accountID: account, existing: avatarsOnlyPolicy)
+        #expect(!contactsAttachmentsUpdate.clearsBaseline)
+        let contactsAttachmentsPolicy = contactsAttachmentsUpdate.policy
         #expect(contactsAttachmentsPolicy.images == .always)
         #expect(contactsAttachmentsPolicy.remoteAvatars == .never)
         #expect(contactsAttachmentsPolicy.senderAudience == .trustedOnly)
         #expect(contactsAttachmentsPolicy.hostPolicy == .trustedServersOnly)
 
+        // Mixed: Avatars = .contacts, Attachments = .acceptedChats keeps MDK remoteAvatars `.never`
+        // so MDK cannot auto-fetch non-contact avatars while attachments use `.allMembers`.
+        lockdown.setAvatarScope(.contacts)
+        lockdown.setAttachmentScope(.acceptedChats)
+        let mixedContactsAvatars = store.automaticFetchPolicy(accountID: account, existing: contactsAttachmentsPolicy)
+        #expect(!mixedContactsAvatars.clearsBaseline)
+        #expect(mixedContactsAvatars.policy.images == .always)
+        #expect(mixedContactsAvatars.policy.remoteAvatars == .never)
+        #expect(mixedContactsAvatars.policy.senderAudience == .allMembers)
+        #expect(mixedContactsAvatars.policy.hostPolicy == .trustedServersOnly)
+
+        // Mixed: Avatars = .acceptedChats, Attachments = .contacts keeps MDK `.trustedOnly`
+        // for attachments (while NativeAvatarBubble fetches `.heldForPolicy` avatars explicitly).
+        lockdown.setAvatarScope(.acceptedChats)
+        lockdown.setAttachmentScope(.contacts)
+        let mixedAllAvatars = store.automaticFetchPolicy(accountID: account, existing: mixedContactsAvatars.policy)
+        #expect(!mixedAllAvatars.clearsBaseline)
+        #expect(mixedAllAvatars.policy.images == .always)
+        #expect(mixedAllAvatars.policy.remoteAvatars == .always)
+        #expect(mixedAllAvatars.policy.senderAudience == .trustedOnly)
+        #expect(mixedAllAvatars.policy.hostPolicy == .trustedServersOnly)
+
         // Avatars = .acceptedChats, Attachments = .off allows sender locators for avatars only.
         lockdown.setAvatarScope(.acceptedChats)
         lockdown.setAttachmentScope(.off)
-        let allAvatarsPolicy = store.automaticFetchPolicy(accountID: account, existing: contactsAttachmentsPolicy)
+        let allAvatarsPolicy = store.automaticFetchPolicy(accountID: account, existing: mixedAllAvatars.policy).policy
         #expect(allAvatarsPolicy.images == .never)
         #expect(allAvatarsPolicy.remoteAvatars == .always)
         #expect(allAvatarsPolicy.senderAudience == .allMembers)
         #expect(allAvatarsPolicy.hostPolicy == .allowSenderLocators)
 
-        // Avatars = .acceptedChats, Attachments = .acceptedChats keeps baseline hostPolicy.
+        // Avatars = .acceptedChats, Attachments = .acceptedChats restores baseline and flags clearsBaseline.
         lockdown.setAttachmentScope(.acceptedChats)
         #expect(store.shouldAutoDownload(.image, senderAccountIdHex: stranger))
-        let allChatsPolicy = store.automaticFetchPolicy(accountID: account, existing: allAvatarsPolicy)
-        #expect(allChatsPolicy.images == .always)
-        #expect(allChatsPolicy.remoteAvatars == .always)
-        #expect(allChatsPolicy.senderAudience == .allMembers)
-        #expect(allChatsPolicy.hostPolicy == .trustedServersOnly)
+        let allChatsUpdate = store.automaticFetchPolicy(accountID: account, existing: allAvatarsPolicy)
+        #expect(allChatsUpdate.clearsBaseline)
+        #expect(allChatsUpdate.policy.images == .always)
+        #expect(allChatsUpdate.policy.remoteAvatars == .always)
+        #expect(allChatsUpdate.policy.senderAudience == .allMembers)
+        #expect(allChatsUpdate.policy.hostPolicy == .trustedServersOnly)
 
-        // Resetting scopes and turning Lockdown Mode off restores the saved pre-override baseline.
-        lockdown.resetMediaScopes()
-        enabled = false
-        lockdown.refresh()
-        let restored = store.automaticFetchPolicy(accountID: account, existing: allAvatarsPolicy)
-        #expect(restored.remoteAvatars == baseline.remoteAvatars)
-        #expect(restored.senderAudience == baseline.senderAudience)
-        #expect(restored.hostPolicy == baseline.hostPolicy)
-        store.didApplyAutomaticFetchPolicy(accountID: account)
+        // Applying clearsBaseline removes the stored baseline key so future defaults track MDK's existing policy.
+        store.didApplyAutomaticFetchPolicy(accountID: account, clearsBaseline: allChatsUpdate.clearsBaseline)
+        let customMdkPolicy = AutomaticFetchPolicyFfi(
+            images: .always,
+            videos: .unmeteredOnly,
+            audio: .always,
+            files: .unmeteredOnly,
+            remoteAvatars: .unmeteredOnly,
+            senderAudience: .allMembers,
+            hostPolicy: .allowSenderLocators
+        )
+        let afterClear = store.automaticFetchPolicy(accountID: account, existing: customMdkPolicy).policy
+        #expect(afterClear.remoteAvatars == .unmeteredOnly)
+        #expect(afterClear.hostPolicy == .allowSenderLocators)
+    }
+
+    @Test func avatarExplicitFallbackPolicyMatrix() {
+        func asset(_ acquisition: AvatarAcquisitionStateFfi?) -> AvatarAssetFfi {
+            AvatarAssetFfi(
+                target: "profile:abc",
+                reference: nil,
+                availability: .missing,
+                acquisition: acquisition,
+                contentRevision: 0,
+                byteCount: 0
+            )
+        }
+
+        // Blocked accounts never fetch explicitly, even on manual reveal.
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
+            asset: asset(.heldForBlockedAccount), hasFallbackSource: true
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
+            asset: asset(.blocked), hasFallbackSource: true
+        ))
+
+        // Pending/unaccepted chats (`requestsAssets == false`) never fetch explicitly.
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: false, isManuallyRevealed: true,
+            asset: asset(.heldForPolicy), hasFallbackSource: true
+        ))
+
+        // Disallowed scope (`allowsAvatar == false`) never fetches explicitly.
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: false, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(.heldForPolicy), hasFallbackSource: true
+        ))
+
+        // Scope-allowed avatar held by MDK policy (`.heldForPolicy`) fetches explicitly without needing manual tap.
+        #expect(AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(.heldForPolicy), hasFallbackSource: true
+        ))
+
+        // Idle/queued MDK avatar without manual reveal waits for MDK rather than double-fetching.
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(.idle), hasFallbackSource: true
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(.fetching), hasFallbackSource: true
+        ))
+
+        // Manual reveal triggers explicit fetch even if MDK is idle under `.restricted`.
+        #expect(AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
+            asset: asset(.idle), hasFallbackSource: true
+        ))
+
+        // Without a fallback source URL/hash, never attempts explicit fetch.
+        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
+            asset: asset(.heldForPolicy), hasFallbackSource: false
+        ))
     }
 
     @Test func customEmojiStoreAllowsFetchWhenLockdownAttachmentScopeIsEnabled() async throws {

@@ -60,7 +60,7 @@ struct MediaContentLoadingSection: View {
             NavigationLink {
                 MediaAutoLoadScopePickerView(
                     title: L10n.string("Chat Avatars"),
-                    footer: L10n.string("Choose whose profile photos and group images load automatically. Blocked profiles and unaccepted invitations stay hidden until you choose to load them."),
+                    footer: L10n.string("Choose whose profile photos download automatically and when profile and group pictures appear without a tap. Blocked profiles and unaccepted invitations stay hidden."),
                     selection: lockdownMode.avatarScope,
                     onSelect: { lockdownMode.setAvatarScope($0) }
                 )

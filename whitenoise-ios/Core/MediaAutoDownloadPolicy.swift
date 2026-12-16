@@ -193,6 +193,7 @@ final class MediaAutoDownloadStore {
     private(set) var permissionRevision: UInt64 = 0
     private let defaults: UserDefaults
     private let lockdownMode: LockdownModeStore
+    private let externalContactsSyncNeeded: @MainActor () -> Bool
     private let onPolicyChange: @MainActor () -> Void
     private let monitor = NWPathMonitor()
     private var accountIdHex: String?
@@ -204,8 +205,11 @@ final class MediaAutoDownloadStore {
     var needsContactsSync: Bool {
         lockdownMode.avatarScope == .contacts
             || lockdownMode.attachmentScope == .contacts
-            || LinkPreviewSettingsStore.shared.scope == .contacts
-            || RemoteGIFLoadingStore.shared.scope == .contacts
+            || externalContactsSyncNeeded()
+    }
+
+    func cachedLockdownContacts(forAccountIdHex accountIdHex: String) -> Set<String>? {
+        lockdownMode.cachedContacts(forAccount: accountIdHex)
     }
 
     func updateLockdownContacts(_ contacts: Set<String>, forAccountIdHex accountIdHex: String, accountLabel: String?) {
@@ -231,10 +235,15 @@ final class MediaAutoDownloadStore {
     init(
         defaults: UserDefaults = .standard,
         lockdownMode: LockdownModeStore? = nil,
+        externalContactsSyncNeeded: (@MainActor () -> Bool)? = nil,
         onPolicyChange: @escaping @MainActor () -> Void = {}
     ) {
         self.defaults = defaults
         self.lockdownMode = lockdownMode ?? .shared
+        self.externalContactsSyncNeeded = externalContactsSyncNeeded ?? {
+            LinkPreviewSettingsStore.shared.scope == .contacts
+                || RemoteGIFLoadingStore.shared.scope == .contacts
+        }
         self.onPolicyChange = onPolicyChange
         self.matrix = MediaAutoDownloadMatrix.fromPreference(defaults.string(forKey: Self.storageKey))
             ?? .defaultMatrix
@@ -327,8 +336,20 @@ final class MediaAutoDownloadStore {
         return .unknown
     }
 
+    private static let lockdownBaselinePrefix = "media.lockdownFetchBaseline:"
+
     private static func lockdownBaselineKey(accountIdHex: String) -> String {
-        "media.lockdownFetchBaseline:\(accountIdHex.lowercased())"
+        "\(lockdownBaselinePrefix)\(accountIdHex.lowercased())"
+    }
+
+    func clearLockdownBaseline(accountID: String) {
+        defaults.removeObject(forKey: Self.lockdownBaselineKey(accountIdHex: accountID))
+    }
+
+    func clearAllLockdownBaselines() {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.lockdownBaselinePrefix) {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     private struct LockdownFetchBaseline: Equatable {
@@ -402,7 +423,7 @@ final class MediaAutoDownloadStore {
     func automaticFetchPolicy(
         accountID: String,
         existing: AutomaticFetchPolicyFfi
-    ) -> AutomaticFetchPolicyFfi {
+    ) -> AutomaticFetchPolicyUpdate {
         let preference = MediaAutoDownloadMatrix.fromPreference(
             defaults.string(forKey: Self.storageKey(accountIdHex: accountID))
         ) ?? .defaultMatrix
@@ -410,14 +431,17 @@ final class MediaAutoDownloadStore {
 
         if lockdownMode.avatarScope == .acceptedChats && lockdownMode.attachmentScope == .acceptedChats {
             let restored = LockdownFetchBaseline.decode(defaults.string(forKey: baselineKey))
-            return AutomaticFetchPolicyFfi(
-                images: preference.level(for: .image).autoFetchNetworkRule,
-                videos: preference.level(for: .video).autoFetchNetworkRule,
-                audio: preference.level(for: .audio).autoFetchNetworkRule,
-                files: preference.level(for: .document).autoFetchNetworkRule,
-                remoteAvatars: restored?.remoteAvatars ?? existing.remoteAvatars,
-                senderAudience: restored?.senderAudience ?? existing.senderAudience,
-                hostPolicy: restored?.hostPolicy ?? existing.hostPolicy
+            return AutomaticFetchPolicyUpdate(
+                policy: AutomaticFetchPolicyFfi(
+                    images: preference.level(for: .image).autoFetchNetworkRule,
+                    videos: preference.level(for: .video).autoFetchNetworkRule,
+                    audio: preference.level(for: .audio).autoFetchNetworkRule,
+                    files: preference.level(for: .document).autoFetchNetworkRule,
+                    remoteAvatars: restored?.remoteAvatars ?? existing.remoteAvatars,
+                    senderAudience: restored?.senderAudience ?? existing.senderAudience,
+                    hostPolicy: restored?.hostPolicy ?? existing.hostPolicy
+                ),
+                clearsBaseline: true
             )
         }
 
@@ -425,14 +449,17 @@ final class MediaAutoDownloadStore {
             // Runtime network class is `.restricted`, which denies all automatic fetches;
             // keep durable policy restored/unchanged rather than overwriting it.
             let restored = LockdownFetchBaseline.decode(defaults.string(forKey: baselineKey))
-            return AutomaticFetchPolicyFfi(
-                images: preference.level(for: .image).autoFetchNetworkRule,
-                videos: preference.level(for: .video).autoFetchNetworkRule,
-                audio: preference.level(for: .audio).autoFetchNetworkRule,
-                files: preference.level(for: .document).autoFetchNetworkRule,
-                remoteAvatars: restored?.remoteAvatars ?? existing.remoteAvatars,
-                senderAudience: restored?.senderAudience ?? existing.senderAudience,
-                hostPolicy: restored?.hostPolicy ?? existing.hostPolicy
+            return AutomaticFetchPolicyUpdate(
+                policy: AutomaticFetchPolicyFfi(
+                    images: preference.level(for: .image).autoFetchNetworkRule,
+                    videos: preference.level(for: .video).autoFetchNetworkRule,
+                    audio: preference.level(for: .audio).autoFetchNetworkRule,
+                    files: preference.level(for: .document).autoFetchNetworkRule,
+                    remoteAvatars: restored?.remoteAvatars ?? existing.remoteAvatars,
+                    senderAudience: restored?.senderAudience ?? existing.senderAudience,
+                    hostPolicy: restored?.hostPolicy ?? existing.hostPolicy
+                ),
+                clearsBaseline: true
             )
         }
 
@@ -449,7 +476,17 @@ final class MediaAutoDownloadStore {
         }
 
         let allowsAttachments = lockdownMode.attachmentScope != .off
-        let remoteAvatars: AutoFetchNetworkRuleFfi = lockdownMode.avatarScope == .off ? .never : .always
+        // When Chat Avatars is `.contacts` while Chat Attachments is `.acceptedChats`,
+        // MDK's shared `senderAudience` must stay `.allMembers` for attachments. Keep
+        // MDK's `remoteAvatars` `.never` so MDK never auto-fetches non-contact profile
+        // photos, and let `NativeAvatarBubble` fetch visible contact avatars explicitly.
+        let remoteAvatars: AutoFetchNetworkRuleFfi
+        if lockdownMode.avatarScope == .off
+            || (lockdownMode.avatarScope == .contacts && lockdownMode.attachmentScope == .acceptedChats) {
+            remoteAvatars = .never
+        } else {
+            remoteAvatars = .always
+        }
         let senderAudience: AutoFetchSenderAudienceFfi
         if lockdownMode.attachmentScope == .contacts
             || (lockdownMode.attachmentScope == .off && lockdownMode.avatarScope == .contacts) {
@@ -461,21 +498,23 @@ final class MediaAutoDownloadStore {
             lockdownMode.avatarScope == .acceptedChats && lockdownMode.attachmentScope == .off
         ) ? .allowSenderLocators : baseline.hostPolicy
 
-        return AutomaticFetchPolicyFfi(
-            images: allowsAttachments ? preference.level(for: .image).autoFetchNetworkRule : .never,
-            videos: allowsAttachments ? preference.level(for: .video).autoFetchNetworkRule : .never,
-            audio: allowsAttachments ? preference.level(for: .audio).autoFetchNetworkRule : .never,
-            files: allowsAttachments ? preference.level(for: .document).autoFetchNetworkRule : .never,
-            remoteAvatars: remoteAvatars,
-            senderAudience: senderAudience,
-            hostPolicy: hostPolicy
+        return AutomaticFetchPolicyUpdate(
+            policy: AutomaticFetchPolicyFfi(
+                images: allowsAttachments ? preference.level(for: .image).autoFetchNetworkRule : .never,
+                videos: allowsAttachments ? preference.level(for: .video).autoFetchNetworkRule : .never,
+                audio: allowsAttachments ? preference.level(for: .audio).autoFetchNetworkRule : .never,
+                files: allowsAttachments ? preference.level(for: .document).autoFetchNetworkRule : .never,
+                remoteAvatars: remoteAvatars,
+                senderAudience: senderAudience,
+                hostPolicy: hostPolicy
+            ),
+            clearsBaseline: false
         )
     }
 
-    func didApplyAutomaticFetchPolicy(accountID: String) {
-        guard (lockdownMode.avatarScope == .acceptedChats && lockdownMode.attachmentScope == .acceptedChats)
-                || (lockdownMode.avatarScope == .off && lockdownMode.attachmentScope == .off) else { return }
-        defaults.removeObject(forKey: Self.lockdownBaselineKey(accountIdHex: accountID))
+    func didApplyAutomaticFetchPolicy(accountID: String, clearsBaseline: Bool) {
+        guard clearsBaseline else { return }
+        clearLockdownBaseline(accountID: accountID)
     }
 
     /// Whether automatic downloads of `type` can fire for at least some senders

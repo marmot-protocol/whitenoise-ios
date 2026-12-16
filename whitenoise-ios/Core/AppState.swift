@@ -631,7 +631,11 @@ final class AppState {
            moderationProjectionRoute?.groupID == update.update.groupIdHex {
             groupProjectionUpdate = GroupRecoveryUpdate(accountID: update.accountIdHex, groupID: update.update.groupIdHex)
         }
+        if case .groupJoined = event {
+            attachmentPolicyBridge.refreshContactsIfChanged()
+        }
         if case .groupStateUpdated(let accountID, let accountLabel, let groupID) = event {
+            attachmentPolicyBridge.refreshContactsIfChanged()
             if activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
                 groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
@@ -661,10 +665,12 @@ final class AppState {
         // deduplicate them, so the open conversation re-reads its snapshot
         // (membership) and recovery state directly.
         if case .groupEvent(let accountID, _, let groupID, let kind) = event,
-           GroupEventPresentationPolicy.refreshesMembershipPresentation(kind),
-           activeAccount?.accountIdHex == accountID,
-           visibleChat?.groupIdHex == groupID {
-            groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+           GroupEventPresentationPolicy.refreshesMembershipPresentation(kind) {
+            attachmentPolicyBridge.refreshContactsIfChanged()
+            if activeAccount?.accountIdHex == accountID,
+               visibleChat?.groupIdHex == groupID {
+                groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+            }
         }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
@@ -1199,6 +1205,12 @@ final class AppState {
             avatarManualReveals.clear(account: removedAccountIdHex)
         }
         LockdownModeStore.shared.clearContacts(forAccount: removedRef, accountIdHex: removedAccountIdHex)
+        if destructive {
+            if let removedAccountIdHex {
+                MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedAccountIdHex)
+            }
+            MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedRef)
+        }
         // Hold the avatar-cache erasure gate across disk cleanup, account
         // refresh, and routing so a still-displayed departing profile cannot
         // repopulate the cleared avatar cache while `refreshAccounts()` awaits.
@@ -1545,6 +1557,7 @@ final class AppState {
             resetQuickReactions()
             appLock.reset()
             MediaAutoDownloadStore.shared.resetToDefaults()
+            MediaAutoDownloadStore.shared.clearAllLockdownBaselines()
             LockdownModeStore.shared.resetOverrides()
             MediaQualityStore.setQuality(.standard)
             RemoteGIFLoadingStore.shared.resetToDefault()
@@ -1829,6 +1842,7 @@ final class AppState {
     func setAppSceneActive(_ active: Bool) {
         if active {
             LockdownModeStore.shared.refresh()
+            attachmentPolicyBridge.refreshContactsIfChanged()
         }
         runtimeLifecycle.setAppSceneActive(active)
     }

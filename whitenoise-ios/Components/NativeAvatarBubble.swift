@@ -10,6 +10,29 @@ extension EnvironmentValues {
     @Entry var avatarGroupIdHex: String? = nil
 }
 
+/// Pure decision helper for when `NativeAvatarBubble` should run the explicit
+/// MDK profile/group download fallback (`downloadProfileImage` /
+/// `downloadGroupBlossomImage`) because MDK's automatic fetch policy held the
+/// asset while the host scope or an explicit tap permits loading it.
+nonisolated enum AvatarExplicitFallbackPolicy {
+    static func shouldFetchExplicitly(
+        allowsAvatar: Bool,
+        requestsAssets: Bool,
+        isManuallyRevealed: Bool,
+        asset: AvatarAssetFfi?,
+        hasFallbackSource: Bool
+    ) -> Bool {
+        guard allowsAvatar, requestsAssets, hasFallbackSource else { return false }
+        if asset?.acquisition == .heldForBlockedAccount || asset?.acquisition == .blocked {
+            return false
+        }
+        if isManuallyRevealed {
+            return true
+        }
+        return asset?.acquisition == .heldForPolicy
+    }
+}
+
 /// Pixels are transient UI state; MDK owns source selection, acquisition and storage.
 struct NativeAvatarBubble: View {
     @Environment(AppState.self) private var appState
@@ -123,7 +146,15 @@ struct NativeAvatarBubble: View {
                 return cached
             }
         }
-        if current.isManuallyRevealed {
+        let allowsFallbackCache = AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+            allowsAvatar: current.allowsAvatar,
+            requestsAssets: current.requestsAssets,
+            isManuallyRevealed: current.isManuallyRevealed,
+            asset: current.asset,
+            hasFallbackSource: current.fallbackRemoteURL != nil
+                || (current.groupIdHex != nil && current.fallbackImageHashHex?.isEmpty == false)
+        )
+        if allowsFallbackCache {
             if let url = current.fallbackRemoteURL, let owner = current.ownerAccountIdHex,
                let cached = RemoteAvatarImageLoader.cachedImage(
                    for: url,
@@ -169,6 +200,34 @@ struct NativeAvatarBubble: View {
         },
         isCurrent: () -> Bool = { true }
     ) async throws -> LoadResult? {
+        try await resolveAsset(
+            asset: asset,
+            account: account,
+            generation: generation,
+            maxPixelSize: maxPixelSize,
+            cache: cache,
+            requestsAssets: requestsAssets,
+            requestAssets: requestAssets,
+            readAssets: readAssets,
+            decodeImage: decodeImage,
+            isCurrent: isCurrent
+        ).result
+    }
+
+    static func resolveAsset(
+        asset: AvatarAssetFfi,
+        account: String,
+        generation: Int,
+        maxPixelSize: Int,
+        cache: NativeAvatarImageCache? = nil,
+        requestsAssets: Bool = true,
+        requestAssets: (String, [String]) async throws -> [AvatarAssetFfi],
+        readAssets: (String, [String], UInt64) async throws -> [AvatarBytesFfi],
+        decodeImage: (Data, Int) async -> UIImage? = { data, maxPixelSize in
+            await RemoteImageDecoder.downsampledImage(from: data, maxPixelSize: maxPixelSize, scale: 1)
+        },
+        isCurrent: () -> Bool = { true }
+    ) async throws -> (result: LoadResult?, latestAsset: AvatarAssetFfi) {
         let cache = cache ?? .shared
         if asset.availability == .ready,
            let reference = asset.reference,
@@ -179,19 +238,19 @@ struct NativeAvatarBubble: View {
                revision: asset.contentRevision,
                maxPixelSize: maxPixelSize
            ) {
-            return LoadResult(reference: reference, revision: asset.contentRevision, image: image)
+            return (LoadResult(reference: reference, revision: asset.contentRevision, image: image), asset)
         }
         var available = asset
         if requestsAssets {
             // Register visible demand only. Acquisition completes through projection updates.
             let assets = try await requestAssets(account, [asset.target])
             try Task.checkCancellation()
-            guard isCurrent(), let first = assets.first else { return nil }
+            guard isCurrent(), let first = assets.first else { return (nil, available) }
             available = first
         }
         guard available.availability == .ready || available.availability == .stale,
               let reference = available.reference
-        else { return nil }
+        else { return (nil, available) }
         if let image = cache.image(
             account: account,
             generation: generation,
@@ -199,14 +258,14 @@ struct NativeAvatarBubble: View {
             revision: available.contentRevision,
             maxPixelSize: maxPixelSize
         ) {
-            return LoadResult(reference: reference, revision: available.contentRevision, image: image)
+            return (LoadResult(reference: reference, revision: available.contentRevision, image: image), available)
         }
         let bytes = try await readAssets(account, [reference], 16 * 1024 * 1024)
         try Task.checkCancellation()
-        guard let result = bytes.first, !result.deferred, !result.bytes.isEmpty else { return nil }
+        guard let result = bytes.first, !result.deferred, !result.bytes.isEmpty else { return (nil, available) }
         let image = await decodeImage(result.bytes, maxPixelSize)
         try Task.checkCancellation()
-        guard isCurrent(), let image else { return nil }
+        guard isCurrent(), let image else { return (nil, available) }
         cache.insert(
             image,
             account: account,
@@ -215,7 +274,7 @@ struct NativeAvatarBubble: View {
             revision: result.contentRevision,
             maxPixelSize: maxPixelSize
         )
-        return LoadResult(reference: result.reference, revision: result.contentRevision, image: image)
+        return (LoadResult(reference: result.reference, revision: result.contentRevision, image: image), available)
     }
 
     private func load(_ current: Request) async {
@@ -225,35 +284,48 @@ struct NativeAvatarBubble: View {
             return
         }
         do {
-            if let asset = current.asset,
-               let resolved = try await Self.resolveImage(
-                   asset: asset,
-                   account: account,
-                   generation: current.generation,
-                   maxPixelSize: current.maxPixelSize,
-                   requestsAssets: current.requestsAssets,
-                   requestAssets: { accountRef, targets in
-                       let client = try appState.currentMarmotClient()
-                       return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
-                   },
-                   readAssets: { accountRef, references, maxBytes in
-                       let client = try appState.currentMarmotClient()
-                       return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
-                   },
-                   isCurrent: { request == current && !AvatarCacheErasure.isInProgress }
-               ) {
-                rendered = Rendered(
-                    request: current,
-                    reference: resolved.reference,
-                    revision: resolved.revision,
-                    image: resolved.image
+            var latestAsset = current.asset
+            if let asset = current.asset {
+                let outcome = try await Self.resolveAsset(
+                    asset: asset,
+                    account: account,
+                    generation: current.generation,
+                    maxPixelSize: current.maxPixelSize,
+                    requestsAssets: current.requestsAssets,
+                    requestAssets: { accountRef, targets in
+                        let client = try appState.currentMarmotClient()
+                        return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
+                    },
+                    readAssets: { accountRef, references, maxBytes in
+                        let client = try appState.currentMarmotClient()
+                        return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
+                    },
+                    isCurrent: { request == current && !AvatarCacheErasure.isInProgress }
                 )
-                return
+                latestAsset = outcome.latestAsset
+                if let resolved = outcome.result {
+                    rendered = Rendered(
+                        request: current,
+                        reference: resolved.reference,
+                        revision: resolved.revision,
+                        image: resolved.image
+                    )
+                    return
+                }
             }
 
-            // Explicit tap-to-load fallback when MDK holds automatic avatar fetches
-            // (for example under Lockdown Mode with `.restricted` network class).
-            guard current.isManuallyRevealed, current.requestsAssets else { return }
+            // Explicit fallback when MDK holds automatic avatar fetches (for example
+            // under `.restricted` on manual reveal, or `.heldForPolicy` when the host
+            // scope allows this avatar independently of MDK's shared audience/host policy).
+            let hasFallbackSource = (current.fallbackRemoteURL != nil && current.ownerAccountIdHex != nil)
+                || (current.groupIdHex != nil && current.fallbackImageHashHex?.isEmpty == false)
+            guard AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
+                allowsAvatar: current.allowsAvatar,
+                requestsAssets: current.requestsAssets,
+                isManuallyRevealed: current.isManuallyRevealed,
+                asset: latestAsset,
+                hasFallbackSource: hasFallbackSource
+            ) else { return }
             let client = try appState.currentMarmotClient()
             if let url = current.fallbackRemoteURL, let owner = current.ownerAccountIdHex {
                 let image = try await RemoteAvatarImageLoader.image(

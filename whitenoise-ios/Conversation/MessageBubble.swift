@@ -1240,7 +1240,8 @@ struct MessageBubble: View {
                         SharedUserProfileCard(
                             user: userCard,
                             isFromMe: usesSentBubbleForeground,
-                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex)
+                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex),
+                            fallbackRemoteURL: identityAvatar?(userCard.accountIdHex)
                         ) {
                             if displaysReader {
                                 readerProfile = userCard.npub
@@ -1478,6 +1479,7 @@ struct MessageBubble: View {
                 MessageReplyMediaThumbnail(
                     item: media,
                     isFromMe: isFromMe,
+                    quotedSenderAccountIdHex: preview.senderAccountIdHex,
                     onLoadMedia: onLoadMedia
                 )
                 .id(media.localTarget)
@@ -1995,8 +1997,7 @@ private struct GroupMessageIdentityLane: View {
         GroupMessageAvatar(
             accountIdHex: accountIdHex,
             title: title,
-            pictureURL: usesNativeAsset ? nil
-                : usesProjection ? projectedAvatar : appState.avatarURL(forAccountIdHex: accountIdHex),
+            pictureURL: usesProjection ? projectedAvatar : appState.avatarURL(forAccountIdHex: accountIdHex),
             nativeAsset: nativeAsset,
             usesNativeAsset: usesNativeAsset
         )
@@ -3167,8 +3168,10 @@ struct MessageMediaPlaceholderBackground: View {
 private struct MessageReplyMediaThumbnail: View {
     let item: MessageMediaAttachment
     let isFromMe: Bool
+    var quotedSenderAccountIdHex: String? = nil
     let onLoadMedia: ConversationMediaLoader
 
+    @Environment(AppState.self) private var appState
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(\.displayScale) private var displayScale
@@ -3243,10 +3246,15 @@ private struct MessageReplyMediaThumbnail: View {
                 loadedItemID = item.id
                 return
             }
+            let effectiveSender = quotedSenderAccountIdHex ?? mediaSenderAccountIdHex
+            let quotedIsFromMe = quotedSenderAccountIdHex.map { sender in
+                guard let myId = appState.activeAccount?.accountIdHex else { return false }
+                return sender.caseInsensitiveCompare(myId) == .orderedSame
+            } ?? isFromMe
             guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(
                 .image,
-                senderAccountIdHex: mediaSenderAccountIdHex,
-                isFromMe: isFromMe
+                senderAccountIdHex: effectiveSender,
+                isFromMe: quotedIsFromMe
             ) else { return }
             guard let data = await mediaData() else { return }
             guard let thumbnail = await MessageMediaThumbnailDecoder.image(
