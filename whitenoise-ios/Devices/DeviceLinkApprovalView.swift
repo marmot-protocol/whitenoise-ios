@@ -17,10 +17,26 @@ struct DeviceLinkApprovalView: View {
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var showsMismatchAlert = false
-    @State private var linkReadyForCodeKey: String?
+    @State private var gateState = DeviceLinkApprovalGateState()
+    @State private var authenticatingScope: DeviceLinkApprovalScope?
+    @State private var authTask: Task<Void, Never>?
+    @State private var callMonitor = DeviceLinkCallMonitor()
 
     private var store: DeviceLinkStore { appState.deviceLinks }
     private var prompt: DeviceLinkPromptFfi? { store.prompt(promptID) }
+    private var approvalScope: DeviceLinkApprovalScope {
+        DeviceLinkApprovalScope(
+            promptID: promptID,
+            accountRef: appState.activeAccountRef,
+            runtimeGeneration: appState.runtimeGeneration
+        )
+    }
+    private var confirmationKey: DeviceLinkConfirmationKey {
+        DeviceLinkConfirmationKey(scope: approvalScope, isOnCall: callMonitor.isOnCall)
+    }
+    private var isAuthenticating: Bool {
+        authenticatingScope == approvalScope
+    }
 
     var body: some View {
         NavigationStack {
@@ -68,13 +84,24 @@ struct DeviceLinkApprovalView: View {
             } message: {
                 Text("If you didn’t try to link a device, someone else may have your private key. Review sign-ins in Settings → Devices.")
             }
+            .onChange(of: approvalScope, initial: true) { _, nextScope in
+                resetForScopeChange(to: nextScope)
+            }
+            .onDisappear {
+                authTask?.cancel()
+                authTask = nil
+                authenticatingScope = nil
+            }
         }
     }
 
     @ViewBuilder
     private func content(_ prompt: DeviceLinkPromptFfi) -> some View {
+        if case .comparing = prompt.state, callMonitor.isOnCall {
+            activeCallWarningSection
+        }
         switch prompt.state {
-        case .comparing(let code):
+        case .comparing(let code) where gateState.revealsCode(for: approvalScope):
             Section {
                 DeviceLinkStatusHeader(
                     systemImage: "eyes",
@@ -117,7 +144,10 @@ struct DeviceLinkApprovalView: View {
             Section {
                 // One row, so the list doesn't butt two inset-free rows together.
                 VStack(spacing: 12) {
-                    let approvalDelayKey = "\(promptID):\(code.map(\.emoji).joined())"
+                    let approvalCodeKey = DeviceLinkApprovalCodeKey(
+                        scope: approvalScope,
+                        codeKey: code.map(\.emoji).joined()
+                    )
                     WNButton(title: "They Match — Link Device", size: .standard, isLoading: busy) {
                         guard let label = DeviceLabelInput.validated(label) else { return }
                         let thisDeviceLabel = needsOwnName ? DeviceLabelInput.validated(ownLabel) : nil
@@ -130,15 +160,23 @@ struct DeviceLinkApprovalView: View {
                         }
                     }
                     .disabled(
-                        linkReadyForCodeKey != approvalDelayKey
+                        !gateState.isLinkReady(for: approvalCodeKey)
                             || DeviceLabelInput.validated(label) == nil
                             || (needsOwnName && DeviceLabelInput.validated(ownLabel) == nil)
                     )
-                    .task(id: approvalDelayKey) {
-                        linkReadyForCodeKey = nil
-                        try? await Task.sleep(for: Self.linkEnableDelay)
+                    .task(id: approvalCodeKey) {
+                        gateState.clearLinkReady()
+                        do {
+                            try await Task.sleep(for: Self.linkEnableDelay)
+                        } catch {
+                            return
+                        }
                         guard !Task.isCancelled else { return }
-                        linkReadyForCodeKey = approvalDelayKey
+                        let currentCodeKey = DeviceLinkApprovalCodeKey(
+                            scope: approvalScope,
+                            codeKey: code.map(\.emoji).joined()
+                        )
+                        gateState.markLinkReady(capturedKey: approvalCodeKey, currentKey: currentCodeKey)
                     }
                     WNButton(title: "They Don’t Match", emphasis: .secondary, size: .standard) {
                         showsMismatchAlert = true
@@ -148,6 +186,10 @@ struct DeviceLinkApprovalView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
             .disabled(busy)
+        case .comparing where gateState.ownershipAnswer(for: approvalScope) == .newDeviceIsWithMe:
+            authenticationSection
+        case .comparing:
+            ownershipSections
         case .preparing:
             statusSection(
                 header: DeviceLinkStatusHeader(
@@ -265,6 +307,134 @@ struct DeviceLinkApprovalView: View {
         }
     }
 
+    /// Shown across ownership, authentication, and emoji-comparison stages
+    /// whenever a phone call is active, so a mid-flow call cannot hide the warning.
+    private var activeCallWarningSection: some View {
+        Section {
+            Label(
+                "You’re on a phone call. Scammers often call to get you to approve a link. Hang up and check first.",
+                systemImage: "phone.fill"
+            )
+            .font(.footnote)
+            .foregroundStyle(.orange)
+        }
+    }
+
+    /// Asked before any emoji: the user must say the new device is with them.
+    @ViewBuilder
+    private var ownershipSections: some View {
+        Section {
+            DeviceLinkStatusHeader(
+                systemImage: "person.crop.circle.badge.questionmark",
+                tint: .orange,
+                title: L10n.string("Did You Start This?"),
+                message: L10n.string("Only continue if you are setting up White Noise on another device yourself and it is in front of you now. White Noise never contacts you to ask you to link a device or check emoji. If someone asked you to do this, it’s a scam.")
+            )
+            .padding(.vertical, 8)
+        }
+        .onChange(of: callMonitor.isOnCall) { _, isOnCall in
+            gateState.handleCallStateChange(isOnCall: isOnCall, for: approvalScope)
+        }
+        .task(id: confirmationKey) {
+            let capturedKey = confirmationKey
+            // A section that reappears, switches scope, or changes call state waits the matching delay.
+            gateState.clearConfirmationUnlock()
+            do {
+                try await Task.sleep(for: DeviceLinkOwnershipPolicy.confirmationDelay(isOnCall: capturedKey.isOnCall))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            gateState.unlockConfirmation(capturedKey: capturedKey, currentKey: confirmationKey)
+        }
+        Section {
+            VStack(spacing: 12) {
+                WNButton(title: "The New Device Is With Me", size: .standard) {
+                    guard gateState.isConfirmationUnlocked(for: confirmationKey) else { return }
+                    gateState.setOwnershipAnswer(.newDeviceIsWithMe, for: approvalScope)
+                }
+                .disabled(!gateState.isConfirmationUnlocked(for: confirmationKey))
+                WNButton(title: "I Didn’t Start This", emphasis: .destructive, size: .standard) {
+                    refuseLink(.didNotStartThis)
+                }
+                WNButton(title: "Someone Asked Me to Do This", emphasis: .secondary, size: .standard) {
+                    refuseLink(.someoneAskedMe)
+                }
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+        .disabled(busy)
+    }
+
+    /// Asked after "with me" and before the emoji: the device owner must unlock.
+    @ViewBuilder
+    private var authenticationSection: some View {
+        Section {
+            DeviceLinkStatusHeader(
+                systemImage: "lock.shield",
+                title: L10n.string("Unlock to Compare Emoji"),
+                message: L10n.string("Use Face ID, Touch ID or your passcode to show the emoji for this link.")
+            )
+            .padding(.vertical, 8)
+        }
+        Section {
+            WNButton(title: "Unlock to Show Emoji", size: .standard, isLoading: isAuthenticating) {
+                authenticate()
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+        .disabled(busy)
+    }
+
+    private func resetForScopeChange(to nextScope: DeviceLinkApprovalScope) {
+        let changed = gateState.scope != nextScope
+        gateState.reset(to: nextScope)
+        if changed {
+            authTask?.cancel()
+            authTask = nil
+            authenticatingScope = nil
+            errorMessage = nil
+        }
+    }
+
+    private func refuseLink(_ reason: DeviceLinkRefusalReason) {
+        run {
+            try await store.refuseLink(promptID: promptID, reason: reason, using: appState)
+        }
+    }
+
+    private func authenticate() {
+        guard !busy else { return }
+        let capturedScope = approvalScope
+        guard authenticatingScope != capturedScope else { return }
+        authTask?.cancel()
+        authenticatingScope = capturedScope
+        errorMessage = nil
+        authTask = Task {
+            defer {
+                if authenticatingScope == capturedScope {
+                    authTask = nil
+                    authenticatingScope = nil
+                }
+            }
+            let result = await DeviceOwnerAuthentication.authenticate(
+                reason: L10n.string("Show the emoji to link a device")
+            )
+            guard !Task.isCancelled, approvalScope == capturedScope else { return }
+            if gateState.applyAuthenticationResult(
+                result,
+                capturedScope: capturedScope,
+                currentScope: approvalScope
+            ) {
+                errorMessage = L10n.string("Set a passcode on this device to link another device.")
+            } else if result == .succeeded {
+                errorMessage = nil
+            }
+        }
+    }
+
     /// This device has no name yet, as before its first link: ask for one too,
     /// so the new device never lists it unnamed.
     private var needsOwnName: Bool {
@@ -273,6 +443,7 @@ struct DeviceLinkApprovalView: View {
 
     private func run(_ action: @escaping () async throws -> Void) {
         guard !busy else { return }
+        let capturedScope = approvalScope
         busy = true
         errorMessage = nil
         Task {
@@ -280,6 +451,7 @@ struct DeviceLinkApprovalView: View {
             do {
                 try await action()
             } catch {
+                guard approvalScope == capturedScope else { return }
                 errorMessage = UserFacingError.message(for: error)
             }
         }

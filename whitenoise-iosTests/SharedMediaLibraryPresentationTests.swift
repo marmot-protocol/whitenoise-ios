@@ -21,13 +21,23 @@ struct SharedMediaLibraryPresentationTests {
 
     @Test func extractsMarkdownDestinationsAndFlagsInternationalizedHosts() {
         let records = [
-            record("m1", kind: 9, content: "see [docs](https://example.com/docs) and https://xn--e1awd7f.example/x", at: 4)
+            record(
+                "m1",
+                kind: 9,
+                content: "see [docs](https://example.com/docs) and https://xn--e1awd7f.example/x and https://p\u{0430}ypal.com/login and https://münchen.example/path",
+                at: 4
+            )
         ]
 
         let links = SharedMediaLibraryPresentation.linkItems(from: records)
 
-        #expect(links.map(\.urlString) == ["https://example.com/docs", "https://xn--e1awd7f.example/x"])
-        #expect(links.map(\.hasInternationalizedHost) == [false, true])
+        #expect(links.map(\.urlString) == [
+            "https://example.com/docs",
+            "https://xn--e1awd7f.example/x",
+            "https://p\u{0430}ypal.com/login",
+            "https://münchen.example/path",
+        ])
+        #expect(links.map(\.hasInternationalizedHost) == [false, true, true, true])
     }
 
     @Test func trimsWrappingPunctuationAndValidatesShape() {

@@ -455,7 +455,7 @@ nonisolated enum UnrecognizedSignInPresentation {
     static func otherPqKeyMessage(_ signIn: UnrecognizedSignInFfi) -> String? {
         guard signIn.otherPqKey else { return nil }
         return L10n.string(
-            "Another device is using your account with a different post-quantum key. Link it from this device, or your contacts will see a security warning."
+            "Another device is using your account with a different quantum-safe key. Link it from this device, or your contacts will see a security warning."
         )
     }
 

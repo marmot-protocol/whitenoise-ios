@@ -79,7 +79,7 @@ struct PeerPqKeyAlertTests {
             currentAccountIdHex: hex("11"),
             displayName: { $0 }
         )
-        #expect(rendered == "This chat was upgraded to post-quantum encryption")
+        #expect(rendered == "This chat was upgraded to quantum-safe encryption")
     }
 
     @Test func chatMuteStoreMigratesPreferencesAcrossReInitSuccessor() throws {

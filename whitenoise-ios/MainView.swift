@@ -21,7 +21,9 @@ struct MainView: View {
             .sheet(item: Binding(
                 get: { appState.deviceLinks.sheet },
                 set: { if $0 == nil { appState.deviceLinks.sheetDismissed() } }
-            )) { sheet in
+            ), onDismiss: {
+                appState.deviceLinks.presentPendingLinkStoppedAlert()
+            }) { sheet in
                 Group {
                     switch sheet {
                     case .approve(let promptID): DeviceLinkApprovalView(promptID: promptID)
@@ -30,6 +32,14 @@ struct MainView: View {
                     }
                 }
                 .appAppearance()
+            }
+            .alert("Link Stopped", isPresented: Binding(
+                get: { appState.deviceLinks.showsLinkStoppedAlert },
+                set: { if !$0 { appState.deviceLinks.dismissLinkStoppedAlert() } }
+            )) {
+                Button("OK") { appState.deviceLinks.dismissLinkStoppedAlert() }
+            } message: {
+                Text("The link was stopped. If you didn’t start it, someone else may have your private key. Review sign-ins in Settings → Devices.")
             }
             .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
                 await appState.deviceLinks.refresh(using: appState)
