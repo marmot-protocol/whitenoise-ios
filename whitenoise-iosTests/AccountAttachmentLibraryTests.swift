@@ -231,7 +231,7 @@ struct AccountAttachmentLibraryTests {
         #expect(model.selectedGroupIdHex == nil)
         #expect(model.searchText.isEmpty)
         #expect(model.items.map(\.groupIdHex) == ["group-b"])
-        #expect(model.groupIdByAttachmentID.values.allSatisfy { $0 == "group-b" })
+        #expect(model.itemByAttachmentID.values.allSatisfy { $0.groupIdHex == "group-b" })
         #expect(recorder.recordedQueries.last?.groups.isEmpty == true)
     }
 
@@ -318,6 +318,66 @@ struct AccountAttachmentLibraryTests {
         let loaded = model.items.first
         #expect(loaded != nil)
         #expect(loaded.flatMap { model.itemByAttachmentID[$0.attachment.id]?.metadataLimited } == true)
+    }
+
+    @Test func galleryFilterExcludesOtherMetadataLimitedItemsAndAutomaticReadHonorsBoundsAndLockdownMode() throws {
+        let visual = AccountAttachmentLibraryPresentation.items(from: [
+            makeEntry(
+                groupID: "group-a", messageID: "m1", slot: 0, fileName: "ok.jpg",
+                mediaType: "image/jpeg", category: .image, timestamp: 300, metadataLimited: false
+            ),
+            makeEntry(
+                groupID: "group-invite", messageID: "m2", slot: 0, fileName: "invite1.jpg",
+                mediaType: "image/jpeg", category: .image, timestamp: 200, metadataLimited: true
+            ),
+            makeEntry(
+                groupID: "group-invite", messageID: "m3", slot: 0, fileName: "invite2.jpg",
+                mediaType: "image/jpeg", category: .image, timestamp: 100, metadataLimited: true
+            ),
+        ])
+        try #require(visual.count == 3)
+        let accepted = visual[0]
+        let inviteOne = visual[1]
+
+        // Opening an accepted photo excludes all metadata-limited invite photos from carousel swipes.
+        #expect(
+            AccountAttachmentLibraryPresentation.galleryItems(
+                from: visual,
+                openingAttachmentID: accepted.attachment.id
+            ).map(\.id) == [accepted.id]
+        )
+        // Explicitly tapping an invite photo still opens that photo, without including other invite photos.
+        #expect(
+            AccountAttachmentLibraryPresentation.galleryItems(
+                from: visual,
+                openingAttachmentID: inviteOne.attachment.id
+            ).map(\.id) == [accepted.id, inviteOne.id]
+        )
+
+        #expect(AccountAttachmentLibraryPresentation.allowsAutomaticRead(
+            for: accepted, allowsAutomaticMediaLoads: true, isLockdownModeEnabled: false
+        ))
+        #expect(!AccountAttachmentLibraryPresentation.allowsAutomaticRead(
+            for: accepted, allowsAutomaticMediaLoads: true, isLockdownModeEnabled: true
+        ))
+        #expect(!AccountAttachmentLibraryPresentation.allowsAutomaticRead(
+            for: accepted, allowsAutomaticMediaLoads: false, isLockdownModeEnabled: false
+        ))
+        #expect(!AccountAttachmentLibraryPresentation.allowsAutomaticRead(
+            for: inviteOne, allowsAutomaticMediaLoads: true, isLockdownModeEnabled: false
+        ))
+
+        var automaticImage = accepted.attachment
+        automaticImage.demand = .automatic
+        automaticImage.previewByteLimit = nil
+        #expect(
+            AccountAttachmentLibraryPresentation.boundedRequest(for: automaticImage).previewByteLimit
+                == MediaDraftProcessor.maxImageSourceBytes
+        )
+        var explicitImage = accepted.attachment
+        explicitImage.demand = .explicit
+        explicitImage.previewByteLimit = nil
+        #expect(AccountAttachmentLibraryPresentation.boundedRequest(for: explicitImage).previewByteLimit == nil)
     }
 }
 

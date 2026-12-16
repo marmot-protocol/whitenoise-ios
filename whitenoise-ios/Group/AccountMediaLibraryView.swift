@@ -12,6 +12,7 @@ struct AccountMediaLibraryView: View {
 
     @State private var model = AccountAttachmentLibraryModel()
     @State private var downloader = ConversationMediaDownloader()
+    @State private var activeDownloaderScope: AccountAttachmentScope?
     @State private var filterChats: [ChatsListViewModel.Item] = []
     @State private var gallery: MessageMediaGallery?
     @State private var loadingFileID: String?
@@ -98,9 +99,17 @@ struct AccountMediaLibraryView: View {
             }
         }
         .task(id: availability) {
-            downloader.resume()
-            if scope != nil, let chatsViewModel {
-                filterChats = await chatsViewModel.allChatFilterItems()
+            if activeDownloaderScope != scope {
+                await downloader.stopAndDrain()
+                activeDownloaderScope = nil
+            }
+            guard !Task.isCancelled else { return }
+            if let scope {
+                activeDownloaderScope = scope
+                downloader.resume()
+                if let chatsViewModel {
+                    filterChats = await chatsViewModel.allChatFilterItems()
+                }
             }
             await model.load(using: appState)
             guard scope != nil else { return }
@@ -109,16 +118,18 @@ struct AccountMediaLibraryView: View {
                 await model.refreshVersion(using: appState)
             }
         }
+        .onChange(of: chatsViewModel?.items.map { "\($0.id)|\($0.title)|\($0.isArchived)" }) { _, _ in
+            guard scope != nil, let chatsViewModel else { return }
+            Task {
+                filterChats = await chatsViewModel.allChatFilterItems()
+            }
+        }
         .onChange(of: appState.activeAccountRef) { _, _ in
             selectedMessageTarget = nil
             filterChats = []
             gallery = nil
             fileShare = nil
             cancelPendingFileShare()
-            Task {
-                await downloader.stopAndDrain()
-                downloader.resume()
-            }
         }
         .onChange(of: model.visualItems.map(\.attachment.id)) { _, validAttachmentIDs in
             guard let current = gallery else { return }
@@ -167,28 +178,51 @@ struct AccountMediaLibraryView: View {
     }
 
     private var mediaLoader: ConversationMediaLoader {
-        ConversationMediaLoader { media in
-            guard let groupIdHex = model.groupIdByAttachmentID[media.id] else {
+        let allowsAuto = allowsAutomaticMediaLoads
+        return ConversationMediaLoader { media in
+            guard let item = model.itemByAttachmentID[media.id] else {
                 throw AttachmentReadError.stale
             }
-            return try await downloader.data(for: media, groupIdHex: groupIdHex, appState: appState)
+            if !media.demand.isUserInitiated,
+               !AccountAttachmentLibraryPresentation.allowsAutomaticRead(
+                   for: item,
+                   allowsAutomaticMediaLoads: allowsAuto,
+                   isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+               ) {
+                throw AttachmentReadError.unavailable
+            }
+            let request = AccountAttachmentLibraryPresentation.boundedRequest(for: media)
+            return try await downloader.data(for: request, groupIdHex: item.groupIdHex, appState: appState)
         } playbackFileURL: { media in
-            guard let groupIdHex = model.groupIdByAttachmentID[media.id] else {
+            guard let item = model.itemByAttachmentID[media.id] else {
                 throw AttachmentReadError.stale
             }
-            return try await downloader.playbackFileURL(for: media, groupIdHex: groupIdHex, appState: appState)
+            if !media.demand.isUserInitiated,
+               !AccountAttachmentLibraryPresentation.allowsAutomaticRead(
+                   for: item,
+                   allowsAutomaticMediaLoads: allowsAuto,
+                   isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+               ) {
+                throw AttachmentReadError.unavailable
+            }
+            return try await downloader.playbackFileURL(for: media, groupIdHex: item.groupIdHex, appState: appState)
         } openHandoff: { media, control in
-            guard let groupIdHex = model.groupIdByAttachmentID[media.id] else {
+            guard let item = model.itemByAttachmentID[media.id] else {
                 throw AttachmentReadError.stale
             }
             return try await downloader.openHandoff(
                 for: media,
-                groupIdHex: groupIdHex,
+                groupIdHex: item.groupIdHex,
                 appState: appState,
                 control: control
             )
         } admitAutomaticAttachment: { media in
-            guard let item = model.itemByAttachmentID[media.id], !item.metadataLimited else {
+            guard let item = model.itemByAttachmentID[media.id],
+                  AccountAttachmentLibraryPresentation.allowsAutomaticRead(
+                      for: item,
+                      allowsAutomaticMediaLoads: allowsAuto,
+                      isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+                  ) else {
                 return nil
             }
             return await downloader.admitAutomaticAttachment(
@@ -196,6 +230,8 @@ struct AccountMediaLibraryView: View {
                 groupIdHex: item.groupIdHex,
                 appState: appState
             )
+        } verifiedKind: { media in
+            downloader.verifiedKind(for: media)
         }
     }
 
@@ -472,7 +508,10 @@ struct AccountMediaLibraryView: View {
     }
 
     private func openGallery(initialItem: MessageMediaAttachment, initialData: Data?) {
-        let visual = model.visualItems
+        let visual = AccountAttachmentLibraryPresentation.galleryItems(
+            from: model.visualItems,
+            openingAttachmentID: initialItem.id
+        )
         let attachments = visual.map(\.attachment)
         guard let gallery = MessageMediaGallery(
             items: attachments,

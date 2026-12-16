@@ -849,7 +849,10 @@ final class ChatsListViewModel {
         let generation = appState.runtimeGeneration
         guard let snapshot = try? await appState.currentMarmotClient().presentedChatList(
             accountRef: currentAccount, includeArchived: true
-        ) else { return items }
+        ) else {
+            guard self.currentAccount == currentAccount, generation == appState.runtimeGeneration else { return [] }
+            return items
+        }
         guard self.currentAccount == currentAccount, generation == appState.runtimeGeneration else { return [] }
         let muteLookup = currentMuteLookup()
         return snapshot.rows.map {

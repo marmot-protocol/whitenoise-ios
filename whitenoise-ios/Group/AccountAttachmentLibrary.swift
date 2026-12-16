@@ -164,6 +164,39 @@ nonisolated enum AccountAttachmentLibraryPresentation {
         }
         return parts.joined(separator: " · ")
     }
+
+    /// Filters cross-chat fullscreen gallery swipes so passive swipes across
+    /// accepted chats never reach `metadataLimited` items from unaccepted
+    /// pending invites, while an explicit tap on a pending-invite item still
+    /// opens that single item.
+    static func galleryItems(
+        from visualItems: [AccountAttachmentItem],
+        openingAttachmentID: String
+    ) -> [AccountAttachmentItem] {
+        visualItems.filter { !$0.metadataLimited || $0.attachment.id == openingAttachmentID }
+    }
+
+    /// Authorizes non-user-initiated reads (automatic grid thumbnails, passive
+    /// preload, video admission) only when automatic loads are permitted,
+    /// Lockdown Mode is off, and the item does not belong to a metadata-limited
+    /// pending invite.
+    static func allowsAutomaticRead(
+        for item: AccountAttachmentItem,
+        allowsAutomaticMediaLoads: Bool,
+        isLockdownModeEnabled: Bool
+    ) -> Bool {
+        allowsAutomaticMediaLoads && !isLockdownModeEnabled && !item.metadataLimited
+    }
+
+    /// Bounds automatic image reads to `MediaDraftProcessor.maxImageSourceBytes`
+    /// so scrolling the media grid never pulls an unbounded 512 MiB image into RAM.
+    static func boundedRequest(for media: MessageMediaAttachment) -> MessageMediaAttachment {
+        var request = media
+        if request.demand == .automatic, request.isImage, request.previewByteLimit == nil {
+            request.previewByteLimit = MediaDraftProcessor.maxImageSourceBytes
+        }
+        return request
+    }
 }
 
 /// Type-erased MDK account attachment history interface so the production
@@ -294,13 +327,16 @@ struct AccountAttachmentScope: Equatable {
 @MainActor
 @Observable
 final class AccountAttachmentLibraryModel {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     private(set) var items: [AccountAttachmentItem] = []
     private(set) var filteredItems: [AccountAttachmentItem] = []
     private(set) var visualItems: [AccountAttachmentItem] = []
     private(set) var visualMonthSections: [SharedMediaLibraryPresentation.MonthSection] = []
     private(set) var itemByID: [String: AccountAttachmentItem] = [:]
     private(set) var itemByAttachmentID: [String: AccountAttachmentItem] = [:]
-    private(set) var groupIdByAttachmentID: [String: String] = [:]
 
     var category: AccountAttachmentCategory = .all {
         didSet {
@@ -635,7 +671,6 @@ final class AccountAttachmentLibraryModel {
         visualMonthSections = []
         itemByID = [:]
         itemByAttachmentID = [:]
-        groupIdByAttachmentID = [:]
         baseline = nil
         cursor = nil
         canLoadMore = true
@@ -657,16 +692,12 @@ final class AccountAttachmentLibraryModel {
         byID.reserveCapacity(items.count)
         var byAttachmentID: [String: AccountAttachmentItem] = [:]
         byAttachmentID.reserveCapacity(items.count)
-        var groupByAttachment: [String: String] = [:]
-        groupByAttachment.reserveCapacity(items.count)
         for item in items {
             byID[item.id] = item
             byAttachmentID[item.attachment.id] = item
-            groupByAttachment[item.attachment.id] = item.groupIdHex
         }
         itemByID = byID
         itemByAttachmentID = byAttachmentID
-        groupIdByAttachmentID = groupByAttachment
     }
 
     private static func earliestExpiry(_ lhs: UInt64?, _ rhs: UInt64?) -> UInt64? {
