@@ -25,9 +25,9 @@ final class ProjectionBuildCounter {
                 mediaBuilds += 1
                 return ConversationProjectionBuilders.live.mediaFromOutcomes(outcomes, ownerId, messageId, sourceMessageId)
             },
-            mediaFromReferences: { [self] references, ownerId in
+            mediaFromReferences: { [self] references, ownerId, messageId in
                 mediaBuilds += 1
-                return ConversationProjectionBuilders.live.mediaFromReferences(references, ownerId)
+                return ConversationProjectionBuilders.live.mediaFromReferences(references, ownerId, messageId)
             },
             groupSystemText: { [self] record, groupSystem, currentAccountIdHex, displayName in
                 groupSystemBuilds += 1

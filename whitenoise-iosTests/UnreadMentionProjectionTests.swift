@@ -450,4 +450,27 @@ struct UnreadMentionProjectionTests {
         #expect(cache.isTruncated(for: item))
         #expect(UnreadMentionProjection.mentionedAccountIds(in: doc) == [Self.meHex])
     }
+
+    @Test func authoritativeMentionsViewerFlagSurfacesChipEvenWhenMentionListIsEmpty() {
+        let candidates = [
+            UnreadMentionProjection.Candidate(
+                messageIdHex: "m1",
+                isFromMe: false,
+                isDeleted: false,
+                isReadableMessage: true,
+                mentionedAccountIds: [],
+                mentionsViewer: true,
+                orderKey: nil
+            ),
+        ]
+        let result = UnreadMentionProjection.unreadMentionMessageIDs(
+            in: candidates,
+            myAccountIdHex: Self.meHex,
+            readAnchorMessageIdHex: nil,
+            firstUnreadMessageIdHex: "m1",
+            hasKnownUnreadMessages: true,
+            visitedMessageIDs: []
+        )
+        #expect(result == ["m1"])
+    }
 }

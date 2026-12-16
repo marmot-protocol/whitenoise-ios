@@ -462,6 +462,24 @@ struct GiphyEnvelopePreviewTests {
 
         #expect(RemoteGiphyMedia.isEnvelopeText(padded) == false)
     }
+
+    @Test func envelopeFastRejectPreservesMixedCaseSchemeAndWhitespaceRules() throws {
+        let upperSchemeURL = "HTTPS://media.giphy.com/media/abc/giphy.gif"
+        let parsed = try #require(RemoteGiphyMedia.parse(wireText: "\(upperSchemeURL)\nvia GIPHY"))
+        #expect(parsed.url.absoluteString == upperSchemeURL)
+        #expect(RemoteGiphyMedia.isEnvelopeText(upperSchemeURL))
+        #expect(RemoteGiphyMedia.isEnvelopeText("\t\u{00A0}  \(upperSchemeURL)  \nvia GIPHY"))
+
+        // Leading newlines break the first line before the URL.
+        #expect(RemoteGiphyMedia.isEnvelopeText("\n\(giphyEnvelopeURL)") == false)
+        // Leading whitespace alone beyond the wire-text cap is rejected.
+        let overlongSpaces = String(repeating: " ", count: RemoteGiphyMedia.maximumWireTextLength + 1)
+            + giphyEnvelopeURL
+        #expect(RemoteGiphyMedia.isEnvelopeText(overlongSpaces) == false)
+        // Strict parser rejects leading whitespace and CRLF-only separators.
+        #expect(RemoteGiphyMedia.parse(wireText: " \(giphyEnvelopeURL)\nvia GIPHY") == nil)
+        #expect(RemoteGiphyMedia.parse(wireText: "\(giphyEnvelopeURL)\r\nvia GIPHY") == nil)
+    }
 }
 
 private func giphyPreviewUpdate(previewText: String) -> NotificationUpdateFfi {

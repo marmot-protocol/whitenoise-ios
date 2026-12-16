@@ -1,26 +1,20 @@
 import Foundation
 
 nonisolated enum NostrProfileReference {
-    private static let bech32Charset = Array("qpzry9x8gf2tvdw0s3jn54khce6mua7l")
+    private static let bech32CharsetUTF8: [UInt8] = Array("qpzry9x8gf2tvdw0s3jn54khce6mua7l".utf8)
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
     private static let maxBech32ReferenceUTF8Bytes = 4096
     private static let maxRelayHints = 8
-    /// O(1) reverse lookup for `bech32Charset`, built once. Decoding scans every
-    /// character of every reference, so a linear `firstIndex(of:)` per character
-    /// was O(n) per lookup (issue #33).
-    private static let bech32CharsetIndex: [Character: UInt8] = {
-        var index: [Character: UInt8] = [:]
-        for (position, character) in bech32Charset.enumerated() {
-            index[character] = UInt8(position)
+    /// O(1) reverse lookup for `bech32CharsetUTF8`, indexed directly by ASCII
+    /// UTF-8 byte so decoding avoids per-character hashing and `String` copies
+    /// (issue #33).
+    private static let bech32DecodeTable: [Int8] = {
+        var table = [Int8](repeating: -1, count: 128)
+        for (position, byte) in bech32CharsetUTF8.enumerated() {
+            table[Int(byte)] = Int8(position)
         }
-        return index
+        return table
     }()
-    private static let bech32Generators = [
-        0x3b6a57b2,
-        0x26508e6d,
-        0x1ea119fa,
-        0x3d4233dd,
-        0x2a1462b3
-    ]
 
     static func memberRef(from raw: String) -> String? {
         guard let reference = referenceForResolution(from: raw) else { return nil }
@@ -77,7 +71,7 @@ nonisolated enum NostrProfileReference {
         let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         if hasCaseInsensitivePrefix(trimmed, "npub1") {
             guard let bytes = npubPubkeyBytes(trimmed) else { return nil }
-            return bytes.map { String(format: "%02x", $0) }.joined()
+            return hexString(from: bytes)
         }
         if hasCaseInsensitivePrefix(trimmed, "nprofile1") {
             return nprofilePubkeyHex(trimmed)
@@ -175,7 +169,20 @@ nonisolated enum NostrProfileReference {
     }
 
     private static func nprofilePubkeyHex(_ raw: String) -> String? {
-        parseNprofile(raw)?.pubkey.map { String(format: "%02x", $0) }.joined()
+        parseNprofile(raw).map { hexString(from: $0.pubkey) }
+    }
+
+    private static func hexString(from bytes: [UInt8]) -> String {
+        let count = bytes.count * 2
+        return String(unsafeUninitializedCapacity: count) { buffer in
+            var offset = 0
+            for byte in bytes {
+                buffer[offset] = hexDigits[Int(byte >> 4)]
+                buffer[offset + 1] = hexDigits[Int(byte & 0x0F)]
+                offset += 2
+            }
+            return count
+        }
     }
 
     private static func sanitizedNprofile(_ raw: String) -> String? {
@@ -279,77 +286,149 @@ nonisolated enum NostrProfileReference {
 
     private static func bech32Decode(_ raw: String) -> (hrp: String, data: [UInt8])? {
         guard isWithinReferenceLimit(raw) else { return nil }
-        let lower = raw.lowercased()
-        guard raw == lower || raw == raw.uppercased(),
-              let separator = lower.lastIndex(of: "1")
-        else { return nil }
 
-        let hrp = String(lower[..<separator])
-        let dataPart = lower[lower.index(after: separator)...]
-        guard !hrp.isEmpty,
-              dataPart.count >= 6,
-              // BIP-0173 requires HRP characters to be printable ASCII (33–126).
-              // Enforcing this prevents a runtime trap in bech32VerifyChecksum
-              // where a Unicode scalar > 0x1FFF overflows UInt8($0.value >> 5).
-              hrp.unicodeScalars.allSatisfy({ (33...126).contains($0.value) })
-        else { return nil }
+        // Preserve Swift's canonical equivalence for uppercase references
+        // (e.g. the Kelvin sign and K) before validating the ASCII bytes.
+        let normalized = raw.utf8.allSatisfy { $0 < 128 } ? raw : raw.precomposedStringWithCanonicalMapping
+        let utf8 = normalized.utf8
+        var hasLower = false
+        var hasUpper = false
+        var separatorIndex: String.UTF8View.Index?
+        var totalCount = 0
+        var separatorOffset = 0
 
-        var values: [UInt8] = []
-        values.reserveCapacity(dataPart.count)
-        for char in dataPart {
-            guard let value = bech32CharsetIndex[char] else { return nil }
-            values.append(value)
+        var index = utf8.startIndex
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            // BIP-0173 requires printable ASCII (33–126) for every character in
+            // a bech32 string. Checking every byte upfront prevents mixed-case
+            // bypasses via non-ASCII characters and keeps HRP expansion in range.
+            guard byte >= 33 && byte <= 126 else { return nil }
+            if byte >= 0x61 && byte <= 0x7A {
+                hasLower = true
+            } else if byte >= 0x41 && byte <= 0x5A {
+                hasUpper = true
+            }
+            if byte == 0x31 { // '1'
+                separatorIndex = index
+                separatorOffset = totalCount
+            }
+            totalCount += 1
+            index = utf8.index(after: index)
         }
 
-        guard bech32VerifyChecksum(hrp: hrp, values: values) else { return nil }
-        return (hrp, Array(values.dropLast(6)))
+        guard !(hasLower && hasUpper),
+              let separator = separatorIndex,
+              separatorOffset > 0,
+              totalCount - separatorOffset - 1 >= 6
+        else { return nil }
+
+        let hrpCount = separatorOffset
+        let dataCount = totalCount - separatorOffset - 1
+
+        var checksum = 1
+        let hrp = String(unsafeUninitializedCapacity: hrpCount) { buffer in
+            var i = 0
+            var cur = utf8.startIndex
+            while cur < separator {
+                var byte = utf8[cur]
+                if byte >= 0x41 && byte <= 0x5A {
+                    byte |= 0x20
+                }
+                buffer[i] = byte
+                bech32PolymodStep(&checksum, value: byte >> 5)
+                i += 1
+                cur = utf8.index(after: cur)
+            }
+            bech32PolymodStep(&checksum, value: 0)
+            for j in 0..<hrpCount {
+                bech32PolymodStep(&checksum, value: buffer[j] & 31)
+            }
+            return hrpCount
+        }
+
+        let payloadCount = dataCount - 6
+        var payload: [UInt8] = []
+        payload.reserveCapacity(payloadCount)
+
+        var cur = utf8.index(after: separator)
+        var dataIndex = 0
+        while cur < utf8.endIndex {
+            var byte = utf8[cur]
+            if byte >= 0x41 && byte <= 0x5A {
+                byte |= 0x20
+            }
+            let decoded = bech32DecodeTable[Int(byte)]
+            guard decoded >= 0 else { return nil }
+            let value = UInt8(decoded)
+            bech32PolymodStep(&checksum, value: value)
+            if dataIndex < payloadCount {
+                payload.append(value)
+            }
+            dataIndex += 1
+            cur = utf8.index(after: cur)
+        }
+
+        guard checksum == 1 else { return nil }
+        return (hrp, payload)
     }
 
     private static func bech32Encode(hrp: String, data: [UInt8]) -> String? {
-        let lowerHrp = hrp.lowercased()
-        guard !lowerHrp.isEmpty,
-              lowerHrp.unicodeScalars.allSatisfy({ (33...126).contains($0.value) }),
-              data.allSatisfy({ $0 < 32 })
-        else { return nil }
-
-        let values = data + bech32CreateChecksum(hrp: lowerHrp, values: data)
-        let dataPart = values.map { String(bech32Charset[Int($0)]) }.joined()
-        return lowerHrp + "1" + dataPart
-    }
-
-    private static func bech32CreateChecksum(hrp: String, values: [UInt8]) -> [UInt8] {
-        var expanded = bech32HrpExpand(hrp)
-        expanded.append(contentsOf: values)
-        expanded.append(contentsOf: Array(repeating: UInt8(0), count: 6))
-        let polymod = bech32Polymod(expanded) ^ 1
-        return (0..<6).map { index in
-            UInt8((polymod >> (5 * (5 - index))) & 31)
+        let hrpUTF8 = hrp.utf8
+        let hrpCount = hrpUTF8.count
+        guard hrpCount > 0 else { return nil }
+        for byte in hrpUTF8 {
+            guard byte >= 33 && byte <= 126 else { return nil }
         }
-    }
+        for value in data {
+            guard value < 32 else { return nil }
+        }
 
-    private static func bech32VerifyChecksum(hrp: String, values: [UInt8]) -> Bool {
-        var expanded = bech32HrpExpand(hrp)
-        expanded.append(contentsOf: values)
-        return bech32Polymod(expanded) == 1
-    }
-
-    private static func bech32HrpExpand(_ hrp: String) -> [UInt8] {
-        var expanded: [UInt8] = hrp.unicodeScalars.map { UInt8($0.value >> 5) }
-        expanded.append(0)
-        expanded.append(contentsOf: hrp.unicodeScalars.map { UInt8($0.value & 31) })
-        return expanded
-    }
-
-    private static func bech32Polymod(_ values: [UInt8]) -> Int {
-        var checksum = 1
-        for value in values {
-            let top = checksum >> 25
-            checksum = ((checksum & 0x1ffffff) << 5) ^ Int(value)
-            for i in 0..<5 where ((top >> i) & 1) != 0 {
-                checksum ^= bech32Generators[i]
+        let totalCount = hrpCount + 1 + data.count + 6
+        return String(unsafeUninitializedCapacity: totalCount) { buffer in
+            var checksum = 1
+            var offset = 0
+            for rawByte in hrpUTF8 {
+                let byte = (rawByte >= 0x41 && rawByte <= 0x5A) ? (rawByte | 0x20) : rawByte
+                buffer[offset] = byte
+                bech32PolymodStep(&checksum, value: byte >> 5)
+                offset += 1
             }
+            bech32PolymodStep(&checksum, value: 0)
+            for i in 0..<hrpCount {
+                bech32PolymodStep(&checksum, value: buffer[i] & 31)
+            }
+
+            buffer[offset] = 0x31 // '1'
+            offset += 1
+
+            for value in data {
+                bech32PolymodStep(&checksum, value: value)
+                buffer[offset] = bech32CharsetUTF8[Int(value)]
+                offset += 1
+            }
+            for _ in 0..<6 {
+                bech32PolymodStep(&checksum, value: 0)
+            }
+            let finalPolymod = checksum ^ 1
+            for i in 0..<6 {
+                let digit = (finalPolymod >> (5 * (5 - i))) & 31
+                buffer[offset] = bech32CharsetUTF8[digit]
+                offset += 1
+            }
+            return offset
         }
-        return checksum
+    }
+
+    @inline(__always)
+    private static func bech32PolymodStep(_ checksum: inout Int, value: UInt8) {
+        let top = checksum >> 25
+        checksum = ((checksum & 0x1ffffff) << 5) ^ Int(value)
+        if (top & 1) != 0 { checksum ^= 0x3b6a57b2 }
+        if (top & 2) != 0 { checksum ^= 0x26508e6d }
+        if (top & 4) != 0 { checksum ^= 0x1ea119fa }
+        if (top & 8) != 0 { checksum ^= 0x3d4233dd }
+        if (top & 16) != 0 { checksum ^= 0x2a1462b3 }
     }
 
     private static func convertBits(_ data: [UInt8], from: Int, to: Int, pad: Bool) -> [UInt8]? {

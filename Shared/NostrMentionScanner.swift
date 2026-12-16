@@ -10,8 +10,7 @@ nonisolated enum NostrMentionScanner {
     static let maxURIEntityLength = 512
 
     private static let uriScheme = "nostr:"
-    private static let underscoreScalar = UnicodeScalar("_")
-    private static let slashScalar = UnicodeScalar("/")
+    private static let alphanumerics = CharacterSet.alphanumerics
 
     struct Mention: Equatable {
         let accountIdHex: String
@@ -19,11 +18,21 @@ nonisolated enum NostrMentionScanner {
     }
 
     static func isBoundary(_ character: Character) -> Bool {
-        !character.unicodeScalars.contains(where: { scalar in
-            CharacterSet.alphanumerics.contains(scalar)
-                || scalar == underscoreScalar
-                || scalar == slashScalar
-        })
+        for scalar in character.unicodeScalars {
+            let value = scalar.value
+            if value < 0x80 {
+                if (value >= 0x30 && value <= 0x39)
+                    || (value >= 0x41 && value <= 0x5A)
+                    || (value >= 0x61 && value <= 0x7A)
+                    || value == 0x5F
+                    || value == 0x2F {
+                    return false
+                }
+            } else if alphanumerics.contains(scalar) {
+                return false
+            }
+        }
+        return true
     }
 
     static func leftBoundaryAllowsMention(at index: String.Index, in text: String) -> Bool {
@@ -37,18 +46,20 @@ nonisolated enum NostrMentionScanner {
         at atIndex: String.Index
     ) -> (npub: String, accountIdHex: String, endIndex: String.Index)? {
         guard text[atIndex] == "@" else { return nil }
-        var endIndex = text.index(after: atIndex)
+        let afterAt = text.index(after: atIndex)
+        guard text[afterAt...].hasPrefix("npub1") else { return nil }
+        var endIndex = afterAt
         var byteCount = 0
         while endIndex < text.endIndex, !isBoundary(text[endIndex]) {
             byteCount += text[endIndex].utf8.count
             guard byteCount <= canonicalNpubLength else { return nil }
             endIndex = text.index(after: endIndex)
         }
-        let npub = String(text[text.index(after: atIndex)..<endIndex])
-        guard byteCount == canonicalNpubLength,
-              npub.hasPrefix("npub1"),
-              let accountIdHex = NostrProfileReference.pubkeyHex(fromBech32: npub)
-        else { return nil }
+        guard byteCount == canonicalNpubLength else { return nil }
+        let npub = String(text[afterAt..<endIndex])
+        guard let accountIdHex = NostrProfileReference.pubkeyHex(fromBech32: npub) else {
+            return nil
+        }
         return (npub, accountIdHex, endIndex)
     }
 

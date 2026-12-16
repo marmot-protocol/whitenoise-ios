@@ -2,6 +2,11 @@ import SwiftUI
 import UIKit
 import MarmotKit
 
+nonisolated struct RequiredComponentDisplay: Equatable, Sendable {
+    let name: String
+    let hexID: String
+}
+
 nonisolated enum ChatDeveloperToolsPresentation {
     static func lifecycleLabel(
         membership: SelfMembershipFfi,
@@ -18,6 +23,37 @@ nonisolated enum ChatDeveloperToolsPresentation {
         case .removed: return L10n.string("Removed")
         case .deviceRemoved: return L10n.string("Device removed")
         }
+    }
+
+    static func requiredComponentDisplay(_ componentID: UInt16) -> RequiredComponentDisplay {
+        let hexID = String(format: "0x%04x", componentID)
+        let name: String = switch componentID {
+        case 0x0001: "App Components"
+        case 0x0002: "Safe AAD"
+        case 0x8001: "Group Profile"
+        case 0x8002: "Blossom Image"
+        case 0x8003: "Admin Policy"
+        case 0x8004: "Nostr Routing"
+        case 0x8005: "Message Retention"
+        case 0x8006: "Agent Text Stream (QUIC)"
+        case 0x8007: "Group Avatar URL"
+        case 0x8008: "Encrypted Media v1"
+        case 0x8009: "Identity Proof v2"
+        case 0x800b: "Encrypted Media v2"
+        case 0x800c: "Group Lifecycle"
+        case 0x800d: "Account Devices"
+        case 0x800e: "Device Roster"
+        case 0x800f: "Device Tag"
+        case 0x8010: "Group ReInit"
+        case 0x8011: "Identity Proof v3 (PQ)"
+        case 0x8013: "Leaf Instance"
+        case 0x8014: "Welcome Wrap Key (PQ)"
+        case 0xf2e1: "Ratchet Tree Reference"
+        case 0xf2e3: "Push Notifications v2"
+        case 0xf2f1: "Legacy Identity Proof"
+        default: L10n.string("Unknown")
+        }
+        return RequiredComponentDisplay(name: name, hexID: hexID)
     }
 }
 
@@ -129,8 +165,14 @@ struct ChatDeveloperToolsView: View {
                 )
                 DisclosureGroup("Required Components") {
                     ForEach(mlsState.requiredAppComponents, id: \.self) { component in
-                        Text(String(component))
-                            .font(.body.monospaced())
+                        let display = ChatDeveloperToolsPresentation.requiredComponentDisplay(component)
+                        LabeledContent {
+                            Text(verbatim: display.hexID)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Text(verbatim: display.name)
+                        }
                     }
                 }
             } else {

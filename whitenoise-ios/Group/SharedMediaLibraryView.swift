@@ -324,6 +324,8 @@ struct SharedMediaLibraryView: View {
             try await conversation.openHandoff(for: media, control: control)
         } admitAutomaticAttachment: { media in
             await conversation.admitAutomaticAttachment(for: media)
+        } verifiedKind: { media in
+            conversation.verifiedKind(for: media)
         }
     }
 

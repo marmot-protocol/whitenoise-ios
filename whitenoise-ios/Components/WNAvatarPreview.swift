@@ -44,7 +44,7 @@ struct WNAvatarPreview: View {
                     // Painted over the monogram, so a slow remote avatar shows
                     // the letter rather than an empty circle.
                     if let pictureURL {
-                        AvatarRemoteImage(url: pictureURL)
+                        AvatarRemoteImage(url: pictureURL, owner: .ownDraft)
                     }
                 }
             }

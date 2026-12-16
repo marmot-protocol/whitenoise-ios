@@ -31,12 +31,14 @@ nonisolated enum GroupRetentionPresentation {
         return currentSeconds == 0 || newSeconds < currentSeconds
     }
 
-    enum CustomUnit: CaseIterable, Hashable {
+    enum CustomUnit: CaseIterable, Identifiable, Hashable, Sendable {
         case seconds
         case minutes
         case hours
         case days
         case weeks
+
+        var id: Self { self }
 
         var secondsPerUnit: UInt64 {
             switch self {
@@ -59,14 +61,43 @@ nonisolated enum GroupRetentionPresentation {
         }
     }
 
-    /// Parses a typed custom duration. Returns `nil` for non-numeric input,
-    /// zero, overflow, or values outside the allowed window.
-    static func customSeconds(value: String, unit: CustomUnit) -> UInt64? {
+    /// Parses a typed custom duration from ASCII or locale-specific Unicode
+    /// decimal digits (e.g. Arabic-Indic `٠-٩`, Persian `۰-۹`, Devanagari `०-९`).
+    /// Returns `nil` for non-numeric input, zero, overflow, or values outside `range`.
+    static func customSeconds(
+        value: String,
+        unit: CustomUnit,
+        in range: ClosedRange<UInt64> = minCustomSeconds...maxCustomSeconds
+    ) -> UInt64? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let amount = UInt64(trimmed), amount > 0 else { return nil }
+        guard !trimmed.isEmpty else { return nil }
+        var amount: UInt64 = 0
+        for scalar in trimmed.unicodeScalars {
+            guard scalar.properties.generalCategory == .decimalNumber,
+                  let numericValue = scalar.properties.numericValue else {
+                return nil
+            }
+            let (multiplied, overflowMul) = amount.multipliedReportingOverflow(by: 10)
+            guard !overflowMul else { return nil }
+            let (sum, overflowAdd) = multiplied.addingReportingOverflow(UInt64(numericValue))
+            guard !overflowAdd else { return nil }
+            amount = sum
+        }
+        guard amount > 0 else { return nil }
         let (seconds, overflow) = amount.multipliedReportingOverflow(by: unit.secondsPerUnit)
-        guard !overflow, (minCustomSeconds...maxCustomSeconds).contains(seconds) else { return nil }
+        guard !overflow, range.contains(seconds) else { return nil }
         return seconds
+    }
+
+    /// True once the user has typed a non-empty duration that cannot be parsed
+    /// within `range`.
+    static func isCustomDraftInvalid(
+        value: String,
+        unit: CustomUnit,
+        in range: ClosedRange<UInt64> = minCustomSeconds...maxCustomSeconds
+    ) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && customSeconds(value: value, unit: unit, in: range) == nil
     }
 
     /// Prefills the custom editor from an existing timer using the largest

@@ -21,7 +21,7 @@ nonisolated enum ChatMuteStore {
     /// that reads back empty and silently unmutes every chat. Mute fails *safe*
     /// (treat as muted), the opposite polarity to `localNotificationsEnabled`.
     static var defaults: UserDefaults? {
-        UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
+        AppContainerConfig.sharedUserDefaults
     }
 
     /// Composite storage key. Hex components are normalized so callers that
@@ -92,7 +92,9 @@ nonisolated enum ChatMuteStore {
         groupIdHex: String,
         in mutedChatKeys: Set<String>
     ) -> Bool {
-        guard let key = key(accountIdHex: accountIdHex, groupIdHex: groupIdHex) else {
+        guard !mutedChatKeys.isEmpty,
+              let key = key(accountIdHex: accountIdHex, groupIdHex: groupIdHex)
+        else {
             return false
         }
         return mutedChatKeys.contains(key)
@@ -202,6 +204,11 @@ nonisolated enum ChatMuteStore {
         in snapshot: NotifyModeSnapshot,
         now: Date = .now
     ) -> ChatNotifyMode {
+        if snapshot.modesByChatKey.isEmpty,
+           snapshot.legacyMutedChatKeys.isEmpty,
+           snapshot.mutedUntilByChatKey.isEmpty {
+            return .all
+        }
         guard let key = key(accountIdHex: accountIdHex, groupIdHex: groupIdHex) else { return .all }
         return effectiveMode(for: key, in: snapshot, now: now)
     }
@@ -279,7 +286,8 @@ nonisolated enum ChatMuteStore {
         in snapshot: NotifyModeSnapshot,
         now: Date = .now
     ) -> Date? {
-        guard let key = key(accountIdHex: accountIdHex, groupIdHex: groupIdHex),
+        guard !snapshot.mutedUntilByChatKey.isEmpty,
+              let key = key(accountIdHex: accountIdHex, groupIdHex: groupIdHex),
               let deadline = snapshot.mutedUntilByChatKey[key], deadline > now.timeIntervalSince1970
         else { return nil }
         return Date(timeIntervalSince1970: deadline)
@@ -290,7 +298,9 @@ nonisolated enum ChatMuteStore {
         in snapshot: NotifyModeSnapshot,
         now: Date = .now
     ) -> Date? {
-        guard let account = normalizedComponent(accountIdHex) else { return nil }
+        guard !snapshot.mutedUntilByChatKey.isEmpty,
+              let account = normalizedComponent(accountIdHex)
+        else { return nil }
         return snapshot.mutedUntilByChatKey
             .filter { $0.key.hasPrefix("\(account):") && $0.value > now.timeIntervalSince1970 }
             .values.min().map { Date(timeIntervalSince1970: $0) }

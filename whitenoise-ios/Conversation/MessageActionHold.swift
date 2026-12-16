@@ -28,6 +28,7 @@ struct MessageActionHold: ViewModifier {
     @Environment(\.pressedMessageActionSurface) private var pressedPreview
     @Environment(\.messageActionHoldsEnabled) private var holdsEnabled
     let isEnabled: Bool
+    var onDoubleTap: (() -> Void)? = nil
     let open: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private enum Feedback: Equatable { case idle, pressing, releasing(UUID) }
@@ -39,6 +40,12 @@ struct MessageActionHold: ViewModifier {
             .shadow(color: .black.opacity(highlightsPress ? 0.16 : 0), radius: 10, y: 3)
             .preference(key: MessageActionPressKey.self, value: feedback != .idle && !reduceMotion)
             .gesture(MessageHoldGesture(isEnabled: isEnabled && holdsEnabled, feedback: setPressFeedback, open: open))
+            .gesture(
+                MessageDoubleTapGesture(
+                    isEnabled: onDoubleTap != nil && holdsEnabled,
+                    onDoubleTap: { onDoubleTap?() }
+                )
+            )
             .onDisappear { feedback = .idle }
     }
 
