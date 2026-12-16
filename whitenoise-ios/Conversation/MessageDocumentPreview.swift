@@ -165,6 +165,12 @@ nonisolated struct SharedContactPreview: Equatable, Sendable {
         [primaryPhone, primaryEmail].compactMap { $0 }
     }
 
+    init(name: String?, emails: [String], phones: [String]) {
+        self.name = name
+        self.emails = emails
+        self.phones = phones
+    }
+
     init?(data: Data) {
         guard data.count <= DocumentPreviewFormat.contact.byteLimit,
               let contacts = try? CNContactVCardSerialization.contacts(with: data),
@@ -181,37 +187,72 @@ nonisolated struct SharedContactPreview: Equatable, Sendable {
     /// Requires at least one phone or email so an external `.vcf` with an ordinary
     /// text caption keeps its plain file-row rendering.
     init?(caption: String) {
+        guard let parsed = Self.parseCaption(caption) else { return nil }
+        self = parsed.preview
+    }
+
+    /// Returns true when `caption` consists solely of parsed contact-share lines
+    /// (at most one name line plus phone/email lines) so Android contact shares do
+    /// not render the same fields both inside the contact card and again underneath.
+    static func isPureContactShareCaption(_ caption: String) -> Bool {
+        parseCaption(caption)?.isPureContactCaption == true
+    }
+
+    private static func parseCaption(_ caption: String) -> (preview: SharedContactPreview, isPureContactCaption: Bool)? {
         guard caption.count <= 4_096 else { return nil }
-        let lines = caption
+        let sanitizedLines = caption
             .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !lines.isEmpty, lines.count <= 12 else { return nil }
+            .compactMap { ContentSanitizer.compactSingleLine(String($0), maxLength: 320) }
+        guard !sanitizedLines.isEmpty, sanitizedLines.count <= 12 else { return nil }
 
         var parsedName: String?
         var parsedPhones: [String] = []
         var parsedEmails: [String] = []
+        var hasExtraLines = false
 
-        for line in lines {
-            if line.contains("@"), !line.contains(where: \.isWhitespace) {
-                if parsedEmails.count < 5,
-                   let clean = ContentSanitizer.compactSingleLine(line, maxLength: 320) {
-                    parsedEmails.append(clean)
+        for line in sanitizedLines {
+            if looksLikeEmail(line) {
+                if parsedEmails.count < 5 {
+                    parsedEmails.append(line)
+                } else {
+                    hasExtraLines = true
                 }
-            } else if Self.looksLikePhoneNumber(line) {
+            } else if looksLikePhoneNumber(line) {
                 if parsedPhones.count < 5,
                    let clean = ContentSanitizer.compactSingleLine(line, maxLength: 64) {
                     parsedPhones.append(clean)
+                } else {
+                    hasExtraLines = true
                 }
             } else if parsedName == nil {
                 parsedName = ContentSanitizer.compactSingleLine(line, maxLength: 128)
+            } else {
+                hasExtraLines = true
             }
         }
 
         guard !parsedPhones.isEmpty || !parsedEmails.isEmpty else { return nil }
-        self.name = parsedName
-        self.emails = parsedEmails
-        self.phones = parsedPhones
+        let preview = SharedContactPreview(name: parsedName, emails: parsedEmails, phones: parsedPhones)
+        return (preview, !hasExtraLines)
+    }
+
+    private static func looksLikeEmail(_ line: String) -> Bool {
+        guard !line.isEmpty,
+              !line.contains(where: \.isWhitespace),
+              !line.contains("://"),
+              !line.contains("/")
+        else { return false }
+        let parts = line.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let local = parts[0]
+        let domain = parts[1]
+        guard !local.isEmpty,
+              !domain.isEmpty,
+              domain.contains("."),
+              !domain.hasPrefix("."),
+              !domain.hasSuffix(".")
+        else { return false }
+        return true
     }
 
     private static func looksLikePhoneNumber(_ line: String) -> Bool {
