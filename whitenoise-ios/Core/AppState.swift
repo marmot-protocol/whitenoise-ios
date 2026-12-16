@@ -395,10 +395,11 @@ final class AppState {
     }
 
     private func syncNotificationQuickReaction(reregisterCategories: Bool) {
+        var changed = true
         if preferenceDefaults === UserDefaults.standard {
-            NotificationQuickReactionStore.setEmoji(from: quickReactions)
+            changed = NotificationQuickReactionStore.setEmoji(from: quickReactions)
         }
-        if reregisterCategories {
+        if reregisterCategories && changed {
             notifications.registerNotificationCategories()
         }
     }
@@ -1563,6 +1564,7 @@ final class AppState {
             }
             UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)?
                 .removePersistentDomain(forName: AppContainerConfig.appGroupIdentifier)
+            notifications.registerNotificationCategories()
             try DonationKeychainAccessStore.eraseAllAppData()
             signInAttempts.reset()
             nativePushRestoreIntents.reset()

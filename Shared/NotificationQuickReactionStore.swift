@@ -51,13 +51,25 @@ nonisolated enum NotificationQuickReactionStore {
         normalizedIdentity(lhs) == normalizedIdentity(rhs)
     }
 
+    /// Returns the stored quick-reaction emoji only after the main app has
+    /// written `storageKey` and registered its reaction notification categories.
+    /// Returns `nil` before first launch after an upgrade so the NSE stays on
+    /// `NotificationActionCategory.message` instead of stamping an unregistered
+    /// category identifier that hides Reply and Mark as read.
+    static func storedEmoji(defaults: UserDefaults) -> String? {
+        validatedEmoji(defaults.string(forKey: storageKey))
+    }
+
+    static func storedEmoji() -> String? {
+        defaults.flatMap { storedEmoji(defaults: $0) }
+    }
+
     static func emoji(defaults: UserDefaults) -> String {
-        validatedEmoji(defaults.string(forKey: storageKey)) ?? defaultEmoji
+        storedEmoji(defaults: defaults) ?? defaultEmoji
     }
 
     static func emoji() -> String {
-        guard let defaults else { return defaultEmoji }
-        return emoji(defaults: defaults)
+        storedEmoji() ?? defaultEmoji
     }
 
     /// Bounded set of recently used notification quick-reaction emojis whose
@@ -91,20 +103,23 @@ nonisolated enum NotificationQuickReactionStore {
     }
 
     @discardableResult
-    static func setEmoji(from choices: [String], defaults: UserDefaults) -> String {
+    static func setEmoji(from choices: [String], defaults: UserDefaults) -> Bool {
         let resolved = eligibleEmoji(from: choices)
         let retained = registeredEmojis(current: resolved, defaults: defaults)
+        if defaults.string(forKey: storageKey) == resolved,
+           defaults.stringArray(forKey: registeredEmojisStorageKey) == retained {
+            return false
+        }
         HostSettingsSaveTiming.measure {
             defaults.set(resolved, forKey: storageKey)
             defaults.set(retained, forKey: registeredEmojisStorageKey)
         }
-        return resolved
+        return true
     }
 
     @discardableResult
-    static func setEmoji(from choices: [String]) -> String {
-        let resolved = eligibleEmoji(from: choices)
-        guard let defaults else { return resolved }
+    static func setEmoji(from choices: [String]) -> Bool {
+        guard let defaults else { return false }
         return setEmoji(from: choices, defaults: defaults)
     }
 

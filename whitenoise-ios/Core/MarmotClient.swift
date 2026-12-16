@@ -605,6 +605,18 @@ nonisolated final class MarmotClient: Sendable {
         }.value
     }
 
+    func getBlockedUsers(accountRef: String) async throws -> [BlockedUserFfi] {
+        let lookupTask = Task.detached(priority: .userInitiated) { [marmot, accountRef] in
+            try Task.checkCancellation()
+            return try marmot.getBlockedUsers(accountRef: accountRef)
+        }
+        return try await withTaskCancellationHandler {
+            try await lookupTask.value
+        } onCancel: {
+            lookupTask.cancel()
+        }
+    }
+
     func findTimelineMessage(
         accountRef: String,
         groupIdHex: String,
@@ -614,7 +626,7 @@ nonisolated final class MarmotClient: Sendable {
     ) async throws -> TimelineMessageRecordFfi? {
         let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return nil }
-        return try await Task.detached(priority: .userInitiated) { [marmot, accountRef, groupIdHex] in
+        let lookupTask = Task.detached(priority: .userInitiated) { [marmot, accountRef, groupIdHex] () throws -> TimelineMessageRecordFfi? in
             var before: UInt64?
             var beforeMessageId: String?
             for _ in 0..<maxPages {
@@ -652,7 +664,12 @@ nonisolated final class MarmotClient: Sendable {
                 beforeMessageId = nextBeforeMessageId
             }
             return nil
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await lookupTask.value
+        } onCancel: {
+            lookupTask.cancel()
+        }
     }
 
     /// Materializes a live timeline subscription snapshot off the main actor.

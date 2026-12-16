@@ -65,6 +65,14 @@ nonisolated enum NotificationReactionEligibility {
         !account.unlinked && !account.signedOut
     }
 
+    private static let nonReactableKinds: Set<UInt64> = [
+        MessageSemantics.kindReaction,
+        MessageSemantics.kindGroupSystem,
+        MessageSemantics.kindDelete,
+        MessageSemantics.kindEdit,
+        MessageSemantics.kindAgentOperation,
+    ]
+
     static func isChatEligible(_ row: ChatListRowFfi) -> Bool {
         !row.pendingConfirmation
             && row.selfMembership == .member
@@ -72,6 +80,7 @@ nonisolated enum NotificationReactionEligibility {
             && !row.disbanding
             && row.lifecycleState != .disbanded
             && row.lifecycleState != .reinitialized
+            && row.lifecycleState != .unrecoverable
     }
 
     static func isMessageEligible(
@@ -82,7 +91,7 @@ nonisolated enum NotificationReactionEligibility {
         guard !message.deleted,
               message.invalidationStatus == nil,
               message.groupSystem == nil,
-              message.kind != MessageSemantics.kindReaction
+              !nonReactableKinds.contains(message.kind)
         else { return false }
         if let expiresAt = message.retentionExpiresAt, expiresAt <= nowSeconds {
             return false

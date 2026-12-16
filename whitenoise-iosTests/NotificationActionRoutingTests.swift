@@ -170,20 +170,67 @@ struct NotificationActionRoutingTests {
 
     @Test func quickReactionStoreSkipsCustomShortcodesAndMatchesVariationSelectors() throws {
         let suite = try #require(UserDefaults(suiteName: "NotificationQuickReactionTests.\(UUID())"))
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: suite) == nil)
         #expect(NotificationQuickReactionStore.eligibleEmoji(from: [":custom:", "  ", "🤘", "🔥"]) == "🤘")
         #expect(NotificationQuickReactionStore.eligibleEmoji(from: [":only_custom:"]) == NotificationQuickReactionStore.defaultEmoji)
         #expect(NotificationQuickReactionStore.sameEmoji("❤️", "❤"))
         #expect(!NotificationQuickReactionStore.sameEmoji("❤️", "🔥"))
 
-        NotificationQuickReactionStore.setEmoji(from: [":custom:", "🚀", "🔥"], defaults: suite)
+        #expect(NotificationQuickReactionStore.setEmoji(from: [":custom:", "🚀", "🔥"], defaults: suite))
+        #expect(!NotificationQuickReactionStore.setEmoji(from: [":custom:", "🚀", "🔥"], defaults: suite))
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: suite) == "🚀")
         #expect(NotificationQuickReactionStore.emoji(defaults: suite) == "🚀")
-        NotificationQuickReactionStore.setEmoji(from: ["🔥"], defaults: suite)
+        #expect(NotificationQuickReactionStore.setEmoji(from: ["🔥"], defaults: suite))
         #expect(NotificationQuickReactionStore.emoji(defaults: suite) == "🔥")
         #expect(NotificationQuickReactionStore.registeredEmojis(defaults: suite) == [
             "🔥",
             "🚀",
             NotificationQuickReactionStore.defaultEmoji,
         ])
+    }
+
+    @Test func chatAndMessageEligibilityRejectsUnrecoverableExpiredInvalidatedBlockedAndNonChatRows() {
+        var row = chatListRow(groupIdHex: hex("aa"), title: "Team")
+        #expect(NotificationReactionEligibility.isChatEligible(row))
+
+        row.lifecycleState = .unrecoverable
+        #expect(!NotificationReactionEligibility.isChatEligible(row))
+        row.lifecycleState = .disbanded
+        #expect(!NotificationReactionEligibility.isChatEligible(row))
+        row.lifecycleState = .reinitialized
+        #expect(!NotificationReactionEligibility.isChatEligible(row))
+        let pendingRow = chatListRow(groupIdHex: hex("aa"), pendingConfirmation: true, title: "Team")
+        #expect(!NotificationReactionEligibility.isChatEligible(pendingRow))
+
+        let eligible = timelineRecord(messageIdHex: hex("10"), sender: hex("22"), timelineAt: 100)
+        #expect(NotificationReactionEligibility.isMessageEligible(eligible, nowSeconds: 200, blockedSenders: []))
+        #expect(!NotificationReactionEligibility.isMessageEligible(
+            eligible,
+            nowSeconds: 200,
+            blockedSenders: [hex("22").lowercased()]
+        ))
+
+        var expired = eligible
+        expired.retentionExpiresAt = 200
+        #expect(!NotificationReactionEligibility.isMessageEligible(expired, nowSeconds: 200, blockedSenders: []))
+
+        let invalidated = timelineRecord(
+            messageIdHex: hex("11"),
+            timelineAt: 100,
+            invalidationStatus: "invalidated"
+        )
+        #expect(!NotificationReactionEligibility.isMessageEligible(invalidated, nowSeconds: 200, blockedSenders: []))
+
+        for nonReactableKind in [
+            MessageSemantics.kindReaction,
+            MessageSemantics.kindGroupSystem,
+            MessageSemantics.kindDelete,
+            MessageSemantics.kindEdit,
+            MessageSemantics.kindAgentOperation,
+        ] {
+            let record = timelineRecord(messageIdHex: hex("12"), kind: nonReactableKind, timelineAt: 100)
+            #expect(!NotificationReactionEligibility.isMessageEligible(record, nowSeconds: 200, blockedSenders: []))
+        }
     }
 
     @Test func accountEligibilityRejectsUnlinkedAndSignedOutSummaries() {

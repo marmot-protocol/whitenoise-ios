@@ -132,23 +132,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     static func messageNotificationCategory() -> UNNotificationCategory {
-        let reply = UNTextInputNotificationAction(
-            identifier: NotificationActionCategory.replyActionIdentifier,
-            title: L10n.string("Reply"),
-            options: [],
-            textInputButtonTitle: L10n.string("Send"),
-            textInputPlaceholder: L10n.string("Message")
-        )
-        let markRead = UNNotificationAction(
-            identifier: NotificationActionCategory.markReadActionIdentifier,
-            title: L10n.string("Mark as read"),
-            options: []
-        )
-        return UNNotificationCategory(
+        makeMessageNotificationCategory(
             identifier: NotificationActionCategory.message,
-            actions: [reply, markRead],
-            intentIdentifiers: [],
-            options: []
+            quickReactionEmoji: nil
         )
     }
 
@@ -157,6 +143,16 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     ) -> UNNotificationCategory {
         let safeEmoji = NotificationQuickReactionStore.validatedEmoji(emoji)
             ?? NotificationQuickReactionStore.defaultEmoji
+        return makeMessageNotificationCategory(
+            identifier: NotificationActionCategory.messageWithReaction(emoji: safeEmoji),
+            quickReactionEmoji: safeEmoji
+        )
+    }
+
+    private static func makeMessageNotificationCategory(
+        identifier: String,
+        quickReactionEmoji: String?
+    ) -> UNNotificationCategory {
         let reply = UNTextInputNotificationAction(
             identifier: NotificationActionCategory.replyActionIdentifier,
             title: L10n.string("Reply"),
@@ -164,19 +160,24 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             textInputButtonTitle: L10n.string("Send"),
             textInputPlaceholder: L10n.string("Message")
         )
-        let react = UNNotificationAction(
-            identifier: NotificationActionCategory.reactActionIdentifier,
-            title: L10n.formatted("React %@", safeEmoji),
-            options: [.authenticationRequired]
-        )
         let markRead = UNNotificationAction(
             identifier: NotificationActionCategory.markReadActionIdentifier,
             title: L10n.string("Mark as read"),
             options: []
         )
+        var actions: [UNNotificationAction] = [reply]
+        if let quickReactionEmoji {
+            let react = UNNotificationAction(
+                identifier: NotificationActionCategory.reactActionIdentifier,
+                title: L10n.formatted("React %@", quickReactionEmoji),
+                options: [.authenticationRequired]
+            )
+            actions.append(react)
+        }
+        actions.append(markRead)
         return UNNotificationCategory(
-            identifier: NotificationActionCategory.messageWithReaction(emoji: safeEmoji),
-            actions: [reply, react, markRead],
+            identifier: identifier,
+            actions: actions,
             intentIdentifiers: [],
             options: []
         )

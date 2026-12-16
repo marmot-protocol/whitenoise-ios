@@ -223,6 +223,13 @@ extension AppState {
                 let accounts = try await client.listAccounts()
                 guard let account = accounts.first(where: { $0.label == route.accountRef }) else {
                     notifications.removeDeliveredNotification(identifier: route.notificationKey)
+                    let missingIds: Set<String> = expectedAccountIdHex.flatMap {
+                        $0.isEmpty ? nil : [$0.lowercased()]
+                    } ?? []
+                    await notifications.removeNotifications(
+                        forAccountIdHexes: missingIds,
+                        accountRefs: [route.accountRef]
+                    )
                     markSucceeded()
                     return
                 }
@@ -230,6 +237,10 @@ extension AppState {
                    !expectedAccountIdHex.isEmpty,
                    account.accountIdHex.caseInsensitiveCompare(expectedAccountIdHex) != .orderedSame {
                     notifications.removeDeliveredNotification(identifier: route.notificationKey)
+                    await notifications.removeNotifications(
+                        forAccountIdHexes: [expectedAccountIdHex.lowercased()],
+                        accountRefs: []
+                    )
                     markSucceeded()
                     return
                 }
@@ -240,12 +251,10 @@ extension AppState {
                       )
                 else {
                     notifications.removeDeliveredNotification(identifier: route.notificationKey)
-                    if account.unlinked {
-                        await notifications.removeNotifications(
-                            forAccountIdHexes: [account.accountIdHex.lowercased()],
-                            accountRefs: [route.accountRef]
-                        )
-                    }
+                    await notifications.removeNotifications(
+                        forAccountIdHexes: [account.accountIdHex.lowercased()],
+                        accountRefs: [route.accountRef]
+                    )
                     markSucceeded()
                     return
                 }
@@ -255,9 +264,7 @@ extension AppState {
                 ), NotificationReactionEligibility.isChatEligible(row) else {
                     throw NotificationActionError.targetUnavailable
                 }
-                let blockedUsers = (try? await Task.detached(priority: .userInitiated) { [marmot = client.marmot] in
-                    try marmot.getBlockedUsers(accountRef: route.accountRef)
-                }.value) ?? []
+                let blockedUsers = try await client.getBlockedUsers(accountRef: route.accountRef)
                 let blockedSenders = Set(blockedUsers.map { $0.publicKey.lowercased() })
                 let nowSeconds = UInt64(max(0, Date().timeIntervalSince1970))
                 guard let target = try await client.findTimelineMessage(

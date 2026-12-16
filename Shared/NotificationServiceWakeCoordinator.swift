@@ -106,7 +106,7 @@ struct NotificationServiceWakePolicySnapshot {
         let muteEvaluationTime = Date.now
         let contactNicknames = ContactNicknameStore.nicknamesByKey()
         let previewMode = NotificationPreviewStore.mode()
-        let quickReactionEmoji = NotificationQuickReactionStore.emoji()
+        let quickReactionEmoji = NotificationQuickReactionStore.storedEmoji()
         return Self(
             notifyMode: { accountIdHex, groupIdHex in
                 ChatMuteStore.notifyMode(
