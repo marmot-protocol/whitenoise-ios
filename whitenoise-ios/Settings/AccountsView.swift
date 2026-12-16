@@ -255,21 +255,12 @@ struct SignedOutProfilesView: View {
 struct AddProfileSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
-    @State private var content = OnboardingSheetContent.welcome
-    @State private var selectedDetent = PresentationDetent.large
     var onCompletion: (() -> Void)?
 
     var body: some View {
         NavigationStack {
             WelcomeView(
                 isAddingProfile: true,
-                onSheetContentChange: { content in
-                    self.content = content
-                    selectedDetent = content.prefersCompactHeight ? .medium : .large
-                },
-                onSignInExpansionChange: { isExpanded in
-                    selectedDetent = isExpanded ? .large : .medium
-                },
                 onChatsOpened: {
                     if let onCompletion { onCompletion() } else { dismiss() }
                 }
@@ -287,7 +278,7 @@ struct AddProfileSheet: View {
             }
         }
         .appAppearance()
-        .presentationDetents(supportedDetents, selection: $selectedDetent)
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationContentInteraction(.resizes)
         .presentationBackground(Color(uiColor: .systemBackground))
@@ -296,12 +287,6 @@ struct AddProfileSheet: View {
         .onAppear { appState.diagnosticsConsent.onboardingVisible = true }
         .onDisappear {
             appState.diagnosticsConsent.onboardingVisible = false
-            content = .welcome
-            selectedDetent = .large
         }
-    }
-
-    private var supportedDetents: Set<PresentationDetent> {
-        content.prefersCompactHeight ? [.medium, .large] : [.large]
     }
 }
