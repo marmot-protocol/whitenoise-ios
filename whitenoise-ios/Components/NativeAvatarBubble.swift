@@ -5,16 +5,25 @@ extension EnvironmentValues {
     /// False where MDK holds a chat's avatars (an ended membership, a blocked
     /// peer): a request would have MDK fetch them, so show only stored bytes.
     @Entry var requestsAvatars = true
+
+    /// Group ID of the surrounding chat surface when not passed explicitly.
+    @Entry var avatarGroupIdHex: String? = nil
 }
 
 /// Pixels are transient UI state; MDK owns source selection, acquisition and storage.
 struct NativeAvatarBubble: View {
     @Environment(AppState.self) private var appState
     @Environment(\.requestsAvatars) private var requestsAvatars
+    @Environment(\.avatarGroupIdHex) private var environmentGroupIdHex
     let seed: String
     let title: String
     let asset: AvatarAssetFfi?
     var maxPixelSize = NativeAvatarImageCache.thumbnailPixelSize
+    var ownerAccountIdHex: String? = nil
+    var groupIdHex: String? = nil
+    var isManuallyRevealed = false
+    var fallbackRemoteURL: URL? = nil
+    var fallbackImageHashHex: String? = nil
     @State private var lockdownMode = LockdownModeStore.shared
     @State private var rendered: Rendered?
 
@@ -27,7 +36,12 @@ struct NativeAvatarBubble: View {
         let erasureGeneration: Int
         let maxPixelSize: Int
         let requestsAssets: Bool
-        let lockdownModeEnabled: Bool
+        let allowsAvatar: Bool
+        let isManuallyRevealed: Bool
+        let ownerAccountIdHex: String?
+        let groupIdHex: String?
+        let fallbackRemoteURL: URL?
+        let fallbackImageHashHex: String?
     }
 
     private struct Rendered {
@@ -37,12 +51,46 @@ struct NativeAvatarBubble: View {
         let image: UIImage
     }
 
+    private var resolvedOwnerAccountIdHex: String? {
+        Hex.normalized32Bytes(ownerAccountIdHex)
+            ?? Hex.normalized32Bytes(seed)
+            ?? NostrProfileReference.pubkeyHex(fromBech32: seed)
+    }
+
+    private var resolvedGroupIdHex: String? {
+        groupIdHex ?? environmentGroupIdHex
+    }
+
     private var request: Request {
-        Request(account: appState.activeAccountRef, generation: appState.runtimeGeneration,
-                asset: asset, erasing: appState.isErasingAppData || AvatarCacheErasure.isInProgress,
-                runtimeReady: appState.canUseRuntimeForLocalForegroundWork,
-                erasureGeneration: AvatarCacheErasure.generation, maxPixelSize: maxPixelSize,
-                requestsAssets: requestsAvatars, lockdownModeEnabled: lockdownMode.isEnabled)
+        let viewerRef = appState.activeAccountRef
+        let viewerIdHex = appState.activeAccount?.accountIdHex
+        let resolvedOwner = resolvedOwnerAccountIdHex
+        let resolvedGroup = resolvedGroupIdHex
+        let revealed = isManuallyRevealed
+            || appState.avatarManualReveals.isChatRevealed(account: viewerRef, groupIdHex: resolvedGroup)
+            || appState.avatarManualReveals.isProfileRevealed(account: viewerRef, profileAccountIdHex: resolvedOwner)
+        let allowsAvatar = lockdownMode.allowsAvatar(
+            viewerAccountKey: viewerRef,
+            viewerAccountIdHex: viewerIdHex,
+            ownerAccountIdHex: resolvedOwner,
+            isManuallyRevealed: revealed
+        )
+        return Request(
+            account: viewerRef,
+            generation: appState.runtimeGeneration,
+            asset: asset,
+            erasing: appState.isErasingAppData || AvatarCacheErasure.isInProgress,
+            runtimeReady: appState.canUseRuntimeForLocalForegroundWork,
+            erasureGeneration: AvatarCacheErasure.generation,
+            maxPixelSize: maxPixelSize,
+            requestsAssets: requestsAvatars,
+            allowsAvatar: allowsAvatar,
+            isManuallyRevealed: revealed,
+            ownerAccountIdHex: resolvedOwner,
+            groupIdHex: resolvedGroup,
+            fallbackRemoteURL: fallbackRemoteURL,
+            fallbackImageHashHex: fallbackImageHashHex
+        )
     }
 
     var body: some View {
@@ -53,7 +101,7 @@ struct NativeAvatarBubble: View {
     }
 
     private func image(for current: Request) -> UIImage? {
-        guard !current.erasing, !current.lockdownModeEnabled else { return nil }
+        guard !current.erasing, current.allowsAvatar else { return nil }
         if let rendered,
            rendered.request.account == current.account,
            rendered.request.generation == current.generation,
@@ -63,14 +111,42 @@ struct NativeAvatarBubble: View {
                current.asset?.reference == rendered.reference,
                current.asset?.contentRevision == rendered.revision { return rendered.image }
         }
-        guard let account = current.account, let asset = current.asset,
-              asset.availability == .ready || asset.availability == .stale,
-              let reference = asset.reference else { return nil }
-        let cache = NativeAvatarImageCache.shared
-        return cache.image(account: account, generation: current.generation, reference: reference,
-                           revision: asset.contentRevision, maxPixelSize: current.maxPixelSize)
-            ?? cache.image(account: account, generation: current.generation, reference: reference,
-                           revision: asset.contentRevision)
+        guard let account = current.account else { return nil }
+        if let asset = current.asset,
+           asset.availability == .ready || asset.availability == .stale,
+           let reference = asset.reference {
+            let cache = NativeAvatarImageCache.shared
+            if let cached = cache.image(account: account, generation: current.generation, reference: reference,
+                                        revision: asset.contentRevision, maxPixelSize: current.maxPixelSize)
+                ?? cache.image(account: account, generation: current.generation, reference: reference,
+                               revision: asset.contentRevision) {
+                return cached
+            }
+        }
+        if current.isManuallyRevealed {
+            if let url = current.fallbackRemoteURL, let owner = current.ownerAccountIdHex,
+               let cached = RemoteAvatarImageLoader.cachedImage(
+                   for: url,
+                   maxPixelSize: current.maxPixelSize,
+                   viewerAccountRef: account,
+                   profileAccountIdHex: owner
+               ) {
+                return cached
+            }
+            if let groupId = current.groupIdHex,
+               let hash = current.fallbackImageHashHex, !hash.isEmpty,
+               let cached = GroupAvatarImageLoader.cachedImage(
+                   for: GroupAvatarImageRequest(
+                       accountRef: account,
+                       groupIdHex: groupId,
+                       imageHashHex: hash,
+                       maxPixelSize: current.maxPixelSize
+                   )
+               ) {
+                return cached
+            }
+        }
+        return nil
     }
 
     struct LoadResult {
@@ -144,33 +220,85 @@ struct NativeAvatarBubble: View {
 
     private func load(_ current: Request) async {
         if image(for: current) == nil { rendered = nil }
-        guard !current.lockdownModeEnabled,
-              current.runtimeReady, !current.erasing, let asset = current.asset, let account = current.account else {
+        guard current.allowsAvatar,
+              current.runtimeReady, !current.erasing, let account = current.account else {
             return
         }
         do {
-            guard let resolved = try await Self.resolveImage(
-                asset: asset,
-                account: account,
-                generation: current.generation,
-                maxPixelSize: current.maxPixelSize,
-                requestsAssets: current.requestsAssets,
-                requestAssets: { accountRef, targets in
-                    let client = try appState.currentMarmotClient()
-                    return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
-                },
-                readAssets: { accountRef, references, maxBytes in
-                    let client = try appState.currentMarmotClient()
-                    return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
-                },
-                isCurrent: { request == current && !AvatarCacheErasure.isInProgress }
-            ) else { return }
-            rendered = Rendered(
-                request: current,
-                reference: resolved.reference,
-                revision: resolved.revision,
-                image: resolved.image
-            )
+            if let asset = current.asset,
+               let resolved = try await Self.resolveImage(
+                   asset: asset,
+                   account: account,
+                   generation: current.generation,
+                   maxPixelSize: current.maxPixelSize,
+                   requestsAssets: current.requestsAssets,
+                   requestAssets: { accountRef, targets in
+                       let client = try appState.currentMarmotClient()
+                       return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
+                   },
+                   readAssets: { accountRef, references, maxBytes in
+                       let client = try appState.currentMarmotClient()
+                       return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
+                   },
+                   isCurrent: { request == current && !AvatarCacheErasure.isInProgress }
+               ) {
+                rendered = Rendered(
+                    request: current,
+                    reference: resolved.reference,
+                    revision: resolved.revision,
+                    image: resolved.image
+                )
+                return
+            }
+
+            // Explicit tap-to-load fallback when MDK holds automatic avatar fetches
+            // (for example under Lockdown Mode with `.restricted` network class).
+            guard current.isManuallyRevealed, current.requestsAssets else { return }
+            let client = try appState.currentMarmotClient()
+            if let url = current.fallbackRemoteURL, let owner = current.ownerAccountIdHex {
+                let image = try await RemoteAvatarImageLoader.image(
+                    for: url,
+                    maxPixelSize: current.maxPixelSize,
+                    scale: 1,
+                    viewerAccountRef: account,
+                    profileAccountIdHex: owner,
+                    fetch: { url in
+                        try await client.downloadProfileImage(
+                            accountRef: account,
+                            profileAccountIdHex: owner,
+                            url: url.absoluteString,
+                            maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
+                        )
+                    }
+                )
+                guard !Task.isCancelled, request == current, !AvatarCacheErasure.isInProgress else { return }
+                rendered = Rendered(
+                    request: current,
+                    reference: "remote:\(url.absoluteString)",
+                    revision: 0,
+                    image: image
+                )
+            } else if let groupId = current.groupIdHex,
+                      let hash = current.fallbackImageHashHex, !hash.isEmpty {
+                let image = try await GroupAvatarImageLoader.image(
+                    request: GroupAvatarImageRequest(
+                        accountRef: account,
+                        groupIdHex: groupId,
+                        imageHashHex: hash,
+                        maxPixelSize: current.maxPixelSize
+                    ),
+                    scale: 1,
+                    priority: .foreground,
+                    client: client
+                )
+                guard !Task.isCancelled, request == current, !AvatarCacheErasure.isInProgress else { return }
+                rendered = Rendered(
+                    request: current,
+                    reference: "group:\(hash)",
+                    revision: 0,
+                    image: image
+                )
+            }
         } catch {
             // A current placeholder is preferable to a stale source or a second HTTP path.
         }

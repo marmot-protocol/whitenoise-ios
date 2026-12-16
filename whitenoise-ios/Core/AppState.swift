@@ -321,6 +321,9 @@ final class AppState {
     var developerMode: Bool {
         didSet {
             HostSettingsSaveTiming.measure { preferenceDefaults.set(developerMode, forKey: Self.developerModeKey) }
+            if !developerMode {
+                LockdownModeStore.shared.setSimulated(false)
+            }
         }
     }
 
@@ -589,6 +592,7 @@ final class AppState {
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
+    let avatarManualReveals = AvatarManualRevealStore()
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
@@ -1190,6 +1194,11 @@ final class AppState {
         var localCleanupFailures: [WipeFailureItem] = []
         if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
         pendingInviteAvatarReveals.clear(account: removedRef)
+        avatarManualReveals.clear(account: removedRef)
+        if let removedAccountIdHex {
+            avatarManualReveals.clear(account: removedAccountIdHex)
+        }
+        LockdownModeStore.shared.clearContacts(forAccount: removedRef, accountIdHex: removedAccountIdHex)
         // Hold the avatar-cache erasure gate across disk cleanup, account
         // refresh, and routing so a still-displayed departing profile cannot
         // repopulate the cleared avatar cache while `refreshAccounts()` awaits.
@@ -1536,9 +1545,10 @@ final class AppState {
             resetQuickReactions()
             appLock.reset()
             MediaAutoDownloadStore.shared.resetToDefaults()
+            LockdownModeStore.shared.resetOverrides()
             MediaQualityStore.setQuality(.standard)
-            RemoteGIFLoadingStore.shared.setAutomaticallyLoads(false)
-            LinkPreviewSettingsStore.shared.setShowsPreviews(false)
+            RemoteGIFLoadingStore.shared.resetToDefault()
+            LinkPreviewSettingsStore.shared.resetToDefault()
             LinkPreviewLoader.clearCaches()
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)
@@ -1580,6 +1590,7 @@ final class AppState {
         checkedRetainedUndeliveredChanges = false
         toastState.discardAllQueued()
         pendingInviteAvatarReveals.clearAll()
+        avatarManualReveals.clearAll()
     }
 
     private func finishErasureRuntimeTransition() async {

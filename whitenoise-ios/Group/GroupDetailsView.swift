@@ -155,6 +155,7 @@ struct GroupDetailsView: View {
                 }
             }
         }
+        .environment(\.avatarGroupIdHex, viewModel.group.groupIdHex)
         .productScreen(.groupDetails)
         .navigationTitle(isDirectMessage ? Text("Chat Info") : Text("Group Info"))
         .navigationBarTitleDisplayMode(.inline)
@@ -555,10 +556,15 @@ struct GroupDetailsView: View {
             seed: viewModel.selectedAvatarSeed,
             title: displayTitle,
             pictureURL: viewModel.selectedAvatarURL,
+            profileAccountIdHex: viewModel.headerAvatarOwnerAccountIdHex,
             nativeAsset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
             usesNativeAsset: viewModel.conversationWindow != nil,
             nativeMaxPixelSize: nativeMaxPixelSize
         )
+    }
+
+    private var contactFallbackAvatarURL: URL? {
+        viewModel.selectedAvatarURL ?? contactAccountIdHex.flatMap { appState.avatarURL(forAccountIdHex: $0) }
     }
 
     private func contactAvatar(maxPixelSize: Int = NativeAvatarImageCache.thumbnailPixelSize) -> some View {
@@ -566,7 +572,10 @@ struct GroupDetailsView: View {
             seed: contactAccountIdHex ?? viewModel.group.groupIdHex,
             title: contactTitle,
             asset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
-            maxPixelSize: maxPixelSize
+            maxPixelSize: maxPixelSize,
+            ownerAccountIdHex: contactAccountIdHex,
+            groupIdHex: viewModel.group.groupIdHex,
+            fallbackRemoteURL: contactFallbackAvatarURL
         )
     }
 
@@ -587,10 +596,15 @@ struct GroupDetailsView: View {
     }
 
     private var hasContactImage: Bool {
-        guard viewModel.showsAvatars,
-              let asset = viewModel.conversationWindow?.header.avatarAsset
-        else { return false }
-        return asset.availability == .ready || asset.availability == .stale
+        guard viewModel.showsAvatars, !viewModel.isHeaderAvatarSuppressedByLockdown else { return false }
+        if let asset = viewModel.conversationWindow?.header.avatarAsset,
+           asset.availability == .ready || asset.availability == .stale {
+            return true
+        }
+        return appState.avatarManualReveals.isChatRevealed(
+            account: appState.activeAccountRef,
+            groupIdHex: viewModel.group.groupIdHex
+        ) && contactFallbackAvatarURL != nil
     }
 
     private var contactIdentitySection: some View {
@@ -1340,10 +1354,17 @@ struct GroupDetailsView: View {
     }
 
     private var hasGroupImage: Bool {
-        guard viewModel.showsAvatars else { return false }
+        guard viewModel.showsAvatars, !viewModel.isHeaderAvatarSuppressedByLockdown else { return false }
         if let window = viewModel.conversationWindow {
             let availability = window.header.avatarAsset?.availability
-            return availability == .ready || availability == .stale
+            if availability == .ready || availability == .stale { return true }
+            if appState.avatarManualReveals.isChatRevealed(
+                account: appState.activeAccountRef,
+                groupIdHex: viewModel.group.groupIdHex
+            ) {
+                return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
+            }
+            return false
         }
         return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
     }

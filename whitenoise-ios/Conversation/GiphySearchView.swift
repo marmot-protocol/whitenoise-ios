@@ -109,20 +109,24 @@ struct GiphySearchView: View {
 private struct GiphySearchResultTile: View {
     let result: GiphySearchResult
     let onSelect: () -> Void
-    @State private var lockdownMode = LockdownModeStore.shared
+    @State private var remoteGIFStore = RemoteGIFLoadingStore.shared
     @State private var loadRequested = false
     @State private var loadState = GiphyPlaybackLoadState.loading
 
+    private var requiresExplicitLoad: Bool {
+        remoteGIFStore.scope == .off
+    }
+
     private var needsExplicitLoad: Bool {
         !GiphySearchPreviewPolicy.allowsAutomaticLoad(
-            lockdownModeEnabled: lockdownMode.isEnabled,
+            lockdownModeEnabled: requiresExplicitLoad,
             loadRequested: loadRequested
         )
     }
 
     private var isTileEnabled: Bool {
         GiphySearchPreviewPolicy.isTileEnabled(
-            lockdownModeEnabled: lockdownMode.isEnabled,
+            lockdownModeEnabled: requiresExplicitLoad,
             loadRequested: loadRequested,
             loadState: loadState
         )
@@ -141,7 +145,7 @@ private struct GiphySearchResultTile: View {
         }
         .buttonStyle(.plain)
         .disabled(!isTileEnabled)
-        .onChange(of: lockdownMode.isEnabled) { _, restricted in
+        .onChange(of: requiresExplicitLoad) { _, restricted in
             if restricted {
                 loadRequested = false
             }

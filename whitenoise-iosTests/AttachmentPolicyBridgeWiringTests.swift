@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import MarmotKit
 @testable import whitenoise_ios
@@ -593,6 +594,60 @@ struct AttachmentPolicyBridgeWiringTests {
         #expect(unreadyBridge.isAttached(to: unready))
     }
 
+    @Test func contactsSyncReconcilesTrustedFetchSendersFromFollowsAndAcceptedDirectChats() async throws {
+        let followedPeer = String(repeating: "1", count: 64)
+        let acceptedDMPeer = String(repeating: "2", count: 64)
+        let pendingDMPeer = String(repeating: "3", count: 64)
+        let leftDMPeer = String(repeating: "4", count: 64)
+        let staleTrusted = String(repeating: "5", count: 64)
+
+        let runtime = FakeAttachmentRuntime(accounts: [Self.alice])
+        runtime.followsByAccount[Self.alice.accountIdHex] = [followedPeer]
+        runtime.trustedSendersByAccount[Self.alice.accountIdHex] = [staleTrusted, followedPeer]
+        runtime.presentedChatsByAccount[Self.alice.accountIdHex] = PresentedChatListSnapshotFfi(
+            rows: [
+                presentedDirectRow(groupId: "g1", peerId: acceptedDMPeer, pending: false, membership: .member),
+                presentedDirectRow(groupId: "g2", peerId: pendingDMPeer, pending: true, membership: .member),
+                presentedDirectRow(groupId: "g3", peerId: leftDMPeer, pending: false, membership: .left),
+            ],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        )
+
+        let permissions = FakePermissionSource()
+        permissions.syncsContacts = true
+        let bridge = AttachmentPolicyBridge(permissions: { permissions })
+
+        try await bridge.synchronize(runtime)
+
+        let expectedContacts: Set<String> = [followedPeer, acceptedDMPeer]
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == expectedContacts)
+        #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == expectedContacts)
+    }
+
+    private func presentedDirectRow(
+        groupId: String,
+        peerId: String,
+        pending: Bool,
+        membership: SelfMembershipFfi
+    ) -> PresentedChatRowFfi {
+        let row = chatListRow(
+            groupIdHex: groupId,
+            pendingConfirmation: pending,
+            title: "DM",
+            selfMembership: membership,
+            conversationKind: .direct
+        )
+        let presentation = ConversationPresentationFfi(
+            title: .literal(text: "DM"),
+            avatar: .placeholder(stableSeed: peerId, source: .peerFallback),
+            titleSource: .peerProfile,
+            avatarSource: .peerProfile,
+            peerId: peerId,
+            resolution: .lastKnown
+        )
+        return PresentedChatRowFfi(row: row, presentation: presentation, avatarAsset: nil)
+    }
+
     /// Starts `synchronize` and returns once it has scheduled its event. The
     /// bridge schedules synchronously on entry, in the same main-actor job as
     /// the signal, before its first suspension.
@@ -722,6 +777,9 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
     private let rejectedGrants: Set<String>
     private var stored: [String: AttachmentDownloadPolicyFfi]
     private var storedFetchPolicies: [String: AutomaticFetchPolicyFfi]
+    var followsByAccount: [String: Set<String>] = [:]
+    var presentedChatsByAccount: [String: PresentedChatListSnapshotFfi] = [:]
+    var trustedSendersByAccount: [String: Set<String>] = [:]
     private var holds: [Step: Hold] = [:]
     private var issued = 0
     private(set) var listings = 0
@@ -834,18 +892,53 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
         grants.append(Grant(account: accountRef, generation: generation, networkClass: networkClass))
         return !rejectedGrants.contains(accountRef)
     }
+
+    func accountFollows(accountRef: String) async throws -> Set<String> {
+        followsByAccount[accountRef] ?? []
+    }
+
+    func presentedChatList(accountRef: String, includeArchived: Bool) async throws -> PresentedChatListSnapshotFfi {
+        _ = includeArchived
+        if let snapshot = presentedChatsByAccount[accountRef] {
+            return snapshot
+        }
+        throw AttachmentReadError.unavailable
+    }
+
+    func trustedFetchSenders(accountRef: String) async throws -> [String] {
+        Array(trustedSendersByAccount[accountRef] ?? [])
+    }
+
+    func setTrustedFetchSender(accountRef: String, publicKeyHex: String, trusted: Bool) async throws -> Bool {
+        var set = trustedSendersByAccount[accountRef] ?? []
+        if trusted {
+            set.insert(publicKeyHex.lowercased())
+        } else {
+            set.remove(publicKeyHex.lowercased())
+        }
+        trustedSendersByAccount[accountRef] = set
+        return true
+    }
 }
 
 @MainActor
 private final class FakePermissionSource: AttachmentPermissionSource {
     private(set) var appliedCount = 0
     var networkClass: RuntimeNetworkClassFfi = .unmetered
+    var syncsContacts = false
+    private(set) var syncedContacts: [String: Set<String>] = [:]
 
     var runtimeNetworkClass: RuntimeNetworkClassFfi { networkClass }
+    var needsContactsSync: Bool { syncsContacts }
 
     func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyFfi {
         _ = accountID
         return existing
+    }
+
+    func updateLockdownContacts(_ contacts: Set<String>, forAccountIdHex accountIdHex: String, accountLabel: String?) {
+        _ = accountLabel
+        syncedContacts[accountIdHex] = contacts
     }
 
     func didApplyAttachmentPermission() {

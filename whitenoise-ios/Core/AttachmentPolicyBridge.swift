@@ -14,6 +14,19 @@ protocol AttachmentPolicyRuntime: AnyObject {
     func setAutomaticFetchPolicy(accountRef: String, policy: AutomaticFetchPolicyFfi) async throws
     func setRuntimeNetworkClass(accountRef: String, generation: String,
                                 networkClass: RuntimeNetworkClassFfi) async throws -> Bool
+    func accountFollows(accountRef: String) async throws -> Set<String>
+    func presentedChatList(accountRef: String, includeArchived: Bool) async throws -> PresentedChatListSnapshotFfi
+    func trustedFetchSenders(accountRef: String) async throws -> [String]
+    func setTrustedFetchSender(accountRef: String, publicKeyHex: String, trusted: Bool) async throws -> Bool
+}
+
+extension AttachmentPolicyRuntime {
+    func accountFollows(accountRef: String) async throws -> Set<String> { [] }
+    func presentedChatList(accountRef: String, includeArchived: Bool) async throws -> PresentedChatListSnapshotFfi {
+        throw AttachmentReadError.unavailable
+    }
+    func trustedFetchSenders(accountRef: String) async throws -> [String] { [] }
+    func setTrustedFetchSender(accountRef: String, publicKeyHex: String, trusted: Bool) async throws -> Bool { false }
 }
 
 /// Where the bridge reads each account's durable fetch policy and runtime OS
@@ -21,8 +34,17 @@ protocol AttachmentPolicyRuntime: AnyObject {
 /// `MediaAutoDownloadStore` conforms.
 protocol AttachmentPermissionSource: AnyObject {
     var runtimeNetworkClass: RuntimeNetworkClassFfi { get }
+    var needsContactsSync: Bool { get }
     func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyFfi
+    func didApplyAutomaticFetchPolicy(accountID: String)
+    func updateLockdownContacts(_ contacts: Set<String>, forAccountIdHex accountIdHex: String, accountLabel: String?)
     func didApplyAttachmentPermission()
+}
+
+extension AttachmentPermissionSource {
+    var needsContactsSync: Bool { false }
+    func didApplyAutomaticFetchPolicy(accountID: String) {}
+    func updateLockdownContacts(_ contacts: Set<String>, forAccountIdHex accountIdHex: String, accountLabel: String?) {}
 }
 
 nonisolated extension MarmotClient: AttachmentPolicyRuntime {
@@ -50,6 +72,14 @@ nonisolated extension MarmotClient: AttachmentPolicyRuntime {
                                 networkClass: RuntimeNetworkClassFfi) async throws -> Bool {
         try await marmot.setRuntimeNetworkClass(accountRef: accountRef, generation: generation,
                                                 networkClass: networkClass)
+    }
+
+    func trustedFetchSenders(accountRef: String) async throws -> [String] {
+        try await marmot.trustedFetchSenders(accountRef: accountRef)
+    }
+
+    func setTrustedFetchSender(accountRef: String, publicKeyHex: String, trusted: Bool) async throws -> Bool {
+        try await marmot.setTrustedFetchSender(accountRef: accountRef, publicKeyHex: publicKeyHex, trusted: trusted)
     }
 }
 
@@ -200,6 +230,37 @@ final class AttachmentPolicyBridge {
                                                                  policy: update.policy)
                 }
                 guard !Task.isCancelled, revision == event, currentClient === client else { continue }
+                if !beforeStart, permissions().needsContactsSync {
+                    let contacts = await Self.resolveContacts(client: client, accountRef: account.accountIdHex)
+                    guard !Task.isCancelled, revision == event, currentClient === client else { continue }
+                    permissions().updateLockdownContacts(
+                        contacts,
+                        forAccountIdHex: account.accountIdHex,
+                        accountLabel: account.label
+                    )
+                    if let currentTrusted = try? await client.trustedFetchSenders(accountRef: account.accountIdHex) {
+                        let existingSet = Set(currentTrusted.map { $0.lowercased() })
+                        for pubkey in contacts.subtracting(existingSet).sorted() {
+                            try Task.checkCancellation()
+                            guard revision == event, currentClient === client else { break }
+                            _ = try? await client.setTrustedFetchSender(
+                                accountRef: account.accountIdHex,
+                                publicKeyHex: pubkey,
+                                trusted: true
+                            )
+                        }
+                        for pubkey in existingSet.subtracting(contacts).sorted() {
+                            try Task.checkCancellation()
+                            guard revision == event, currentClient === client else { break }
+                            _ = try? await client.setTrustedFetchSender(
+                                accountRef: account.accountIdHex,
+                                publicKeyHex: pubkey,
+                                trusted: false
+                            )
+                        }
+                    }
+                    guard !Task.isCancelled, revision == event, currentClient === client else { continue }
+                }
                 let existingFetchPolicy = try await client.automaticFetchPolicy(accountRef: account.accountIdHex)
                 let desiredFetchPolicy = permissions().automaticFetchPolicy(
                     accountID: account.accountIdHex,
@@ -212,6 +273,7 @@ final class AttachmentPolicyBridge {
                         policy: desiredFetchPolicy
                     )
                 }
+                permissions().didApplyAutomaticFetchPolicy(accountID: account.accountIdHex)
                 guard Self.grantsPermission(
                     beforeStart: beforeStart,
                     isCurrentEvent: !Task.isCancelled && revision == event && currentClient === client
@@ -283,5 +345,31 @@ final class AttachmentPolicyBridge {
         // HostManaged's runtime permission now owns that decision.
         policy.automatic = true
         return (policy, appliesLimits)
+    }
+
+    /// Resolves contacts for Lockdown Mode overrides: kind-3 follows plus
+    /// accepted 1-on-1 direct-message peers (normalized lowercase hex).
+    static func resolveContacts(
+        client: any AttachmentPolicyRuntime,
+        accountRef: String
+    ) async -> Set<String> {
+        let follows = (try? await client.accountFollows(accountRef: accountRef)) ?? []
+        let dmPeers: Set<String>
+        if let snapshot = try? await client.presentedChatList(accountRef: accountRef, includeArchived: true) {
+            dmPeers = Set(
+                snapshot.rows.compactMap { entry in
+                    guard entry.row.conversationKind == .direct,
+                          !entry.row.pendingConfirmation,
+                          entry.row.selfMembership == .member,
+                          let peer = entry.presentation.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                          !peer.isEmpty
+                    else { return nil }
+                    return peer
+                }
+            )
+        } else {
+            dmPeers = []
+        }
+        return Set(follows.map { $0.lowercased() }).union(dmPeers)
     }
 }

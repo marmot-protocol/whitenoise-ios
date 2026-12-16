@@ -147,16 +147,30 @@ struct LinkPreviewTests {
     }
 
     @MainActor
-    @Test func previewsAreOffByDefaultAndPersistTheChoice() throws {
+    @Test func previewsFollowModeDefaultPersistExplicitChoiceAndMigrateLegacyBool() throws {
         let suiteName = "LinkPreviewTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let initial = LinkPreviewSettingsStore(defaults: defaults)
-        #expect(!initial.showsPreviews)
+        let normalLockdown = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let initial = LinkPreviewSettingsStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(initial.scope == .acceptedChats)
+        #expect(initial.showsPreviews)
 
-        initial.setShowsPreviews(true)
-        #expect(LinkPreviewSettingsStore(defaults: defaults).showsPreviews)
+        let activeLockdown = LockdownModeStore(defaults: defaults, detect: { true }, onChange: {})
+        let underLockdown = LinkPreviewSettingsStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {})
+        #expect(underLockdown.scope == .off)
+        #expect(!underLockdown.showsPreviews)
+
+        initial.setScope(.contacts)
+        #expect(LinkPreviewSettingsStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {}).scope == .contacts)
+
+        // Legacy explicit bool key migrates to .off / .acceptedChats.
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(false, forKey: LinkPreviewSettingsStore.storageKey)
+        let migratedOff = LinkPreviewSettingsStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(migratedOff.scope == .off)
+        #expect(!migratedOff.showsPreviews)
     }
 
     @MainActor
