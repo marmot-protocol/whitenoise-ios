@@ -170,9 +170,7 @@ struct RetentionPresetPickerView: View {
                     .buttonStyle(.plain)
                 }
             } footer: {
-                Text(selection == 0
-                    ? "Messages are kept until you delete them."
-                    : "Messages are deleted for everyone after the selected time.")
+                Text(GroupRetentionPresentation.timerFooter(isOff: selection == 0))
             }
         }
         .navigationTitle("Disappearing messages")

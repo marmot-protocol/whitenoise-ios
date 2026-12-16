@@ -17,6 +17,20 @@ nonisolated enum GroupRetentionPresentation {
         30 * 24 * 60 * 60,
     ]
 
+    /// Shown wherever a timer is set or read: relay expiry counts from send
+    /// time, so someone who stays offline through it never receives the message.
+    static var offlineNotice: String {
+        L10n.string("If someone stays offline from the time a message is sent until its timer runs out, they may miss it.")
+    }
+
+    /// Footer under the timer choices: what a timer does, then the delivery caveat.
+    static func timerFooter(isOff: Bool) -> String {
+        if isOff {
+            return L10n.string("Messages are kept until you delete them.")
+        }
+        return L10n.string("Messages are deleted for everyone after the selected time.") + " " + offlineNotice
+    }
+
     static let minCustomSeconds: UInt64 = 30
     static let maxCustomSeconds: UInt64 = 365 * 24 * 60 * 60
 
@@ -148,6 +162,8 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
     let header: HeaderPresentation
     let durationLabel: String
     let readOnlyReason: String?
+    /// Only on the read-only row, and only while a timer is running.
+    let offlineNotice: String?
 
     static func resolve(
         canEditGroup: Bool,
@@ -184,7 +200,10 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
             canEdit: canEdit,
             header: header,
             durationLabel: durationLabel,
-            readOnlyReason: readOnlyReason
+            readOnlyReason: readOnlyReason,
+            offlineNotice: !canEdit && disappearingMessageSecs > 0
+                ? GroupRetentionPresentation.offlineNotice
+                : nil
         )
     }
 }

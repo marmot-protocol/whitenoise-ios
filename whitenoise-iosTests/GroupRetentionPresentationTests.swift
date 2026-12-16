@@ -236,4 +236,44 @@ struct GroupRetentionPresentationTests {
             }
         }
     }
+
+    @Test func offlineNoticeNamesTheRiskOfMissingAMessageWhileOffline() {
+        #expect(
+            GroupRetentionPresentation.offlineNotice
+                == "If someone stays offline from the time a message is sent until its timer runs out, they may miss it."
+        )
+    }
+
+    @Test func offlineNoticeShowsOnlyOnTheReadOnlyRowWhileATimerIsActive() {
+        let locale = Locale(identifier: "en_US")
+        let notice = GroupRetentionPresentation.offlineNotice
+
+        func resolve(canEdit: Bool, disbanded: Bool = false, secs: UInt64) -> GroupRetentionControlPresentation {
+            GroupRetentionControlPresentation.resolve(
+                canEditGroup: canEdit,
+                isGroupDisbandingOrDisbanded: disbanded,
+                membershipActionInFlight: false,
+                disappearingMessageSecs: secs,
+                locale: locale
+            )
+        }
+
+        #expect(resolve(canEdit: false, secs: 86_400).offlineNotice == notice)
+        #expect(resolve(canEdit: true, disbanded: true, secs: 86_400).offlineNotice == notice)
+        #expect(resolve(canEdit: false, secs: 0).offlineNotice == nil)
+        #expect(resolve(canEdit: true, secs: 86_400).offlineNotice == nil)
+        #expect(resolve(canEdit: true, secs: 0).offlineNotice == nil)
+    }
+
+    @Test func timerFooterKeepsTheDeletionSentenceAndAddsTheOfflineNoticeWhenATimerIsSet() {
+        #expect(
+            GroupRetentionPresentation.timerFooter(isOff: true)
+                == "Messages are kept until you delete them."
+        )
+        #expect(
+            GroupRetentionPresentation.timerFooter(isOff: false)
+                == "Messages are deleted for everyone after the selected time. "
+                + "If someone stays offline from the time a message is sent until its timer runs out, they may miss it."
+        )
+    }
 }
