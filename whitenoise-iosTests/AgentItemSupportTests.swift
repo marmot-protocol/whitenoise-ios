@@ -3312,7 +3312,7 @@ struct AgentItemSupportTests {
         #expect(viewModel.latestAgentSessions.isEmpty)
     }
 
-    @Test func activityBarLeadingStatusPrecedenceAndEmptyState() {
+    @Test func activityBarLeadingStatusPrecedenceAndEmptyState() throws {
         let agent = hex("ab")
         func projection(
             id: String,
@@ -3321,20 +3321,13 @@ struct AgentItemSupportTests {
             harness: String = "codex",
             fieldsJson: String
         ) -> AgentItemProjection {
-            let item = AgentItemFfi(
-                version: 1,
+            let item = makeAgentItem(
+                itemId: id,
+                itemType: type,
                 state: .running,
                 title: title,
                 harness: harness,
-                itemId: id,
-                seq: 1,
-                itemType: type,
-                fieldsJson: fieldsJson,
-                session: "s1",
-                turn: "t1",
-                startedByMessageIdHex: nil,
-                settles: [],
-                alerts: false
+                fieldsJson: fieldsJson
             )
             return AgentItemProjection(
                 messageIdHex: hex(id),
@@ -3361,6 +3354,7 @@ struct AgentItemSupportTests {
             title: "Online",
             fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":1000,"heartbeat_secs":900}}}"#
         )
+        let livenessBody = try #require(liveness.livenessBody)
         let titledSession = projection(
             id: "13",
             type: "session",
@@ -3402,12 +3396,12 @@ struct AgentItemSupportTests {
         #expect(
             AgentActivityBarPresentation.leadingStatus(
                 for: participant(session: titledSession, runningTurn: runningTurn, liveness: liveness)
-            ) == .runningTurn
+            ) == .runningTurn(runningTurn)
         )
         #expect(
             AgentActivityBarPresentation.leadingStatus(
                 for: participant(session: titledSession, liveness: liveness)
-            ) == .liveness
+            ) == .liveness(livenessBody)
         )
         #expect(
             AgentActivityBarPresentation.leadingStatus(
@@ -3464,6 +3458,7 @@ struct AgentItemSupportTests {
         itemType: String,
         state: AgentItemStateFfi,
         title: String,
+        harness: String = "codex",
         fieldsJson: String,
         settles: [String] = [],
         alerts: Bool = false
@@ -3472,7 +3467,7 @@ struct AgentItemSupportTests {
             version: version,
             state: state,
             title: title,
-            harness: "codex",
+            harness: harness,
             itemId: itemId,
             seq: 1,
             itemType: itemType,
