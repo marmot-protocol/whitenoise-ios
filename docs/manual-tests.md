@@ -2281,3 +2281,13 @@ Run on an iPad (13-inch) and on a 1/2 Split View width. Each step is one check.
       width: no conversation content is visible in any column.
 - [ ] Every confirmation dialog (delete chat, leave, mute, block) shows as a
       popover anchored to its control, not at an arbitrary point on iPad.
+
+## Double-tap to react
+
+- [ ] On a fresh install, open **Settings → Appearance** and verify **Double-Tap Reaction** shows `👍` with no section header above it in both light and dark mode.
+- [ ] Double-tap a confirmed plain-text or standalone-emoji message bubble and confirm `👍` is added immediately; double-tap it again and confirm `👍` is removed.
+- [ ] Add a second reaction to a message that already has the default reaction, then double-tap it and verify Reaction Details opens rather than silently removing all reactions.
+- [ ] Double-tap interactive controls inside a bubble (links, reply previews, voice play/pause and speed, poll options, media/documents) and verify the control handles the taps without sending a reaction.
+- [ ] Verify vertical timeline scrolling, horizontal reply-swipe, and long-press message actions remain responsive on messages that support double-tap.
+- [ ] Focus the composer with the keyboard open near the bottom of a chat, tap/double-tap a message bubble, and verify keyboard dismissal and reaction behavior feel predictable.
+- [ ] Change **Double-Tap Reaction** in **Settings → Appearance** to another emoji, return to a chat, double-tap a message, and confirm the new emoji is sent and persists across relaunch.
