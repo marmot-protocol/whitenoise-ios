@@ -211,7 +211,9 @@ struct ConversationWindowBindingTests {
 
     @Test func largeAttachmentCopyConflictPreservesBaselineAgainstCompetingEdit() async throws {
         let copyEntered = TestLatch(), releaseCopy = TestLatch(), copyFinished = TestLatch()
+        let stageCalls = Mutex(0)
         try await withLargeAttachmentDraft(staged: false, stageIntoDraft: { client, ref, revision, attachment, path, control in
+            stageCalls.withLock { $0 += 1 }
             copyEntered.signal()
             try await releaseCopy.wait()
             do {
@@ -229,6 +231,12 @@ struct ConversationWindowBindingTests {
                 throw error
             }
         }) { client, store, ref, chat, video in
+            let secondVideo = MediaDraftAttachment(
+                fileName: "clip-2.mov",
+                mediaType: "video/quicktime",
+                data: Data(count: MediaDraftProcessor.maxDraftAttachmentBytes + 1),
+                dim: nil
+            )
             let key = ConversationDraftKey(accountRef: ref, groupIdHex: chat)
             store.setDraft(
                 ConversationDraftSnapshot(canonicalText: "base draft", replyToMessageIdHex: nil, mediaAttachments: []),
@@ -239,7 +247,11 @@ struct ConversationWindowBindingTests {
             let base = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat)
 
             store.setDraft(
-                ConversationDraftSnapshot(canonicalText: "local caption", replyToMessageIdHex: nil, mediaAttachments: [video]),
+                ConversationDraftSnapshot(
+                    canonicalText: "local caption",
+                    replyToMessageIdHex: nil,
+                    mediaAttachments: [video, secondVideo]
+                ),
                 accountRef: ref,
                 groupIdHex: chat
             )
@@ -261,11 +273,11 @@ struct ConversationWindowBindingTests {
             store.receiveSelection(competing, accountRef: ref, groupIdHex: chat)
 
             await store.flush()
+            #expect(stageCalls.withLock { $0 } == 1)
             #expect(store.conflictedKeys.contains(key))
-            #expect(
-                try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft?.content
-                    == "competing edit"
-            )
+            let savedAfterFlush = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft
+            #expect(savedAfterFlush?.content == "competing edit")
+            #expect(savedAfterFlush?.mediaAttachments.isEmpty == true)
         }
     }
 

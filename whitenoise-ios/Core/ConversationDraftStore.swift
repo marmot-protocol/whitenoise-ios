@@ -569,6 +569,7 @@ final class ConversationDraftStore {
         }
         guard !control.isCancelled(), !resetPausedKeys.contains(key), !sendingKeys.contains(key),
               unclaimedSends[key] == nil, !conflictedKeys.contains(key),
+              pendingConflictBases.index(forKey: key) == nil,
               !MessageDraftAttachmentInputs.fileBackedIDs(in: selections[key]).contains(attachment.id)
         else { return }
         activeWrites[key, default: 0] += 1
@@ -1492,6 +1493,7 @@ final class ConversationDraftStore {
         case .alreadySatisfied:
             return fresh
         case .retryOnFresh:
+            pendingConflictBases.removeValue(forKey: key)
             selections[key] = fresh
             return try await performRevisionedWrite(
                 client: client,

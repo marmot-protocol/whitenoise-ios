@@ -4589,7 +4589,7 @@ struct ConversationView: View {
                 if !keepLocal {
                     await restorePersistedDraft()
                 } else if composer.editSession == nil,
-                          !composer.draft.isEmpty
+                          !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || !composer.mediaDrafts.isEmpty
                             || viewModel?.replyTargetMessageIdHex != nil {
                     persistCurrentDraft()
