@@ -35,6 +35,7 @@ struct DeviceLinkCodeView: View {
             }
         }
         .environment(\.layoutDirection, .leftToRight)
+        .screenCaptureExcluded()
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
         .accessibilityElement(children: .contain)

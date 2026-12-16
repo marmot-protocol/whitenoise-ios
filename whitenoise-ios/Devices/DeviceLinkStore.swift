@@ -76,6 +76,15 @@ final class DeviceLinkStore {
 
     /// The device sheet MainView presents.
     private(set) var sheet: Sheet?
+    /// Shown above the sheet on MainView after the user refuses an approval prompt,
+    /// so tearing down the approval sheet when MDK drops the prompt never swallows it.
+    private(set) var showsLinkStoppedAlert = false
+    private var pendingLinkStoppedAlert = false
+    private var refusingPromptIDs: Set<String> = []
+    /// Prompts confirmed stopped without an immediate replacement snapshot
+    /// (e.g., `answerSignIn(.reject)` cleared the prompt so `decline` returned
+    /// `unknown_prompt`); reconciled once a current snapshot stops listing them.
+    private var stoppedPromptIDs: Set<String> = []
     private(set) var unlinkedNotice: UnlinkedNotice?
     /// Further unlinked profiles, raised one at a time after the visible notice.
     private var queuedUnlinkedAccountIDs: [String] = []
@@ -124,7 +133,10 @@ final class DeviceLinkStore {
     var otherDevices: [LinkedDeviceFfi] { devices.filter { !$0.isThisDevice } }
     var thisDevice: LinkedDeviceFfi? { devices.first { $0.isThisDevice } }
     var newDeviceStep: NewDeviceLinkStep { NewDeviceLinkStep(snapshot?.newDevice) }
-    var pendingPrompts: [DeviceLinkPromptFfi] { DeviceLinkPromptPolicy.pending(snapshot?.prompts ?? []) }
+    var pendingPrompts: [DeviceLinkPromptFfi] {
+        DeviceLinkPromptPolicy.pending(snapshot?.prompts ?? [])
+            .filter { !isSuppressed(promptID: $0.promptId) }
+    }
     var deviceGroupStalled: Bool { snapshot?.deviceGroupStalled ?? false }
     var moves: [DeviceGroupMoveViewFfi] { snapshot?.moves ?? [] }
     var chatProgress: [LinkChatProgressFfi] { snapshot?.chatProgress ?? [] }
@@ -279,7 +291,14 @@ final class DeviceLinkStore {
 
     // MARK: - Sheets
 
+    private func isSuppressed(promptID: String) -> Bool {
+        refusingPromptIDs.contains(promptID) || stoppedPromptIDs.contains(promptID)
+    }
+
     func present(_ sheet: Sheet) {
+        if case .approve(let promptID) = sheet, isSuppressed(promptID: promptID) {
+            return
+        }
         self.sheet = sheet
     }
 
@@ -290,11 +309,23 @@ final class DeviceLinkStore {
         sheet = nil
     }
 
+    func presentPendingLinkStoppedAlert() {
+        guard pendingLinkStoppedAlert else { return }
+        pendingLinkStoppedAlert = false
+        showsLinkStoppedAlert = true
+    }
+
+    func dismissLinkStoppedAlert() {
+        pendingLinkStoppedAlert = false
+        showsLinkStoppedAlert = false
+    }
+
     private func updatePromptPresentation() {
         // Incoming requests surface in the Chats banner and Devices screen instead
         // of opening sheets on their own; close an already-opened sheet once MDK
         // stops listing its request, without advancing to another one.
         guard let presentedPromptID else { return }
+        if refusingPromptIDs.contains(presentedPromptID) { return }
         if !(snapshot?.prompts ?? []).contains(where: { $0.promptId == presentedPromptID }) {
             sheet = nil
         }
@@ -489,6 +520,10 @@ final class DeviceLinkStore {
 
     private func apply(_ next: DeviceLinkSnapshotFfi) {
         snapshot = next
+        if !stoppedPromptIDs.isEmpty {
+            let pendingIDs = Set(DeviceLinkPromptPolicy.pending(next.prompts).map(\.promptId))
+            stoppedPromptIDs.formIntersection(pendingIDs)
+        }
         if let accountIdHex = scope?.accountIdHex {
             recordPrompts(next.prompts, for: accountIdHex)
         }
@@ -504,6 +539,10 @@ final class DeviceLinkStore {
     func clear(keepingPresentation: Bool = false) {
         if !keepingPresentation {
             sheet = nil
+            pendingLinkStoppedAlert = false
+            showsLinkStoppedAlert = false
+            refusingPromptIDs.removeAll()
+            stoppedPromptIDs.removeAll()
             startsLinkOnPresent = false
             pendingOwnLabel = nil
             // A new runtime for the same account keeps the roster until it's
@@ -545,6 +584,13 @@ final class DeviceLinkStore {
     /// that profile and runtime (the store learns of a switch only on its next read).
     private func stillIn(_ scope: Scope, using appState: AppState) -> Bool {
         self.scope == scope && matches(appState)
+    }
+
+    /// True while the same profile remains selected, even across background
+    /// suspension or a runtime rebuild for that profile.
+    private func sameAccount(_ scope: Scope, using appState: AppState) -> Bool {
+        appState.activeAccountRef == scope.accountRef
+            && appState.activeAccount?.accountIdHex == scope.accountIdHex
     }
 
     private func matches(_ appState: AppState) -> Bool {
@@ -627,6 +673,7 @@ final class DeviceLinkStore {
         promptID: String, label: String, addToAllChats: Bool, bringHistory: Bool,
         thisDeviceLabel: String? = nil, using appState: AppState
     ) async throws {
+        guard !isSuppressed(promptID: promptID) else { return }
         let scope = try actionScope(using: appState)
         let previousOwnLabel = pendingOwnLabel
         if let thisDeviceLabel { pendingOwnLabel = thisDeviceLabel }
@@ -668,8 +715,88 @@ final class DeviceLinkStore {
 
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
+        guard !isSuppressed(promptID: promptID) else { return }
         try await mutateSnapshot(using: appState) { marmot, account in
-            try await marmot.declineDeviceLink(accountRef: account, promptId: promptID)
+            try await self.calls.decline(marmot, account, promptID)
+        }
+    }
+
+    /// Sign-in refusal reasons from `answerSignIn(..., .reject)` that should
+    /// still proceed to `declineDeviceLink`: a live pairing prompt's slot may
+    /// not yet be cataloged in `unrecognized_sign_ins`, or may already have
+    /// been answered on a prior attempt or another device.
+    private static let ignorableSignInRejectionRefusals: Set<String> = [
+        "sign_in_unknown",
+        "sign_in_answered",
+        "sign_in_answered_elsewhere",
+    ]
+
+    /// Existing device: user said they did not start the link or someone asked
+    /// them to. Rejects the prompt's sign-in slot in MDK when available so the
+    /// compromise warning is recorded, declines the prompt, dismisses the
+    /// sheet, queues the "Link Stopped" alert above the sheet so dismissal
+    /// cannot swallow it, and refreshes sign-in and compromise state for the
+    /// Devices screen.
+    func refuseLink(
+        promptID: String,
+        reason: DeviceLinkRefusalReason,
+        using appState: AppState
+    ) async throws {
+        guard !isSuppressed(promptID: promptID) else { return }
+        let scope = try actionScope(using: appState)
+        let promptSlotID = prompt(promptID)?.slotIdHex.flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        }
+        refusingPromptIDs.insert(promptID)
+        defer {
+            refusingPromptIDs.remove(promptID)
+        }
+        do {
+            let next: DeviceLinkSnapshotFfi? = try await mutate(in: scope, using: appState) { marmot, account in
+                var rejectedSignIn = false
+                if let promptSlotID {
+                    do {
+                        try await self.calls.answerSignIn(marmot, account, promptSlotID, .reject)
+                        rejectedSignIn = true
+                    } catch where Self.ignorableSignInRejectionRefusals.contains(
+                        DeviceGroupRefusal(error: error)?.reason ?? ""
+                    ) {
+                        // Continue to decline so live prompts or retries still stop the link.
+                    }
+                }
+                do {
+                    return try await self.calls.decline(marmot, account, promptID)
+                } catch where rejectedSignIn && DeviceGroupRefusal(error: error)?.reason == "unknown_prompt" {
+                    // Rejecting the sign-in may already have cleared the pairing prompt in MDK.
+                    return nil
+                }
+            }
+            // Discard completion feedback if the user switched accounts or erased data.
+            guard sameAccount(scope, using: appState) else { return }
+            let wasPresentingSheet = (sheet != nil)
+            pendingLinkStoppedAlert = true
+            // Keep the stale-snapshot guard: only apply the returned snapshot and
+            // refresh if the runtime generation and live runtime still match.
+            let isCurrentRuntime = stillIn(scope, using: appState)
+            if !isCurrentRuntime || next == nil {
+                stoppedPromptIDs.insert(promptID)
+            }
+            refusingPromptIDs.remove(promptID)
+            if isCurrentRuntime, let next {
+                apply(next)
+            }
+            sheetDismissed(promptID: promptID)
+            if !wasPresentingSheet {
+                presentPendingLinkStoppedAlert()
+            }
+            if isCurrentRuntime {
+                // Pulls the updated snapshot, sign-in, and compromise state so the Devices screen shows it.
+                await refresh(using: appState)
+            }
+        } catch {
+            refusingPromptIDs.remove(promptID)
+            updatePromptPresentation()
+            throw error
         }
     }
 
@@ -707,7 +834,7 @@ final class DeviceLinkStore {
 
     func answerSignIn(slotIdHex: String, response: SignInResponseFfi, using appState: AppState) async throws {
         try await mutate(using: appState) { marmot, account in
-            try await marmot.answerSignIn(accountRef: account, slotIdHex: slotIdHex, response: response)
+            try await self.calls.answerSignIn(marmot, account, slotIdHex, response)
         }
         await refresh(.signIns, using: appState)
         await refresh(.compromise, using: appState)
