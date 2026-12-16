@@ -1584,6 +1584,7 @@ struct ConversationView: View {
             }
             .onChange(of: AttachmentPresentationState.shared.revision) { _, _ in
                 viewModel?.search.refreshAfterTimelineChange()
+                Task { await revalidateActiveVoiceAttachment() }
             }
             .onChange(of: speechScope.route) {
                 longMessageTarget = nil
@@ -1609,9 +1610,6 @@ struct ConversationView: View {
             .environment(\.voicePlaybackCoordinator, voicePlayback)
             .onAppear {
                 configureVoicePlayback()
-            }
-            .onChange(of: AttachmentPresentationState.shared.revision) { _, _ in
-                Task { await revalidateActiveVoiceAttachment() }
             }
             .onDisappear {
                 mediaOpenIntent.invalidate()
@@ -6120,12 +6118,24 @@ struct ConversationView: View {
     }
 
     private func revalidateActiveVoiceAttachment() async {
-        let groupID = chat.groupIdHex
+        let groupID = viewModel?.group.groupIdHex ?? chat.groupIdHex
         await voicePlayback.reconcileActiveAttachmentAvailability { [weak appState] attachment in
             guard let appState,
                   let account = appState.activeAccountRef,
-                  let target = attachment.localTarget,
                   let client = try? appState.currentMarmotClient() else {
+                return false
+            }
+            let target: AttachmentLocalTargetFfi
+            if let direct = attachment.localTarget {
+                target = direct
+            } else if let hint = attachment.sourceHint,
+                      let resolved = try? await client.findAttachmentTarget(
+                          accountRef: account,
+                          groupID: groupID,
+                          hint: hint
+                      ) {
+                target = resolved
+            } else {
                 return false
             }
             let assets = try? await client.marmot.attachmentLocalAssets(
@@ -6138,7 +6148,7 @@ struct ConversationView: View {
     }
 
     private func nextVoiceAutoplayTarget(after completed: VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget? {
-        guard let model = viewModel else { return nil }
+        guard !LockdownModeStore.shared.isEnabled, let model = viewModel else { return nil }
         var attachmentLookup: [VoicePlaybackItemKey: MessageMediaAttachment] = [:]
         let rows: [VoiceAutoplayRow] = model.timeline.map { row in
             switch row.kind {
@@ -6162,7 +6172,11 @@ struct ConversationView: View {
         guard let nextKey = VoiceNoteAutoplayPolicy.nextTarget(after: completed, in: rows),
               let nextItem = attachmentLookup[nextKey]
         else { return nil }
-        guard model.allowsAutomaticMediaLoads || nextItem.localData != nil else { return nil }
+        guard VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: model.allowsAutomaticMediaLoads,
+            hasLocalData: nextItem.localData != nil,
+            isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+        ) else { return nil }
         return VoicePlaybackAutoplayTarget(
             key: nextKey,
             item: nextItem,

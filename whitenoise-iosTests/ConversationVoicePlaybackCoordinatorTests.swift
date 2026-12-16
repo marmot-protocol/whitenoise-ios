@@ -535,4 +535,67 @@ struct ConversationVoicePlaybackCoordinatorTests {
         #expect(!coordinator.isPlaying)
         #expect(coordinator.activeKey == nil)
     }
+
+    @Test func lockdownModeBlocksVoiceAutoplayEvenForLocallyRetainedAttachments() {
+        #expect(!VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: true,
+            hasLocalData: true,
+            isLockdownModeEnabled: true
+        ))
+        #expect(!VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: true,
+            hasLocalData: false,
+            isLockdownModeEnabled: true
+        ))
+        #expect(VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: true,
+            hasLocalData: false,
+            isLockdownModeEnabled: false
+        ))
+        #expect(VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: false,
+            hasLocalData: true,
+            isLockdownModeEnabled: false
+        ))
+        #expect(!VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: false,
+            hasLocalData: false,
+            isLockdownModeEnabled: false
+        ))
+    }
+
+    @Test func availabilityRevalidationDoesNotCancelInFlightDownload() async throws {
+        let loadEntered = TestLatch()
+        let releaseLoad = TestLatch()
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in FakeVoiceNotePlayer() },
+            acquireSession: { nil },
+            releaseSession: { _ in }
+        )
+        let scope = VoicePlaybackScope(accountRef: "alice", groupIdHex: "g1", runtimeGeneration: 1)
+        coordinator.configure(scope: scope, currentScope: { scope }, nextTarget: { _ in nil })
+
+        let item = makeAudioItem(id: "downloading", localData: nil)
+        let key = VoicePlaybackItemKey(messageIdHex: "m1", attachmentID: "downloading")
+        let loader = ConversationMediaLoader { _ in
+            loadEntered.signal()
+            try await releaseLoad.wait()
+            return Data([0x01])
+        }
+
+        coordinator.togglePlayback(key: key, item: item, loader: loader)
+        try await loadEntered.wait()
+        #expect(coordinator.isLoading(key))
+
+        var lookupCalls = 0
+        await coordinator.reconcileActiveAttachmentAvailability { _ in
+            lookupCalls += 1
+            return false
+        }
+        #expect(lookupCalls == 0)
+        #expect(coordinator.isLoading(key))
+
+        releaseLoad.signal()
+        try await eventually { coordinator.isPlaying(key) }
+    }
 }

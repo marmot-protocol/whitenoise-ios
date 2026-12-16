@@ -37,6 +37,15 @@ nonisolated struct VoiceAutoplayRow: Equatable, Sendable {
 /// order at completion, skips non-visible/system rows, and stops at ordinary content
 /// rows or when the completed row is no longer present.
 nonisolated enum VoiceNoteAutoplayPolicy {
+    static func allowsAutoplay(
+        allowsAutomaticMediaLoads: Bool,
+        hasLocalData: Bool,
+        isLockdownModeEnabled: Bool
+    ) -> Bool {
+        guard !isLockdownModeEnabled else { return false }
+        return allowsAutomaticMediaLoads || hasLocalData
+    }
+
     static func isEligibleAudio(_ item: MessageMediaAttachment, status: MessageStatus) -> Bool {
         item.kind == .audio
             && item.rejectionKind == nil
@@ -120,6 +129,10 @@ protocol VoiceNoteAudioPlaying: AnyObject {
 
 @MainActor
 final class AVVoiceNoteAudioPlayer: NSObject, VoiceNoteAudioPlaying, AVAudioPlayerDelegate {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     private let player: AVAudioPlayer
     var onNaturalFinish: ((Bool) -> Void)?
 
@@ -174,6 +187,10 @@ struct VoicePlaybackAutoplayTarget {
 @MainActor
 @Observable
 final class ConversationVoicePlaybackCoordinator {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     static let playbackSpeeds: [Float] = [1, 1.5, 2]
 
     private(set) var activeKey: VoicePlaybackItemKey?
@@ -194,7 +211,6 @@ final class ConversationVoicePlaybackCoordinator {
     @ObservationIgnored private var audioSessionLease: VoiceAudioSession.Lease?
     @ObservationIgnored private var currentScopeProvider: (() -> VoicePlaybackScope?)?
     @ObservationIgnored private var nextTargetResolver: ((VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget?)?
-    @ObservationIgnored private var onMetadataResolved: ((VoicePlaybackItemKey, MessageMediaAttachment, Data, Double) -> Void)?
 
     @ObservationIgnored private let preparePlayer: (Data) async throws -> any VoiceNoteAudioPlaying
     @ObservationIgnored private let acquireSession: () throws -> VoiceAudioSession.Lease?
@@ -252,12 +268,10 @@ final class ConversationVoicePlaybackCoordinator {
     func configure(
         scope: VoicePlaybackScope?,
         currentScope: @escaping () -> VoicePlaybackScope?,
-        nextTarget: @escaping (VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget?,
-        onMetadataResolved: ((VoicePlaybackItemKey, MessageMediaAttachment, Data, Double) -> Void)? = nil
+        nextTarget: @escaping (VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget?
     ) {
         currentScopeProvider = currentScope
         nextTargetResolver = nextTarget
-        self.onMetadataResolved = onMetadataResolved
         reconcileScope(scope)
     }
 
@@ -281,7 +295,9 @@ final class ConversationVoicePlaybackCoordinator {
     func reconcileActiveAttachmentAvailability(
         isRetained: @escaping (MessageMediaAttachment) async -> Bool
     ) async {
-        guard let attachment = activeAttachment, attachment.localData == nil else { return }
+        guard !isLoading, activePlayer != nil, let attachment = activeAttachment, attachment.localData == nil else {
+            return
+        }
         // Fence by active-attachment identity (not playbackToken) so pausing or resuming
         // while the lookup is in flight cannot bypass stopping a removed download.
         let generation = activeAttachmentGeneration
@@ -356,7 +372,6 @@ final class ConversationVoicePlaybackCoordinator {
         stop()
         currentScopeProvider = nil
         nextTargetResolver = nil
-        onMetadataResolved = nil
     }
 
     private func startLoadingAndPlaying(
@@ -400,7 +415,6 @@ final class ConversationVoicePlaybackCoordinator {
                 if player.duration.isFinite, player.duration > 0 {
                     self.durationByKey[key] = player.duration
                 }
-                self.onMetadataResolved?(key, item, data, player.duration)
                 self.activePlayer = player
                 self.beginPlaying(player, key: key, token: token, scope: startingScope, demand: demand)
             } catch {
