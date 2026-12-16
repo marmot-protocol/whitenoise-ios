@@ -74,6 +74,9 @@ struct ProfileFollowButton: View {
                     isFollowing: desired
                 )
             }
+            if MediaAutoDownloadStore.shared.needsContactsSync {
+                appState.attachmentPolicyBridge.policyDidChange()
+            }
             guard self.context == context, let updated else { return }
             onChanged?(updated)
             Haptics.success()

@@ -6,7 +6,7 @@ import SwiftUI
 struct DataAndStorageView: View {
     @State private var quality = MediaQualityStore.quality()
     @State private var store = MediaAutoDownloadStore.shared
-    @State private var remoteGIFStore = RemoteGIFLoadingStore.shared
+    @State private var lockdownMode = LockdownModeStore.shared
     @AccessibilityFocusState(for: .voiceOver) private var focusedAutoDownload: AutoDownloadFocus?
 
     private enum AutoDownloadFocus: Hashable {
@@ -16,26 +16,21 @@ struct DataAndStorageView: View {
 
     var body: some View {
         Form {
-            if store.isRestrictedByLockdownMode {
-                Section {
-                    Label {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Lockdown Mode Is On")
-                                .font(.headline)
-                            Text("Automatic media downloads, GIF autoplay, and remote previews are paused while Lockdown Mode is on. Tap an item in a chat to load it.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } icon: {
-                        Image(systemName: "lock.shield")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-
             Section {
+                NavigationLink {
+                    MediaAutoLoadScopePickerView(
+                        title: L10n.string("Chat Attachments"),
+                        footer: L10n.string("Choose whose photos, audio, videos, and files download automatically using the rules below. Media from others can always be downloaded by tapping it."),
+                        selection: lockdownMode.attachmentScope,
+                        onSelect: { lockdownMode.setAttachmentScope($0) }
+                    )
+                } label: {
+                    LabeledContent(
+                        "Chat Attachments",
+                        value: MediaAutoLoadPresentation.scopeTitle(lockdownMode.attachmentScope)
+                    )
+                }
+
                 ForEach(MediaAutoDownloadType.allCases, id: \.self) { type in
                     NavigationLink {
                         AutoDownloadLevelView(type: type, title: typeTitle(type), store: store)
@@ -44,7 +39,7 @@ struct DataAndStorageView: View {
                             Text(typeTitle(type))
                             Spacer()
                             Text(store.isRestrictedByLockdownMode
-                                 ? L10n.string("Off (Lockdown Mode)")
+                                 ? L10n.string("Off")
                                  : Self.levelTitle(store.matrix.level(for: type)))
                                 .foregroundStyle(.secondary)
                         }
@@ -66,30 +61,7 @@ struct DataAndStorageView: View {
             } header: {
                 Text("Auto-Download")
             } footer: {
-                if store.isRestrictedByLockdownMode {
-                    Text("Automatic downloads are turned off while Lockdown Mode is on. Tap media in a chat to download it.")
-                } else {
-                    Text("Media that doesn’t download automatically can be downloaded by tapping it.")
-                }
-            }
-
-            Section {
-                WNToggle(
-                    "Automatically Load Remote GIFs",
-                    isOn: Binding(
-                        get: { remoteGIFStore.automaticallyLoads },
-                        set: { remoteGIFStore.setAutomaticallyLoads($0) }
-                    )
-                )
-                .disabled(remoteGIFStore.isRestrictedByLockdownMode)
-            } header: {
-                Text("Remote Media")
-            } footer: {
-                if remoteGIFStore.isRestrictedByLockdownMode {
-                    Text("Remote GIF auto-loading and autoplay are off while Lockdown Mode is on. Tap a GIF to load it.")
-                } else {
-                    Text("Loading GIFs shares your IP address and the requested GIF with GIPHY. When off, tap a GIF to load it.")
-                }
+                Text(autoDownloadFooterText)
             }
 
             Section {
@@ -103,10 +75,37 @@ struct DataAndStorageView: View {
             } footer: {
                 Text("Set the quality of photos and voice notes you send.")
             }
+
+            Section {
+                NavigationLink {
+                    ManageStorageView()
+                } label: {
+                    Label("Manage Storage", systemImage: "internaldrive")
+                }
+                .accessibilityIdentifier("settings.manageStorage")
+            } header: {
+                Text("Storage")
+            } footer: {
+                Text("View storage used by this profile, change how long media is kept, or clear cached pictures.")
+            }
         }
         .productScreen(.settings, section: .storage)
-        .localizedNavigationTitle("Data Usage")
+        .localizedNavigationTitle("Data & Storage")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var autoDownloadFooterText: String {
+        switch lockdownMode.attachmentScope {
+        case .off:
+            if lockdownMode.isEnabled {
+                return L10n.string("Automatic downloads default to Off while Lockdown Mode is on. Choose Contacts or Accepted Chats above, or tap media in a chat to download it.")
+            }
+            return L10n.string("Automatic downloads are turned off. Choose Contacts or Accepted Chats above, or tap media in a chat to download it.")
+        case .contacts:
+            return L10n.string("Applies to people you follow and accepted 1-on-1 chats. Media from others can be downloaded by tapping it.")
+        case .acceptedChats:
+            return L10n.string("Media that doesn’t download automatically can be downloaded by tapping it.")
+        }
     }
 
     /// Shares choice labels with the picker; Wi-Fi Only also excludes metered connections.

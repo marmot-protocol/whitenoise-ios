@@ -143,6 +143,7 @@ struct StickerMessageContent: View {
 
     @Environment(\.stickerLibrary) private var library
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
 
     var body: some View {
         StickerImage(
@@ -150,8 +151,13 @@ struct StickerMessageContent: View {
             loadsAutomatically: StickerLoadPolicy.loadsAutomatically(
                 isFromMe: isFromMe,
                 packInstalled: library?.isInstalled(sticker.packCoordinate) ?? false,
-                autoDownloadImages: MediaAutoDownloadStore.shared.shouldAutoDownload(.image),
-                inPendingInvite: !allowsAutomaticMediaLoads
+                autoDownloadImages: MediaAutoDownloadStore.shared.shouldAutoDownload(
+                    .image,
+                    senderAccountIdHex: mediaSenderAccountIdHex,
+                    isFromMe: isFromMe
+                ),
+                inPendingInvite: !allowsAutomaticMediaLoads,
+                attachmentScopeOff: MediaAutoDownloadStore.shared.lockdownAttachmentScope == .off
             ),
             messageIsFromMe: isFromMe
         )
