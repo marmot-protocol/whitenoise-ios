@@ -844,6 +844,22 @@ final class ChatsListViewModel {
         )
     }
 
+    func allChatFilterItems() async -> [Item] {
+        guard let currentAccount, let appState, appState.canUseLiveRuntimeWork else { return items }
+        let generation = appState.runtimeGeneration
+        guard let snapshot = try? await appState.currentMarmotClient().presentedChatList(
+            accountRef: currentAccount, includeArchived: true
+        ) else {
+            guard self.currentAccount == currentAccount, generation == appState.runtimeGeneration else { return [] }
+            return items
+        }
+        guard self.currentAccount == currentAccount, generation == appState.runtimeGeneration else { return [] }
+        let muteLookup = currentMuteLookup()
+        return snapshot.rows.map {
+            makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0)
+        }
+    }
+
     func applyPresentedSnapshot(_ snapshot: PresentedChatListSnapshotFfi) {
         if defersPinOrderSnapshots {
             deferredPresentedSnapshot = snapshot
