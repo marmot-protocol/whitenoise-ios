@@ -93,6 +93,7 @@ struct NotificationServiceWakePolicySnapshot {
     let mentionsBreakThroughMute: Bool
     let nickname: (String, String) -> String?
     let previewMode: NotificationPreviewMode
+    var quickReactionEmoji: String? = nil
 
     @MainActor
     static func loadLive() -> Self {
@@ -105,6 +106,7 @@ struct NotificationServiceWakePolicySnapshot {
         let muteEvaluationTime = Date.now
         let contactNicknames = ContactNicknameStore.nicknamesByKey()
         let previewMode = NotificationPreviewStore.mode()
+        let quickReactionEmoji = NotificationQuickReactionStore.storedEmoji()
         return Self(
             notifyMode: { accountIdHex, groupIdHex in
                 ChatMuteStore.notifyMode(
@@ -122,7 +124,8 @@ struct NotificationServiceWakePolicySnapshot {
                     in: contactNicknames
                 )
             },
-            previewMode: previewMode
+            previewMode: previewMode,
+            quickReactionEmoji: quickReactionEmoji
         )
     }
 }
@@ -761,7 +764,8 @@ private final class NotificationServiceWakeSession {
                     mentionsBreakThroughMute: policy.mentionsBreakThroughMute,
                     nickname: policy.nickname,
                     knownName: { knownNames[$0] },
-                    previewMode: policy.previewMode
+                    previewMode: policy.previewMode,
+                    quickReactionEmoji: policy.quickReactionEmoji
                 )
                 // An empty wake can't be attributed: the engine drops
                 // disabled accounts' records at ingest, so `.noData` is

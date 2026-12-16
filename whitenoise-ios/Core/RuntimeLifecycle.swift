@@ -72,6 +72,7 @@ private final class PendingNotificationActionStart {
 enum NotificationActionError: Error {
     case runtimeUnavailable
     case markReadFailed
+    case targetUnavailable
 }
 
 enum RuntimeOwnershipContentionError: LocalizedError {
