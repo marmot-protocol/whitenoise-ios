@@ -100,6 +100,11 @@ final class GroupDetailsMarmotDouble {
         Issue.record("unexpected leave cancellation")
     }
 
+    var groupManagementState: @MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> GroupManagementStateFfi = { _, _ in
+        Issue.record("unexpected group management state read")
+        throw CancellationError()
+    }
+
     var deleteGroupLocal: @MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> Bool = { _, _ in
         Issue.record("unexpected local group delete")
         return false
@@ -152,6 +157,9 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
         },
         forgetGroupLocal: { _, accountRef, groupIdHex in try await marmot.forgetGroupLocal(accountRef, groupIdHex) },
         clearResetMedia: { await marmot.clearResetMedia() },
+        groupManagementState: { _, accountRef, groupIdHex in
+            try await marmot.groupManagementState(accountRef, groupIdHex)
+        },
         deleteGroupLocal: { _, accountRef, groupIdHex in try await marmot.deleteGroupLocal(accountRef, groupIdHex) },
         cancelLeave: { _, accountRef, groupIdHex in
             try await marmot.cancelLeave(accountRef, groupIdHex)
