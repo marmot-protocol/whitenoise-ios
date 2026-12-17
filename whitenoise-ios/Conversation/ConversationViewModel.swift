@@ -444,7 +444,8 @@ final class ConversationViewModel {
         },
         storeSentBytes: { uploaded, generation in
             for item in uploaded {
-                await MessageMediaCache.store(item.plaintext, for: item.reference, producerGeneration: generation)
+                guard let plaintext = item.plaintext else { continue }
+                await MessageMediaCache.store(plaintext, for: item.reference, producerGeneration: generation)
             }
         },
         cacheGeneration: { MessageMediaCache.currentProducerEpoch() }

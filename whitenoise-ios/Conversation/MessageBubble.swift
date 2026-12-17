@@ -4558,8 +4558,9 @@ struct MessageMediaGallery: Identifiable {
     }
 
     func confirmedSelection(for pending: PendingSelection) async -> MessageMediaAttachment? {
-        guard let item = confirmedItem(for: pending), let reference = item.reference,
-              await MediaPlaintextHash.matches(pending.data, expectedSha256: reference.plaintextSha256) else { return nil }
+        guard let item = confirmedItem(for: pending), let reference = item.reference else { return nil }
+        if item.localData == pending.data { return item }
+        guard await MediaPlaintextHash.matches(pending.data, expectedSha256: reference.plaintextSha256) else { return nil }
         return item
     }
 

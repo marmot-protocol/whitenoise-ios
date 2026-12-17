@@ -38,6 +38,7 @@ struct ConversationCustomEmojiSenderTests {
         var holdsUpload = false
         var installedBytes: [String: Data] = [:]
         var installedReads: [String] = []
+        var uploadedPlaintextShaOverride: String?
 
         lazy var sender = ConversationCustomEmojiSender(
             scopeProvider: { [weak self] in self?.scope },
@@ -63,7 +64,11 @@ struct ConversationCustomEmojiSenderTests {
                 }
                 await self.beforeUploadReturns?()
                 if let uploadError { throw uploadError }
-                return Self.uploadedReference(for: request, epoch: epochAtUpload, serial: serial)
+                var reference = Self.uploadedReference(for: request, epoch: epochAtUpload, serial: serial)
+                if let uploadedPlaintextShaOverride {
+                    reference.plaintextSha256 = uploadedPlaintextShaOverride
+                }
+                return reference
             },
             sendMessage: { [weak self] scope, caption, attachments, tags in
                 guard let self else { throw CancellationError() }
@@ -261,6 +266,29 @@ struct ConversationCustomEmojiSenderTests {
         let sent = try #require(harness.messages.first)
         #expect(sent.tags == [["emoji", "marmot", "https://mine.example/1"]])
         #expect(harness.reactions.first?.emoji == ":marmot:")
+    }
+
+    @Test func rewrittenBuiltinDigestSucceedsReusesReferenceAndSkipsPlaintextCache() async throws {
+        let harness = Harness()
+        let strippedSha = String(repeating: "c", count: 64)
+        harness.uploadedPlaintextShaOverride = strippedSha
+        let wn = CustomEmojiSendable(builtin: F.builtin("wn", bytes: "wn-png-with-metadata"))
+
+        let first = try await harness.sender.sendMessage(text: "hi :wn:", replyTargetId: nil, emoji: [wn])
+        let second = try await harness.sender.sendMessage(text: "again :wn:", replyTargetId: nil, emoji: [wn])
+
+        #expect(harness.uploads.count == 1)
+        #expect(first.first?.reference.plaintextSha256 == strippedSha)
+        #expect(first.first?.plaintext == nil)
+        #expect(second.first?.reference == first.first?.reference)
+        #expect(harness.messages.count == 2)
+        #expect(harness.messages[0].attachments.first?.plaintextSha256 == strippedSha)
+
+        let emptyShaHarness = Harness()
+        emptyShaHarness.uploadedPlaintextShaOverride = ""
+        await #expect(throws: CustomEmojiSendError.uploadFailed) {
+            try await emptyShaHarness.sender.sendMessage(text: ":wn:", replyTargetId: nil, emoji: [wn])
+        }
     }
 
     @Test func unreadableOrMismatchedBytesFailWithoutUploading() async throws {
