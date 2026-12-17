@@ -620,6 +620,14 @@ final class ConversationViewModel {
         return groupMemberDetails.first { !$0.isSelf }?.npub
     }
 
+    var isOfficialDirectChat: Bool {
+        let display = groupDisplay
+        return OfficialAccount.isOfficialDirectChat(
+            isDirectMessage: display.isDirectMessage,
+            peerPublicKeyOrReference: display.otherMember
+        )
+    }
+
     var isSelfAdmin: Bool {
         if let header = conversationWindow?.header { return header.capabilities.isSelfAdmin }
         if let managementState { return managementState.isSelfAdmin }
