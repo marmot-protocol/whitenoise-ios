@@ -123,9 +123,7 @@ PINNED_VALUES = {
 # Families that once shipped with the English source marked `translated`.
 RETENTION_KEYS = (
     "Disappearing messages", "Off", "Messages are kept until you delete them.",
-    "Messages are deleted for everyone after the selected time.",
-    "If someone stays offline from the time a message is sent until its timer runs out, they may miss it.",
-    "Custom", "Duration", "Unit",
+    "Messages are deleted for everyone after the selected time.", "Custom", "Duration", "Unit",
     "Seconds", "Minutes", "Hours", "Days", "Weeks", "Enter a duration between %@ and %@.",
     "Delete older messages?", "Set Timer",
     "This timer also applies to messages already in the chat. Everything older than %@ will be deleted immediately.",

@@ -57,6 +57,12 @@ struct NewGroupSetupView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(model.isCreatingGroup)
+            } footer: {
+                // Picking a preset closes the picker at once, so the delivery caveat has to be
+                // here too, where the group is created.
+                if retentionSeconds != 0 {
+                    RetentionTimerFooter(isOff: false)
+                }
             }
 
             Section("People") {
@@ -170,7 +176,7 @@ struct RetentionPresetPickerView: View {
                     .buttonStyle(.plain)
                 }
             } footer: {
-                Text(GroupRetentionPresentation.timerFooter(isOff: selection == 0))
+                RetentionTimerFooter(isOff: selection == 0)
             }
         }
         .navigationTitle("Disappearing messages")

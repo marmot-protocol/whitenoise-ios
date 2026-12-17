@@ -23,12 +23,22 @@ nonisolated enum GroupRetentionPresentation {
         L10n.string("If someone stays offline from the time a message is sent until its timer runs out, they may miss it.")
     }
 
-    /// Footer under the timer choices: what a timer does, then the delivery caveat.
-    static func timerFooter(isOff: Bool) -> String {
+    /// What a timer does. Shown in the timer footers and on the read-only Group Details row.
+    static var deletionNotice: String {
+        L10n.string("Messages are deleted for everyone after the selected time.")
+    }
+
+    /// Footer under the timer choices, one paragraph per sentence: what a timer does, then the
+    /// delivery caveat. They are never joined into one string, because the space between
+    /// sentences is not the same in every language.
+    static func timerFooterParagraphs(isOff: Bool) -> [String] {
         if isOff {
-            return L10n.string("Messages are kept until you delete them.")
+            return [L10n.string("Messages are kept until you delete them.")]
         }
-        return L10n.string("Messages are deleted for everyone after the selected time.") + " " + offlineNotice
+        return [
+            deletionNotice,
+            offlineNotice,
+        ]
     }
 
     static let minCustomSeconds: UInt64 = 30
@@ -163,7 +173,7 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
     let durationLabel: String
     let readOnlyReason: String?
     /// Only on the read-only row, and only while a timer is running.
-    let offlineNotice: String?
+    let deletionNotice: String?
 
     static func resolve(
         canEditGroup: Bool,
@@ -201,8 +211,8 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
             header: header,
             durationLabel: durationLabel,
             readOnlyReason: readOnlyReason,
-            offlineNotice: !canEdit && disappearingMessageSecs > 0
-                ? GroupRetentionPresentation.offlineNotice
+            deletionNotice: !canEdit && disappearingMessageSecs > 0
+                ? GroupRetentionPresentation.deletionNotice
                 : nil
         )
     }
