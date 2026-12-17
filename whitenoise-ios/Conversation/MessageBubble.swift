@@ -169,12 +169,20 @@ final class ConversationMediaLoader {
         return item.forTranscriptPage
     }
 
+    /// Prefetched document size and optional parsed contact card metadata.
+    nonisolated struct PrefetchedDocumentMetadata: Equatable, Sendable {
+        let size: Int
+        let contact: SharedContactPreview?
+
+        var contactName: String? { contact?.name }
+    }
+
     @discardableResult
-    func prefetchDocument(_ media: MessageMediaAttachment, isVisible: Bool, allowed: Bool, hasContactName: Bool = false) async -> (size: Int, contactName: String?)? {
+    func prefetchDocument(_ media: MessageMediaAttachment, isVisible: Bool, allowed: Bool, hasContactPreview: Bool = false) async -> PrefetchedDocumentMetadata? {
         guard isVisible, media.kind == .document || media.kind == .unsupported else { return nil }
-        guard !hasContactName, DocumentPreviewFormat(for: media) == .contact else {
+        guard !hasContactPreview, DocumentPreviewFormat(for: media) == .contact else {
             guard allowed else { return nil }
-            return await admitAutomaticAttachment(media).map { ($0, nil) }
+            return await admitAutomaticAttachment(media).map { PrefetchedDocumentMetadata(size: $0, contact: nil) }
         }
         let limit = DocumentPreviewFormat.contact.byteLimit
         do {
@@ -185,7 +193,7 @@ final class ConversationMediaLoader {
                 if try await documentSource(for: media).localData == nil {
                     guard let target = media.localTarget, try await canShareDocument(media, target) else { return nil }
                 }
-                guard local.count <= limit else { return (local.count, nil) }
+                guard local.count <= limit else { return PrefetchedDocumentMetadata(size: local.count, contact: nil) }
                 bytes = local
             } else {
                 guard allowed else { return nil }
@@ -194,11 +202,11 @@ final class ConversationMediaLoader {
                 bytes = try await data(for: requested, demand: .automatic)
             }
             try Task.checkCancellation()
-            let name = await Task.detached(priority: .utility) { SharedContactPreview(data: bytes)?.name }.value
+            let contact = await Task.detached(priority: .utility) { SharedContactPreview(data: bytes) }.value
             try Task.checkCancellation()
-            return (bytes.count, name)
+            return PrefetchedDocumentMetadata(size: bytes.count, contact: contact)
         } catch AttachmentReadError.previewLimitExceeded(let size) {
-            return size.map { ($0, nil) }
+            return size.map { PrefetchedDocumentMetadata(size: $0, contact: nil) }
         } catch { return nil }
     }
 }
@@ -1365,6 +1373,12 @@ struct MessageBubble: View {
             && replyPreview == nil && !hasVisibleBodyText
     }
 
+    private var hidesDuplicateContactCaption: Bool {
+        mediaItems.count == 1
+            && mediaItems.first.map { DocumentPreviewFormat(for: $0) == .contact } == true
+            && SharedContactPreview.isPureContactShareCaption(record.plaintext)
+    }
+
     private func mediaMessageContent(presentation: BodyPresentation) -> some View {
         let compact = isStandaloneUnsupportedAttachment(hasVisibleBodyText: presentation.hasVisibleBodyText)
         let contentWidth = compact ? nil : MessageVisualMediaBubblePresentation.contentWidth(for: mediaItems, maxWidth: mediaGridWidth)
@@ -1375,7 +1389,7 @@ struct MessageBubble: View {
 
             mediaAttachments(isStandaloneUnsupportedAttachment: compact)
 
-            if presentation.hasVisibleBodyText {
+            if presentation.hasVisibleBodyText, !hidesDuplicateContactCaption {
                 messageBodyText(
                     hasReply: false,
                     richWidth: contentWidth,
@@ -1423,6 +1437,7 @@ struct MessageBubble: View {
     private func attachmentContent(isStandaloneUnsupportedAttachment: Bool) -> some View {
         MessageMediaAttachmentContent(
             messageID: record.messageIdHex, items: mediaItems,
+            captionText: mediaItems.count == 1 ? record.plaintext : nil,
             isFromMe: isFromMe,
             isStandaloneUnsupportedAttachment: isStandaloneUnsupportedAttachment,
             status: status,
@@ -2574,6 +2589,7 @@ private struct MessageMediaRoundedTileShape: Shape {
 private struct MessageMediaAttachmentContent: View {
     let messageID: String
     let items: [MessageMediaAttachment]
+    var captionText: String? = nil
     let isFromMe: Bool
     let isStandaloneUnsupportedAttachment: Bool
     let status: MessageStatus
@@ -2618,7 +2634,13 @@ private struct MessageMediaAttachmentContent: View {
                         isUploading: MessageMediaUploadPresentation.isUploading(item, status: status),
                         width: maxWidth, onLoadMedia: onLoadMedia)
                 } else {
-                    MessageDocumentAttachmentView(messageID: messageID, item: item, isFromMe: isFromMe, onLoadMedia: onLoadMedia)
+                    MessageDocumentAttachmentView(
+                        messageID: messageID,
+                        item: item,
+                        captionText: captionText,
+                        isFromMe: isFromMe,
+                        onLoadMedia: onLoadMedia
+                    )
                 }
             }
         }
@@ -3907,6 +3929,7 @@ struct LiftedDocumentDetails: Equatable {
     let id: String
     let revision: Int
     let name: String?
+    var contact: SharedContactPreview? = nil
     let size: Int?
     let isOpening: Bool
     let didFail: Bool
@@ -3925,6 +3948,7 @@ private struct MessageDocumentAttachmentView: View {
     @Environment(\.locale) private var locale
     @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
     let item: MessageMediaAttachment
+    var captionText: String? = nil
     let isFromMe: Bool
     let onLoadMedia: ConversationMediaLoader
 
@@ -3934,13 +3958,18 @@ private struct MessageDocumentAttachmentView: View {
     @State private var openingDraft: OpeningDraftDocument?
     @State private var openingID: UUID?
     @State private var openingTask: Task<Void, Never>?
-    @State private var contactName: String?
+    @State private var contactPreview: SharedContactPreview?
     @State private var byteCount: Int?
     @State private var didFail = false
     @State private var share = DocumentSharePresentation()
 
-    private var displayName: String? {
-        liftedDetails?.name ?? contactName ?? transcriptSearch?.displayedContactName(for: item.id)
+    private var effectiveContact: SharedContactPreview? {
+        guard DocumentPreviewFormat(for: item) == .contact else { return nil }
+        return liftedDetails?.contact ?? contactPreview ?? captionText.flatMap { SharedContactPreview(caption: $0) }
+    }
+
+    private func resolvedDisplayName(for contact: SharedContactPreview?) -> String? {
+        liftedDetails?.name ?? contact?.name ?? transcriptSearch?.displayedContactName(for: item.id)
     }
 
     private var liftedDetails: LiftedDocumentDetails? {
@@ -3950,6 +3979,9 @@ private struct MessageDocumentAttachmentView: View {
     }
 
     var body: some View {
+        let contact = effectiveContact
+        let name = resolvedDisplayName(for: contact)
+        let contactLines = contact?.summaryLines ?? []
         Button {
             guard openingID == nil || (openIntent != nil && openingID != openIntent?.current) else { return }
             let request = openIntent?.begin(cancelPendingOpen: cancelDocumentOpen) ?? UUID()
@@ -3971,7 +4003,6 @@ private struct MessageDocumentAttachmentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    let name = displayName
                     TimelineSearchText(name ?? item.fileName, keepsMatchVisible: true)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
@@ -3982,9 +4013,18 @@ private struct MessageDocumentAttachmentView: View {
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(fileDetail)
-                        .font(.caption)
-                        .foregroundStyle(isFromMe ? MessageBubblePalette.sentForeground.opacity(0.74) : Color.secondary)
+                    if !contactLines.isEmpty {
+                        ForEach(Array(contactLines.enumerated()), id: \.offset) { _, line in
+                            TimelineSearchText(line, keepsMatchVisible: true)
+                                .font(.caption)
+                                .foregroundStyle(isFromMe ? MessageBubblePalette.sentForeground.opacity(0.74) : Color.secondary)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text(fileDetail)
+                            .font(.caption)
+                            .foregroundStyle(isFromMe ? MessageBubblePalette.sentForeground.opacity(0.74) : Color.secondary)
+                    }
                 }
                 Spacer(minLength: 0)
                 if liftedDetails?.isOpening ?? (openingID != nil) {
@@ -4013,15 +4053,15 @@ private struct MessageDocumentAttachmentView: View {
         .background {
             if let key = measurementKey {
                 let details = LiftedDocumentDetails(id: item.id, revision: AttachmentPresentationState.shared.revision,
-                    name: displayName, size: byteCount, isOpening: openingID != nil, didFail: didFail)
+                    name: name, contact: contact, size: byteCount, isOpening: openingID != nil, didFail: didFail)
                 Color.clear.preference(key: RowFramesKey.self, value: [.init(part: .document(details), key: key)])
             }
         }
-        .onChange(of: contactName) { _, name in
-            if let name { transcriptSearch?.registerContactName(name, for: item.id, in: messageID) }
+        .onChange(of: contactPreview) { _, updated in
+            if let updated { transcriptSearch?.registerContactPreview(updated, for: item.id, in: messageID) }
         }
         .onChange(of: messageID) { _, confirmedID in
-            if let contactName { transcriptSearch?.registerContactName(contactName, for: item.id, in: confirmedID) }
+            if let contactPreview { transcriptSearch?.registerContactPreview(contactPreview, for: item.id, in: confirmedID) }
         }
         .sheet(item: $preview) { document in
             MessageDocumentPreviewSheet(preview: document, item: item, loader: onLoadMedia)
@@ -4049,15 +4089,21 @@ private struct MessageDocumentAttachmentView: View {
             policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads), source: AttachmentHandoffSource(item))) {
             guard liftedDocuments == nil else { return }
             let scope = DocumentRuntimeScope(appState)
-            let metadata = await onLoadMedia.prefetchDocument(item, isVisible: isTimelineRowVisible,
+            let metadata = await onLoadMedia.prefetchDocument(
+                item,
+                isVisible: isTimelineRowVisible,
                 allowed: allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
                     .document,
                     senderAccountIdHex: mediaSenderAccountIdHex,
                     isFromMe: isFromMe
-                ), hasContactName: displayName != nil)
+                ),
+                hasContactPreview: contactPreview != nil
+            )
             if !Task.isCancelled, DocumentRuntimeScope(appState) == scope, let metadata {
                 byteCount = metadata.size
-                if let name = metadata.contactName { contactName = name }
+                if let contact = metadata.contact {
+                    contactPreview = contact
+                }
             }
         }
     }
@@ -4117,7 +4163,9 @@ private struct MessageDocumentAttachmentView: View {
             if let document = try await share.openDocument(item, using: onLoadMedia, demand: demand,
                 isCurrent: isCurrent, handoffItem: { draft?.current ?? item }, didReadSize: { byteCount = $0 }), isCurrent() {
                 openedDraftDigest = draft?.digest
-                if case .contact(let card) = document.content { contactName = card.name }
+                if case .contact(let card) = document.content {
+                    contactPreview = card
+                }
                 preview = document
             }
         } catch is CancellationError {
@@ -4133,7 +4181,7 @@ private struct MessageDocumentAttachmentView: View {
     private func resetDocument() {
         closeDocument()
         byteCount = nil
-        contactName = nil
+        contactPreview = nil
         didFail = false
     }
 

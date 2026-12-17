@@ -2719,7 +2719,7 @@ final class ConversationViewModel {
         }
         return (searchEntriesCache?.entries ?? []).map { entry in
             var enriched = entry
-            enriched.labels += entry.contactAttachmentIDs.compactMap { search.displayedContactName(for: $0) }
+            enriched.labels += entry.contactAttachmentIDs.flatMap { search.displayedContactLabels(for: $0) }
             if let url = entry.previewURL, let metadata = LinkPreviewLoader.cachedMetadata(for: url) ?? nil {
                 enriched.labels += [metadata.title, metadata.summary, LinkPreviewCardContent.host(for: url)].compactMap { $0 }
             }
