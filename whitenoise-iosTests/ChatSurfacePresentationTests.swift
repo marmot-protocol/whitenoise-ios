@@ -476,19 +476,63 @@ struct ChatSurfacePresentationTests {
     }
 
     @Test func composerShowsExpandedEditorForLongOrMultilineDrafts() {
+        let threshold = ComposerExpandedEditorPresentation.minimumExpandCharacterCount
         #expect(!ComposerExpandedEditorPresentation.shouldShowExpandButton(for: "Short"))
         #expect(!ComposerExpandedEditorPresentation.shouldShowExpandButton(for: ""))
+        #expect(!ComposerExpandedEditorPresentation.shouldShowExpandButton(
+            for: String(repeating: "a", count: threshold - 1)
+        ))
+        #expect(ComposerExpandedEditorPresentation.shouldShowExpandButton(
+            for: String(repeating: "a", count: threshold)
+        ))
+        #expect(!ComposerExpandedEditorPresentation.shouldShowExpandButton(
+            for: String(repeating: "👨‍👩‍👧‍👦", count: threshold - 1)
+        ))
+        #expect(ComposerExpandedEditorPresentation.shouldShowExpandButton(
+            for: String(repeating: "👨‍👩‍👧‍👦", count: threshold)
+        ))
         #expect(ComposerExpandedEditorPresentation.shouldShowExpandButton(for: "Short\n"))
         #expect(ComposerExpandedEditorPresentation.shouldShowExpandButton(for: "\n"))
         #expect(ComposerExpandedEditorPresentation.shouldShowExpandButton(for: "Short\r\nsecond line"))
-        #expect(ComposerExpandedEditorPresentation.shouldShowExpandButton(
-            for: String(repeating: "a", count: ComposerExpandedEditorPresentation.minimumExpandCharacterCount)
-        ))
         #expect(ComposerExpandedEditorPresentation.shouldShowExpandButton(for: "one\ntwo\nthree\nfour"))
+        #expect(!ComposerExpandedEditorPresentation.shouldShowExpandButton(
+            for: String(repeating: "a", count: threshold + 200),
+            isDictating: true
+        ))
         #expect(!ComposerExpandedEditorPresentation.shouldShowExpandButton(
             for: "one\ntwo\nthree\nfour",
             isDictating: true
         ))
+    }
+
+    @Test func composerTextInputHeightCacheInvalidatesAcrossTextFontAndInsetChanges() {
+        let textView = ImagePasteTextView(frame: CGRect(x: 0, y: 0, width: 240, height: 112))
+        textView.font = .systemFont(ofSize: 16)
+        textView.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        textView.textContainer.lineFragmentPadding = 0
+
+        textView.text = "Hello"
+        let singleLineHeight = textView.naturalContentHeight(fittingWidth: 240)
+        #expect(textView.naturalContentHeight(fittingWidth: 240) == singleLineHeight)
+
+        textView.insertText("\nSecond\nThird")
+        let multiLineHeight = textView.naturalContentHeight(fittingWidth: 240)
+        #expect(multiLineHeight > singleLineHeight)
+
+        textView.attributedText = NSAttributedString(
+            string: "Short",
+            attributes: [.font: UIFont.systemFont(ofSize: 16)]
+        )
+        let shrunkHeight = textView.naturalContentHeight(fittingWidth: 240)
+        #expect(shrunkHeight < multiLineHeight)
+
+        textView.font = .systemFont(ofSize: 28)
+        let largerFontHeight = textView.naturalContentHeight(fittingWidth: 240)
+        #expect(largerFontHeight > shrunkHeight)
+
+        textView.textContainerInset = UIEdgeInsets(top: 24, left: 0, bottom: 24, right: 0)
+        let tallerInsetHeight = textView.naturalContentHeight(fittingWidth: 240)
+        #expect(tallerInsetHeight > largerFontHeight)
     }
 
     @Test func cappedComposerTextInputEnablesInternalScrollingForLongDrafts() {

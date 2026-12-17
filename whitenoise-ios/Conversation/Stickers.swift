@@ -224,6 +224,17 @@ final class StickerAssetStore {
         self.decode = decode
     }
 
+    var currentScope: StickerScope? {
+        scopeProvider()
+    }
+
+    /// Read-only cache lookup for SwiftUI view bodies. Never mutates store state;
+    /// returns nil if the active scope has moved past what was last synced.
+    func cachedIfSynced(_ sticker: StickerKey) -> Loaded? {
+        guard let scope, scopeProvider() == scope else { return nil }
+        return images[Key(scope: scope, sticker: sticker)]
+    }
+
     func cached(_ sticker: StickerKey) -> Loaded? {
         guard let scope = syncedScope() else { return nil }
         return images[Key(scope: scope, sticker: sticker)]

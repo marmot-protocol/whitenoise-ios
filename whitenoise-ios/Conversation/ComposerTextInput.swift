@@ -346,6 +346,7 @@ struct ComposerTextInput: UIViewRepresentable {
             parent.onSelectionChange(textView.selectedRange)
             textView.invalidateIntrinsicContentSize()
             guard let textView = textView as? ImagePasteTextView else { return }
+            textView.invalidateNaturalContentHeightCache()
             textView.updateScrollability(
                 maximumHeight: parent.maximumHeight,
                 fittingWidth: textView.bounds.width,
@@ -374,12 +375,115 @@ struct ComposerTextInput: UIViewRepresentable {
 }
 
 final class ImagePasteTextView: UITextView {
+    private struct HeightCacheKey: Equatable {
+        let width: CGFloat
+        let textVersion: UInt64
+        let font: UIFont?
+        let contentSizeCategory: UIContentSizeCategory
+        let legibilityWeight: UILegibilityWeight
+        let insets: UIEdgeInsets
+        let lineFragmentPadding: CGFloat
+    }
+
     var onPasteImage: ((UIImage) -> Void)?
     var onPasteFiles: (([ComposerPastedFileItem]) -> Void)?
     var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
     private var interceptedHardwareKeyCodes: Set<UIKeyboardHIDUsage> = []
+    private var textVersion: UInt64 = 0
+    private var cachedHeight: (key: HeightCacheKey, height: CGFloat)?
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        configureHeightCacheInvalidation()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureHeightCacheInvalidation()
+    }
+
+    // swiftlint:disable:next implicitly_unwrapped_optional
+    override var text: String! {
+        didSet { invalidateNaturalContentHeightCache() }
+    }
+
+    // swiftlint:disable:next implicitly_unwrapped_optional
+    override var attributedText: NSAttributedString! {
+        didSet { invalidateNaturalContentHeightCache() }
+    }
+
+    override var font: UIFont? {
+        didSet { invalidateNaturalContentHeightCache() }
+    }
+
+    override var textContainerInset: UIEdgeInsets {
+        didSet { invalidateNaturalContentHeightCache() }
+    }
+
+    override func insertText(_ text: String) {
+        let versionBefore = textVersion
+        super.insertText(text)
+        if textVersion == versionBefore {
+            invalidateNaturalContentHeightCache()
+        }
+    }
+
+    override func deleteBackward() {
+        let versionBefore = textVersion
+        super.deleteBackward()
+        if textVersion == versionBefore {
+            invalidateNaturalContentHeightCache()
+        }
+    }
+
+    override func replace(_ range: UITextRange, withText text: String) {
+        let versionBefore = textVersion
+        super.replace(range, withText: text)
+        if textVersion == versionBefore {
+            invalidateNaturalContentHeightCache()
+        }
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        invalidateNaturalContentHeightCache()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        invalidateNaturalContentHeightCache()
+    }
+
+    func invalidateNaturalContentHeightCache() {
+        textVersion &+= 1
+        cachedHeight = nil
+    }
+
+    private func configureHeightCacheInvalidation() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleTextMutationNotification),
+            name: UITextView.textDidChangeNotification,
+            object: self
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleTextMutationNotification),
+            name: NSTextStorage.didProcessEditingNotification,
+            object: textStorage
+        )
+        registerForTraitChanges(
+            [UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]
+        ) { (view: ImagePasteTextView, _: UITraitCollection) in
+            view.invalidateNaturalContentHeightCache()
+        }
+    }
+
+    @objc private func handleTextMutationNotification() {
+        invalidateNaturalContentHeightCache()
+    }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if let onHardwareKey {
@@ -433,7 +537,24 @@ final class ImagePasteTextView: UITextView {
 
     func naturalContentHeight(fittingWidth: CGFloat) -> CGFloat {
         guard fittingWidth.isFinite, fittingWidth > 0 else { return contentSize.height }
-        return sizeThatFits(CGSize(width: fittingWidth, height: .greatestFiniteMagnitude)).height
+        guard markedTextRange == nil else {
+            return sizeThatFits(CGSize(width: fittingWidth, height: .greatestFiniteMagnitude)).height
+        }
+        let key = HeightCacheKey(
+            width: fittingWidth,
+            textVersion: textVersion,
+            font: font,
+            contentSizeCategory: traitCollection.preferredContentSizeCategory,
+            legibilityWeight: traitCollection.legibilityWeight,
+            insets: textContainerInset,
+            lineFragmentPadding: textContainer.lineFragmentPadding
+        )
+        if let cachedHeight, cachedHeight.key == key {
+            return cachedHeight.height
+        }
+        let height = sizeThatFits(CGSize(width: fittingWidth, height: .greatestFiniteMagnitude)).height
+        cachedHeight = (key, height)
+        return height
     }
 
     func revealSelectionAfterLayout() {
