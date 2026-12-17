@@ -276,6 +276,10 @@ struct NativeAvatarBubble: View {
         ).result
     }
 
+    // Prevent Swift 6.4.2 (Xcode 27.2) from inlining the full async avatar
+    // pipeline into `load(_:)`, which crashes `SimplifyCFG::tryJumpThreading`
+    // (`SIL/BorrowUtils.swift:551`) when archiving `Release-Staging`.
+    @inline(never)
     static func resolveAsset(
         asset: AvatarAssetFfi,
         account: String,
@@ -339,6 +343,7 @@ struct NativeAvatarBubble: View {
         return (LoadResult(reference: result.reference, revision: result.contentRevision, image: image), available)
     }
 
+    @inline(never)
     static func resolveOrFallback(
         asset: AvatarAssetFfi?,
         account: String,
@@ -429,54 +434,11 @@ struct NativeAvatarBubble: View {
                     return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
                 },
                 fetchFallback: {
-                    let client = try appState.currentMarmotClient()
-                    if let url = current.fallbackRemoteURL, let cacheProfile = fallbackCacheProfile {
-                        // Profile avatars pass the profile's pubkey so MDK enforces block checks;
-                        // multi-member group URL avatars have no single owner pubkey and route
-                        // through MDK's dial-safe downloader under the active account.
-                        let downloadProfileRef = current.ownerAccountIdHex
-                            ?? appState.activeAccount?.accountIdHex
-                            ?? account
-                        let image = try await RemoteAvatarImageLoader.image(
-                            for: url,
-                            maxPixelSize: current.maxPixelSize,
-                            scale: 1,
-                            viewerAccountRef: account,
-                            profileAccountIdHex: cacheProfile,
-                            fetch: { url in
-                                try await client.downloadProfileImage(
-                                    accountRef: account,
-                                    profileAccountIdHex: downloadProfileRef,
-                                    url: url.absoluteString,
-                                    maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
-                                )
-                            }
-                        )
-                        return LoadResult(
-                            reference: "remote:\(url.absoluteString)",
-                            revision: 0,
-                            image: image
-                        )
-                    } else if let groupId = current.groupIdHex,
-                              let hash = current.fallbackImageHashHex, !hash.isEmpty {
-                        let image = try await GroupAvatarImageLoader.image(
-                            request: GroupAvatarImageRequest(
-                                accountRef: account,
-                                groupIdHex: groupId,
-                                imageHashHex: hash,
-                                maxPixelSize: current.maxPixelSize
-                            ),
-                            scale: 1,
-                            priority: .foreground,
-                            client: client
-                        )
-                        return LoadResult(
-                            reference: "group:\(hash)",
-                            revision: 0,
-                            image: image
-                        )
-                    }
-                    return nil
+                    try await fetchFallbackAvatar(
+                        for: current,
+                        account: account,
+                        fallbackCacheProfile: fallbackCacheProfile
+                    )
                 }
             )
             if let resolved {
@@ -490,5 +452,61 @@ struct NativeAvatarBubble: View {
         } catch {
             // A current placeholder is preferable to a stale source or a second HTTP path.
         }
+    }
+
+    @inline(never)
+    private func fetchFallbackAvatar(
+        for current: Request,
+        account: String,
+        fallbackCacheProfile: String?
+    ) async throws -> LoadResult? {
+        let client = try appState.currentMarmotClient()
+        if let url = current.fallbackRemoteURL, let cacheProfile = fallbackCacheProfile {
+            // Profile avatars pass the profile's pubkey so MDK enforces block checks;
+            // multi-member group URL avatars have no single owner pubkey and route
+            // through MDK's dial-safe downloader under the active account.
+            let downloadProfileRef = current.ownerAccountIdHex
+                ?? appState.activeAccount?.accountIdHex
+                ?? account
+            let image = try await RemoteAvatarImageLoader.image(
+                for: url,
+                maxPixelSize: current.maxPixelSize,
+                scale: 1,
+                viewerAccountRef: account,
+                profileAccountIdHex: cacheProfile,
+                fetch: { url in
+                    try await client.downloadProfileImage(
+                        accountRef: account,
+                        profileAccountIdHex: downloadProfileRef,
+                        url: url.absoluteString,
+                        maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
+                    )
+                }
+            )
+            return LoadResult(
+                reference: "remote:\(url.absoluteString)",
+                revision: 0,
+                image: image
+            )
+        } else if let groupId = current.groupIdHex,
+                  let hash = current.fallbackImageHashHex, !hash.isEmpty {
+            let image = try await GroupAvatarImageLoader.image(
+                request: GroupAvatarImageRequest(
+                    accountRef: account,
+                    groupIdHex: groupId,
+                    imageHashHex: hash,
+                    maxPixelSize: current.maxPixelSize
+                ),
+                scale: 1,
+                priority: .foreground,
+                client: client
+            )
+            return LoadResult(
+                reference: "group:\(hash)",
+                revision: 0,
+                image: image
+            )
+        }
+        return nil
     }
 }
