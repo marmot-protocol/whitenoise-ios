@@ -1,13 +1,33 @@
+import Foundation
 import SwiftUI
+import Synchronization
 
 nonisolated enum LocalizedNumberLabel {
+    private struct Labels {
+        var language: AppLanguage?
+        var locale: Locale?
+        var unread: [UInt64: String] = [:]
+    }
+
+    private static let labels = Mutex(Labels())
+
+    static func unreadMessages(_ count: UInt64) -> String {
+        guard count <= 99 else { return L10n.plural("%llu unread messages", count) }
+        let language = AppLanguage.current
+        let locale = language.locale ?? Locale.current
+        return labels.withLock { labels in
+            if labels.language != language || labels.locale != locale {
+                labels = Labels(language: language, locale: locale)
+            }
+            if let label = labels.unread[count] { return label }
+            let label = L10n.plural("%llu unread messages", count, locale: locale)
+            labels.unread[count] = label
+            return label
+        }
+    }
+
     static func decimal(_ value: UInt64, locale: Locale = AppLanguage.currentLocale) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = false
-        return formatter.string(from: NSNumber(value: value))
-            ?? String(format: "%llu", locale: locale, value)
+        value.formatted(.number.grouping(.never).locale(locale))
     }
 }
 
@@ -35,7 +55,7 @@ struct UnreadCountBadge: View {
                 .accessibilityLabel(L10n.string("Unread"))
         case .count(let label):
             WNBadge(text: label)
-                .accessibilityLabel(L10n.plural("%llu unread messages", count))
+                .accessibilityLabel(LocalizedNumberLabel.unreadMessages(count))
         }
     }
 
