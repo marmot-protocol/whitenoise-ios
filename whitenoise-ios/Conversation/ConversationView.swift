@@ -734,6 +734,7 @@ final class ConversationComposerState {
     @ObservationIgnored var voicePreparationGeneration: UInt64 = 0
     @ObservationIgnored var voicePreparationTask: Task<Void, Never>?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
+    @ObservationIgnored var pasteFileTasks: [UUID: Task<Void, Never>] = [:]
 
     func retireVoicePreparation() {
         voicePreparationGeneration &+= 1
@@ -770,6 +771,7 @@ private struct ConversationComposerInputView: View {
     let onShareUser: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
+    let onPasteFiles: ([ComposerPastedFileItem]) -> Void
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelVoiceRecording: () -> Void
@@ -901,6 +903,7 @@ private struct ConversationComposerInputView: View {
                 onShareUser: onShareUser,
                 onSearchGIFs: onSearchGIFs,
                 onPasteImage: onPasteImage,
+                onPasteFiles: onPasteFiles,
                 onRemoveAudioDraft: onRemoveMediaDraft,
                 onRemovePreparedAttachment: onRemoveMediaDraft,
                 onPreviewPreparedMedia: onPreviewPreparedMedia,
@@ -2098,6 +2101,10 @@ struct ConversationView: View {
                 composer.dictation.cancel()
                 composer.dictationInstallWatch?.cancel()
                 composer.dictationInstallWatch = nil
+                for task in composer.pasteFileTasks.values {
+                    task.cancel()
+                }
+                composer.pasteFileTasks.removeAll()
                 viewModel?.search.end()
                 cancelPendingTimelineFollowUpWork()
                 actionsTarget = nil
@@ -2260,6 +2267,7 @@ struct ConversationView: View {
                 onShareUser: openUserPicker,
                 onSearchGIFs: openGiphySearch,
                 onPasteImage: pasteImage,
+                onPasteFiles: pasteFiles,
                 onRemoveMediaDraft: removeMediaDraft,
                 onPreviewPreparedMedia: previewPreparedMedia,
                 onCancelVoiceRecording: cancelVoiceRecording,
@@ -4759,6 +4767,55 @@ struct ConversationView: View {
         addCameraImage(image)
     }
 
+    private func pasteFiles(_ items: [ComposerPastedFileItem]) {
+        guard !items.isEmpty, composer.editSession == nil else { return }
+        guard canBeginMediaSelection() else { return }
+        let maxSlots = remainingMediaDraftSlots
+        let taskID = UUID()
+        let finishPreparing = beginAttachmentPreparation()
+        let task = Task { @MainActor in
+            defer {
+                finishPreparing()
+                composer.pasteFileTasks.removeValue(forKey: taskID)
+            }
+            let staging = await ComposerPasteFileImporter.stageFiles(items, maxFiles: maxSlots)
+            defer {
+                if let stagingDirectory = staging.stagingDirectory {
+                    ComposerPasteFileImporter.removeStagingDirectory(stagingDirectory)
+                }
+            }
+            guard !Task.isCancelled, composerTakesIncomingFiles else { return }
+            if let firstFailure = staging.firstFailure {
+                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: firstFailure))
+            }
+            if staging.hadOverflow, remainingMediaDraftSlots >= staging.stagedURLs.count {
+                presentMaxAttachmentWarning()
+            }
+            guard !staging.stagedURLs.isEmpty else { return }
+            var addedCount = 0
+            let adding = addFileAttachments(
+                staging.stagedURLs,
+                onlyWhileTakingIncomingFiles: true,
+                onCommitted: { addedCount += 1 }
+            )
+            if let adding {
+                _ = await withTaskCancellationHandler {
+                    await adding.value
+                } onCancel: {
+                    adding.cancel()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if addedCount > 0 {
+                UIAccessibility.post(
+                    notification: .announcement,
+                    argument: L10n.plural("%lld attachments added", Int64(addedCount))
+                )
+            }
+        }
+        composer.pasteFileTasks[taskID] = task
+    }
+
     private func sendSharedLocation(latitude: Double, longitude: Double) {
         guard let viewModel, viewModel.canSendMessages else { return }
         let text = SharedLocationText.value(latitude: latitude, longitude: longitude)
@@ -4917,7 +4974,11 @@ struct ConversationView: View {
     }
 
     @discardableResult
-    private func addFileAttachments(_ urls: [URL], onlyWhileTakingIncomingFiles: Bool = false) -> Task<[URL], Never>? {
+    private func addFileAttachments(
+        _ urls: [URL],
+        onlyWhileTakingIncomingFiles: Bool = false,
+        onCommitted: (@MainActor () -> Void)? = nil
+    ) -> Task<[URL], Never>? {
         guard let viewModel, viewModel.canAddMediaAttachments else {
             appState.present(.warning(L10n.string("Media is not available in this group")))
             return nil
@@ -4943,6 +5004,7 @@ struct ConversationView: View {
                 }
             }
             for (index, url) in selected.enumerated() {
+                if Task.isCancelled { return Array(selected[index...]) }
                 let isSecurityScoped = url.startAccessingSecurityScopedResource()
                 defer {
                     if isSecurityScoped {
@@ -4968,8 +5030,15 @@ struct ConversationView: View {
                 }
                 do {
                     let attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
+                    if Task.isCancelled { return Array(selected[index...]) }
                     if onlyWhileTakingIncomingFiles, !composerTakesIncomingFiles { return Array(selected[index...]) }
-                    try appendMediaDraft(attachment)
+                    if attachment.kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
+                        skippedAudio = true
+                        continue
+                    }
+                    if try appendMediaDraft(attachment) {
+                        onCommitted?()
+                    }
                 } catch is CancellationError {
                     return Array(selected[index...])
                 } catch {

@@ -332,6 +332,7 @@ struct ComposerBar: View {
     var onShareUser: () -> Void = {}
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
+    var onPasteFiles: (([ComposerPastedFileItem]) -> Void)? = nil
     let onRemoveAudioDraft: (MediaDraftAttachment.ID) -> Void
     let onRemovePreparedAttachment: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
@@ -706,6 +707,7 @@ struct ComposerBar: View {
                     fontSize: fieldFontSize,
                     focusRequest: focusRequest &* 1_000 &+ localFocusRequest,
                     onPasteImage: onPasteImage,
+                    onPasteFiles: onPasteFiles,
                     onSelectionChange: onSelectionChange,
                     selectionOverride: caretOverride,
                     onHardwareKey: handleSlashHardwareKey,
