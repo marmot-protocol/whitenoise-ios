@@ -2630,7 +2630,7 @@ private struct MessageMediaAttachmentContent: View {
                 } else if item.isGIF {
                     tile(item, size: CGSize(width: maxWidth, height: 188))
                 } else if item.kind == .audio {
-                    MessageAudioAttachmentView(item: item, isFromMe: isFromMe,
+                    MessageAudioAttachmentView(messageID: messageID, item: item, isFromMe: isFromMe,
                         isUploading: MessageMediaUploadPresentation.isUploading(item, status: status),
                         width: maxWidth, onLoadMedia: onLoadMedia)
                 } else {
@@ -3559,6 +3559,7 @@ nonisolated enum MessageAudioPlayerPreparer {
 }
 
 private struct MessageAudioAttachmentView: View {
+    let messageID: String
     let item: MessageMediaAttachment
     let isFromMe: Bool
     let isUploading: Bool
@@ -3566,6 +3567,7 @@ private struct MessageAudioAttachmentView: View {
     let onLoadMedia: ConversationMediaLoader
 
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.voicePlaybackCoordinator) private var voicePlaybackCoordinator
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @State private var player: AVAudioPlayer?
     @State private var prefetchedAudio: TimelineMediaTaskID?
@@ -3588,8 +3590,31 @@ private struct MessageAudioAttachmentView: View {
     @ScaledMetric(relativeTo: .caption)
     private var speedBadgeHeight: CGFloat = 28
     private let speeds: [Float] = [1, 1.5, 2]
+    private var playbackKey: VoicePlaybackItemKey {
+        VoicePlaybackItemKey(messageIdHex: messageID, attachmentID: item.id)
+    }
     private var metadataCacheKey: String {
         MessageAudioBubblePresentation.cacheKey(for: item)
+    }
+
+    private var effectiveIsPlaying: Bool {
+        voicePlaybackCoordinator?.isPlaying(playbackKey) ?? isPlaying
+    }
+
+    private var effectiveIsLoading: Bool {
+        voicePlaybackCoordinator?.isLoading(playbackKey) ?? isLoading
+    }
+
+    private var effectiveDidFail: Bool {
+        voicePlaybackCoordinator?.didFail(playbackKey) ?? didFail
+    }
+
+    private var effectiveProgress: CGFloat {
+        voicePlaybackCoordinator?.progress(for: playbackKey) ?? progress
+    }
+
+    private var effectiveDuration: Double? {
+        voicePlaybackCoordinator?.duration(for: playbackKey) ?? durationSeconds ?? item.durationSeconds
     }
 
     private var prefetchID: TimelineMediaTaskID {
@@ -3598,12 +3623,14 @@ private struct MessageAudioAttachmentView: View {
     }
 
     init(
+        messageID: String = "",
         item: MessageMediaAttachment,
         isFromMe: Bool,
         isUploading: Bool,
         width: CGFloat,
         onLoadMedia: ConversationMediaLoader
     ) {
+        self.messageID = messageID
         self.item = item
         self.isFromMe = isFromMe
         self.isUploading = isUploading
@@ -3617,10 +3644,10 @@ private struct MessageAudioAttachmentView: View {
         HStack(spacing: 0) {
             Button(action: togglePlayback) {
                 Group {
-                    if isLoading || isUploading {
+                    if effectiveIsLoading || isUploading {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: MessageAudioBubblePresentation.playbackIconName(isPlaying: isPlaying, didFail: didFail))
+                        Image(systemName: MessageAudioBubblePresentation.playbackIconName(isPlaying: effectiveIsPlaying, didFail: effectiveDidFail))
                             .font(.system(size: playIconSize, weight: .semibold))
                     }
                 }
@@ -3629,14 +3656,14 @@ private struct MessageAudioAttachmentView: View {
             }
             .buttonStyle(.plain)
             .disabled(isUploading)
-            .accessibilityLabel(isUploading ? L10n.string("Sending…") : isPlaying ? L10n.string("Pause audio message") : L10n.string("Play audio message"))
+            .accessibilityLabel(isUploading ? L10n.string("Sending…") : effectiveIsPlaying ? L10n.string("Pause audio message") : L10n.string("Play audio message"))
 
-            AudioWaveformView(samples: waveformSamples, progress: progress,
+            AudioWaveformView(samples: waveformSamples, progress: effectiveProgress,
                               barColor: foregroundColor.opacity(0.4), playedColor: foregroundColor, fitsAvailableWidth: true)
                 .frame(height: 32)
 
-            if let duration = durationSeconds ?? item.durationSeconds,
-               let remaining = MessageAudioBubblePresentation.durationLabel(duration * (1 - Double(progress))) {
+            if let duration = effectiveDuration,
+               let remaining = MessageAudioBubblePresentation.durationLabel(duration * (1 - Double(effectiveProgress))) {
                 Text(remaining)
                     .font(.caption.monospacedDigit())
                     .fixedSize()
@@ -3654,7 +3681,9 @@ private struct MessageAudioAttachmentView: View {
         .foregroundStyle(foregroundColor)
         .frame(width: width)
         .onDisappear {
-            stopPlayback()
+            if voicePlaybackCoordinator == nil {
+                stopPlayback()
+            }
         }
         .task(id: prefetchID) {
             let request = prefetchID
@@ -3662,7 +3691,7 @@ private struct MessageAudioAttachmentView: View {
             await prefetchIfNeeded(request)
         }
         .onChange(of: isTimelineRowVisible) { _, isVisible in
-            if !isVisible { stopPlayback() }
+            if !isVisible, voicePlaybackCoordinator == nil { stopPlayback() }
         }
     }
 
@@ -3698,7 +3727,10 @@ private struct MessageAudioAttachmentView: View {
     }
 
     private var speedLabel: String {
-        switch speeds[speedIndex] {
+        if let voicePlaybackCoordinator {
+            return voicePlaybackCoordinator.speedLabel
+        }
+        return switch speeds[speedIndex] {
         case 1: "1x"
         case 1.5: "1.5x"
         default: "2x"
@@ -3706,6 +3738,10 @@ private struct MessageAudioAttachmentView: View {
     }
 
     private func togglePlayback() {
+        if let voicePlaybackCoordinator {
+            voicePlaybackCoordinator.togglePlayback(key: playbackKey, item: item, loader: onLoadMedia)
+            return
+        }
         if isPlaying {
             pausePlayback()
             return
@@ -3722,6 +3758,10 @@ private struct MessageAudioAttachmentView: View {
     }
 
     private func cycleSpeed() {
+        if let voicePlaybackCoordinator {
+            voicePlaybackCoordinator.cycleSpeed()
+            return
+        }
         speedIndex = (speedIndex + 1) % speeds.count
         player?.rate = speeds[speedIndex]
         if isPlaying {

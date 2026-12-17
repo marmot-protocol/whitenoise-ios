@@ -1238,6 +1238,7 @@ struct ConversationView: View {
     @State private var actionsCrossfadeExcerpt = false
     @State private var actionsReturnGeometry: (row: CGRect, body: CGSize?, documents: [String: LiftedDocumentDetails])?
     @State private var mediaOpenIntent = MediaOpenIntent()
+    @State private var voicePlayback = ConversationVoicePlaybackCoordinator()
     @State private var transcriptMedia: TranscriptMediaSession?
     @State private var selectedMessageIds = Set<String>()
     @State private var showBatchDeleteConfirmation = false
@@ -1613,6 +1614,7 @@ struct ConversationView: View {
             .onChange(of: viewModel?.timelineProjectionGeneration) { _, _ in
                 guard let viewModel else { return }
                 pruneSpeech(in: viewModel)
+                reconcileVoicePlayback(in: viewModel)
                 viewModel.search.refreshAfterTimelineChange()
             }
             .onChange(of: viewModel?.searchRowContext) { _, _ in
@@ -1620,10 +1622,15 @@ struct ConversationView: View {
             }
             .onChange(of: AttachmentPresentationState.shared.revision) { _, _ in
                 viewModel?.search.refreshAfterTimelineChange()
+                Task { await revalidateActiveVoiceAttachment() }
             }
             .onChange(of: speechScope.route) {
                 longMessageTarget = nil
                 speech.reset()
+                configureVoicePlayback()
+            }
+            .onChange(of: currentVoicePlaybackScope, initial: true) { _, _ in
+                configureVoicePlayback()
             }
             .task(id: speech.retentionCheck(in: speechScope)) { await revalidateSpeech(in: speechScope) }
             .sheet(item: $longMessageTarget) { target in
@@ -1638,7 +1645,14 @@ struct ConversationView: View {
                 .appAppearance()
             }
             .environment(\.mediaOpenIntent, mediaOpenIntent)
-            .onDisappear { mediaOpenIntent.invalidate() }
+            .environment(\.voicePlaybackCoordinator, voicePlayback)
+            .onAppear {
+                configureVoicePlayback()
+            }
+            .onDisappear {
+                mediaOpenIntent.invalidate()
+                voicePlayback.teardown()
+            }
             .sheet(item: $transcriptMedia, onDismiss: { mediaOpenIntent.invalidate() }) { session in
                 if let viewModel {
                     TranscriptMediaSessionView(session: session, conversation: viewModel,
@@ -5015,6 +5029,7 @@ struct ConversationView: View {
         // A second hold during locked dictation must not move the running
         // session's baseline.
         guard !composer.voiceRecorder.isActive, !composer.dictation.isActive else { return }
+        voicePlayback.stop()
         let languages = DictationLocalePolicy.candidateIdentifiers(
             lastKeyboardLanguage: keyboardLanguage,
             activeKeyboardLanguages: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage),
@@ -5101,6 +5116,7 @@ struct ConversationView: View {
     private func beginVoicePress() {
         guard !composer.dictation.isActive else { return }
         guard canBeginMediaSelection() else { return }
+        voicePlayback.stop()
         composer.retireVoicePreparation()
         composer.voiceBaseline = composerHoldSnapshot
         composer.voiceRecorder.beginPress { error in
@@ -6138,7 +6154,117 @@ struct ConversationView: View {
         }
     }
 
+    private var currentVoicePlaybackScope: VoicePlaybackScope {
+        VoicePlaybackScope(
+            accountRef: appState.activeAccountRef,
+            groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
+            runtimeGeneration: appState.runtimeGeneration
+        )
+    }
+
+    private func configureVoicePlayback() {
+        let activeScope = currentVoicePlaybackScope
+        voicePlayback.configure(
+            scope: activeScope,
+            currentScope: { currentVoicePlaybackScope },
+            nextTarget: { completedKey in
+                nextVoiceAutoplayTarget(after: completedKey)
+            }
+        )
+    }
+
+    private func reconcileVoicePlayback(in model: ConversationViewModel) {
+        let present = Set(model.timeline.compactMap { row -> String? in
+            guard case .message(let record, _) = row.kind,
+                  !model.isDeleted(record.messageIdHex),
+                  !model.timelineStore.isHidden(record.messageIdHex),
+                  !model.timelineStore.isBlockedAuthor(record.sender)
+            else { return nil }
+            return record.messageIdHex
+        })
+        voicePlayback.reconcilePresentMessages(present)
+    }
+
+    private func revalidateActiveVoiceAttachment() async {
+        let groupID = viewModel?.group.groupIdHex ?? chat.groupIdHex
+        await voicePlayback.reconcileActiveAttachmentAvailability { [weak appState] attachment in
+            guard let appState,
+                  let account = appState.activeAccountRef,
+                  let client = try? appState.currentMarmotClient() else {
+                return false
+            }
+            let target: AttachmentLocalTargetFfi
+            if let direct = attachment.localTarget {
+                target = direct
+            } else if let hint = attachment.sourceHint,
+                      let resolved = try? await client.findAttachmentTarget(
+                          accountRef: account,
+                          groupID: groupID,
+                          hint: hint
+                      ) {
+                target = resolved
+            } else {
+                return false
+            }
+            let assets = try? await client.marmot.attachmentLocalAssets(
+                accountRef: account,
+                groupIdHex: groupID,
+                targets: [target]
+            )
+            return assets?.first?.reference != nil
+        }
+    }
+
+    private func nextVoiceAutoplayTarget(after completed: VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget? {
+        guard LockdownModeStore.shared.attachmentScope != .off, let model = viewModel else { return nil }
+        var attachmentLookup: [VoicePlaybackItemKey: (item: MessageMediaAttachment, sender: String)] = [:]
+        let rows: [VoiceAutoplayRow] = model.timeline.map { row in
+            switch row.kind {
+            case .systemEvent:
+                return VoiceAutoplayRow(messageIdHex: row.id, kind: .skippable)
+            case .message(let record, let status):
+                let projected = VoiceNoteAutoplayPolicy.row(
+                    for: record,
+                    status: status,
+                    isDeleted: model.isDeleted(record.messageIdHex),
+                    isHidden: model.timelineStore.isHidden(record.messageIdHex),
+                    isBlockedAuthor: model.timelineStore.isBlockedAuthor(record.sender),
+                    mediaItems: model.mediaItems(for: row)
+                )
+                for audioItem in projected.eligibleAudio {
+                    attachmentLookup[VoicePlaybackItemKey(messageIdHex: record.messageIdHex, attachmentID: audioItem.id)] =
+                        (item: audioItem, sender: record.sender)
+                }
+                return projected.row
+            }
+        }
+        guard let nextKey = VoiceNoteAutoplayPolicy.nextTarget(after: completed, in: rows),
+              let nextEntry = attachmentLookup[nextKey]
+        else { return nil }
+        let viewerAccountIdHex = appState.activeAccount?.accountIdHex
+        let isFromMe = viewerAccountIdHex.map {
+            nextEntry.sender.caseInsensitiveCompare($0) == .orderedSame
+        } ?? false
+        let allowsAttachmentScope = LockdownModeStore.shared.allowsSender(
+            scope: LockdownModeStore.shared.attachmentScope,
+            senderAccountIdHex: nextEntry.sender,
+            isFromMe: isFromMe,
+            viewerAccountKey: viewerAccountIdHex
+        )
+        guard VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: model.allowsAutomaticMediaLoads,
+            hasLocalData: nextEntry.item.localData != nil,
+            allowsAttachmentScope: allowsAttachmentScope
+        ) else { return nil }
+        return VoicePlaybackAutoplayTarget(
+            key: nextKey,
+            item: nextEntry.item,
+            loader: mediaLoader(for: model)
+        )
+    }
+
     private func openTranscriptMedia(_ target: TranscriptMediaTarget, rowID: String, in model: ConversationViewModel) {
+        voicePlayback.stop()
         func currentRow() -> (row: TimelineItem, slots: [MessageMediaAttachment])? {
             guard target.scope.isCurrent(viewModel, appState: appState),
                   let row = model.timeline.first(where: { $0.id == rowID }), case .message(let record, _) = row.kind,
