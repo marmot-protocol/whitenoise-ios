@@ -13,6 +13,43 @@ Format:
 
 ## Unreleased
 
+## 2026.12.18
+
+### Added
+
+- Post-quantum readiness, key package slots, chat encryption status, and unified encryption copy.
+- Lockdown Mode and additional untrusted message content hardening.
+- Double-tap to react with a configurable default emoji.
+- Unread mention jump chip in conversations.
+- In-app Markdown attachment reader.
+- Automatic sequential playback for consecutive voice notes and reviewing locked voice notes before sending.
+- Sharing Nostr user profile cards in chat and rendering contact details in received vCard message bubbles.
+- Pasting file attachments directly into the conversation composer.
+- Custom closing durations in the poll composer.
+- Selecting a member or admin role when inviting people to a group.
+- Typed shared-media counts in chat info, hiding empty sections.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.24.0` (from `0.23.0`), adopting post-quantum and multi-device APIs and accepting stripped outbound image digests.
+- Unified automatic media loading scopes, added avatar tap-to-load, and reorganized settings.
+- Improved scrolling, search, and composer responsiveness by reusing chat rows, previews, unread labels, composer measurements, mention candidates, picker resources, recipient search results, and shared formatters, scoping profile observation, and streamlining text scanning.
+
+### Fixed
+
+- Avoided a Swift 6.4.2 compiler crash in `NativeAvatarBubble.load`.
+- Recovered from stale draft revisions and kept conflict recovery usable.
+- Stopped parsing received video containers with AVFoundation before tap.
+- Required a confirmed "with me" answer before showing the device-link emoji.
+- Cleared delivered notifications when this device is unlinked.
+- Separated profile completeness from freshness to recover missing and stale avatars.
+- Enabled Chat Info and detail navigation in iPad split view.
+- Addressed the selected agent for slash commands in multi-agent chats.
+- Added Liquid Glass chrome to the agent activity bar and warning banner.
+- Coordinated pending chat push navigation with modal dismissal and guarded bar visibility.
+- Kept the Add Profile sheet at full height, labeled the two-profile switch row "Switch Profile", and made enabled switches distinct from off tracks in dark mode.
+- Made `ManageStorageModel` live dependencies `nonisolated`.
+
 ## 2026.12.09
 
 ### Added
