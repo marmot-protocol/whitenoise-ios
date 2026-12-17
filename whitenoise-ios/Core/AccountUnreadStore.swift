@@ -12,8 +12,8 @@ final class AccountUnreadStore {
     /// Cached per-account unread totals keyed by account id hex.
     private(set) var byAccountId: [String: AccountUnreadFfi] = [:]
     private(set) var unavailableAccountIds: Set<String> = []
-    private var incrementalRevision: UInt64 = 0
-    private var incrementalRevisionByAccountId: [String: UInt64] = [:]
+    @ObservationIgnored private var incrementalRevision: UInt64 = 0
+    @ObservationIgnored private var incrementalRevisionByAccountId: [String: UInt64] = [:]
 
     func summary(forAccountIdHex accountIdHex: String) -> AccountUnreadFfi? {
         byAccountId[accountIdHex]
@@ -44,13 +44,14 @@ final class AccountUnreadStore {
         preservingUpdatesAfter baseline: [String: UInt64] = [:]
     ) {
         guard !accounts.isEmpty else {
-            byAccountId = [:]
-            unavailableAccountIds = []
+            if !byAccountId.isEmpty { byAccountId = [:] }
+            if !unavailableAccountIds.isEmpty { unavailableAccountIds = [] }
             incrementalRevisionByAccountId = [:]
             return
         }
         var refreshed = AccountUnreadSummaryProjection.byAccountId(summaries, accounts: accounts)
         let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
+        var nextUnavailable = unavailableAccountIds
         for account in accounts {
             let accountIdHex = account.accountIdHex
             let hasNewerLiveUpdate = incrementalRevisionByAccountId[accountIdHex, default: 0]
@@ -58,11 +59,16 @@ final class AccountUnreadStore {
             if hasNewerLiveUpdate {
                 refreshed[accountIdHex] = byAccountId[accountIdHex]
             } else {
-                unavailableAccountIds.remove(accountIdHex)
+                nextUnavailable.remove(accountIdHex)
             }
         }
-        byAccountId = refreshed
-        unavailableAccountIds.formIntersection(knownAccountIds)
+        nextUnavailable.formIntersection(knownAccountIds)
+        if byAccountId != refreshed {
+            byAccountId = refreshed
+        }
+        if unavailableAccountIds != nextUnavailable {
+            unavailableAccountIds = nextUnavailable
+        }
         incrementalRevisionByAccountId = incrementalRevisionByAccountId.filter {
             knownAccountIds.contains($0.key)
         }
@@ -71,25 +77,31 @@ final class AccountUnreadStore {
     func applyAttention(_ snapshot: AccountAttentionSnapshotFfi, accounts: [AccountSummaryFfi]) {
         let known = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
         let included = Set(snapshot.accounts.map(\.accountIdHex)).intersection(known)
-        byAccountId = byAccountId.filter { included.contains($0.key) }
-        unavailableAccountIds.formIntersection(included)
+        var nextByAccountId = byAccountId.filter { included.contains($0.key) }
+        var nextUnavailable = unavailableAccountIds.intersection(included)
         incrementalRevisionByAccountId = incrementalRevisionByAccountId.filter { included.contains($0.key) }
         for entry in snapshot.accounts where known.contains(entry.accountIdHex) {
             // Even an unavailable update fences an older finite refresh.
             incrementalRevision &+= 1
             incrementalRevisionByAccountId[entry.accountIdHex] = incrementalRevision
             guard case .ready(let total) = entry.state else {
-                unavailableAccountIds.insert(entry.accountIdHex)
+                nextUnavailable.insert(entry.accountIdHex)
                 continue
             }
-            unavailableAccountIds.remove(entry.accountIdHex)
-            byAccountId[entry.accountIdHex] = AccountUnreadFfi(
+            nextUnavailable.remove(entry.accountIdHex)
+            nextByAccountId[entry.accountIdHex] = AccountUnreadFfi(
                 accountIdHex: entry.accountIdHex,
                 unreadCount: total.unreadCount,
                 unreadConversations: total.unreadConversations,
                 attentionOnlyConversations: total.attentionOnlyConversations,
                 hasUnread: total.unreadConversations > 0
             )
+        }
+        if byAccountId != nextByAccountId {
+            byAccountId = nextByAccountId
+        }
+        if unavailableAccountIds != nextUnavailable {
+            unavailableAccountIds = nextUnavailable
         }
     }
 
@@ -99,18 +111,27 @@ final class AccountUnreadStore {
         guard accounts.contains(where: { $0.accountIdHex == accountIdHex }) else { return }
         incrementalRevision &+= 1
         incrementalRevisionByAccountId[accountIdHex] = incrementalRevision
-        byAccountId[accountIdHex] = AccountUnreadSummaryProjection.summary(
+        let next = AccountUnreadSummaryProjection.summary(
             accountIdHex: accountIdHex,
             rows: chatListRows
         )
+        if byAccountId[accountIdHex] != next {
+            byAccountId[accountIdHex] = next
+        }
     }
 
     /// Drop entries for accounts that no longer exist (used as the fallback when
     /// a refresh fetch fails, so stale signed-out totals don't linger).
     func pruneToCurrentAccounts(_ accounts: [AccountSummaryFfi]) {
         let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
-        byAccountId = byAccountId.filter { knownAccountIds.contains($0.key) }
-        unavailableAccountIds.formIntersection(knownAccountIds)
+        let nextByAccountId = byAccountId.filter { knownAccountIds.contains($0.key) }
+        if byAccountId != nextByAccountId {
+            byAccountId = nextByAccountId
+        }
+        let nextUnavailable = unavailableAccountIds.intersection(knownAccountIds)
+        if unavailableAccountIds != nextUnavailable {
+            unavailableAccountIds = nextUnavailable
+        }
         incrementalRevisionByAccountId = incrementalRevisionByAccountId.filter {
             knownAccountIds.contains($0.key)
         }
