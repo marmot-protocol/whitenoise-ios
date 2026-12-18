@@ -894,27 +894,89 @@ final class ConversationViewModel {
             ?? (groupDisplay.isDirectMessage ? otherMember : nil)
     }
 
-    var isHeaderAvatarSuppressedByLockdown: Bool {
+    var isHeaderAvatarManuallyRevealed: Bool {
         let viewerRef = appState?.activeAccountRef
-        let viewerIdHex = appState?.activeAccount?.accountIdHex
-        let owner = headerAvatarOwnerAccountIdHex
-        let revealed = (appState?.avatarManualReveals.isChatRevealed(
+        return (appState?.avatarManualReveals.isChatRevealed(
             account: viewerRef,
             groupIdHex: group.groupIdHex
         ) == true) || (appState?.avatarManualReveals.isProfileRevealed(
             account: viewerRef,
-            profileAccountIdHex: owner
+            profileAccountIdHex: headerAvatarOwnerAccountIdHex
         ) == true)
-        return !LockdownModeStore.shared.allowsAvatar(
-            viewerAccountKey: viewerRef,
-            viewerAccountIdHex: viewerIdHex,
-            ownerAccountIdHex: owner,
-            isManuallyRevealed: revealed
+    }
+
+    var isHeaderAvatarSuppressedByLockdown: Bool {
+        !LockdownModeStore.shared.allowsAvatar(
+            viewerAccountKey: appState?.activeAccountRef,
+            viewerAccountIdHex: appState?.activeAccount?.accountIdHex,
+            ownerAccountIdHex: headerAvatarOwnerAccountIdHex,
+            isManuallyRevealed: isHeaderAvatarManuallyRevealed
         )
     }
 
+    /// True when MDK holds the chat header avatar or a non-blocked member's
+    /// avatar under automatic fetch policy (`.heldForPolicy`) without stored
+    /// bytes, mixed-scope auto-fallback is not active, and a tap can load it.
+    private var hasPolicyHeldAvatarNeedingReveal: Bool {
+        guard fetchesAvatars else { return false }
+        let viewerRef = appState?.activeAccountRef
+        if appState?.avatarManualReveals.isChatRevealed(
+            account: viewerRef,
+            groupIdHex: group.groupIdHex
+        ) == true {
+            return false
+        }
+        let lockdown = LockdownModeStore.shared
+        let usesMixedFallback = AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(
+            avatarScope: lockdown.avatarScope,
+            attachmentScope: lockdown.attachmentScope
+        )
+        guard !usesMixedFallback else { return false }
+
+        let headerHasFallbackSource = selectedAvatarURL != nil || (selectedImageHash?.isEmpty == false)
+        if AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: !isHeaderAvatarSuppressedByLockdown,
+            requestsAssets: fetchesAvatars,
+            isManuallyRevealed: isHeaderAvatarManuallyRevealed,
+            asset: windowHeader?.avatarAsset,
+            hasFallbackSource: headerHasFallbackSource,
+            usesMixedAvatarFallback: usesMixedFallback
+        ) {
+            return true
+        }
+
+        let viewerIdHex = appState?.activeAccount?.accountIdHex
+        return windowIdentities.values.contains { identity in
+            guard let asset = identity.avatarAsset,
+                  asset.acquisition == .heldForPolicy,
+                  asset.availability != .ready,
+                  asset.availability != .stale
+            else { return false }
+            let accountId = identity.accountIdHex
+            let revealed = appState?.avatarManualReveals.isProfileRevealed(
+                account: viewerRef,
+                profileAccountIdHex: accountId
+            ) == true
+            let allowsAvatar = lockdown.allowsAvatar(
+                viewerAccountKey: viewerRef,
+                viewerAccountIdHex: viewerIdHex,
+                ownerAccountIdHex: accountId,
+                isManuallyRevealed: revealed
+            )
+            return AvatarExplicitFallbackPolicy.needsManualReveal(
+                allowsAvatar: allowsAvatar,
+                requestsAssets: fetchesAvatar(for: accountId),
+                isManuallyRevealed: revealed,
+                asset: asset,
+                hasFallbackSource: windowAvatarURL(for: accountId) != nil,
+                usesMixedAvatarFallback: usesMixedFallback
+            )
+        }
+    }
+
     /// Whether the header offers a tap to load: avatars are held by a pending
-    /// invite or Lockdown Mode and the chat or someone in it has a picture.
+    /// invite, Lockdown Mode, or MDK's automatic fetch policy (`.heldForPolicy`),
+    /// and the chat or someone in it has a picture.
     var offersAvatarReveal: Bool {
         let hasAnyPicture = windowHeader?.avatarAsset != nil
             || group.imageHashHex != nil
@@ -922,7 +984,7 @@ final class ConversationViewModel {
             || windowIdentities.values.contains { $0.avatarAsset != nil }
         guard hasAnyPicture else { return false }
         if !showsAvatars { return true }
-        return isHeaderAvatarSuppressedByLockdown
+        return isHeaderAvatarSuppressedByLockdown || hasPolicyHeldAvatarNeedingReveal
     }
 
     /// MDK holds the avatars of a chat this account left or was removed from,

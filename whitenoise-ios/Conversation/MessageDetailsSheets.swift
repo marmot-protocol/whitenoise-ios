@@ -408,6 +408,7 @@ struct ReactionDetailsSheet: View {
                 title: name,
                 asset: viewModel.identityAvatarAsset(for: user.sender),
                 ownerAccountIdHex: user.sender,
+                groupIdHex: viewModel.group.groupIdHex,
                 fallbackRemoteURL: viewModel.windowAvatarURL(for: user.sender)
             )
                 .frame(width: 44, height: 44)

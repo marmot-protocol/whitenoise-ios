@@ -75,6 +75,30 @@ nonisolated enum AvatarExplicitFallbackPolicy {
             && isOnline
             && asset?.acquisition == .heldForPolicy
     }
+
+    /// True when MDK holds an uncached avatar under automatic fetch policy
+    /// (`.heldForPolicy`), mixed-scope automatic fallback is not active, and a
+    /// manual tap can load it via `shouldFetchExplicitly(isManuallyRevealed: true)`.
+    static func needsManualReveal(
+        allowsAvatar: Bool,
+        requestsAssets: Bool,
+        isManuallyRevealed: Bool,
+        asset: AvatarAssetFfi?,
+        hasFallbackSource: Bool,
+        usesMixedAvatarFallback: Bool
+    ) -> Bool {
+        guard allowsAvatar,
+              requestsAssets,
+              !isManuallyRevealed,
+              !usesMixedAvatarFallback,
+              hasFallbackSource,
+              let asset,
+              asset.acquisition == .heldForPolicy,
+              asset.availability != .ready,
+              asset.availability != .stale
+        else { return false }
+        return true
+    }
 }
 
 /// Pixels are transient UI state; MDK owns source selection, acquisition and storage.
