@@ -3,6 +3,7 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var timelineSearchQuery: String?
     @Entry var messageTextIsOutgoing = false
+    @Entry var showsCodeBlockCopyButton = true
 }
 
 extension AttributedString {
@@ -159,20 +160,7 @@ struct MarkdownMessageView: View {
                 .modifier(MarkdownTimestampAccessibility(text: text))
 
         case .codeBlock(let code, let language):
-            VStack(alignment: .leading, spacing: 6) {
-                if let language {
-                    TimelineSearchText(language)
-                        .lineLimit(1)
-                        .font(.caption2.weight(.medium))
-                        .opacity(0.7)
-                }
-                TimelineTextMark.text(code.highlightingTimelineMatches(searchQuery), emoji: customEmoji)
-                    .textRenderer(TimelineTextRenderer())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(6)
-            .background(MessageBubblePalette.foreground(isFromMe: isOutgoing).opacity(isOutgoing ? 0.12 : 0.06),
-                        in: .rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius))
+            MarkdownCodeBlockView(code: code, language: language)
 
         case .blockQuote(let nested):
             if Self.isIndentFrozen(at: indentDepth) {
@@ -244,6 +232,56 @@ struct MarkdownMessageView: View {
                 .font(.subheadline)
                 .accessibilityLabel(done ? L10n.string("Completed task") : L10n.string("Open task"))
         }
+    }
+}
+
+/// Compact fenced/indented code block (or math block) inside a message bubble.
+/// Uses a trailing overlay instead of `Spacer` so short blocks never balloon
+/// the bubble horizontally (see `MarkdownMessageView` width discipline).
+private struct MarkdownCodeBlockView: View {
+    @Environment(\.timelineSearchQuery) private var searchQuery
+    @Environment(\.messageTextIsOutgoing) private var isOutgoing
+    @Environment(\.customEmojiInline) private var customEmoji
+    @Environment(\.showsCodeBlockCopyButton) private var showsCopyButton
+    let code: AttributedString
+    let language: String?
+
+    var body: some View {
+        let rawCode = String(code.characters)
+        let canCopy = showsCopyButton && !rawCode.isEmpty
+        let foreground = MessageBubblePalette.foreground(isFromMe: isOutgoing)
+        VStack(alignment: .leading, spacing: 6) {
+            if let language {
+                TimelineSearchText(language)
+                    .lineLimit(1)
+                    .font(.caption2.weight(.medium))
+                    .opacity(0.7)
+                    .frame(minHeight: canCopy ? 20 : nil, alignment: .leading)
+                    .padding(.trailing, canCopy ? 28 : 0)
+            }
+            TimelineTextMark.text(code.highlightingTimelineMatches(searchQuery), emoji: customEmoji)
+                .textRenderer(TimelineTextRenderer())
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.trailing, canCopy && language == nil ? 28 : 0)
+        }
+        .padding(8)
+        .overlay(alignment: .topTrailing) {
+            if canCopy {
+                WNCopyButton(value: rawCode, accessibilityTitle: L10n.string("Copy")) { copied in
+                    WNCopyIcon(copied: copied)
+                        .font(.caption)
+                        .foregroundStyle(foreground.opacity(copied ? 1.0 : 0.7))
+                        .frame(width: 28, height: 28)
+                        .animation(.default, value: copied)
+                        // Expand the hit area to 44x44 without changing the code block's layout.
+                        .contentShape(Rectangle().inset(by: -8))
+                }
+                .buttonStyle(.plain)
+                .padding(2)
+            }
+        }
+        .background(foreground.opacity(isOutgoing ? 0.12 : 0.06),
+                    in: .rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius))
     }
 }
 
