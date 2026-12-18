@@ -211714,6 +211714,148 @@
         }
       }
     },
+    "Standard encryption" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardverschlüsselung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard encryption"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cifrado estándar"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perussalaus"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiffrement standard"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crittografia standard"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Criptografia padrão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Стандартное шифрование"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standart şifreleme"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标准加密"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "標準加密"
+          }
+        }
+      }
+    },
+    "Not yet upgraded to quantum-safe. Upgrades automatically once everyone updates." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch nicht auf quantensichere Verschlüsselung aktualisiert. Wird automatisch aktualisiert, sobald alle auf dem neuesten Stand sind."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not yet upgraded to quantum-safe. Upgrades automatically once everyone updates."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aún no actualizado a cifrado cuánticamente seguro. Se actualiza automáticamente cuando todos actualicen."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ei vielä päivitetty kvanttiturvalliseen salaukseen. Päivittyy automaattisesti, kun kaikki päivittävät."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas encore mis à niveau vers le chiffrement résistant au quantique. Mise à niveau automatique dès que tout le monde aura mis à jour."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non ancora aggiornato alla crittografia quantum-safe. Si aggiorna automaticamente quando tutti aggiornano."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda não atualizado para criptografia quanticamente segura. Atualiza automaticamente quando todos atualizarem."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ещё не обновлено до квантово-безопасного шифрования. Обновится автоматически, когда все обновятся."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Henüz kuantum güvenli şifrelemeye yükseltilmedi. Herkes güncellediğinde otomatik olarak yükseltilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未升级到量子安全加密。所有成员更新后将自动升级。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未升級至量子安全加密。所有成員更新後將自動升級。"
+          }
+        }
+      }
+    },
     "Quantum-Safe" : {
       "extractionState" : "manual",
       "localizations" : {
