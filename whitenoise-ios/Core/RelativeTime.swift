@@ -113,10 +113,20 @@ enum RelativeTime {
 final class RelativeTimeFormatters {
     static let shared = RelativeTimeFormatters()
 
+    private enum CacheKey: Hashable {
+        case shortTime(Locale.HourCycle)
+        case template(String)
+    }
+
+    private enum DurationCacheKey: Hashable {
+        case hour
+        case minute
+    }
+
     private let makeDateFormatter: @MainActor () -> DateFormatter
     private let makeDurationFormatter: @MainActor () -> DateComponentsFormatter
-    private var formatterCache: [String: DateFormatter] = [:]
-    private var durationFormatterCache: [String: DateComponentsFormatter] = [:]
+    private var formatterCache: [CacheKey: DateFormatter] = [:]
+    private var durationFormatterCache: [DurationCacheKey: DateComponentsFormatter] = [:]
     private var formatterCacheLocaleIdentifier = Locale.autoupdatingCurrent.identifier
 
     init(
@@ -131,7 +141,7 @@ final class RelativeTimeFormatters {
         for unit: NSCalendar.Unit,
         locale: Locale
     ) -> DateComponentsFormatter {
-        let key = unit == .hour ? "duration:hour:abbreviated" : "duration:minute:abbreviated"
+        let key: DurationCacheKey = unit == .hour ? .hour : .minute
         refreshCachesIfNeeded(locale: locale)
 
         if let cached = durationFormatterCache[key] {
@@ -150,19 +160,19 @@ final class RelativeTimeFormatters {
     }
 
     func shortTimeFormatter(locale: Locale) -> DateFormatter {
-        formatter(for: "shortTime:\(locale.hourCycle)", locale: locale) { formatter in
+        formatter(for: .shortTime(locale.hourCycle), locale: locale) { formatter in
             formatter.setLocalizedDateFormatFromTemplate("jmm")
         }
     }
 
     func dateFormatter(template: String, locale: Locale) -> DateFormatter {
-        formatter(for: "template:\(template)", locale: locale) { formatter in
+        formatter(for: .template(template), locale: locale) { formatter in
             formatter.setLocalizedDateFormatFromTemplate(template)
         }
     }
 
     private func formatter(
-        for key: String,
+        for key: CacheKey,
         locale: Locale,
         configure: (DateFormatter) -> Void
     ) -> DateFormatter {

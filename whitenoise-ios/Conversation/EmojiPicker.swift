@@ -1,7 +1,7 @@
-import Combine
+import Observation
 import SwiftUI
 
-nonisolated struct EmojiCatalogEntry: Codable, Identifiable, Hashable {
+nonisolated struct EmojiCatalogEntry: Codable, Identifiable, Hashable, Sendable {
     let emoji: String
     let name: String
     let group: Int
@@ -115,25 +115,50 @@ private struct EmojiCategory: Identifiable {
     ]
 }
 
+private nonisolated struct EmojiCatalogSnapshot: Sendable {
+    let entries: [EmojiCatalogEntry]
+    let categories: [Int: [EmojiCatalogEntry]]
+    private let positions: [String: Int]
+
+    init(entries: [EmojiCatalogEntry]) {
+        self.entries = entries
+        categories = Dictionary(grouping: entries, by: \.group)
+        positions = Dictionary(entries.indices.lazy.map { (entries[$0].emoji, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func recentEntries(for emoji: [String]) -> [EmojiCatalogEntry] {
+        emoji.compactMap { positions[$0].map { entries[$0] } }
+    }
+}
+
+@Observable
 @MainActor
-private final class EmojiPickerModel: ObservableObject {
-    @Published private(set) var entries: [EmojiCatalogEntry] = []
-    @Published private(set) var didFail = false
+private final class EmojiCatalogStore {
+    static let shared = EmojiCatalogStore()
+
+    private(set) var snapshot: EmojiCatalogSnapshot?
+    private(set) var didFail = false
+    @ObservationIgnored private var loadTask: Task<EmojiCatalogSnapshot?, Never>?
+
+    nonisolated deinit {}
 
     func load() async {
-        guard entries.isEmpty else { return }
+        guard snapshot == nil, loadTask == nil else { return }
+        didFail = false
         guard let url = Bundle.main.url(forResource: "emoji", withExtension: "json") else {
             didFail = true
             return
         }
-        do {
-            entries = try await Task.detached(priority: .userInitiated) {
-                let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-                return try JSONDecoder().decode([EmojiCatalogEntry].self, from: data)
-            }.value
-        } catch {
-            didFail = true
+        let task = Task.detached(priority: .userInitiated) { () -> EmojiCatalogSnapshot? in
+            guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+                  let entries = try? JSONDecoder().decode([EmojiCatalogEntry].self, from: data)
+            else { return nil }
+            return EmojiCatalogSnapshot(entries: entries)
         }
+        loadTask = task
+        snapshot = await task.value
+        loadTask = nil
+        didFail = snapshot == nil
     }
 }
 
@@ -315,6 +340,9 @@ struct ComposerEmojiPanel: View {
 }
 
 private struct EmojiPickerContent: View {
+    private static let standardColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 8)
+    private static let accessibilityColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 6)
+
     let showsSearchField: Bool
     var customEmoji: [CustomEmojiSendable] = []
     var onConfigure: (() -> Void)?
@@ -323,9 +351,8 @@ private struct EmojiPickerContent: View {
     let onPick: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @StateObject private var model = EmojiPickerModel()
+    private let catalog = EmojiCatalogStore.shared
     @State private var query = ""
-    @State private var selectedCategory = 0
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -357,10 +384,14 @@ private struct EmojiPickerContent: View {
                 }
                 emojiGrid
                 Divider()
-                categoryRail(proxy: proxy)
+                EmojiCategoryRail(
+                    hasCustomEmoji: !customEmoji.isEmpty,
+                    proxy: proxy,
+                    onDeleteBackward: onDeleteBackward
+                )
             }
         }
-        .task { await model.load() }
+        .task { await catalog.load() }
     }
 
     private var searchField: some View {
@@ -368,24 +399,21 @@ private struct EmojiPickerContent: View {
     }
 
     private var columns: [GridItem] {
-        Array(
-            repeating: GridItem(.flexible(), spacing: 4),
-            count: dynamicTypeSize.isAccessibilitySize ? 6 : 8
-        )
+        dynamicTypeSize.isAccessibilitySize ? Self.accessibilityColumns : Self.standardColumns
     }
 
     @ViewBuilder
     private var emojiGrid: some View {
-        if model.entries.isEmpty, !model.didFail {
+        if catalog.snapshot == nil, !catalog.didFail {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if model.didFail {
+        } else if catalog.didFail {
             ContentUnavailableView(
                 L10n.string("Emoji unavailable"),
                 systemImage: "face.dashed",
                 description: Text(L10n.string("The emoji catalog could not be loaded."))
             )
-        } else {
+        } else if let snapshot = catalog.snapshot {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
                     if !query.isEmpty {
@@ -393,20 +421,21 @@ private struct EmojiPickerContent: View {
                         if !customResults.isEmpty {
                             customEmojiSection(header: EmojiSectionHeader(title: "Custom"), entries: customResults)
                         }
-                        emojiSection(title: "Search results", entries: searchResults)
+                        emojiSection(
+                            title: "Search results",
+                            entries: EmojiCatalogSearch.results(in: snapshot.entries, query: query)
+                        )
                     } else {
-                        let groups = EmojiSetPresentation.pickerGroups(customEmoji)
-                        if !groups.other.isEmpty {
-                            customEmojiSection(header: EmojiSectionHeader(title: "Custom"), entries: groups.other)
+                        let customGroups = EmojiSetPresentation.pickerGroups(customEmoji)
+                        if !customGroups.other.isEmpty {
+                            customEmojiSection(header: EmojiSectionHeader(title: "Custom"), entries: customGroups.other)
                                 .id("custom")
                         }
-                        ForEach(Array(groups.sets.enumerated()), id: \.element.id) { index, group in
+                        ForEach(Array(customGroups.sets.enumerated()), id: \.element.id) { index, group in
                             customEmojiSection(header: EmojiSectionHeader(verbatim: group.title), entries: group.emoji)
-                                .id(groups.other.isEmpty && index == 0 ? "custom" : "set-\(group.id)")
+                                .id(customGroups.other.isEmpty && index == 0 ? "custom" : "set-\(group.id)")
                         }
-                        let recentEntries = EmojiRecents.values.compactMap { emoji in
-                            model.entries.first { $0.emoji == emoji }
-                        }
+                        let recentEntries = snapshot.recentEntries(for: EmojiRecents.values)
                         if !recentEntries.isEmpty {
                             emojiSection(title: "Recently used", entries: recentEntries)
                                 .id("recent")
@@ -414,7 +443,7 @@ private struct EmojiPickerContent: View {
                         ForEach(EmojiCategory.all) { category in
                             emojiSection(
                                 title: category.title,
-                                entries: model.entries.filter { $0.group == category.id }
+                                entries: snapshot.categories[category.id] ?? []
                             )
                             .id("category-\(category.id)")
                         }
@@ -424,10 +453,6 @@ private struct EmojiPickerContent: View {
                 .padding(.bottom, 8)
             }
         }
-    }
-
-    private var searchResults: [EmojiCatalogEntry] {
-        EmojiCatalogSearch.results(in: model.entries, query: query)
     }
 
     private func emojiSection(
@@ -477,12 +502,22 @@ private struct EmojiPickerContent: View {
             header
         }
     }
+}
 
-    private func categoryRail(proxy: ScrollViewProxy) -> some View {
+/// Owns `selectedCategory` so tapping a category button only re-renders the
+/// rail and scrolls the grid without invalidating the grid's view body.
+private struct EmojiCategoryRail: View {
+    let hasCustomEmoji: Bool
+    let proxy: ScrollViewProxy
+    let onDeleteBackward: (() -> Void)?
+
+    @State private var selectedCategory = 0
+
+    var body: some View {
         HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
-                    if !customEmoji.isEmpty {
+                    if hasCustomEmoji {
                         railButton(systemImage: "face.smiling.inverse", selected: false) {
                             withAnimation(.smooth) { proxy.scrollTo("custom", anchor: .top) }
                         }

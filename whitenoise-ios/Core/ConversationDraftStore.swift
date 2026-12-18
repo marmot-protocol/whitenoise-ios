@@ -78,6 +78,99 @@ nonisolated enum ConversationDraftHydrationGate {
     }
 }
 
+/// Bounded, authoritative decision when a conditional draft write rejects a
+/// stale cached revision. Silent reconciliation is permitted only when MDK's
+/// current saved draft proves no competing content can be overwritten.
+nonisolated enum ConversationDraftConflictReconciliation {
+    enum Intent: Equatable {
+        case save(ConversationDraftSnapshot, keepsSavedFiles: Bool)
+        case delete(keepsSavedFiles: Bool)
+    }
+
+    enum Decision: Equatable {
+        case alreadySatisfied
+        case retryOnFresh
+        case conflict
+    }
+
+    static func decide(
+        previous: SelectedMessageDraftContentFfi?,
+        fresh: SelectedMessageDraftContentFfi?,
+        intent: Intent
+    ) -> Decision {
+        switch intent {
+        case .delete(let keepsSavedFiles):
+            if fresh == nil { return .alreadySatisfied }
+            if sameContent(previous, fresh) { return .retryOnFresh }
+            if keepsSavedFiles,
+               let fresh,
+               fresh.content.isEmpty,
+               Hex.normalized32Bytes(fresh.replyToMessageIdHex) == nil,
+               sameAttachments(previous?.mediaAttachments ?? [], fresh.mediaAttachments) {
+                return .alreadySatisfied
+            }
+            return .conflict
+
+        case .save(let snapshot, let keepsSavedFiles):
+            if fresh == nil { return .retryOnFresh }
+            if !keepsSavedFiles, let fresh, matches(fresh, snapshot: snapshot) {
+                return .alreadySatisfied
+            }
+            if sameContent(previous, fresh) { return .retryOnFresh }
+            return .conflict
+        }
+    }
+
+    static func sameContent(
+        _ lhs: SelectedMessageDraftContentFfi?,
+        _ rhs: SelectedMessageDraftContentFfi?
+    ) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (lhs?, rhs?):
+            return lhs.content == rhs.content
+                && Hex.normalized32Bytes(lhs.replyToMessageIdHex) == Hex.normalized32Bytes(rhs.replyToMessageIdHex)
+                && sameAttachments(lhs.mediaAttachments, rhs.mediaAttachments)
+        default:
+            return false
+        }
+    }
+
+    private static func sameAttachments(
+        _ lhs: [SelectedMessageDraftAttachmentFfi],
+        _ rhs: [SelectedMessageDraftAttachmentFfi]
+    ) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { left, right in
+            left.id == right.id
+                && left.fileName == right.fileName
+                && left.mediaType == right.mediaType
+                && left.plaintextSize == right.plaintextSize
+                && left.dim == right.dim
+                && left.thumbhash == right.thumbhash
+                && left.fileBacked == right.fileBacked
+        }
+    }
+
+    private static func matches(
+        _ saved: SelectedMessageDraftContentFfi,
+        snapshot: ConversationDraftSnapshot
+    ) -> Bool {
+        guard saved.content == snapshot.canonicalText,
+              Hex.normalized32Bytes(saved.replyToMessageIdHex) == Hex.normalized32Bytes(snapshot.replyToMessageIdHex),
+              saved.mediaAttachments.count == snapshot.mediaAttachments.count
+        else { return false }
+        return zip(saved.mediaAttachments, snapshot.mediaAttachments).allSatisfy { stored, local in
+            stored.id == local.id
+                && stored.fileName == local.fileName
+                && stored.mediaType == local.mediaType
+                && stored.plaintextSize == UInt64(local.data.count)
+                && stored.dim == local.dim
+                && stored.thumbhash == local.thumbhash
+        }
+    }
+}
+
 /// Chat-list presentation of a revision-checked send between capturing its
 /// draft revision and MDK settling it (MDK 0.13 pending-send draft handoff).
 /// It only correlates the row's opaque `draftVersion` with `revision`; it never
@@ -313,6 +406,15 @@ final class ConversationDraftStore {
         /// Written by a composer that hasn't received the saved draft: the
         /// write removes nothing, so MDK keeps every attachment it doesn't name.
         let keepsSavedFiles: Bool
+
+        var reconciliationIntent: ConversationDraftConflictReconciliation.Intent {
+            switch operation {
+            case .save(let snapshot):
+                return .save(snapshot, keepsSavedFiles: keepsSavedFiles)
+            case .delete:
+                return .delete(keepsSavedFiles: keepsSavedFiles)
+            }
+        }
     }
 
     /// A composer edit recorded while writes wait, applied afterwards.
@@ -337,6 +439,10 @@ final class ConversationDraftStore {
     @ObservationIgnored private var activeWrites: [ConversationDraftKey: Int] = [:]
     @ObservationIgnored private var resetWaiters: [ConversationDraftKey: [CheckedContinuation<Void, Never>]] = [:]
     @ObservationIgnored private var selections: [ConversationDraftKey: SelectedMessageDraftFfi] = [:]
+    /// Preserves the last-known saved draft content when a revision conflict's
+    /// reconciliation read fails transiently, so the next flush must reconcile
+    /// against this baseline instead of silently overwriting a competing edit.
+    @ObservationIgnored private var pendingConflictBases: [ConversationDraftKey: SelectedMessageDraftContentFfi?] = [:]
     @ObservationIgnored private var sendingKeys: Set<ConversationDraftKey> = []
     @ObservationIgnored private var suppressEmptyAfterSendKeys: Set<ConversationDraftKey> = []
     @ObservationIgnored private var editedWhileSending: Set<ConversationDraftKey> = []
@@ -463,6 +569,7 @@ final class ConversationDraftStore {
         }
         guard !control.isCancelled(), !resetPausedKeys.contains(key), !sendingKeys.contains(key),
               unclaimedSends[key] == nil, !conflictedKeys.contains(key),
+              pendingConflictBases.index(forKey: key) == nil,
               !MessageDraftAttachmentInputs.fileBackedIDs(in: selections[key]).contains(attachment.id)
         else { return }
         activeWrites[key, default: 0] += 1
@@ -473,6 +580,7 @@ final class ConversationDraftStore {
                 resetWaiters.removeValue(forKey: key)?.forEach { $0.resume() }
             }
         }
+        var attemptedSelection: SelectedMessageDraftFfi?
         do {
             // No runtime lease: a suspension that closes the runtime fails the
             // copy, and the attachment is sent as before.
@@ -480,6 +588,7 @@ final class ConversationDraftStore {
             let selected: SelectedMessageDraftFfi
             if let cached = selections[key] { selected = cached }
             else { selected = try await client.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex) }
+            attemptedSelection = selected
             let staged = try await stageIntoDraft(client, key.accountRef, selected.revision, attachment,
                                                   sources.urls[0].path, control)
             selections[key] = staged
@@ -490,7 +599,18 @@ final class ConversationDraftStore {
             }
             // A write that waited saves next, on the new revision.
         } catch MarmotKitError.MessageDraftRevisionConflict {
-            // The draft was cleared or sent during the copy, which discards it.
+            // The draft changed during the copy, so the staged file was
+            // rejected. Preserve the pre-conflict baseline so the next save
+            // reconciles against what this composer saw instead of blindly
+            // overwriting a competing edit.
+            if let selected = attemptedSelection {
+                if pendingConflictBases.index(forKey: key) == nil {
+                    pendingConflictBases.updateValue(selected.draft, forKey: key)
+                }
+                if selections[key]?.revision === selected.revision {
+                    selections[key] = nil
+                }
+            }
             return
         } catch {
             if !control.isCancelled() { Self.logger.error("Failed to keep a large attachment in the composer draft") }
@@ -501,7 +621,8 @@ final class ConversationDraftStore {
         let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
         // Live metadata must not advance the write token behind an unchanged composer.
         // Hydration, successful writes and explicit conflict resolution adopt revisions.
-        guard selections[key] == nil, pendingWrites[key] == nil, activeWrites[key, default: 0] == 0,
+        guard selections[key] == nil, pendingConflictBases.index(forKey: key) == nil,
+              pendingWrites[key] == nil, activeWrites[key, default: 0] == 0,
               !sendingKeys.contains(key), !conflictedKeys.contains(key) else { return }
         selections[key] = selection
     }
@@ -509,16 +630,46 @@ final class ConversationDraftStore {
     func resolveConflict(accountRef: String, groupIdHex: String, keepLocal: Bool) async throws {
         let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
         guard let state = persistence as? AppState else { return }
-        let client = try state.currentMarmotClient()
-        let fresh = try await client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
-        selections[key] = fresh
-        conflictedKeys.remove(key)
-        if keepLocal { scheduleSave(for: key) }
-        else {
-            pendingWrites[key] = nil
-            saveTasks.removeValue(forKey: key)?.cancel()
-            summaries[key] = Self.summary(for: fresh)
-            generation &+= 1
+        while activeWrites[key, default: 0] > 0 {
+            await withCheckedContinuation { resetWaiters[key, default: []].append($0) }
+        }
+        guard !sendingKeys.contains(key) else {
+            throw MarmotKitError.MessageDraftRevisionConflict
+        }
+        let shouldFlushLocal: Bool
+        do {
+            activeWrites[key, default: 0] += 1
+            defer {
+                activeWrites[key, default: 0] -= 1
+                if activeWrites[key] == 0 {
+                    activeWrites[key] = nil
+                    resetWaiters.removeValue(forKey: key)?.forEach { $0.resume() }
+                }
+            }
+            let lease = try state.runtimeLifecycle.beginForegroundRuntimeMutation()
+            defer { state.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
+            let fresh = try await lease.client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
+            selections[key] = fresh
+            pendingConflictBases.removeValue(forKey: key)
+            conflictedKeys.remove(key)
+            if keepLocal {
+                if let pending = pendingWrites[key],
+                   case .save(let next) = pending.operation,
+                   !pending.keepsSavedFiles {
+                    stageLargeAttachments(next.mediaAttachments, key: key)
+                }
+                shouldFlushLocal = pendingWrites[key] != nil
+            } else {
+                pendingWrites[key] = nil
+                saveTasks.removeValue(forKey: key)?.cancel()
+                stageLargeAttachments([], key: key)
+                summaries[key] = Self.summary(for: fresh)
+                generation &+= 1
+                shouldFlushLocal = false
+            }
+        }
+        if shouldFlushLocal {
+            await flush(key: key, using: nil)
         }
     }
 
@@ -655,14 +806,25 @@ final class ConversationDraftStore {
     func finishSend(accountRef: String, groupIdHex: String, accepted: Bool) async {
         let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
         var selectedHasDraft: Bool?
-        if accepted, let state = persistence as? AppState,
-           let client = try? state.currentMarmotClient(),
-           let selected = try? await client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex) {
-            selectedHasDraft = selected.draft != nil
-            selections[key] = selected
-            if pendingWrites[key] == nil {
-                summaries[key] = Self.summary(for: selected)
-                generation &+= 1
+        if accepted {
+            pendingConflictBases.removeValue(forKey: key)
+            if let state = persistence as? AppState,
+               let client = try? state.currentMarmotClient(),
+               let selected = try? await client.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex) {
+                selectedHasDraft = selected.draft != nil
+                selections[key] = selected
+                if pendingWrites[key] == nil {
+                    summaries[key] = Self.summary(for: selected)
+                    generation &+= 1
+                }
+            } else {
+                // MDK consumed the claimed revision on acceptance; never keep that
+                // stale token cached if refreshing fails.
+                selections[key] = nil
+                if pendingWrites[key] == nil {
+                    summaries[key] = nil
+                    generation &+= 1
+                }
             }
         }
         if !PendingDraftSendHandoff.retainsAfterSend(accepted: accepted, selectedHasDraft: selectedHasDraft) {
@@ -982,6 +1144,7 @@ final class ConversationDraftStore {
         try checkSuspension()
         let loaded = try await readSelectedDraft(client, key.accountRef, selected)
         selections[key] = selected
+        pendingConflictBases.removeValue(forKey: key)
         return (loaded, pendingWrites[key].flatMap { $0.keepsSavedFiles ? $0 : nil })
     }
 
@@ -1076,6 +1239,7 @@ final class ConversationDraftStore {
         if succeeded {
             resetKeys.insert(key)
             selections[key] = nil
+            pendingConflictBases.removeValue(forKey: key)
             suppressEmptyAfterSendKeys.remove(key)
             conflictedKeys.remove(key)
             pendingWrites[key] = nil
@@ -1107,6 +1271,7 @@ final class ConversationDraftStore {
         let keys = Set(summaries.keys.filter { $0.accountRef == accountRef })
             .union(pendingWrites.keys.filter { $0.accountRef == accountRef })
             .union(selections.keys.filter { $0.accountRef == accountRef })
+            .union(pendingConflictBases.keys.filter { $0.accountRef == accountRef })
             .union(pendingSendHandoffs.keys.filter { $0.accountRef == accountRef })
         guard !keys.isEmpty else { return }
         for key in keys {
@@ -1114,6 +1279,7 @@ final class ConversationDraftStore {
             pendingWrites[key] = nil
             summaries[key] = nil
             selections[key] = nil
+            pendingConflictBases.removeValue(forKey: key)
             suppressEmptyAfterSendKeys.remove(key)
             conflictedKeys.remove(key)
             sendingKeys.remove(key)
@@ -1200,31 +1366,65 @@ final class ConversationDraftStore {
             let lease = try client == nil ? state?.runtimeLifecycle.beginForegroundRuntimeMutation() : nil
             defer { if let lease { state?.runtimeLifecycle.endForegroundRuntimeMutation(lease) } }
             if let liveClient = client ?? lease?.client {
-                let selected: SelectedMessageDraftFfi
-                if let cached = selections[key] { selected = cached }
-                else { selected = try await liveClient.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex) }
-                let held = MessageDraftAttachmentInputs.fileBackedIDs(in: selected)
-                let draftIDs = selected.draft?.mediaAttachments.map(\.id) ?? []
-                // MDK keeps what a save leaves out. A composer that has the draft
-                // removes what it no longer shows; one that hasn't received it
-                // can't have removed anything.
-                let removing = pending.keepsSavedFiles ? [] : draftIDs
                 let saved: SelectedMessageDraftFfi
-                switch pending.operation {
-                case .save(let snapshot):
-                    saved = try await liveClient.saveMessageDraftIfRevision(accountRef: key.accountRef,
-                        revision: selected.revision, snapshot: snapshot, retainedIDs: held, removingUnnamed: removing)
-                case .delete where pending.keepsSavedFiles && !draftIDs.isEmpty:
-                    // Clearing the text the composer had keeps the attachments it never received.
-                    saved = try await liveClient.saveMessageDraftIfRevision(accountRef: key.accountRef,
-                        revision: selected.revision,
-                        snapshot: ConversationDraftSnapshot(canonicalText: "", replyToMessageIdHex: nil, mediaAttachments: []),
-                        retainedIDs: held)
-                case .delete:
-                    saved = try await liveClient.clearMessageDraftIfRevision(accountRef: key.accountRef, revision: selected.revision)
+                if let cached = selections[key] {
+                    do {
+                        saved = try await performRevisionedWrite(
+                            client: liveClient,
+                            key: key,
+                            selected: cached,
+                            pending: pending
+                        )
+                    } catch MarmotKitError.MessageDraftRevisionConflict {
+                        saved = try await reconcileAfterConflict(
+                            client: liveClient,
+                            key: key,
+                            base: cached.draft,
+                            rejectedRevision: cached.revision,
+                            pending: pending
+                        )
+                    }
+                } else if let deferredBase = pendingConflictBases[key] {
+                    saved = try await reconcileAfterConflict(
+                        client: liveClient,
+                        key: key,
+                        base: deferredBase,
+                        rejectedRevision: nil,
+                        pending: pending
+                    )
+                } else {
+                    let selected = try await liveClient.selectedMessageDraft(
+                        accountRef: key.accountRef,
+                        groupIdHex: key.groupIdHex
+                    )
+                    do {
+                        saved = try await performRevisionedWrite(
+                            client: liveClient,
+                            key: key,
+                            selected: selected,
+                            pending: pending
+                        )
+                    } catch MarmotKitError.MessageDraftRevisionConflict {
+                        saved = try await reconcileAfterConflict(
+                            client: liveClient,
+                            key: key,
+                            base: selected.draft,
+                            rejectedRevision: selected.revision,
+                            pending: pending
+                        )
+                    }
                 }
+                pendingConflictBases.removeValue(forKey: key)
                 selections[key] = saved
                 if pendingWrites[key]?.revision == pending.revision {
+                    if client == nil, case .save(let snapshot) = pending.operation, !pending.keepsSavedFiles {
+                        let heldAfterSave = MessageDraftAttachmentInputs.fileBackedIDs(in: saved)
+                        if snapshot.mediaAttachments.contains(where: {
+                            MessageDraftAttachmentInputs.needsStaging($0) && !heldAfterSave.contains($0.id)
+                        }) {
+                            stageLargeAttachments(snapshot.mediaAttachments, key: key)
+                        }
+                    }
                     pendingWrites[key] = nil
                     summaries[key] = Self.summary(for: saved)
                     generation &+= 1
@@ -1260,6 +1460,87 @@ final class ConversationDraftStore {
             return
         } catch {
             Self.logger.error("Failed to persist encrypted composer draft")
+        }
+    }
+
+    private func reconcileAfterConflict(
+        client: MarmotClient,
+        key: ConversationDraftKey,
+        base: SelectedMessageDraftContentFfi?,
+        rejectedRevision: MessageDraftRevisionFfi?,
+        pending: PendingWrite
+    ) async throws -> SelectedMessageDraftFfi {
+        let fresh: SelectedMessageDraftFfi
+        do {
+            fresh = try await client.selectedMessageDraft(
+                accountRef: key.accountRef,
+                groupIdHex: key.groupIdHex
+            )
+        } catch {
+            if pendingConflictBases.index(forKey: key) == nil {
+                pendingConflictBases.updateValue(base, forKey: key)
+            }
+            if let rejectedRevision, selections[key]?.revision === rejectedRevision {
+                selections[key] = nil
+            }
+            throw error
+        }
+        switch ConversationDraftConflictReconciliation.decide(
+            previous: base,
+            fresh: fresh.draft,
+            intent: pending.reconciliationIntent
+        ) {
+        case .alreadySatisfied:
+            return fresh
+        case .retryOnFresh:
+            pendingConflictBases.removeValue(forKey: key)
+            selections[key] = fresh
+            return try await performRevisionedWrite(
+                client: client,
+                key: key,
+                selected: fresh,
+                pending: pending
+            )
+        case .conflict:
+            pendingConflictBases.removeValue(forKey: key)
+            throw MarmotKitError.MessageDraftRevisionConflict
+        }
+    }
+
+    private func performRevisionedWrite(
+        client: MarmotClient,
+        key: ConversationDraftKey,
+        selected: SelectedMessageDraftFfi,
+        pending: PendingWrite
+    ) async throws -> SelectedMessageDraftFfi {
+        let held = MessageDraftAttachmentInputs.fileBackedIDs(in: selected)
+        let draftIDs = selected.draft?.mediaAttachments.map(\.id) ?? []
+        // MDK keeps what a save leaves out. A composer that has the draft
+        // removes what it no longer shows; one that hasn't received it
+        // can't have removed anything.
+        let removing = pending.keepsSavedFiles ? [] : draftIDs
+        switch pending.operation {
+        case .save(let snapshot):
+            return try await client.saveMessageDraftIfRevision(
+                accountRef: key.accountRef,
+                revision: selected.revision,
+                snapshot: snapshot,
+                retainedIDs: held,
+                removingUnnamed: removing
+            )
+        case .delete where pending.keepsSavedFiles && !draftIDs.isEmpty:
+            // Clearing the text the composer had keeps the attachments it never received.
+            return try await client.saveMessageDraftIfRevision(
+                accountRef: key.accountRef,
+                revision: selected.revision,
+                snapshot: ConversationDraftSnapshot(canonicalText: "", replyToMessageIdHex: nil, mediaAttachments: []),
+                retainedIDs: held
+            )
+        case .delete:
+            return try await client.clearMessageDraftIfRevision(
+                accountRef: key.accountRef,
+                revision: selected.revision
+            )
         }
     }
 

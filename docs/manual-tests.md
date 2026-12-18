@@ -246,7 +246,7 @@ before every release tag.
       the tax/recurring copy with legal/accounting and repeat the App Store build
       on a signed physical device.
 
-## Data Usage
+## Data & Storage
 
 - [ ] At the default auto-download settings, Reset Auto-Download Settings is
       hidden. Change one media type: Reset appears. Tap it: the default choices
@@ -262,7 +262,7 @@ before every release tag.
       Reading the preference leaves the stored legacy value unchanged; choosing
       Standard or High saves that choice. Existing Standard and High selections
       stay unchanged.
-- [ ] Data Usage has no Download Storage entry. Previously saved MDK download
+- [ ] Data & Storage has no Download Storage entry. Previously saved MDK download
       limits remain in effect; removing the entry does not reset those limits.
 
 ## Hold to dictate
@@ -400,6 +400,17 @@ microphone on a Mac without one.
       question, fewer than two options, duplicates, over-long text) and the sheet
       closes only after the send succeeds. Poll is also offered in direct
       messages (MarmotKit 0.13), and a direct-chat poll votes and closes the same way.
+- [ ] In New Poll, choose **Ends** → **Custom Time**: native Duration (`numberPad`)
+      and Unit (Seconds, Minutes, Hours, Days) controls appear. Verify invalid
+      inputs (blank, `0`, `31` days, `721` hours) show an inline localized range
+      error without clamping; switching to a preset (e.g. **1 Hour**) and back to
+      **Custom Time** preserves the entered custom amount, unit, question, and
+      options. Send a short custom poll (e.g. `15` seconds), wait while composing
+      for ~10 seconds before tapping Send, and confirm the poll stays open for the
+      full 15 seconds after Send (not from sheet open) and closes voting without
+      changing the chat's disappearing-messages timer. Check VoiceOver (unit and
+      validation text read cleanly), Dynamic Type, RTL, and Light/Dark on iPhone
+      and iPad.
 - [ ] Send single-choice and multiple-choice polls. On a second account, vote,
       change the vote, and confirm tallies, voter count and your selection update
       live on both devices. A single-choice tap on the current answer does
@@ -491,7 +502,7 @@ microphone on a Mac without one.
 
 ### Manage Storage
 
-- [ ] Open Settings → Manage Storage with a profile that has downloaded photos,
+- [ ] Open Settings → Data & Storage → Manage Storage with a profile that has downloaded photos,
       videos, voice notes and files in several chats. Storage Used shows
       Attachments (with a count) and Messages and Chat Data; Cache shows Profile
       and Group Pictures. Chats are listed largest first with their real names
@@ -551,8 +562,8 @@ microphone on a Mac without one.
 - [ ] With Keep Media at 30 Days, download one of the removed attachments
       again. It stays after the app is backgrounded and reopened (a later
       download restarts its age).
-- [ ] Settings → Data Usage no longer offers Download Storage. Keep Media and
-      attachment removal remain available in Settings → Manage Storage.
+- [ ] Settings → Data & Storage no longer offers Download Storage. Keep Media and
+      attachment removal remain available in Settings → Data & Storage → Manage Storage.
 - [ ] Check VoiceOver on chat and attachment rows (name, count/date and size
       read together; Remove is offered as an action), Dynamic Type at an
       accessibility size, and light and dark appearance.
@@ -1391,12 +1402,13 @@ iOS 26 and UIKit takes over the navigation bar when a native field activates.
 - [ ] Search for a phrase containing spaces or punctuation, choose a result,
       and confirm visible search tiles begin looping promptly. Choose a result
       and confirm it sends as one message whose bubble loops without sound.
-- [ ] On the receiving device, opening the chat does not contact or load the
-      GIF. Tapping **Load GIF** loads and loops it; the chat-list preview says
+- [ ] Under Lockdown Mode (or with Settings → Privacy & Security → Remote GIFs
+      set to Off), opening a chat does not contact or load the GIF. Tapping
+      **Load GIF** loads and loops it; the chat-list preview says
       **GIF via GIPHY** instead of exposing the media URL.
-- [ ] Enable Settings → Data & Storage → Automatically Load Remote GIFs and
-      confirm received GIFs then load on opening a chat. Disable it and confirm
-      the tap-to-load behavior returns.
+- [ ] Set Settings → Privacy & Security → Remote GIFs to Contacts or Accepted
+      Chats and confirm matching received GIFs load on opening a chat. Set it
+      back to Off and confirm the tap-to-load behavior returns.
 - [ ] Reply to a message and choose a GIF. Confirm the reply context remains
       attached and the GIF bubble renders without shifting nearby rows.
 - [ ] Send landscape, square, and portrait GIFs. Confirm each follows its
@@ -2107,7 +2119,7 @@ Marmot root. Automated simulator checks do not replace these device checks.
       Pending invitations must never start automatic attachment acquisition.
 - [ ] On an upgraded installation with previously customized download limits,
       those MDK limits still apply to the same profiles after switching profiles
-      and relaunching. Download Storage is no longer exposed in Data Usage.
+      and relaunching. Download Storage is no longer exposed in Data & Storage.
       Full storage pauses new work without evicting existing retained files.
 - [ ] Compare author and admin deletions in the timeline, replies, chat previews,
       moderation and transcript export. Historical unknown provenance stays generic.
@@ -2240,6 +2252,10 @@ Run on an iPad (13-inch) and on a 1/2 Split View width. Each step is one check.
 - [ ] Full-screen landscape: the chat list is the sidebar and the selected
       conversation fills the detail column. Tapping another chat updates the
       detail column without a back step.
+- [ ] Tap the conversation header in the detail column: Chat Info or Group Info
+      pushes inside the detail column with the chat list still visible on the
+      left; Back returns to the conversation, and selecting another chat in the
+      sidebar resets the detail column to that chat.
 - [ ] Rotate to portrait and back: the selected chat, its scroll position and its
       draft stay in place.
 - [ ] Stage Manager: resize the window narrower until it is compact width. The app
@@ -2266,3 +2282,33 @@ Run on an iPad (13-inch) and on a 1/2 Split View width. Each step is one check.
       width: no conversation content is visible in any column.
 - [ ] Every confirmation dialog (delete chat, leave, mute, block) shows as a
       popover anchored to its control, not at an arbitrary point on iPad.
+
+## Double-tap to react
+
+- [ ] On a fresh install, open **Settings → Appearance** and verify **Double-Tap Reaction** shows `👍` with no section header above it in both light and dark mode.
+- [ ] Double-tap a confirmed plain-text or standalone-emoji message bubble and confirm `👍` is added immediately; double-tap it again and confirm `👍` is removed.
+- [ ] Add a second reaction to a message that already has the default reaction, then double-tap it and verify Reaction Details opens rather than silently removing all reactions.
+- [ ] Double-tap interactive controls inside a bubble (links, reply previews, voice play/pause and speed, poll options, media/documents) and verify the control handles the taps without sending a reaction.
+- [ ] Verify vertical timeline scrolling, horizontal reply-swipe, and long-press message actions remain responsive on messages that support double-tap.
+- [ ] Focus the composer with the keyboard open near the bottom of a chat, tap/double-tap a message bubble, and verify keyboard dismissal and reaction behavior feel predictable.
+- [ ] Change **Double-Tap Reaction** in **Settings → Appearance** to another emoji, return to a chat, double-tap a message, and confirm the new emoji is sent and persists across relaunch.
+
+## Pasting file attachments into the composer
+
+Run on a physical iPhone/iPad (and Mac for Universal Clipboard) so real `UIPasteboard`
+providers and paste permission prompts are exercised.
+
+- [ ] Copy a PDF, CSV, MP3, or MP4 in Files, tap Paste in a conversation composer,
+      confirm the attachment stages with its filename and sends cleanly.
+- [ ] Copy a rich-text selection in Pages, Keynote, or Word (or a cell range in
+      Numbers/Excel) and paste into the composer: the plain text pastes inline
+      and is NOT turned into an `attachment.pdf` or error toast.
+- [ ] Copy a PDF or text file on a Mac signed into the same Apple Account and paste
+      into White Noise on iOS over Universal Clipboard; confirm slow imports complete
+      after brief background/foreground switches and cancel cleanly if you navigate
+      out of the chat.
+- [ ] Copy an unsupported file (e.g., `.dmg` or `.svg`) alongside a supported PDF
+      and paste: the unsupported file reports an error toast without consuming a
+      slot from the supported PDF.
+- [ ] Confirm focusing the composer never triggers an iOS "Paste from …" permission
+      banner ahead of an explicit Paste tap.

@@ -124,7 +124,7 @@ final class ManageStorageModel {
         /// Drops every decrypted copy, for removals that can't name what they removed.
         var dropAllDecryptedMedia: @MainActor () async -> Void
 
-        static let live = Dependencies(
+        nonisolated static let live = Dependencies(
             runtime: { appState in
                 guard let accountRef = appState.activeAccountRef, appState.canUseRuntimeForLocalForegroundWork,
                       let client = appState.client else { return nil }

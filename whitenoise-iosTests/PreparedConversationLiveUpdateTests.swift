@@ -28,7 +28,7 @@ struct PreparedConversationLiveUpdateTests {
             snapshot.messages = records.map {
                 ConversationMessageFfi(timeline: $0, references: ConversationMessageReferencesFfi(
                     messageIdHex: $0.messageIdHex, sender: $0.sender, replyAuthor: nil, mentions: [],
-                    mentionsTruncated: false, replyMentions: [], replyMentionsTruncated: false, system: nil,
+                    mentionsTruncated: false, mentionsViewer: false, replyMentions: [], replyMentionsTruncated: false, system: nil,
                     reactions: reactions[$0.messageIdHex] ?? ConversationReactionsFfi(totalCount: 0, totalKinds: 0, items: [], omittedKinds: 0)))
             }
             model.installConversationWindow(snapshot)

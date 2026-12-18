@@ -5,6 +5,7 @@ struct GroupRecoveryView: View {
     @Environment(AppState.self) private var appState
     let model: GroupRecoveryModel
     let groupID: String
+    var memberAccountIds: Set<String> = []
     let onRejoined: () async -> Void
     @State private var selection: RejoinSelection?
 
@@ -16,7 +17,37 @@ struct GroupRecoveryView: View {
     }
 
     var body: some View {
+        let peerAlerts = appState.peerPqKeyAlerts.alerts(
+            forGroupIdHex: groupID,
+            memberAccountIds: memberAccountIds
+        )
+        let showsContent = model.hasContent || !peerAlerts.isEmpty
         VStack(alignment: .leading, spacing: 8) {
+            if model.reinitSuccessorNotReceived {
+                ReinitSuccessorNotReceivedBanner(
+                    isDismissing: model.isDismissingReinitNotice,
+                    error: model.reinitDismissError
+                ) {
+                    Task {
+                        await model.dismissReinitSuccessorNotice(using: appState, groupID: groupID)
+                        await onRejoined()
+                    }
+                }
+            }
+            ForEach(peerAlerts, id: \.self) { alert in
+                let alertID = PeerPqKeyAlertPresentation.alertID(alert)
+                PeerPqKeyAlertBanner(
+                    alert: alert,
+                    peerName: appState.displayName(forAccountIdHex: alert.accountIdHex),
+                    isBusy: appState.peerPqKeyAlerts.busyAlertIDs.contains(alertID),
+                    onConfirm: {
+                        Task { _ = await appState.peerPqKeyAlerts.confirm(alert, using: appState) }
+                    },
+                    onDismiss: {
+                        Task { _ = await appState.peerPqKeyAlerts.dismiss(alert, using: appState) }
+                    }
+                )
+            }
             if let arriving = HistoryImportPresentation.arrivingNotice(appState.deviceLinks.historyImports[groupID]) {
                 HistoryImportArrivingBanner(message: arriving)
             }
@@ -80,7 +111,7 @@ struct GroupRecoveryView: View {
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(model.hasContent ? 12 : 0)
+        .padding(showsContent ? 12 : 0)
         .onChange(of: appState.activeAccountRef) { selection = nil }
         .onChange(of: appState.runtimeGeneration) { selection = nil }
         .sheet(item: $selection) { selected in
@@ -202,6 +233,49 @@ struct GroupCommitRefusalBanner: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button(action: onDismiss) {
+                if isDismissing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(Text("Dismiss"))
+                } else {
+                    Text("Dismiss")
+                }
+            }
+            .font(.footnote.weight(.semibold))
+            .disabled(isDismissing)
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Banner shown when a chat upgraded to post-quantum encryption (ReInit),
+/// but the successor group did not arrive in time.
+struct ReinitSuccessorNotReceivedBanner: View {
+    let isDismissing: Bool
+    let error: String?
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Upgraded chat didn’t arrive")
+                    .font(.subheadline.weight(.semibold))
+                Text(
+                    error ?? L10n.string(
+                        "This chat upgraded to quantum-safe encryption, but the updated chat didn’t arrive. Your saved history stays read-only."
+                    )
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Button(action: onDismiss) {

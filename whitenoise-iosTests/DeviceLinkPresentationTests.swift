@@ -66,15 +66,50 @@ struct DeviceLinkPresentationTests {
 
     @Test func aRequestThatCantBeLinkedYetOffersOnlyNotNow() {
         let waiting: [DeviceLinkPromptStateFfi] = [
-            .rateLimited(retryAt: 1), .cannotLink(missing: ["x"]), .tooManyDevices, .competingRequests,
+            .rateLimited(retryAt: 1), .cannotLink(missing: ["x"]), .updateNewDevice, .updateThisDevice,
+            .tooManyDevices, .competingRequests,
         ]
         for state in waiting {
             #expect(DeviceLinkPromptPresentation.needsAttention(state))
             #expect(DeviceLinkPromptPresentation.canDecline(state))
+            #expect(!DeviceLinkPromptPresentation.summary(state).isEmpty)
         }
         // Once linking runs or ends there is nothing left to decline.
         for state: DeviceLinkPromptStateFfi in [.linking, .linked, .ended(reason: .cancelled)] {
             #expect(!DeviceLinkPromptPresentation.canDecline(state))
+        }
+    }
+
+    @Test func pqDeviceLinkEndReasonsAndSignInWarningsMapToActionableCopy() {
+        #expect(DeviceLinkEndPresentation.message(for: .cannotLink).localizedCaseInsensitiveContains("reset"))
+        #expect(DeviceLinkEndPresentation.message(for: .updateOtherDevice).localizedCaseInsensitiveContains("update"))
+        #expect(DeviceLinkEndPresentation.message(for: .answeredElsewhere).localizedCaseInsensitiveContains("another"))
+
+        let pqSignIn = unrecognizedSignIn(slot: hex("aa"), otherPqKey: true)
+        let normalSignIn = unrecognizedSignIn(slot: hex("bb"), otherPqKey: false)
+        #expect(UnrecognizedSignInPresentation.otherPqKeyMessage(pqSignIn) != nil)
+        #expect(UnrecognizedSignInPresentation.otherPqKeyMessage(normalSignIn) == nil)
+
+        let busyError = MarmotKitError.Runtime(details: "device group refused: device_group_busy")
+        if case .busy(let message) = DeviceGroupResetResult.fromError(busyError) {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected .busy for device_group_busy refusal")
+        }
+
+        let refusedError = MarmotKitError.Runtime(details: "device group refused: no_device_group")
+        if case .refused(let refusal) = DeviceGroupResetResult.fromError(refusedError) {
+            #expect(refusal.reason == "no_device_group")
+            #expect(!refusal.message.isEmpty)
+        } else {
+            Issue.record("Expected .refused for no_device_group refusal")
+        }
+
+        let unclearError = MarmotKitError.Runtime(details: "unexpected transport drop")
+        if case .unclear(let message) = DeviceGroupResetResult.fromError(unclearError) {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected .unclear for unexpected error")
         }
     }
 

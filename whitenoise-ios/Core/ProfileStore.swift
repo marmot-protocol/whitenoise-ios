@@ -1,38 +1,94 @@
 import Foundation
 import MarmotKit
+import Observation
 import OSLog
+
+// TODO(marmotkit-next-rc): Adopt batched profile refresh (MDK #4231) once it ships in the next MarmotKit RC.
 
 struct ProfileProjectionRequest: Equatable, Sendable {
     var accountIdHex: String
     var localAccountLabel: String?
 }
 
-struct ProfileDisplayProjection: Equatable {
-    var profile: UserProfileMetadataFfi?
-    var projectedName: String?
-    var localAccountLabel: String?
+nonisolated struct ProfileDisplayProjection: Equatable, Sendable {
+    let profile: UserProfileMetadataFfi?
+    let projectedName: String?
+    let localAccountLabel: String?
+    let knownDisplayName: String?
+    let avatarURL: URL?
+    let hasRemoteIdentity: Bool
 
-    var knownDisplayName: String? {
-        IdentityPresentation.knownName(
+    init(
+        profile: UserProfileMetadataFfi?,
+        projectedName: String?,
+        localAccountLabel: String?
+    ) {
+        self.profile = profile
+        self.projectedName = projectedName
+        self.localAccountLabel = localAccountLabel
+        self.knownDisplayName = IdentityPresentation.knownName(
             profile: profile,
             projectedName: projectedName,
             localAccountLabel: localAccountLabel
         )
+        self.avatarURL = ContentSanitizer.imageURL(profile?.picture)
+        self.hasRemoteIdentity = profile != nil || ContentSanitizer.displayName(projectedName) != nil
     }
 
-    var avatarURL: URL? {
-        ContentSanitizer.imageURL(profile?.picture)
+    private init(
+        profile: UserProfileMetadataFfi?,
+        projectedName: String?,
+        localAccountLabel: String?,
+        knownDisplayName: String?,
+        avatarURL: URL?,
+        hasRemoteIdentity: Bool
+    ) {
+        self.profile = profile
+        self.projectedName = projectedName
+        self.localAccountLabel = localAccountLabel
+        self.knownDisplayName = knownDisplayName
+        self.avatarURL = avatarURL
+        self.hasRemoteIdentity = hasRemoteIdentity
     }
 
-    var hasRemoteIdentity: Bool {
-        profile != nil || ContentSanitizer.displayName(projectedName) != nil
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.profile == rhs.profile
+            && lhs.projectedName == rhs.projectedName
+            && lhs.localAccountLabel == rhs.localAccountLabel
+    }
+
+    /// True only when remote metadata already carries both an identity and a
+    /// valid picture URL; name-only projections remain eligible for bounded
+    /// follow-up refreshes so avatars recovered or added later converge.
+    var hasCompleteRemoteProfile: Bool {
+        hasRemoteIdentity && avatarURL != nil
     }
 
     func updatingLocalAccountLabel(_ label: String?) -> ProfileDisplayProjection {
-        var updated = self
-        updated.localAccountLabel = label
-        return updated
+        guard localAccountLabel != label else { return self }
+        return ProfileDisplayProjection(
+            profile: profile,
+            projectedName: projectedName,
+            localAccountLabel: label,
+            knownDisplayName: IdentityPresentation.knownName(
+                profile: profile,
+                projectedName: projectedName,
+                localAccountLabel: label
+            ),
+            avatarURL: avatarURL,
+            hasRemoteIdentity: hasRemoteIdentity
+        )
     }
+}
+
+@MainActor
+@Observable
+final class ProfileEntrySignal {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
+    var version: Int = 0
 }
 
 nonisolated enum ProfileRelayDiscovery {
@@ -73,9 +129,10 @@ nonisolated enum ProfileRelayDiscovery {
 /// `AppState` so the god object stays a composition root; this is a dumb-mirror
 /// cache over Marmot's profiles plus local account labels — no derivation.
 ///
-/// `profileRefreshGeneration` deliberately stays on `AppState` (the SwiftUI
-/// observation token views already track); this store reads and bumps it through
-/// `appState`, so the observation behavior is unchanged by the extraction.
+/// `profileRefreshGeneration` stays on `AppState` for bulk `.onChange`
+/// observers, while per-ID SwiftUI reads track per-account `ProfileEntrySignal`
+/// tokens (with a shared signal for entries over the cap) so one
+/// profile update does not invalidate unrelated rows.
 @MainActor
 final class ProfileStore {
     struct NegativeRefreshState: Equatable {
@@ -142,7 +199,9 @@ final class ProfileStore {
 
     nonisolated static let initialNegativeRefreshCooldown: Duration = .seconds(60)
     nonisolated static let maximumNegativeRefreshCooldown: Duration = .seconds(3_600)
+    nonisolated static let freshProfileTTL: Duration = .seconds(300)
     private nonisolated static let maximumNegativeRefreshCooldownEntries = 1_024
+    private nonisolated static let maximumFreshProfileRefreshEntries = 1_024
 
     nonisolated static func negativeRefreshCooldown(forAttempt attempt: Int) -> Duration {
         let shift = min(max(0, attempt - 1), 10)
@@ -162,6 +221,7 @@ final class ProfileStore {
     var profileProjectionCache: [String: ProfileDisplayProjection] = [:]
     var staleProfileProjectionIDs: Set<String> = []
     var negativeRefreshCooldowns: [String: NegativeRefreshState] = [:]
+    var freshProfileRefreshTimestamps: [String: ContinuousClock.Instant] = [:]
     var profileProjectionLoadTask: Task<Void, Never>?
     var profileProjectionLoadTaskID: UUID?
     var queuedProfileProjectionLoadIDs: [String] = []
@@ -184,8 +244,16 @@ final class ProfileStore {
     // cache. Only the main app writes them, so the snapshot is loaded once and
     // kept in sync by the write path — no cross-process invalidation needed.
     // Injectable defaults keep nickname tests hermetic.
-    var contactNicknameDefaults: UserDefaults? = ContactNicknameStore.defaults
+    var contactNicknameDefaults: UserDefaults? = ContactNicknameStore.defaults {
+        didSet {
+            contactNicknamesByKey = nil
+        }
+    }
     private var contactNicknamesByKey: [String: String]?
+
+    private var entrySignals: [String: ProfileEntrySignal] = [:]
+    private let overflowSignal = ProfileEntrySignal()
+    private static let maximumEntrySignals = 2_048
 
     init(
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
@@ -203,6 +271,52 @@ final class ProfileStore {
     private var accounts: [AccountSummaryFfi] { appState?.accounts ?? [] }
     private var activeAccountRef: String? { appState?.activeAccountRef }
 
+    // MARK: - Per-ID observation signals
+
+    private static func normalizedSignalKey(for id: String) -> String {
+        guard !id.isEmpty else { return "" }
+        let isNormalizedASCII = id.utf8.allSatisfy { byte in
+            byte > 0x20 && byte < 0x7F && !(byte >= 0x41 && byte <= 0x5A)
+        }
+        if isNormalizedASCII {
+            return id
+        }
+        return id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func observeProfile(forAccountIdHex id: String) {
+        let key = Self.normalizedSignalKey(for: id)
+        guard !key.isEmpty else { return }
+        if let existing = entrySignals[key] {
+            _ = existing.version
+            return
+        }
+        guard entrySignals.count < Self.maximumEntrySignals else {
+            _ = overflowSignal.version
+            return
+        }
+        let signal = ProfileEntrySignal()
+        entrySignals[key] = signal
+        _ = signal.version
+    }
+
+    private func bumpSignal(forAccountIdHex id: String) {
+        let key = Self.normalizedSignalKey(for: id)
+        guard !key.isEmpty else { return }
+        if let existing = entrySignals[key] {
+            existing.version &+= 1
+        } else if entrySignals.count >= Self.maximumEntrySignals {
+            overflowSignal.version &+= 1
+        }
+    }
+
+    private func bumpAllSignals() {
+        for signal in entrySignals.values {
+            signal.version &+= 1
+        }
+        overflowSignal.version &+= 1
+    }
+
     // MARK: - Public reads
 
     @discardableResult
@@ -214,7 +328,7 @@ final class ProfileStore {
     /// `profile(forAccountIdHex:)`, a miss never schedules hydration or relay
     /// refresh work.
     func cachedProfile(forAccountIdHex id: String) -> UserProfileMetadataFfi? {
-        _ = appState?.profileRefreshGeneration
+        observeProfile(forAccountIdHex: id)
         return profileProjectionCache[id]?.profile
     }
 
@@ -231,8 +345,7 @@ final class ProfileStore {
     /// Cache-only display-name read for bounded batch projections. The
     /// projection's name is already sanitized by `IdentityPresentation.knownName`.
     func cachedKnownDisplayName(forAccountIdHex id: String) -> String? {
-        _ = appState?.profileRefreshGeneration
-        return contactNickname(forAccountIdHex: id) ?? profileProjectionCache[id]?.knownDisplayName
+        contactNickname(forAccountIdHex: id) ?? profileProjectionCache[id]?.knownDisplayName
     }
 
     /// The resolved profile-directory name, ignoring any local nickname — the
@@ -244,12 +357,14 @@ final class ProfileStore {
     // MARK: - Contact nicknames
 
     func contactNickname(forAccountIdHex id: String) -> String? {
-        _ = appState?.profileRefreshGeneration
+        observeProfile(forAccountIdHex: id)
+        let snapshot = contactNicknameSnapshot()
+        guard !snapshot.isEmpty else { return nil }
         guard let owner = contactNicknameOwner(forContactAccountIdHex: id) else { return nil }
         return ContactNicknameStore.nickname(
             ownerAccountIdHex: owner,
             contactAccountIdHex: id,
-            in: contactNicknameSnapshot()
+            in: snapshot
         )
     }
 
@@ -262,6 +377,7 @@ final class ProfileStore {
             defaults: contactNicknameDefaults
         )
         contactNicknamesByKey = ContactNicknameStore.nicknamesByKey(defaults: contactNicknameDefaults)
+        bumpSignal(forAccountIdHex: id)
         appState?.noteProfileRefreshCompleted()
     }
 
@@ -270,6 +386,7 @@ final class ProfileStore {
     func clearContactNicknames(ownerAccountIdHex: String) {
         ContactNicknameStore.clearAll(ownerAccountIdHex: ownerAccountIdHex, defaults: contactNicknameDefaults)
         contactNicknamesByKey = nil
+        bumpAllSignals()
         appState?.noteProfileRefreshCompleted()
     }
 
@@ -277,7 +394,7 @@ final class ProfileStore {
         guard let appState else { return nil }
         return AppState.contactNicknameOwner(
             activeAccountIdHex: appState.activeAccount?.accountIdHex,
-            localAccountIdsHex: appState.accounts.map(\.accountIdHex),
+            localAccounts: appState.accounts,
             contactAccountIdHex: id
         )
     }
@@ -315,6 +432,7 @@ final class ProfileStore {
         profileProjectionRefreshAfterLoadIDs.remove(id)
         staleProfileProjectionIDs.remove(id)
         negativeRefreshCooldowns.removeValue(forKey: id)
+        recordFreshProfileRefresh(forAccountIdHex: id)
 
         let existing = profileProjectionCache[id]
         applyProfileProjection(
@@ -339,7 +457,7 @@ final class ProfileStore {
             localLabelsByID[account.accountIdHex] = account.label
         }
 
-        var changed = false
+        var changedIDs: [String] = []
         for (id, label) in localLabelsByID {
             let existing = profileProjectionCache[id] ?? ProfileDisplayProjection(
                 profile: nil,
@@ -349,7 +467,7 @@ final class ProfileStore {
             let updated = existing.updatingLocalAccountLabel(label)
             guard updated != existing else { continue }
             profileProjectionCache[id] = updated
-            changed = true
+            changedIDs.append(id)
         }
 
         for id in Array(profileProjectionCache.keys) where localLabelsByID[id] == nil {
@@ -357,10 +475,13 @@ final class ProfileStore {
             let updated = projection.updatingLocalAccountLabel(nil)
             guard updated != projection else { continue }
             profileProjectionCache[id] = updated
-            changed = true
+            changedIDs.append(id)
         }
 
-        if changed {
+        if !changedIDs.isEmpty {
+            for id in changedIDs {
+                bumpSignal(forAccountIdHex: id)
+            }
             appState?.noteProfileRefreshCompleted()
         }
     }
@@ -384,6 +505,7 @@ final class ProfileStore {
         profileProjectionRefreshAfterLoadIDs.remove(id)
         staleProfileProjectionIDs.remove(id)
         negativeRefreshCooldowns.removeValue(forKey: id)
+        freshProfileRefreshTimestamps.removeValue(forKey: id)
         if hadProjectionWork {
             profileProjectionLoadVersions[id] = (profileProjectionLoadVersions[id] ?? 0) + 1
         }
@@ -399,6 +521,7 @@ final class ProfileStore {
         }
 
         if profileProjectionCache.removeValue(forKey: id) != nil {
+            bumpSignal(forAccountIdHex: id)
             appState?.noteProfileRefreshCompleted()
         }
     }
@@ -436,11 +559,11 @@ final class ProfileStore {
         forAccountIdHex id: String,
         refreshAfterLoad: Bool
     ) -> ProfileDisplayProjection? {
-        _ = appState?.profileRefreshGeneration
+        observeProfile(forAccountIdHex: id)
         if let projection = profileProjectionCache[id] {
             if staleProfileProjectionIDs.remove(id) != nil {
                 scheduleProfileProjectionLoad(forAccountIdHex: id, refreshAfterLoad: refreshAfterLoad)
-            } else if refreshAfterLoad, !projection.hasRemoteIdentity {
+            } else if refreshAfterLoad, needsRelayRefresh(for: projection, accountIdHex: id) {
                 scheduleProfileRefresh(forAccountIdHex: id)
             }
             return projection
@@ -508,7 +631,7 @@ final class ProfileStore {
                 }
 
                 let shouldRefresh = profileProjectionRefreshAfterLoadIDs.remove(id) != nil
-                if shouldRefresh, projection?.hasRemoteIdentity != true {
+                if shouldRefresh, needsRelayRefresh(for: projection, accountIdHex: id) {
                     scheduleProfileRefresh(forAccountIdHex: id)
                 }
                 pruneProfileProjectionLoadVersionIfSettled(
@@ -553,9 +676,8 @@ final class ProfileStore {
         let requests = ids.map(profileProjectionRequest(forAccountIdHex:))
         var projections = await loadProjections(appState, requests)
         for id in ids {
-            guard var projection = projections[id] else { continue }
-            projection.localAccountLabel = localAccountLabel(forAccountIdHex: id)
-            projections[id] = projection
+            guard let projection = projections[id] else { continue }
+            projections[id] = projection.updatingLocalAccountLabel(localAccountLabel(forAccountIdHex: id))
         }
         return projections
     }
@@ -571,13 +693,14 @@ final class ProfileStore {
     @discardableResult
     private func storeProfileProjection(_ projection: ProfileDisplayProjection, forAccountIdHex id: String) -> Bool {
         staleProfileProjectionIDs.remove(id)
-        if projection.hasRemoteIdentity {
+        if projection.hasCompleteRemoteProfile {
             negativeRefreshCooldowns.removeValue(forKey: id)
         }
         guard profileProjectionCache[id] != projection else {
             return false
         }
         profileProjectionCache[id] = projection
+        bumpSignal(forAccountIdHex: id)
         return true
     }
 
@@ -640,6 +763,45 @@ final class ProfileStore {
         return now() < state.retryAfter
     }
 
+    func isProfileFresh(forAccountIdHex id: String) -> Bool {
+        guard let refreshedAt = freshProfileRefreshTimestamps[id] else { return false }
+        return now() < refreshedAt.advanced(by: Self.freshProfileTTL)
+    }
+
+    private func needsRelayRefresh(
+        for projection: ProfileDisplayProjection?,
+        accountIdHex id: String
+    ) -> Bool {
+        guard !isProfileFresh(forAccountIdHex: id) else { return false }
+        if projection?.hasCompleteRemoteProfile == true {
+            return true
+        }
+        return !isInNegativeRefreshCooldown(forAccountIdHex: id)
+    }
+
+    private func recordFreshProfileRefresh(forAccountIdHex id: String) {
+        let currentNow = now()
+        freshProfileRefreshTimestamps[id] = currentNow
+        pruneFreshProfileRefreshTimestampsIfNeeded(now: currentNow)
+    }
+
+    private func pruneFreshProfileRefreshTimestampsIfNeeded(now currentNow: ContinuousClock.Instant) {
+        let cap = Self.maximumFreshProfileRefreshEntries
+        guard freshProfileRefreshTimestamps.count > cap else { return }
+        freshProfileRefreshTimestamps = freshProfileRefreshTimestamps.filter {
+            currentNow < $0.value.advanced(by: Self.freshProfileTTL)
+        }
+        guard freshProfileRefreshTimestamps.count > cap else { return }
+        let overflow = freshProfileRefreshTimestamps.count - cap
+        let oldestKeys = freshProfileRefreshTimestamps
+            .sorted { $0.value < $1.value }
+            .prefix(overflow)
+            .map(\.key)
+        for key in oldestKeys {
+            freshProfileRefreshTimestamps.removeValue(forKey: key)
+        }
+    }
+
     private func recordNegativeRefreshResult(forAccountIdHex id: String) {
         let currentNow = now()
         let nextAttempts = (negativeRefreshCooldowns[id]?.failedAttempts ?? 0) + 1
@@ -669,6 +831,7 @@ final class ProfileStore {
     private func scheduleProfileRefresh(forAccountIdHex id: String) {
         guard !id.isEmpty,
               !scheduledProfileFetchIDs.contains(id),
+              !isProfileFresh(forAccountIdHex: id),
               !isInNegativeRefreshCooldown(forAccountIdHex: id)
         else { return }
         scheduledProfileFetchIDs.insert(id)
@@ -698,6 +861,9 @@ final class ProfileStore {
             // currently visible views re-read and trigger on-demand hydration.
             staleProfileProjectionIDs.formUnion(profileProjectionCache.keys)
             if !staleProfileProjectionIDs.isEmpty {
+                for id in staleProfileProjectionIDs {
+                    bumpSignal(forAccountIdHex: id)
+                }
                 appState?.noteProfileRefreshCompleted()
             }
         }
@@ -717,9 +883,11 @@ final class ProfileStore {
             activeProfileFetchID = nil
             scheduledProfileFetchIDs.remove(id)
             if outcome == .completed, !Task.isCancelled, canRefreshProfiles {
-                if profileProjectionCache[id]?.hasRemoteIdentity == true {
+                if profileProjectionCache[id]?.hasCompleteRemoteProfile == true {
                     negativeRefreshCooldowns.removeValue(forKey: id)
+                    recordFreshProfileRefresh(forAccountIdHex: id)
                 } else {
+                    freshProfileRefreshTimestamps.removeValue(forKey: id)
                     recordNegativeRefreshResult(forAccountIdHex: id)
                 }
             }
@@ -844,8 +1012,11 @@ final class ProfileStore {
         profileProjectionCache.removeAll()
         staleProfileProjectionIDs.removeAll()
         negativeRefreshCooldowns.removeAll()
+        freshProfileRefreshTimestamps.removeAll()
         profileProjectionLoadVersions.removeAll()
         profileProjectionCacheNeedsReloadOnResume = false
+        bumpAllSignals()
+        entrySignals.removeAll()
     }
 
     private func refreshProfile(forAccountIdHex id: String) async -> RefreshAttemptOutcome {
@@ -893,7 +1064,7 @@ final class ProfileStore {
         }
 
         guard !Task.isCancelled else { return .cancelled }
-        if initialProjection?.hasRemoteIdentity == true {
+        if initialProjection?.hasCompleteRemoteProfile == true {
             return .completed
         }
         guard ProfileRelayDiscovery.shouldRefreshTargetRelayLists(

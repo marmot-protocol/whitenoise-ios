@@ -177,6 +177,9 @@ func group(
     disbanding: Bool = false,
     disbandRequest: DisbandRequestFfi? = nil,
     disbanded: Bool = false,
+    reinitialized: Bool = false,
+    successorGroupIdHex: String? = nil,
+    successorStatus: ReInitSuccessorStatusFfi? = nil,
     welcomerAccountIdHex: String? = nil,
     encryptedMedia: AppGroupEncryptedMediaComponentFfi = encryptedMediaComponent()
 ) -> AppGroupRecordFfi {
@@ -201,6 +204,9 @@ func group(
         disbanding: disbanding,
         disbandRequest: disbandRequest,
         disbanded: disbanded,
+        reinitialized: reinitialized,
+        successorGroupIdHex: successorGroupIdHex,
+        successorStatus: successorStatus,
         welcomerAccountIdHex: welcomerAccountIdHex,
         viaWelcomeMessageIdHex: nil
     )
@@ -383,7 +389,7 @@ func conversationMessage(
 ) -> ConversationMessageFfi {
     ConversationMessageFfi(timeline: record, references: ConversationMessageReferencesFfi(
         messageIdHex: record.messageIdHex, sender: record.sender, replyAuthor: nil, mentions: [],
-        mentionsTruncated: false, replyMentions: [], replyMentionsTruncated: false, system: nil,
+        mentionsTruncated: false, mentionsViewer: false, replyMentions: [], replyMentionsTruncated: false, system: nil,
         reactions: reactions
     ))
 }
@@ -501,4 +507,17 @@ func installedEmoji(_ shortcode: String, set identifier: String = "blobs", title
     InstalledCustomEmojiFfi(setCoordinate: "30030:\(hex("ab")):\(identifier)", setTitle: title, authorPubkeyHex: hex("ab"),
                             shortcode: shortcode, mime: mime, width: 128, height: 96, frames: 1,
                             sha256: sha ?? hex("e\(shortcode.count % 10)"), byteLen: 10, shortcodeCollision: false)
+}
+
+func externalLinkVerdict(
+    _ url: String,
+    host: String? = nil,
+    reasons: [MarkdownLinkConfirmationReasonFfi] = []
+) -> MarkdownLinkVerdictFfi {
+    let resolvedHost = host ?? URL(string: url)?.host ?? ""
+    return .external(
+        url: url,
+        displayHost: resolvedHost.isEmpty ? nil : MarkdownLinkDisplayHostFfi(ascii: resolvedHost, unicode: resolvedHost),
+        confirmationReasons: reasons
+    )
 }

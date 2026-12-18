@@ -1,5 +1,7 @@
 import Testing
 import Foundation
+import Observation
+import Synchronization
 @testable import whitenoise_ios
 @testable import MarmotKit
 
@@ -224,20 +226,28 @@ struct AppStateProfileQueueTests {
             }
 
             let generationBeforeResume = appState.profileRefreshGeneration
+            let target = peers[0]
+            let targetInvalidations = Mutex(0)
+            withObservationTracking {
+                _ = store.cachedKnownDisplayName(forAccountIdHex: target)
+            } onChange: {
+                targetInvalidations.withLock { $0 += 1 }
+            }
             _ = store.pauseProfileFetchQueue()
             store.resumeProfileFetchQueueIfNeeded()
 
             // Resuming must NOT eagerly enqueue all 20 cached peers, yet it
-            // must bump `profileRefreshGeneration` once so currently visible
-            // views re-read and trigger lazy hydration for only visible rows.
+            // must bump `profileRefreshGeneration` once and invalidate per-ID
+            // observers so currently visible views re-read and trigger lazy
+            // hydration for only visible rows.
             #expect(appState.profileRefreshGeneration == generationBeforeResume + 1)
+            #expect(targetInvalidations.withLock { $0 } == 1)
             #expect(store.queuedProfileProjectionLoadIDs.isEmpty)
             #expect(store.profileProjectionLoadTask == nil)
             #expect(store.staleProfileProjectionIDs.count == 20)
 
             // Reading one visible peer returns warm cached data immediately and
             // lazily queues a refresh for ONLY that peer.
-            let target = peers[0]
             appState.setAppSceneActive(false)
             #expect(store.knownDisplayName(forAccountIdHex: target) == "Warm 00")
             #expect(store.queuedProfileProjectionLoadIDs == [target])
@@ -283,5 +293,358 @@ struct AppStateProfileQueueTests {
             // All 12 changed entries in one batch must emit a single generation bump.
             #expect(appState.profileRefreshGeneration == generationBefore + 1)
         }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func nameOnlyProjectionSchedulesBoundedRefreshAndRecoversPictureWithoutRestart() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            var currentNow = ContinuousClock.now
+            let peer = hex("91")
+            var currentPicture: String?
+            var refreshCalls = 0
+            let store = ProfileStore(
+                now: { currentNow },
+                loadProjections: { _, requests in
+                    Dictionary(uniqueKeysWithValues: requests.map { req in
+                        (
+                            req.accountIdHex,
+                            ProfileDisplayProjection(
+                                profile: UserProfileMetadataFfi(
+                                    name: "Alice",
+                                    displayName: "Alice",
+                                    about: nil,
+                                    picture: currentPicture,
+                                    banner: nil,
+                                    nip05: nil,
+                                    lud16: nil
+                                ),
+                                projectedName: "Alice",
+                                localAccountLabel: nil
+                            )
+                        )
+                    })
+                },
+                relayTransport: ProfileStore.RelayRefreshTransport(
+                    bootstrapRelays: { _, _ in ["wss://bootstrap.example"] },
+                    classifyRelayEndpoints: { _, candidates in Self.allowedClassifications(candidates) },
+                    cachedTargetRelays: { _, _ in [] },
+                    refreshProfile: { _, _, _ in refreshCalls += 1 },
+                    refreshTargetRelays: { _, _, _ in [] }
+                )
+            )
+            store.appState = appState
+
+            // Initial invite/direct-peer warming loads a name-only projection and
+            // schedules a single deduplicated relay refresh even though hasRemoteIdentity is true.
+            store.warmProfileProjection(forAccountIdHex: peer, refreshAfterLoad: true)
+            _ = store.knownDisplayName(forAccountIdHex: peer)
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually {
+                store.profileProjectionLoadTask == nil
+                    && store.profileFetchQueueTask == nil
+                    && refreshCalls == 1
+            }
+
+            // A genuinely pictureless profile enters bounded backoff and does not
+            // re-enqueue on repeated renders during cooldown.
+            #expect(store.knownDisplayName(forAccountIdHex: peer) == "Alice")
+            #expect(store.avatarURL(forAccountIdHex: peer) == nil)
+            #expect(store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+            for _ in 0..<5 {
+                #expect(store.avatarURL(forAccountIdHex: peer) == nil)
+            }
+            #expect(store.queuedProfileFetchIDs.isEmpty)
+            #expect(refreshCalls == 1)
+
+            // Once cooldown expires and the contact publishes a picture, a visible
+            // read recovers it without an account switch or restart.
+            let generationBeforeRecovery = appState.profileRefreshGeneration
+            currentPicture = "https://example.com/alice-v1.png"
+            currentNow = currentNow.advanced(by: ProfileStore.initialNegativeRefreshCooldown)
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually {
+                store.profileFetchQueueTask == nil && refreshCalls == 2
+            }
+
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/alice-v1.png")
+            #expect(appState.profileRefreshGeneration > generationBeforeRecovery)
+            #expect(!store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+            #expect(store.isProfileFresh(forAccountIdHex: peer))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func staleCompleteProfileRefreshesForChangedURLAndRemovalWhileRetainingValidPixelsOnTransientFailure() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            var currentNow = ContinuousClock.now
+            let peer = hex("92")
+            var currentPicture: String? = "https://example.com/v1.png"
+            var shouldFailRefresh = false
+            var refreshCalls = 0
+            let store = ProfileStore(
+                now: { currentNow },
+                loadProjections: { _, requests in
+                    Dictionary(uniqueKeysWithValues: requests.map { req in
+                        (
+                            req.accountIdHex,
+                            ProfileDisplayProjection(
+                                profile: UserProfileMetadataFfi(
+                                    name: "Bob",
+                                    displayName: "Bob",
+                                    about: nil,
+                                    picture: currentPicture,
+                                    banner: nil,
+                                    nip05: nil,
+                                    lud16: nil
+                                ),
+                                projectedName: "Bob",
+                                localAccountLabel: nil
+                            )
+                        )
+                    })
+                },
+                relayTransport: ProfileStore.RelayRefreshTransport(
+                    bootstrapRelays: { _, _ in ["wss://bootstrap.example"] },
+                    classifyRelayEndpoints: { _, candidates in Self.allowedClassifications(candidates) },
+                    cachedTargetRelays: { _, _ in ["wss://target.example"] },
+                    refreshProfile: { _, _, _ in
+                        refreshCalls += 1
+                        if shouldFailRefresh {
+                            throw SimulatedRelayError.timedOut
+                        }
+                    },
+                    refreshTargetRelays: { _, _, _ in
+                        if shouldFailRefresh {
+                            throw SimulatedRelayError.timedOut
+                        }
+                        return ["wss://target.example"]
+                    }
+                )
+            )
+            store.appState = appState
+
+            // Initial load fetches once and marks the complete profile fresh.
+            store.warmProfileProjection(forAccountIdHex: peer, refreshAfterLoad: true)
+            try await eventually {
+                store.profileProjectionLoadTask == nil
+                    && store.profileFetchQueueTask == nil
+                    && refreshCalls == 1
+            }
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v1.png")
+            #expect(store.isProfileFresh(forAccountIdHex: peer))
+
+            // Reads inside freshProfileTTL do not re-fetch.
+            for _ in 0..<4 {
+                #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v1.png")
+            }
+            #expect(refreshCalls == 1)
+
+            // After freshness expires, a transient failure retains the valid cached
+            // avatar URL and does not enter negative backoff.
+            currentNow = currentNow.advanced(by: ProfileStore.freshProfileTTL)
+            shouldFailRefresh = true
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually { store.profileFetchQueueTask == nil && refreshCalls == 2 }
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v1.png")
+            #expect(!store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+
+            // When connectivity recovers with a changed URL, the projection updates.
+            shouldFailRefresh = false
+            currentPicture = "https://example.com/v2.png"
+            let generationBeforeChange = appState.profileRefreshGeneration
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually { store.profileFetchQueueTask == nil && refreshCalls == 3 }
+            #expect(store.avatarURL(forAccountIdHex: peer)?.absoluteString == "https://example.com/v2.png")
+            #expect(appState.profileRefreshGeneration > generationBeforeChange)
+
+            // Deliberate picture removal clears avatarURL and transitions to bounded backoff.
+            currentNow = currentNow.advanced(by: ProfileStore.freshProfileTTL)
+            currentPicture = nil
+            let generationBeforeRemoval = appState.profileRefreshGeneration
+            _ = store.avatarURL(forAccountIdHex: peer)
+            try await eventually { store.profileFetchQueueTask == nil && refreshCalls == 4 }
+            #expect(store.avatarURL(forAccountIdHex: peer) == nil)
+            #expect(appState.profileRefreshGeneration > generationBeforeRemoval)
+            #expect(store.isInNegativeRefreshCooldown(forAccountIdHex: peer))
+            #expect(!store.isProfileFresh(forAccountIdHex: peer))
+
+            // Account removal and sign-out clear freshness tracking cleanly.
+            store.freshProfileRefreshTimestamps[peer] = currentNow
+            store.clearForAccountRemoval(accountIdHex: peer)
+            #expect(store.freshProfileRefreshTimestamps[peer] == nil)
+            store.freshProfileRefreshTimestamps[peer] = currentNow
+            store.clearForSignOut()
+            #expect(store.freshProfileRefreshTimestamps.isEmpty)
+        }
+    }
+
+    @Test func perIDProfileSignalsIsolateUpdatesBetweenDistinctAccounts() throws {
+        let suiteName = "ProfileSignalIsolation.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let appState = AppState.test()
+        appState.profileStore.contactNicknameDefaults = defaults
+        let peerA = hex("a1")
+        let peerB = hex("b2")
+        let localHex = hex("c3")
+
+        let aInvalidations = Mutex(0)
+        let bInvalidations = Mutex(0)
+        withObservationTracking {
+            _ = appState.cachedKnownDisplayName(forAccountIdHex: peerA)
+            _ = appState.cachedProfile(forAccountIdHex: peerA)
+        } onChange: {
+            aInvalidations.withLock { $0 += 1 }
+        }
+        withObservationTracking {
+            _ = appState.cachedKnownDisplayName(forAccountIdHex: peerB)
+            _ = appState.cachedProfile(forAccountIdHex: peerB)
+        } onChange: {
+            bInvalidations.withLock { $0 += 1 }
+        }
+
+        let generationBefore = appState.profileRefreshGeneration
+        appState.seedDiscoveredProfile(
+            UserProfileMetadataFfi(
+                name: nil,
+                displayName: "Alice",
+                about: nil,
+                picture: nil,
+                banner: nil,
+                nip05: nil,
+                lud16: nil
+            ),
+            forAccountIdHex: peerA
+        )
+
+        #expect(aInvalidations.withLock { $0 } == 1)
+        #expect(bInvalidations.withLock { $0 } == 0)
+        #expect(appState.profileRefreshGeneration == generationBefore + 1)
+        #expect(appState.cachedKnownDisplayName(forAccountIdHex: peerA) == "Alice")
+
+        // Local account label updates invalidate only the affected account.
+        let localInvalidations = Mutex(0)
+        withObservationTracking {
+            _ = appState.cachedKnownDisplayName(forAccountIdHex: localHex)
+        } onChange: {
+            localInvalidations.withLock { $0 += 1 }
+        }
+        appState.accountStore.accounts = [accountSummary("My Profile", byte: "c3")]
+        appState.updateProfileProjectionLocalAccountLabels()
+
+        #expect(localInvalidations.withLock { $0 } == 1)
+        #expect(bInvalidations.withLock { $0 } == 0)
+        #expect(appState.cachedKnownDisplayName(forAccountIdHex: localHex) == "My Profile")
+
+        // Removing one account invalidates only that account's signal.
+        let removalInvalidations = Mutex(0)
+        withObservationTracking {
+            _ = appState.cachedKnownDisplayName(forAccountIdHex: localHex)
+        } onChange: {
+            removalInvalidations.withLock { $0 += 1 }
+        }
+        appState.profileStore.clearForAccountRemoval(accountIdHex: localHex)
+
+        #expect(removalInvalidations.withLock { $0 } == 1)
+        #expect(bInvalidations.withLock { $0 } == 0)
+    }
+
+    @Test func perIDProfileSignalsInvalidateOnNicknamesAndSignOut() throws {
+        let suiteName = "ProfileSignalNicknames.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let appState = AppState.test()
+        appState.profileStore.contactNicknameDefaults = defaults
+        let owner = accountSummary("me", byte: "aa")
+        appState.accountStore.accounts = [owner]
+        appState.activeAccountRef = owner.label
+
+        let peerA = hex("a1")
+        let peerB = hex("b2")
+
+        // With zero nicknames (empty fast path), setting the first nickname for
+        // peerA must still wake peerA's observer without waking peerB's.
+        let aFirstNickname = Mutex(0)
+        let bFirstNickname = Mutex(0)
+        withObservationTracking {
+            _ = appState.contactNickname(forAccountIdHex: peerA)
+        } onChange: {
+            aFirstNickname.withLock { $0 += 1 }
+        }
+        withObservationTracking {
+            _ = appState.contactNickname(forAccountIdHex: peerB)
+        } onChange: {
+            bFirstNickname.withLock { $0 += 1 }
+        }
+
+        appState.setContactNickname("Bestie", forAccountIdHex: peerA)
+        #expect(aFirstNickname.withLock { $0 } == 1)
+        #expect(bFirstNickname.withLock { $0 } == 0)
+        #expect(appState.contactNickname(forAccountIdHex: peerA) == "Bestie")
+
+        // Clearing peerA's nickname wakes peerA without waking peerB.
+        let aClearNickname = Mutex(0)
+        withObservationTracking {
+            _ = appState.contactNickname(forAccountIdHex: peerA)
+        } onChange: {
+            aClearNickname.withLock { $0 += 1 }
+        }
+        appState.setContactNickname("", forAccountIdHex: peerA)
+        #expect(aClearNickname.withLock { $0 } == 1)
+        #expect(bFirstNickname.withLock { $0 } == 0)
+        #expect(appState.contactNickname(forAccountIdHex: peerA) == nil)
+
+        // Clearing all nicknames for an owner invalidates mounted observers.
+        appState.setContactNickname("Friend", forAccountIdHex: peerA)
+        let aBulkClear = Mutex(0)
+        let bBulkClear = Mutex(0)
+        withObservationTracking {
+            _ = appState.contactNickname(forAccountIdHex: peerA)
+        } onChange: {
+            aBulkClear.withLock { $0 += 1 }
+        }
+        withObservationTracking {
+            _ = appState.contactNickname(forAccountIdHex: peerB)
+        } onChange: {
+            bBulkClear.withLock { $0 += 1 }
+        }
+        appState.profileStore.clearContactNicknames(ownerAccountIdHex: owner.accountIdHex)
+        #expect(aBulkClear.withLock { $0 } == 1)
+        #expect(bBulkClear.withLock { $0 } == 1)
+
+        // Full sign-out bumps every active signal before dropping it so mounted
+        // views invalidate and re-subscribe cleanly.
+        let signOutInvalidations = Mutex(0)
+        withObservationTracking {
+            _ = appState.cachedKnownDisplayName(forAccountIdHex: peerA)
+        } onChange: {
+            signOutInvalidations.withLock { $0 += 1 }
+        }
+        appState.profileStore.clearForSignOut()
+        #expect(signOutInvalidations.withLock { $0 } == 1)
+
+        let postSignOutInvalidations = Mutex(0)
+        withObservationTracking {
+            _ = appState.cachedKnownDisplayName(forAccountIdHex: peerA)
+        } onChange: {
+            postSignOutInvalidations.withLock { $0 += 1 }
+        }
+        appState.seedDiscoveredProfile(
+            UserProfileMetadataFfi(
+                name: nil,
+                displayName: "After Sign Out",
+                about: nil,
+                picture: nil,
+                banner: nil,
+                nip05: nil,
+                lud16: nil
+            ),
+            forAccountIdHex: peerA
+        )
+        #expect(postSignOutInvalidations.withLock { $0 } == 1)
     }
 }

@@ -5,6 +5,7 @@ import UIKit
 import AVFoundation
 import Combine
 import Synchronization
+import ImageIO
 import UniformTypeIdentifiers
 @testable import whitenoise_ios
 @testable import MarmotKit
@@ -53,6 +54,26 @@ struct MediaAttachmentPolicyTests {
             MediaAttachmentPolicy.fileExtension(for: "application/pdf", fileName: "a.md/")
                 == MediaAttachmentPolicy.fileExtension(for: "text/markdown")
         )
+    }
+
+    /// Only a peer's images are held to the common photo formats: the user's
+    /// own pick still decodes from anything ImageIO reads.
+    @MainActor @Test func userPickedTIFFStillBecomesAnImageDraft() throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 20)).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 20))
+        }
+        let cgImage = try #require(image.cgImage)
+        let tiff = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(tiff, UTType.tiff.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        #expect(CGImageDestinationFinalize(destination))
+
+        let attachment = try MediaDraftProcessor.attachment(
+            from: tiff as Data, fileName: "scan.tiff", typeIdentifier: UTType.tiff.identifier
+        )
+
+        #expect(attachment.kind == .image)
     }
 
     @Test func genericDraftPreservesNonImageBytesForUpload() throws {

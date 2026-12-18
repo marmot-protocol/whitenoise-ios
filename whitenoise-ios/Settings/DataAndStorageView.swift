@@ -6,7 +6,7 @@ import SwiftUI
 struct DataAndStorageView: View {
     @State private var quality = MediaQualityStore.quality()
     @State private var store = MediaAutoDownloadStore.shared
-    @State private var remoteGIFStore = RemoteGIFLoadingStore.shared
+    @State private var lockdownMode = LockdownModeStore.shared
     @AccessibilityFocusState(for: .voiceOver) private var focusedAutoDownload: AutoDownloadFocus?
 
     private enum AutoDownloadFocus: Hashable {
@@ -17,6 +17,20 @@ struct DataAndStorageView: View {
     var body: some View {
         Form {
             Section {
+                NavigationLink {
+                    MediaAutoLoadScopePickerView(
+                        title: L10n.string("Chat Attachments"),
+                        footer: L10n.string("Choose whose photos, audio, videos, and files download automatically using the rules below. Media from others can always be downloaded by tapping it."),
+                        selection: lockdownMode.attachmentScope,
+                        onSelect: { lockdownMode.setAttachmentScope($0) }
+                    )
+                } label: {
+                    LabeledContent(
+                        "Chat Attachments",
+                        value: MediaAutoLoadPresentation.scopeTitle(lockdownMode.attachmentScope)
+                    )
+                }
+
                 ForEach(MediaAutoDownloadType.allCases, id: \.self) { type in
                     NavigationLink {
                         AutoDownloadLevelView(type: type, title: typeTitle(type), store: store)
@@ -24,13 +38,16 @@ struct DataAndStorageView: View {
                         HStack {
                             Text(typeTitle(type))
                             Spacer()
-                            Text(Self.levelTitle(store.matrix.level(for: type)))
+                            Text(store.isRestrictedByLockdownMode
+                                 ? L10n.string("Off")
+                                 : Self.levelTitle(store.matrix.level(for: type)))
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .disabled(store.isRestrictedByLockdownMode)
                     .accessibilityFocused($focusedAutoDownload, equals: .media(type))
                 }
-                if store.matrix != .defaultMatrix {
+                if !store.isRestrictedByLockdownMode, store.matrix != .defaultMatrix {
                     Button {
                         if focusedAutoDownload == .reset {
                             focusedAutoDownload = .media(.image)
@@ -44,21 +61,7 @@ struct DataAndStorageView: View {
             } header: {
                 Text("Auto-Download")
             } footer: {
-                Text("Media that doesn’t download automatically can be downloaded by tapping it.")
-            }
-
-            Section {
-                WNToggle(
-                    "Automatically Load Remote GIFs",
-                    isOn: Binding(
-                        get: { remoteGIFStore.automaticallyLoads },
-                        set: { remoteGIFStore.setAutomaticallyLoads($0) }
-                    )
-                )
-            } header: {
-                Text("Remote Media")
-            } footer: {
-                Text("Loading GIFs shares your IP address and the requested GIF with GIPHY. When off, tap a GIF to load it.")
+                Text(autoDownloadFooterText)
             }
 
             Section {
@@ -72,10 +75,37 @@ struct DataAndStorageView: View {
             } footer: {
                 Text("Set the quality of photos and voice notes you send.")
             }
+
+            Section {
+                NavigationLink {
+                    ManageStorageView()
+                } label: {
+                    Label("Manage Storage", systemImage: "internaldrive")
+                }
+                .accessibilityIdentifier("settings.manageStorage")
+            } header: {
+                Text("Storage")
+            } footer: {
+                Text("View storage used by this profile, change how long media is kept, or clear cached pictures.")
+            }
         }
         .productScreen(.settings, section: .storage)
-        .localizedNavigationTitle("Data Usage")
+        .localizedNavigationTitle("Data & Storage")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var autoDownloadFooterText: String {
+        switch lockdownMode.attachmentScope {
+        case .off:
+            if lockdownMode.isEnabled {
+                return L10n.string("Automatic downloads default to Off while Lockdown Mode is on. Choose Contacts or Accepted Chats above, or tap media in a chat to download it.")
+            }
+            return L10n.string("Automatic downloads are turned off. Choose Contacts or Accepted Chats above, or tap media in a chat to download it.")
+        case .contacts:
+            return L10n.string("Applies to people you follow and accepted 1-on-1 chats. Media from others can be downloaded by tapping it.")
+        case .acceptedChats:
+            return L10n.string("Media that doesn’t download automatically can be downloaded by tapping it.")
+        }
     }
 
     /// Shares choice labels with the picker; Wi-Fi Only also excludes metered connections.

@@ -448,7 +448,7 @@ struct TimelineProjectionBoundaryTests {
         let cache = CountingConversationMediaCache()
         cache.cachedDataToReturn = Data([1])
         var downloads = 0
-        let downloader = ConversationMediaDownloader(cache: cache, downloadMedia: { _, _, _, _ in
+        let downloader = ConversationMediaDownloader(cache: cache, downloadMedia: { _, _, _, _, _ in
             downloads += 1
             throw AttachmentReadError.unavailable
         })
@@ -472,16 +472,18 @@ struct TimelineProjectionBoundaryTests {
             localData: nil
         )
         media.demand = .explicit
+        media.ownerMessageIdHex = "message-a"
         let cached = CountingConversationMediaCache()
         let downloaded = DownloadMediaSpy(data: downloadedData)
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -499,6 +501,7 @@ struct TimelineProjectionBoundaryTests {
             #expect(cached.storedSourceEpochs == [reference.sourceEpoch])
             #expect(downloaded.accountRefs == ["account-a"])
             #expect(downloaded.groupIds == [testGroupId])
+            #expect(downloaded.messageIds == ["message-a"])
             #expect(downloaded.referenceHashes == [reference.plaintextSha256])
             #expect(downloaded.sourceEpochs == [reference.sourceEpoch])
         }
@@ -516,16 +519,18 @@ struct TimelineProjectionBoundaryTests {
             localData: nil
         )
         media.demand = .explicit
+        media.ownerMessageIdHex = "message-a"
         let cached = CountingConversationMediaCache()
         let downloaded = DownloadMediaSpy(data: Data([0xff]))
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -560,11 +565,12 @@ struct TimelineProjectionBoundaryTests {
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -595,11 +601,12 @@ struct TimelineProjectionBoundaryTests {
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["10.0.0.5"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -614,19 +621,24 @@ struct TimelineProjectionBoundaryTests {
         #expect(downloaded.referenceHashes.isEmpty)
     }
 
-    @Test func mediaUploadIntegrityDropsMismatchedReferences() async {
-        let acceptedData = Data([0x01, 0x02])
-        let rejectedData = Data([0x03, 0x04])
-        let acceptedReference = mediaReference(sourceEpoch: 7, plaintext: acceptedData)
-        let rejectedReference = mediaReference(sourceEpoch: 8, plaintext: Data([0xff]))
+    @Test func mediaUploadIntegrityKeepsRewrittenReferencesWithoutMarkingThemCacheable() async {
+        let unchangedData = Data([0x01, 0x02])
+        let rewrittenData = Data([0x03, 0x04])
+        let unchangedReference = mediaReference(sourceEpoch: 7, plaintext: unchangedData)
+        let rewrittenReference = mediaReference(sourceEpoch: 8, plaintext: Data([0xff]))
 
         let verified = await MediaUploadIntegrity.verifiedAttachments(
-            plaintexts: [acceptedData, rejectedData],
-            references: [acceptedReference, rejectedReference]
+            plaintexts: [unchangedData, rewrittenData],
+            references: [unchangedReference, rewrittenReference]
         )
 
-        #expect(verified.map(\.data) == [acceptedData])
-        #expect(verified.map(\.reference.plaintextSha256) == [acceptedReference.plaintextSha256])
+        #expect(verified.map(\.index) == [0, 1])
+        #expect(verified.map(\.data) == [unchangedData, rewrittenData])
+        #expect(verified.map(\.reference.plaintextSha256) == [
+            unchangedReference.plaintextSha256,
+            rewrittenReference.plaintextSha256,
+        ])
+        #expect(verified.map(\.matchesLocalPlaintext) == [true, false])
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -642,17 +654,19 @@ struct TimelineProjectionBoundaryTests {
             localData: nil
         )
         media.demand = .explicit
+        media.ownerMessageIdHex = "message-a"
         let cached = CountingConversationMediaCache()
         cached.cachedDataToReturn = Data([0xff])
         let downloaded = DownloadMediaSpy(data: downloadedData)
         let downloader = ConversationMediaDownloader(
             cache: cached,
             locatorResolver: { _ in ["93.184.216.34"] },
-            downloadMedia: { client, accountRef, groupIdHex, reference in
+            downloadMedia: { client, accountRef, groupIdHex, messageIdHex, reference in
                 try await downloaded.download(
                     client: client,
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex,
                     reference: reference
                 )
             }
@@ -720,6 +734,7 @@ struct TimelineProjectionBoundaryTests {
             localData: nil
         )
         media.demand = .explicit
+        media.ownerMessageIdHex = "download-purge-msg"
         let cached = CountingConversationMediaCache()
         cached.invalidatesDuringStore = true
         let downloaded = DownloadMediaSpy(data: data)
@@ -736,7 +751,39 @@ struct TimelineProjectionBoundaryTests {
                 try await downloader.data(for: media, groupIdHex: testGroupId, appState: appState)
             }
             #expect(cached.storedPayloads.isEmpty)
+            #expect(downloaded.messageIds == ["download-purge-msg"])
             #expect(downloaded.referenceHashes == [reference.plaintextSha256])
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func mediaDownloaderFailsClosedWhenLegacyMessageIdIsMissing() async throws {
+        let data = Data([0x05, 0x06])
+        let reference = mediaReference(sourceEpoch: 7, plaintext: data)
+        var media = MessageMediaAttachment(
+            id: "orphan-attachment",
+            reference: reference,
+            fileName: reference.fileName,
+            mediaType: reference.mediaType,
+            dim: nil,
+            localData: nil
+        )
+        media.demand = .explicit
+        let cached = CountingConversationMediaCache()
+        let downloaded = DownloadMediaSpy(data: data)
+        let downloader = ConversationMediaDownloader(
+            cache: cached,
+            locatorResolver: { _ in ["93.184.216.34"] },
+            downloadMedia: downloaded.download
+        )
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            appState.activeAccountRef = "account-a"
+
+            await #expect(throws: AttachmentReadError.unavailable) {
+                _ = try await downloader.data(for: media, groupIdHex: testGroupId, appState: appState)
+            }
+            #expect(downloaded.messageIds.isEmpty)
         }
     }
 
@@ -933,6 +980,7 @@ private final class DownloadMediaSpy {
     let data: Data
     private(set) var accountRefs: [String] = []
     private(set) var groupIds: [String] = []
+    private(set) var messageIds: [String] = []
     private(set) var referenceHashes: [String] = []
     private(set) var sourceEpochs: [UInt64] = []
 
@@ -944,18 +992,27 @@ private final class DownloadMediaSpy {
         client: MarmotClient,
         accountRef: String,
         groupIdHex: String,
+        messageIdHex: String,
         reference: MediaAttachmentReferenceFfi
     ) async throws -> MediaDownloadResultFfi {
         _ = client
         accountRefs.append(accountRef)
         groupIds.append(groupIdHex)
+        messageIds.append(messageIdHex)
         referenceHashes.append(reference.plaintextSha256)
         sourceEpochs.append(reference.sourceEpoch)
         return MediaDownloadResultFfi(
             plaintext: data,
             fileName: reference.fileName,
             mediaType: reference.mediaType,
-            sizeBytes: UInt64(data.count)
+            sizeBytes: UInt64(data.count),
+            verification: AttachmentVerificationFfi(
+                kind: .unknown,
+                declaredMediaType: reference.mediaType,
+                declaredMatch: .unrecognized,
+                openClass: .document,
+                fileName: reference.fileName
+            )
         )
     }
 }

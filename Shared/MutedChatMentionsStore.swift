@@ -24,7 +24,7 @@ nonisolated enum MutedChatMentionsStore {
     /// The shared App Group suite, or `nil` when it cannot be resolved. Never
     /// fall back to another domain the main app never wrote.
     static var defaults: UserDefaults? {
-        UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
+        AppContainerConfig.sharedUserDefaults
     }
 
     static func mentionsBreakThroughMute(defaults: UserDefaults) -> Bool {

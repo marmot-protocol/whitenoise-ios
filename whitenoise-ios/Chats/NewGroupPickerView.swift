@@ -112,11 +112,12 @@ struct NewGroupPickerView: View {
     }
 
     private var selectedAccountIds: Set<String> {
-        Set(model.groupSelection.members.map { $0.accountIdHex.lowercased() })
+        model.groupSelection.selectedAccountIds
     }
 
     private var peopleSection: some View {
-        let candidates = browseResults
+        let candidates = model.groupBrowseResults(using: appState)
+        let hasSearchQuery = RecipientSearch.hasQuery(model.groupQuery.text)
         return RecipientPeopleSection(
             state: .resolve(
                 candidateCount: candidates.count,
@@ -130,25 +131,11 @@ struct NewGroupPickerView: View {
             onRetryLoad: {
                 Task { await model.directory.load(using: appState, force: true) }
             },
-            row: memberRow
+            row: { memberRow($0, hasSearchQuery: hasSearchQuery) }
         )
     }
 
-    private var browseResults: [RecipientCandidate] {
-        let known = RecipientSearch.browse(
-            model.directory.candidates,
-            query: model.groupQuery.text,
-            excludedAccountIds: model.excludedAccountIds(using: appState),
-            fields: { model.directory.matchFields(for: $0) }
-        )
-        return RecipientSearch.merge(
-            known: known,
-            discovered: model.groupUserSearch.candidates,
-            excludedAccountIds: model.excludedAccountIds(using: appState)
-        )
-    }
-
-    private func memberRow(_ candidate: RecipientCandidate) -> some View {
+    private func memberRow(_ candidate: RecipientCandidate, hasSearchQuery: Bool) -> some View {
         let isSelected = model.groupSelection.isSelected(accountIdHex: candidate.accountIdHex)
         return Button {
             model.toggleSelection(of: candidate, using: appState)
@@ -158,7 +145,7 @@ struct NewGroupPickerView: View {
                 profileOverride: candidate.searchProfile,
                 searchContext: RecipientSearch.resultContext(
                     for: candidate,
-                    query: model.groupQuery.text
+                    hasQuery: hasSearchQuery
                 )
             ) {
                 RecipientSelectionIndicator(isSelected: isSelected)

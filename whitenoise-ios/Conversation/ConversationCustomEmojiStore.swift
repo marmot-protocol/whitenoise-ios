@@ -33,6 +33,7 @@ final class ConversationCustomEmojiStore {
     private let loadData: LoadData
     private let decode: Decode
     private let resolveReaction: ResolveReaction
+    private let lockdownMode: LockdownModeStore
 
     private var scope: CustomEmojiScope?
     private var images: [CustomEmojiImageKey: UIImage] = [:]
@@ -46,12 +47,14 @@ final class ConversationCustomEmojiStore {
         decode: @escaping Decode = { data, pixelSize, scale in
             await MessageMediaThumbnailDecoder.image(data: data, maxPixelSize: pixelSize, scale: scale)
         },
-        resolveReaction: @escaping ResolveReaction = { _, _ in nil }
+        resolveReaction: @escaping ResolveReaction = { _, _ in nil },
+        lockdownMode: LockdownModeStore? = nil
     ) {
         self.scopeProvider = scopeProvider
         self.loadData = loadData
         self.decode = decode
         self.resolveReaction = resolveReaction
+        self.lockdownMode = lockdownMode ?? .shared
     }
 
     /// The scope images are currently shown under. Reading it from a view body
@@ -62,7 +65,8 @@ final class ConversationCustomEmojiStore {
     /// it was decoded under.
     func inlineImage(for item: MessageMediaAttachment, pixelSize: Int, scale: CGFloat,
                      policyRevision: String) async -> (key: CustomEmojiImageKey, image: UIImage)? {
-        guard item.isImage, item.rejectionKind == nil, let reference = item.reference,
+        guard lockdownMode.attachmentScope != .off,
+              item.isImage, item.rejectionKind == nil, let reference = item.reference,
               let scope = syncedScope() else { return nil }
         let key = CustomEmojiImageKey(scope: scope, itemID: item.id, pixelSize: pixelSize)
         if let cached = images[key] { return (key, cached) }

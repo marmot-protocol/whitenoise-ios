@@ -43,6 +43,9 @@ struct ProfileContentView: View {
     var profileOverride: UserProfileMetadataFfi?
     var isSearchPreview = false
     var showsMessageAction = true
+    /// False when opened from an unaccepted invite whose pictures the user
+    /// hasn't loaded: the inviter chose who appears there.
+    var allowsRemoteAvatars = true
     var onFollowChanged: ((Bool) -> Void)?
     var onOpenConversation: ((String) -> Void)?
 
@@ -52,10 +55,35 @@ struct ProfileContentView: View {
     @State private var blockedUsers = BlockedUsersModel()
     @State private var blockReload = 0
     @State private var showsAvatarViewer = false
+    @State private var lockdownMode = LockdownModeStore.shared
 
     var body: some View {
         List {
             headerSection
+
+            if let hex = model.hex {
+                let keyAlerts = appState.peerPqKeyAlerts.alerts(forPeerAccountIdHex: hex)
+                if !keyAlerts.isEmpty {
+                    Section("Security Alert") {
+                        ForEach(keyAlerts, id: \.self) { alert in
+                            let alertID = PeerPqKeyAlertPresentation.alertID(alert)
+                            PeerPqKeyAlertBanner(
+                                alert: alert,
+                                peerName: title,
+                                isBusy: appState.peerPqKeyAlerts.busyAlertIDs.contains(alertID),
+                                onConfirm: {
+                                    Task { _ = await appState.peerPqKeyAlerts.confirm(alert, using: appState) }
+                                },
+                                onDismiss: {
+                                    Task { _ = await appState.peerPqKeyAlerts.dismiss(alert, using: appState) }
+                                }
+                            )
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                }
+            }
 
             if let prompt = model.startPrompt {
                 StartChatPromptSection(
@@ -83,6 +111,7 @@ struct ProfileContentView: View {
                 using: appState,
                 refreshProfile: !isSearchPreview
             )
+            await appState.peerPqKeyAlerts.refresh(using: appState)
         }
         .task(id: "\(model.hex ?? "")/\(declaredNip05 ?? "")") { await model.verifyDeclaredNip05(declaredNip05) }
         .task(id: blockSubscriptionKey) {
@@ -141,14 +170,30 @@ struct ProfileContentView: View {
                 bottomPadding: 0,
                 showsIdentityValues: about == nil
             ) { size in
-                Button {
-                    showsAvatarViewer = true
-                } label: {
-                    profileAvatar.frame(width: size, height: size)
+                if isAvatarSuppressedByLockdown {
+                    Button {
+                        appState.avatarManualReveals.revealProfile(
+                            account: appState.activeAccountRef,
+                            profileAccountIdHex: model.hex
+                        )
+                    } label: {
+                        profileAvatar
+                            .frame(width: size, height: size)
+                            .overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.string("Photo"))
+                    .accessibilityHint(L10n.string("Tap to load"))
+                } else {
+                    Button {
+                        showsAvatarViewer = true
+                    } label: {
+                        profileAvatar.frame(width: size, height: size)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.string("Photo"))
+                    .disabled(profilePictureURL == nil)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.string("Photo"))
-                .disabled(profilePictureURL == nil)
             }
             .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
                 profileAvatar.frame(width: size, height: size)
@@ -163,8 +208,30 @@ struct ProfileContentView: View {
         .listRowInsets(EdgeInsets())
     }
 
+    /// A blocked person's picture is never fetched, so wait for this account's
+    /// block list to say.
     private var profilePictureURL: URL? {
-        ContentSanitizer.imageURL(effectiveProfile?.picture)
+        guard allowsRemoteAvatars, let hex = model.hex else { return nil }
+        if isBlockablePeer {
+            guard let blocked = blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
+                  !blocked.contains(hex.lowercased())
+            else { return nil }
+        }
+        return ContentSanitizer.imageURL(effectiveProfile?.picture)
+    }
+
+    private var isAvatarSuppressedByLockdown: Bool {
+        guard profilePictureURL != nil else { return false }
+        let revealed = appState.avatarManualReveals.isProfileRevealed(
+            account: appState.activeAccountRef,
+            profileAccountIdHex: model.hex
+        )
+        return !lockdownMode.allowsAvatar(
+            viewerAccountKey: appState.activeAccountRef,
+            viewerAccountIdHex: appState.activeAccount?.accountIdHex,
+            ownerAccountIdHex: model.hex,
+            isManuallyRevealed: revealed
+        )
     }
 
     private var profileAvatar: some View {

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import MarmotKit
 @testable import whitenoise_ios
@@ -55,7 +56,7 @@ struct AttachmentPolicyBridgeWiringTests {
         #expect(runtime.grants.map(\.generation) == runtime.begun.map(\.generation))
         #expect(runtime.grants.map(\.account) == [Self.alice.accountIdHex, Self.bob.accountIdHex])
         for grant in runtime.grants {
-            #expect(grant.permission == permissions.attachmentPermission(accountID: grant.account))
+            #expect(grant.networkClass == permissions.runtimeNetworkClass)
         }
         #expect(permissions.appliedCount == 1)
     }
@@ -351,19 +352,17 @@ struct AttachmentPolicyBridgeWiringTests {
         #expect(permissions.appliedCount == 1)
     }
 
-    /// Each event grants the preference as it is when the event runs.
+    /// Each event grants the runtime network class as it is when the event runs.
     @Test func aLaterEventGrantsTheChangedPermission() async throws {
         let runtime = FakeAttachmentRuntime(accounts: [Self.alice])
         let permissions = FakePermissionSource()
         let bridge = AttachmentPolicyBridge(permissions: { permissions })
         try await bridge.synchronize(runtime)
-        let changed = AttachmentAutomaticPermissionFfi(images: false, videos: false, audio: false, files: false)
-        permissions.override = changed
+        permissions.networkClass = .restricted
 
         try await bridge.synchronize(runtime)
 
-        #expect(runtime.grants.map(\.permission).last == changed)
-        #expect(runtime.grants.map(\.permission).first != changed)
+        #expect(runtime.grants.map(\.networkClass) == [.unmetered, .restricted])
         #expect(runtime.grants.map(\.generation).last == runtime.begun.map(\.generation).last)
     }
 
@@ -595,6 +594,226 @@ struct AttachmentPolicyBridgeWiringTests {
         #expect(unreadyBridge.isAttached(to: unready))
     }
 
+    @Test func contactsSyncReconcilesTrustedFetchSendersFromFollowsAndAcceptedDirectChats() async throws {
+        let followedPeer = String(repeating: "1", count: 64)
+        let acceptedDMPeer = String(repeating: "2", count: 64)
+        let pendingDMPeer = String(repeating: "3", count: 64)
+        let leftDMPeer = String(repeating: "4", count: 64)
+        let staleTrusted = String(repeating: "5", count: 64)
+
+        let runtime = FakeAttachmentRuntime(accounts: [Self.alice])
+        runtime.followsByAccount[Self.alice.accountIdHex] = [followedPeer]
+        runtime.trustedSendersByAccount[Self.alice.accountIdHex] = [staleTrusted, followedPeer]
+        runtime.presentedChatsByAccount[Self.alice.accountIdHex] = PresentedChatListSnapshotFfi(
+            rows: [
+                presentedDirectRow(groupId: "g1", peerId: acceptedDMPeer, pending: false, membership: .member),
+                presentedDirectRow(groupId: "g2", peerId: pendingDMPeer, pending: true, membership: .member),
+                presentedDirectRow(groupId: "g3", peerId: leftDMPeer, pending: false, membership: .left),
+            ],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        )
+
+        let permissions = FakePermissionSource()
+        permissions.syncsContacts = true
+        let bridge = AttachmentPolicyBridge(permissions: { permissions })
+
+        try await bridge.synchronize(runtime)
+
+        let expectedContacts: Set<String> = [followedPeer, acceptedDMPeer]
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == expectedContacts)
+        #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == expectedContacts)
+    }
+
+    @Test func contactsSyncFailsClosedWhenReadsOrTrustWritesFail() async throws {
+        let initialContact = String(repeating: "1", count: 64)
+        let staleTrusted = String(repeating: "9", count: 64)
+
+        let runtime = FakeAttachmentRuntime(accounts: [Self.alice])
+        runtime.followsByAccount[Self.alice.accountIdHex] = [initialContact]
+        runtime.trustedSendersByAccount[Self.alice.accountIdHex] = [initialContact, staleTrusted]
+        runtime.presentedChatsByAccount[Self.alice.accountIdHex] = PresentedChatListSnapshotFfi(
+            rows: [],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        )
+
+        let permissions = FakePermissionSource()
+        permissions.syncsContacts = true
+        let bridge = AttachmentPolicyBridge(permissions: { permissions })
+
+        // First sync succeeds and populates cached contacts.
+        try await bridge.synchronize(runtime)
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [initialContact])
+        #expect(runtime.grants.count == 1)
+        #expect(bridge.isAttached(to: runtime))
+
+        // 1. Failing follow read fails closed: preserves previous host contacts, skips grant, marks unreconciled.
+        runtime.failingFollows = [Self.alice.accountIdHex]
+        try await bridge.synchronize(runtime)
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [initialContact])
+        #expect(runtime.grants.count == 1)
+        #expect(!bridge.isAttached(to: runtime))
+        runtime.failingFollows = []
+
+        // 2. Failing presented-chat-list read fails closed.
+        runtime.failingPresentedChats = [Self.alice.accountIdHex]
+        try await bridge.synchronize(runtime)
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [initialContact])
+        #expect(runtime.grants.count == 1)
+        #expect(!bridge.isAttached(to: runtime))
+        runtime.failingPresentedChats = []
+
+        // 3. Failing trusted-sender read fails closed.
+        runtime.failingTrustedSendersRead = [Self.alice.accountIdHex]
+        try await bridge.synchronize(runtime)
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [initialContact])
+        #expect(runtime.grants.count == 1)
+        #expect(!bridge.isAttached(to: runtime))
+        runtime.failingTrustedSendersRead = []
+
+        // 4. Failing trusted-sender write (removing a former contact) fails closed and never grants.
+        runtime.followsByAccount[Self.alice.accountIdHex] = []
+        runtime.failingTrustedSendersWrite = [Self.alice.accountIdHex]
+        try await bridge.synchronize(runtime)
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [initialContact])
+        #expect(runtime.grants.count == 1)
+        #expect(!bridge.isAttached(to: runtime))
+
+        // Once the transient failure clears, reconciliation succeeds and revokes the removed contact.
+        runtime.failingTrustedSendersWrite = []
+        try await bridge.synchronize(runtime)
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [])
+        #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == [])
+        #expect(runtime.grants.count == 2)
+        #expect(bridge.isAttached(to: runtime))
+    }
+
+    @Test func refreshContactsIfChangedHandlesUnchangedChangedFailureAndRecovery() async throws {
+        let peerA = String(repeating: "1", count: 64)
+        let peerB = String(repeating: "2", count: 64)
+
+        let runtime = FakeAttachmentRuntime(accounts: [Self.alice])
+        runtime.followsByAccount[Self.alice.accountIdHex] = [peerA]
+        runtime.presentedChatsByAccount[Self.alice.accountIdHex] = PresentedChatListSnapshotFfi(
+            rows: [presentedDirectRow(groupId: "g1", peerId: peerB, pending: false, membership: .member)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        )
+
+        let permissions = FakePermissionSource()
+        permissions.syncsContacts = true
+        let bridge = AttachmentPolicyBridge(permissions: { permissions })
+
+        try await bridge.synchronize(runtime)
+        #expect(runtime.begun.count == 1)
+        #expect(runtime.grants.count == 1)
+        #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == [peerA, peerB])
+
+        // 1. Unchanged contacts: checks accounts without revoking or re-granting.
+        let listingsBeforeUnchanged = runtime.listings
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.listings > listingsBeforeUnchanged)
+        #expect(runtime.begun.count == 1)
+        #expect(runtime.grants.count == 1)
+        #expect(bridge.isAttached(to: runtime))
+
+        // 2. Leaving the direct chat changes the resolved contacts set and triggers a resync.
+        runtime.presentedChatsByAccount[Self.alice.accountIdHex] = PresentedChatListSnapshotFfi(
+            rows: [presentedDirectRow(groupId: "g1", peerId: peerB, pending: false, membership: .left)],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 2)
+        )
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.begun.count == 2)
+        #expect(runtime.grants.count == 2)
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [peerA])
+        #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == [peerA])
+
+        // 3. A read failure during refresh routes through fail-closed revocation (no grant, unreconciled).
+        runtime.failingFollows = [Self.alice.accountIdHex]
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.begun.count == 3)
+        #expect(runtime.grants.count == 2)
+        #expect(!bridge.isAttached(to: runtime))
+        #expect(permissions.syncedContacts[Self.alice.accountIdHex] == [peerA])
+
+        // 4. Once the transient error clears, refresh heals reconciliation even if contacts are unchanged.
+        runtime.failingFollows = []
+        await bridge.refreshContactsIfChanged()?.value
+        #expect(runtime.grants.count == 3)
+        #expect(bridge.isAttached(to: runtime))
+
+        // 5. Leaving MDK `.contacts` scope clears MDK's trustedFetchSenders allowlist.
+        permissions.syncsMDKTrust = false
+        try await bridge.synchronize(runtime)
+        #expect(runtime.trustedSendersByAccount[Self.alice.accountIdHex] == [])
+        #expect(bridge.isAttached(to: runtime))
+    }
+
+    @Test func scopeChangeMidFetchPolicyWritePreservesBaselineAndRestoresIt() async throws {
+        let suite = "AttachmentPolicyBridgeWiringTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let lockdown = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let store = MediaAutoDownloadStore(
+            defaults: defaults,
+            lockdownMode: lockdown,
+            externalContactsSyncNeeded: { false }
+        )
+        store.apply(MediaConnectivityState.Reading(generation: 1, satisfied: true, networks: [.wifi]))
+
+        let runtime = FakeAttachmentRuntime(accounts: [Self.alice])
+        runtime.followsByAccount[Self.alice.accountIdHex] = []
+        runtime.presentedChatsByAccount[Self.alice.accountIdHex] = PresentedChatListSnapshotFfi(
+            rows: [],
+            presentationVersion: PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        )
+        let bridge = AttachmentPolicyBridge(permissions: { store })
+
+        // Switch to `.contacts` and park the write while MDK is writing `.trustedOnly`.
+        lockdown.setAttachmentScope(.contacts)
+        let hold = runtime.hold(.fetchPolicyWrite)
+        let contactsSync = try await start(bridge, runtime)
+        try await hold.entered.wait()
+
+        // While the `.contacts` write is suspended, the user resets back to `.acceptedChats`.
+        lockdown.resetMediaScopes()
+        let restoreSync = try await start(bridge, runtime)
+        try await eventually { runtime.begun.count == 2 }
+        hold.release.signal()
+        try await contactsSync.value
+        try await restoreSync.value
+
+        // The suspended `.contacts` write must NOT have deleted the saved baseline;
+        // the subsequent restore must bring `.allMembers` back.
+        let finalPolicy = try await runtime.automaticFetchPolicy(accountRef: Self.alice.accountIdHex)
+        #expect(finalPolicy.senderAudience == .allMembers)
+        #expect(finalPolicy.remoteAvatars == .always)
+        #expect(finalPolicy.hostPolicy == .trustedServersOnly)
+    }
+
+    private func presentedDirectRow(
+        groupId: String,
+        peerId: String,
+        pending: Bool,
+        membership: SelfMembershipFfi
+    ) -> PresentedChatRowFfi {
+        let row = chatListRow(
+            groupIdHex: groupId,
+            pendingConfirmation: pending,
+            title: "DM",
+            selfMembership: membership,
+            conversationKind: .direct
+        )
+        let presentation = ConversationPresentationFfi(
+            title: .literal(text: "DM"),
+            avatar: .placeholder(stableSeed: peerId, source: .peerFallback),
+            titleSource: .peerProfile,
+            avatarSource: .peerProfile,
+            peerId: peerId,
+            resolution: .lastKnown
+        )
+        return PresentedChatRowFfi(row: row, presentation: presentation, avatarAsset: nil)
+    }
+
     /// Starts `synchronize` and returns once it has scheduled its event. The
     /// bridge schedules synchronously on entry, in the same main-actor job as
     /// the signal, before its first suspension.
@@ -704,12 +923,13 @@ struct AttachmentPolicyBridgeRuntimeStartupTests {
 /// bridge forwards rather than on what MDK would reject.
 @MainActor
 private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
-    enum Step { case listing, read, write, grant }
+    enum Step { case listing, read, write, fetchPolicyWrite, grant }
     enum Checkpoint { case unready, ready, unreadable, cancelled }
     struct Hold { let entered = TestLatch(); let release = TestLatch() }
     struct Begun { let account: String; let generation: String }
     struct Write { let account: String; let policy: AttachmentDownloadPolicyFfi }
-    struct Grant { let account: String; let generation: String; let permission: AttachmentAutomaticPermissionFfi }
+    struct FetchPolicyWrite { let account: String; let policy: AutomaticFetchPolicyFfi }
+    struct Grant { let account: String; let generation: String; let networkClass: RuntimeNetworkClassFfi }
     struct Unreadable: Error {}
     struct RevocationFailed: Error {}
     struct ReadFailed: Error {}
@@ -720,14 +940,23 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
     private let signedOutDuringRevocation: Set<String>
     var failingRevocation: Set<String>
     var failingRead: Set<String> = []
+    var failingFollows: Set<String> = []
+    var failingPresentedChats: Set<String> = []
+    var failingTrustedSendersRead: Set<String> = []
+    var failingTrustedSendersWrite: Set<String> = []
     private let rejectedGrants: Set<String>
     private var stored: [String: AttachmentDownloadPolicyFfi]
+    private var storedFetchPolicies: [String: AutomaticFetchPolicyFfi]
+    var followsByAccount: [String: Set<String>] = [:]
+    var presentedChatsByAccount: [String: PresentedChatListSnapshotFfi] = [:]
+    var trustedSendersByAccount: [String: Set<String>] = [:]
     private var holds: [Step: Hold] = [:]
     private var issued = 0
     private(set) var listings = 0
     private(set) var reads: [String] = []
     private(set) var begun: [Begun] = []
     private(set) var writes: [Write] = []
+    private(set) var fetchPolicyWrites: [FetchPolicyWrite] = []
     private(set) var grants: [Grant] = []
 
     init(accounts: [AccountSummaryFfi], stored: AttachmentDownloadPolicyFfi = attachmentPolicy(),
@@ -736,6 +965,16 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
          rejectedGrants: Set<String> = [], cursorPersistence: CursorPersistenceFfi = .advance) {
         self.accounts = accounts
         self.stored = Dictionary(uniqueKeysWithValues: accounts.map { ($0.accountIdHex, stored) })
+        let defaultFetchPolicy = AutomaticFetchPolicyFfi(
+            images: .always,
+            videos: .unmeteredOnly,
+            audio: .always,
+            files: .never,
+            remoteAvatars: .always,
+            senderAudience: .allMembers,
+            hostPolicy: .trustedServersOnly
+        )
+        self.storedFetchPolicies = Dictionary(uniqueKeysWithValues: accounts.map { ($0.accountIdHex, defaultFetchPolicy) })
         self.checkpoints = checkpoints
         self.signedOutDuringRevocation = signedOutDuringRevocation
         self.failingRevocation = failingRevocation
@@ -785,7 +1024,7 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
         return onboardingCheckpoint(accountID: accountID, ready: ready)
     }
 
-    func beginAttachmentPermissionUpdate(accountRef: String) async throws -> String {
+    func beginNetworkClassUpdate(accountRef: String) async throws -> String {
         if signedOutDuringRevocation.contains(accountRef) { throw MarmotKitError.AttachmentAccountSignedOut }
         if failingRevocation.contains(accountRef) { throw RevocationFailed() }
         issued += 1
@@ -808,25 +1047,79 @@ private final class FakeAttachmentRuntime: AttachmentPolicyRuntime {
         stored[accountRef] = policy
     }
 
-    func setAttachmentAutomaticPermission(accountRef: String, generation: String,
-                                          permission: AttachmentAutomaticPermissionFfi) async throws -> Bool {
+    func automaticFetchPolicy(accountRef: String) async throws -> AutomaticFetchPolicyFfi {
+        try #require(storedFetchPolicies[accountRef])
+    }
+
+    func setAutomaticFetchPolicy(accountRef: String, policy: AutomaticFetchPolicyFfi) async throws {
+        try await pass(.fetchPolicyWrite)
+        fetchPolicyWrites.append(FetchPolicyWrite(account: accountRef, policy: policy))
+        storedFetchPolicies[accountRef] = policy
+    }
+
+    func setRuntimeNetworkClass(accountRef: String, generation: String,
+                                networkClass: RuntimeNetworkClassFfi) async throws -> Bool {
         try await pass(.grant)
-        grants.append(Grant(account: accountRef, generation: generation, permission: permission))
+        grants.append(Grant(account: accountRef, generation: generation, networkClass: networkClass))
         return !rejectedGrants.contains(accountRef)
+    }
+
+    func accountFollows(accountRef: String) async throws -> Set<String> {
+        if failingFollows.contains(accountRef) { throw ReadFailed() }
+        return followsByAccount[accountRef] ?? []
+    }
+
+    func presentedChatList(accountRef: String, includeArchived: Bool) async throws -> PresentedChatListSnapshotFfi {
+        _ = includeArchived
+        if failingPresentedChats.contains(accountRef) { throw ReadFailed() }
+        if let snapshot = presentedChatsByAccount[accountRef] {
+            return snapshot
+        }
+        throw AttachmentReadError.unavailable
+    }
+
+    func trustedFetchSenders(accountRef: String) async throws -> [String] {
+        if failingTrustedSendersRead.contains(accountRef) { throw ReadFailed() }
+        return Array(trustedSendersByAccount[accountRef] ?? [])
+    }
+
+    func setTrustedFetchSender(accountRef: String, publicKeyHex: String, trusted: Bool) async throws -> Bool {
+        if failingTrustedSendersWrite.contains(accountRef) { throw ReadFailed() }
+        var set = trustedSendersByAccount[accountRef] ?? []
+        if trusted {
+            set.insert(publicKeyHex.lowercased())
+        } else {
+            set.remove(publicKeyHex.lowercased())
+        }
+        trustedSendersByAccount[accountRef] = set
+        return true
     }
 }
 
 @MainActor
 private final class FakePermissionSource: AttachmentPermissionSource {
     private(set) var appliedCount = 0
-    /// When set, every account gets this permission.
-    var override: AttachmentAutomaticPermissionFfi?
+    var networkClass: RuntimeNetworkClassFfi = .unmetered
+    var syncsContacts = false
+    var syncsMDKTrust: Bool?
+    private(set) var syncedContacts: [String: Set<String>] = [:]
 
-    /// Differs per account, so a permission forwarded to the wrong account shows.
-    func attachmentPermission(accountID: String) -> AttachmentAutomaticPermissionFfi {
-        if let override { return override }
-        let images = accountID.hasPrefix("a")
-        return AttachmentAutomaticPermissionFfi(images: images, videos: !images, audio: true, files: false)
+    var runtimeNetworkClass: RuntimeNetworkClassFfi { networkClass }
+    var needsContactsSync: Bool { syncsContacts }
+    var needsMDKTrustedSendersSync: Bool { syncsMDKTrust ?? syncsContacts }
+
+    func automaticFetchPolicy(accountID: String, existing: AutomaticFetchPolicyFfi) -> AutomaticFetchPolicyUpdate {
+        _ = accountID
+        return AutomaticFetchPolicyUpdate(policy: existing, clearsBaseline: false)
+    }
+
+    func cachedLockdownContacts(forAccountIdHex accountIdHex: String) -> Set<String>? {
+        syncedContacts[accountIdHex]
+    }
+
+    func updateLockdownContacts(_ contacts: Set<String>, forAccountIdHex accountIdHex: String, accountLabel: String?) {
+        _ = accountLabel
+        syncedContacts[accountIdHex] = contacts
     }
 
     func didApplyAttachmentPermission() {

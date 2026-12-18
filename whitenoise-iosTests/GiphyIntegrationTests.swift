@@ -339,17 +339,32 @@ struct GiphyIntegrationTests {
     }
 
     @MainActor
-    @Test func automaticLoadingIsOffByDefaultAndPersistsExplicitChoice() throws {
+    @Test func automaticLoadingFollowsModeDefaultPersistsExplicitChoiceAndMigratesLegacyBool() throws {
         let suiteName = "GiphyIntegrationTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let initial = RemoteGIFLoadingStore(defaults: defaults)
-        #expect(!initial.automaticallyLoads)
+        let normalLockdown = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let initial = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(initial.scope == .acceptedChats)
+        #expect(initial.automaticallyLoads)
 
-        initial.setAutomaticallyLoads(true)
-        let restored = RemoteGIFLoadingStore(defaults: defaults)
+        let activeLockdown = LockdownModeStore(defaults: defaults, detect: { true }, onChange: {})
+        let underLockdown = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {})
+        #expect(underLockdown.scope == .off)
+        #expect(!underLockdown.automaticallyLoads)
+
+        initial.setScope(.contacts)
+        let restored = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {})
+        #expect(restored.scope == .contacts)
         #expect(restored.automaticallyLoads)
+
+        // Legacy explicit bool key migrates to .off / .acceptedChats.
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(false, forKey: RemoteGIFLoadingStore.storageKey)
+        let migratedOff = RemoteGIFLoadingStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(migratedOff.scope == .off)
+        #expect(!migratedOff.automaticallyLoads)
     }
 
     @MainActor
@@ -461,6 +476,24 @@ struct GiphyEnvelopePreviewTests {
             + String(repeating: "a", count: RemoteGiphyMedia.maximumWireTextLength)
 
         #expect(RemoteGiphyMedia.isEnvelopeText(padded) == false)
+    }
+
+    @Test func envelopeFastRejectPreservesMixedCaseSchemeAndWhitespaceRules() throws {
+        let upperSchemeURL = "HTTPS://media.giphy.com/media/abc/giphy.gif"
+        let parsed = try #require(RemoteGiphyMedia.parse(wireText: "\(upperSchemeURL)\nvia GIPHY"))
+        #expect(parsed.url.absoluteString == upperSchemeURL)
+        #expect(RemoteGiphyMedia.isEnvelopeText(upperSchemeURL))
+        #expect(RemoteGiphyMedia.isEnvelopeText("\t\u{00A0}  \(upperSchemeURL)  \nvia GIPHY"))
+
+        // Leading newlines break the first line before the URL.
+        #expect(RemoteGiphyMedia.isEnvelopeText("\n\(giphyEnvelopeURL)") == false)
+        // Leading whitespace alone beyond the wire-text cap is rejected.
+        let overlongSpaces = String(repeating: " ", count: RemoteGiphyMedia.maximumWireTextLength + 1)
+            + giphyEnvelopeURL
+        #expect(RemoteGiphyMedia.isEnvelopeText(overlongSpaces) == false)
+        // Strict parser rejects leading whitespace and CRLF-only separators.
+        #expect(RemoteGiphyMedia.parse(wireText: " \(giphyEnvelopeURL)\nvia GIPHY") == nil)
+        #expect(RemoteGiphyMedia.parse(wireText: "\(giphyEnvelopeURL)\r\nvia GIPHY") == nil)
     }
 }
 

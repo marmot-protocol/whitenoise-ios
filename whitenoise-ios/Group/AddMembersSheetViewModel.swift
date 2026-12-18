@@ -1,8 +1,35 @@
 import Foundation
 import MarmotKit
 
+/// Role assigned to an invitee when adding members to an existing group.
+/// Member is always the safe default; Admin grants initial admin privileges
+/// atomically through MDK's `inviteMembersDetailedWithInitialAdmins`.
+nonisolated enum GroupInviteRole: String, CaseIterable, Hashable, Sendable {
+    case member
+    case admin
+
+    var label: String {
+        switch self {
+        case .member: return L10n.string("Member")
+        case .admin: return L10n.string("Admin")
+        }
+    }
+}
+
+/// Confirmed invite payload carrying every requested invitee alongside the
+/// strict subset granted initial admin privileges.
+nonisolated struct GroupInviteSubmission: Equatable, Sendable {
+    let memberRefs: [String]
+    let initialAdminRefs: [String]
+
+    init(memberRefs: [String], initialAdminRefs: [String] = []) {
+        self.memberRefs = memberRefs
+        self.initialAdminRefs = initialAdminRefs
+    }
+}
+
 /// Screen store for `AddMembersSheet`: the people directory, the search
-/// query, the multi-select, and the invite submission.
+/// query, the multi-select, per-invitee roles, review step, and invite submission.
 @MainActor
 @Observable
 final class AddMembersSheetViewModel {
@@ -10,9 +37,55 @@ final class AddMembersSheetViewModel {
     let query = RecipientQueryModel()
     let userSearch = RecipientUserSearch()
     let selection = RecipientSelection()
+    private(set) var rolesByAccountId: [String: GroupInviteRole] = [:]
+    var isReviewing = false
     var isInviting = false
     var error: String?
     @ObservationIgnored private let keyPackagePrewarmer = MemberKeyPackagePrewarmer()
+    @ObservationIgnored private let browseCache = RecipientBrowseCache()
+
+    func browseResults(excludedAccountIds: Set<String>) -> [RecipientCandidate] {
+        browseCache.results(
+            directory: directory,
+            query: query.text,
+            excludedAccountIds: excludedAccountIds,
+            userSearch: userSearch
+        )
+    }
+
+    func role(for accountIdHex: String) -> GroupInviteRole {
+        rolesByAccountId[accountIdHex.lowercased()] ?? .member
+    }
+
+    func setRole(_ role: GroupInviteRole, for accountIdHex: String) {
+        let normalized = accountIdHex.lowercased()
+        guard selection.isSelected(accountIdHex: normalized) else { return }
+        if role == .member {
+            rolesByAccountId.removeValue(forKey: normalized)
+        } else {
+            rolesByAccountId[normalized] = role
+        }
+    }
+
+    var hasSelectedAdmin: Bool {
+        selection.members.contains { role(for: $0.accountIdHex) == .admin }
+    }
+
+    var submission: GroupInviteSubmission {
+        let members = selection.members
+        return GroupInviteSubmission(
+            memberRefs: members.map(\.memberRef),
+            initialAdminRefs: members
+                .filter { role(for: $0.accountIdHex) == .admin }
+                .map(\.memberRef)
+        )
+    }
+
+    func beginReview() {
+        guard !isInviting, !selection.isEmpty else { return }
+        error = nil
+        isReviewing = true
+    }
 
     @discardableResult
     func toggle(_ candidate: RecipientCandidate, excludedAccountIds: Set<String>) -> Bool {
@@ -20,8 +93,12 @@ final class AddMembersSheetViewModel {
             RecipientSelection.member(for: candidate),
             excludedAccountIds: excludedAccountIds
         )
-        if selection.isSelected(accountIdHex: candidate.accountIdHex) {
+        let normalized = candidate.accountIdHex.lowercased()
+        if selection.isSelected(accountIdHex: normalized) {
             query.clear()
+        } else {
+            rolesByAccountId.removeValue(forKey: normalized)
+            if selection.isEmpty { isReviewing = false }
         }
         return didChange
     }
@@ -30,6 +107,9 @@ final class AddMembersSheetViewModel {
     func remove(accountIdHex: String) -> Bool {
         let previousCount = selection.count
         selection.remove(accountIdHex: accountIdHex)
+        let normalized = accountIdHex.lowercased()
+        rolesByAccountId.removeValue(forKey: normalized)
+        if selection.isEmpty { isReviewing = false }
         return selection.count != previousCount
     }
 
@@ -76,16 +156,17 @@ final class AddMembersSheetViewModel {
     }
 
     func invite(
-        onSubmit: ([String]) async throws -> Void,
+        onSubmit: (GroupInviteSubmission) async throws -> Void,
         dismiss: () -> Void
     ) async {
         // The in-flight guard is taken synchronously before the first await
         // so a fast double-tap can't start two concurrent invite tasks.
         guard !isInviting, !selection.isEmpty else { return }
+        let payload = submission
         isInviting = true
         error = nil
         do {
-            try await onSubmit(selection.memberRefs)
+            try await onSubmit(payload)
             isInviting = false
             dismiss()
         } catch {

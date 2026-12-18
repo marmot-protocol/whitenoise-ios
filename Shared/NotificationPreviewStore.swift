@@ -18,7 +18,7 @@ nonisolated enum NotificationPreviewStore {
     /// fall back to another domain the main app never wrote — that reads back
     /// empty and silently discards the user's choice.
     static var defaults: UserDefaults? {
-        UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
+        AppContainerConfig.sharedUserDefaults
     }
 
     static func mode(defaults: UserDefaults) -> NotificationPreviewMode {

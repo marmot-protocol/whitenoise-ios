@@ -28,7 +28,7 @@ struct RemoteImageLoaderTests {
         }
     }
 
-    @Test func remoteImageFetchDoesNotAdvertiseSVGContent() throws {
+    @Test func remoteImageFetchAdvertisesOnlyFormatsTheDecoderAccepts() throws {
         let request = RemoteImageFetch.request(
             for: try #require(URL(string: "https://example.com/avatar.png")),
             accept: RemoteImageFetch.remoteImageAcceptHeader
@@ -36,15 +36,21 @@ struct RemoteImageLoaderTests {
         let accept = try #require(request.value(forHTTPHeaderField: "Accept"))
 
         #expect(!accept.contains("image/svg+xml"))
+        // The decoder refuses AVIF, so asking for it could break a display.
+        #expect(!accept.contains("image/avif"))
         #expect(accept.contains("image/png"))
         #expect(accept.contains("image/jpeg"))
         #expect(accept.contains("image/webp"))
     }
 
-    @Test func remoteImageDecoderRejectsSVGTypes() {
-        #expect(RemoteImageDecoder.isAllowedRemoteImageType(UTType.png.identifier as CFString))
-        #expect(RemoteImageDecoder.isAllowedRemoteImageType(UTType.jpeg.identifier as CFString))
-        #expect(!RemoteImageDecoder.isAllowedRemoteImageType(UTType.svg.identifier as CFString))
+    @Test func remoteImageDecoderAllowsOnlyCommonPhotoFormats() {
+        for type in [UTType.jpeg, .png, .heic, .heif, .gif, .webP] {
+            #expect(RemoteImageDecoder.isAllowedRemoteImageType(type.identifier as CFString))
+        }
+        for type in [UTType.svg, .tiff, .rawImage, .bmp, .ico, .pdf] {
+            #expect(!RemoteImageDecoder.isAllowedRemoteImageType(type.identifier as CFString))
+        }
+        #expect(!RemoteImageDecoder.isAllowedRemoteImageType("com.adobe.photoshop-image" as CFString))
         #expect(!RemoteImageDecoder.isAllowedRemoteImageType(nil))
     }
 
@@ -192,7 +198,7 @@ struct RemoteImageLoaderTests {
             // Warm the cache the view reads synchronously; ImageRenderer never runs `.task`.
             _ = try await RemoteAvatarImageLoader.image(for: url, maxPixelSize: 44, scale: 1, fetch: { _ in data })
 
-            let renderer = ImageRenderer(content: AvatarRemoteImage(url: url)
+            let renderer = ImageRenderer(content: AvatarRemoteImage(url: url, owner: .ownDraft)
                 .frame(width: 44, height: 44)
                 .environment(\.displayScale, 1))
             let rendered = try #require(renderer.cgImage)
@@ -355,6 +361,60 @@ struct RemoteImageLoaderTests {
                 try await GroupAvatarImageLoader.image(request: request, scale: 1, priority: .foreground, client: client)
             }
         }
+    }
+
+    @Test func remoteAvatarCacheScopesByAccountAndRejectsBlockedProfileBeforeFetchOrCacheHit() async throws {
+        RemoteAvatarImageLoader.clearCaches()
+        RemoteAvatarImageLoader.clearBlockedAccounts()
+        defer {
+            RemoteAvatarImageLoader.clearCaches()
+            RemoteAvatarImageLoader.clearBlockedAccounts()
+        }
+
+        let png = try #require(UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }.pngData())
+        let url = try #require(URL(string: "https://cdn.example/avatar-\(UUID().uuidString).png"))
+        let viewerA = String(repeating: "a", count: 64)
+        let viewerB = String(repeating: "b", count: 64)
+        let peer = String(repeating: "c", count: 64)
+
+        var fetchCount = 0
+        RemoteAvatarImageLoader.updateBlockedAccounts([], forAccount: viewerA)
+        _ = try await RemoteAvatarImageLoader.image(
+            for: url,
+            maxPixelSize: 32,
+            scale: 1,
+            viewerAccountRef: viewerA,
+            profileAccountIdHex: peer,
+            fetch: { _ in
+                fetchCount += 1
+                return png
+            }
+        )
+        #expect(fetchCount == 1)
+        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerA, profileAccountIdHex: peer) != nil)
+        // A different viewer account does not inherit viewerA's cached avatar entry.
+        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerB, profileAccountIdHex: peer) == nil)
+
+        // Blocking the peer immediately hides the cached hit and rejects fetches without dialing.
+        RemoteAvatarImageLoader.updateBlockedAccounts([peer], forAccount: viewerA)
+        #expect(RemoteAvatarImageLoader.cachedImage(for: url, maxPixelSize: 32, viewerAccountRef: viewerA, profileAccountIdHex: peer) == nil)
+        await #expect(throws: MarmotKitError.HeldForBlockedAccount) {
+            _ = try await RemoteAvatarImageLoader.image(
+                for: url,
+                maxPixelSize: 32,
+                scale: 1,
+                viewerAccountRef: viewerA,
+                profileAccountIdHex: peer,
+                fetch: { _ in
+                    fetchCount += 1
+                    return png
+                }
+            )
+        }
+        #expect(fetchCount == 1)
     }
 
     @Test func avatarDiskCacheSurvivesMemoryCacheResetAndExpiresOldEntries() async throws {

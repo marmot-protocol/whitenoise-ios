@@ -128,6 +128,70 @@ struct ChatListDraftHandoffTests {
         #expect(covered.pendingSendPreview == "")
         #expect(preview(covered) == ChatRowPreviewPresentation(prefix: nil, body: L10n.string("You sent a message")))
     }
+
+    @MainActor
+    @Test func presentedSnapshotRebuildsRowWhilePendingSendHandoffIsActiveOrClearing() async throws {
+        let appState = AppState.test()
+        appState.setAppSceneActive(true)
+        @MainActor final class HandoffState {
+            var current: PendingDraftSendHandoff?
+        }
+        let handoff = HandoffState()
+        let feed = ChatListWindowFeedDouble(initial: ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window",
+            sequence: 0,
+            view: .chats,
+            rows: [preparedRow(preview: draftPreview("See you at noon"), draftVersion: fakeVersion())],
+            hasMoreBefore: false,
+            hasMoreAfter: false,
+            anchor: .top
+        ))
+        let projection = ChatListProjectionDouble()
+        projection.openWindow = { _, _ in feed }
+        let model = ChatsListViewModel(
+            appState: appState,
+            projectionClient: { _ in projection },
+            pendingSendHandoff: { _, _ in handoff.current }
+        )
+
+        await model.bind(accountRef: "owner", mode: .window(.chats))
+        try await eventually { model.item(groupIdHex: "handoff-chat")?.draftPreview == "See you at noon" }
+        #expect(model.item(groupIdHex: "handoff-chat")?.pendingSendPreview == nil)
+
+        // Same presented row content (only non-Equatable draftVersion / handoff changed)
+        // must still rebuild when a pending send handoff becomes active.
+        handoff.current = PendingDraftSendHandoff(
+            revision: FakeDraftRevision(includes: true),
+            submitted: submittedSummary("See you at noon")
+        )
+        feed.send(ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window",
+            sequence: 1,
+            view: .chats,
+            rows: [preparedRow(preview: draftPreview("See you at noon"), draftVersion: fakeVersion())],
+            hasMoreBefore: false,
+            hasMoreAfter: false,
+            anchor: .top
+        ))
+        try await eventually { model.item(groupIdHex: "handoff-chat")?.pendingSendPreview == "See you at noon" }
+        #expect(model.item(groupIdHex: "handoff-chat")?.draftPreview == nil)
+
+        // Clearing the handoff must also rebuild the row back to its draft preview.
+        handoff.current = nil
+        feed.send(ChatListWindowSnapshotFfi(
+            subscriptionGeneration: "window",
+            sequence: 2,
+            view: .chats,
+            rows: [preparedRow(preview: draftPreview("See you at noon"), draftVersion: fakeVersion())],
+            hasMoreBefore: false,
+            hasMoreAfter: false,
+            anchor: .top
+        ))
+        try await eventually { model.item(groupIdHex: "handoff-chat")?.draftPreview == "See you at noon" }
+        #expect(model.item(groupIdHex: "handoff-chat")?.pendingSendPreview == nil)
+
+        await model.bind(accountRef: nil)
+    }
 }
 
 @MainActor

@@ -45,10 +45,90 @@ struct MessageMediaGalleryTests {
     }
 
     @Test func restoringARetainedVideoWaitsForPlayBeforeReadingItsBytes() {
-        let load = MessageMediaFullscreenGalleryPresentation.videoDemand
-        #expect(load(.automatic, true, 0, 0, false) == nil)
-        #expect(load(.automatic, true, 1, 0, false) == .explicit)
-        #expect(load(.automatic, true, 2, 1, true) == .retry)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: true, playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == nil)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: true, playRequest: 1, handledRequest: 0, afterFailure: false
+        ) == .explicit)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: true, playRequest: 2, handledRequest: 1, afterFailure: true
+        ) == .retry)
+    }
+
+    @Test func swipingOntoAReceivedVideoWaitsForExplicitPlayTapBeforeOpeningPlayer() {
+        // Direct tap on a video tile opens with `.explicit` demand and starts playback immediately.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .explicit, waitForPlay: false, playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == .explicit)
+
+        // Swiping from an image onto an adjacent received video yields `.automatic` selection
+        // demand and must NOT hand the container to AVPlayer until the user explicitly taps Play.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == nil)
+
+        // Tapping Play on the swiped video promotes to `.explicit`, and retry after failure promotes to `.retry`.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, playRequest: 1, handledRequest: 0, afterFailure: false
+        ) == .explicit)
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, playRequest: 2, handledRequest: 1, afterFailure: true
+        ) == .retry)
+
+        // Confirming an already-playing own outgoing video continues without promoting acquisition.
+        #expect(MessageMediaFullscreenGalleryPresentation.videoDemand(
+            onSelection: .automatic, waitForPlay: false, resumeConfirmed: true,
+            playRequest: 0, handledRequest: 0, afterFailure: false
+        ) == .automatic)
+    }
+
+    @Test func passivelySelectedRetainedVideoEnablesExportActionsWithoutOpeningPlayer() async {
+        let video = attachment(id: "swiped-video", mediaType: "video/mp4")
+        var byteReads = 0
+        var playbackFileOpens = 0
+        var admittedCount = 0
+        var retainedSize: Int? = 8_192
+        let loader = ConversationMediaLoader(
+            { _ in
+                byteReads += 1
+                return Data([1, 2, 3])
+            },
+            playbackFileURL: { _ in
+                playbackFileOpens += 1
+                return FileManager.default.temporaryDirectory.appendingPathComponent("should-not-open.mp4")
+            },
+            admitAutomaticAttachment: { _ in
+                admittedCount += 1
+                return retainedSize
+            }
+        )
+
+        // Retained video on passive swipe becomes export-ready without reading bytes or creating AVPlayer.
+        let retained = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+            item: video, initialMediaData: nil, waitForPlay: false, using: loader
+        )
+        #expect(retained.ready)
+        #expect(retained.data == nil)
+        #expect(admittedCount == 1)
+        #expect(byteReads == 0)
+        #expect(playbackFileOpens == 0)
+
+        // Restored video waiting for Play does not query or mark ready.
+        let restored = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+            item: video, initialMediaData: nil, waitForPlay: true, using: loader
+        )
+        #expect(!restored.ready)
+        #expect(admittedCount == 1)
+
+        // Unretained / policy-blocked video stays not-ready until tapped.
+        retainedSize = nil
+        let unretained = await MessageMediaFullscreenGalleryPresentation.prepareVideoExportWithoutPlayer(
+            item: video, initialMediaData: nil, waitForPlay: false, using: loader
+        )
+        #expect(!unretained.ready)
+        #expect(byteReads == 0)
+        #expect(playbackFileOpens == 0)
     }
 
     @Test func aVerifiedOutgoingVideoKeepsItsNativePlaybackIntentWithoutPromotingAcquisition() {
@@ -92,6 +172,15 @@ struct MessageMediaGalleryTests {
         #expect(await gallery.confirmedSelection(for: .init(id: "draft", slot: slot, data: Data("edited".utf8))) == nil)
         #expect(await gallery.confirmedSelection(for: .init(id: "draft", slot: .init(rowID: "my-send", index: 0),
             data: draft.data)) == nil)
+
+        var rewrittenReference = reference
+        rewrittenReference.plaintextSha256 = String(repeating: "9", count: 64)
+        let overlaid = MessageMediaAttachment(id: "row:\(rewrittenReference.plaintextSha256):0:0",
+            reference: rewrittenReference, fileName: "photo.jpg", mediaType: "image/jpeg", dim: nil, localData: draft.data)
+        let rewrittenGallery = try #require(MessageMediaGallery(transcriptItems: [overlaid], openingID: draft.id,
+            initialData: nil, messages: [:], captions: [overlaid.id: .init(sender: "You", date: .now, outgoingSlot: slot)]))
+        #expect(await rewrittenGallery.confirmedSelection(for: draft)?.id == overlaid.id)
+        #expect(await rewrittenGallery.confirmedSelection(for: .init(id: "draft", slot: slot, data: Data("edited".utf8))) == nil)
     }
 
     @Test func replacingASourceDuringDraftVerificationInvalidatesTheCandidateEvenWithTheSameDisplayID() throws {

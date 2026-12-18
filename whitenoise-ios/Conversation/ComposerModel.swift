@@ -6,6 +6,11 @@ nonisolated struct VerifiedMediaUploadAttachment {
     let index: Int
     let data: Data
     let reference: MediaAttachmentReferenceFfi
+    /// Whether `data` still hashes to `reference.plaintextSha256`. False when
+    /// MDK rewrote the outbound bytes (such as stripping image metadata): the
+    /// reference stays authoritative for sending, while `data` must not be
+    /// cached under the rewritten digest.
+    let matchesLocalPlaintext: Bool
 }
 
 nonisolated enum MediaUploadIntegrity {
@@ -14,14 +19,18 @@ nonisolated enum MediaUploadIntegrity {
         references: [MediaAttachmentReferenceFfi]
     ) async -> [VerifiedMediaUploadAttachment] {
         var verified: [VerifiedMediaUploadAttachment] = []
+        verified.reserveCapacity(min(plaintexts.count, references.count))
         for (index, (data, reference)) in zip(plaintexts, references).enumerated() {
-            guard await MediaPlaintextHash.matches(
+            let matches = await MediaPlaintextHash.matches(
                 data,
                 expectedSha256: reference.plaintextSha256
-            ) else {
-                continue
-            }
-            verified.append(VerifiedMediaUploadAttachment(index: index, data: data, reference: reference))
+            )
+            verified.append(VerifiedMediaUploadAttachment(
+                index: index,
+                data: data,
+                reference: reference,
+                matchesLocalPlaintext: matches
+            ))
         }
         return verified
     }
@@ -454,6 +463,13 @@ final class ComposerModel {
             Haptics.error()
             return rejection
         }
+        if case MarmotKitError.GroupDisbanding = error {
+            let message = UserFacingError.message(for: error)
+            onError(message)
+            Haptics.warning()
+            appState.present(.warning(message))
+            return nil
+        }
         onError(UserFacingError.message(for: error))
         Haptics.error()
         appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))
@@ -645,7 +661,7 @@ final class ComposerModel {
                 guard timelineStore.outgoingLifetime == staged.lifetime,
                       appState.activeAccountRef == staged.accountRef else { return nil }
                 clearFailedRetryState(rowId: "msg:\(staged.tempId)")
-                for attachment in verifiedAttachments {
+                for attachment in verifiedAttachments where attachment.matchesLocalPlaintext {
                     await MessageMediaCache.store(
                         attachment.data,
                         for: attachment.reference,

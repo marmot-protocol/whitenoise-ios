@@ -29,9 +29,10 @@ nonisolated enum MarkdownPlainText {
         var mentionDisplayName: MarkdownMentionResolver?
         var text = ""
         var nodes = 0
+        private(set) var characterCount = 0
 
         var exhausted: Bool {
-            nodes >= maxNodes || text.count >= maxCharacters
+            nodes >= maxNodes || characterCount >= maxCharacters
         }
 
         mutating func consumeNode() -> Bool {
@@ -43,7 +44,7 @@ nonisolated enum MarkdownPlainText {
         mutating func append(_ piece: String) {
             guard !exhausted else { return }
             let separatorLength = text.isEmpty ? 0 : 1
-            let remaining = max(0, maxCharacters - text.count - separatorLength)
+            let remaining = max(0, maxCharacters - characterCount - separatorLength)
             guard remaining > 0 else { return }
             let collapsed = MarkdownPlainText.boundedRawText(piece, maxCharacters: remaining)
                 .components(separatedBy: .whitespacesAndNewlines)
@@ -52,6 +53,8 @@ nonisolated enum MarkdownPlainText {
             guard !collapsed.isEmpty else { return }
             if !text.isEmpty { text += " " }
             text += String(collapsed.prefix(remaining))
+            // Counting the joined text handles graphemes spanning the separator.
+            characterCount = text.count
         }
     }
 
@@ -113,11 +116,11 @@ nonisolated enum MarkdownPlainText {
                 break
             case .emph(let children), .strong(let children), .strikethrough(let children):
                 appendInlines(children, to: &state, depth: depth + 1)
-            case .link(_, _, let children, _):
+            case .link(_, _, let children, _, _):
                 appendInlines(children, to: &state, depth: depth + 1)
             case .image(_, _, let alt, _):
                 appendInlines(alt, to: &state, depth: depth + 1)
-            case .autolink(let url, _, _):
+            case .autolink(let url, _, _, _):
                 state.append(url)
             case .timestamp(let unixSeconds, let style):
                 // One-line surfaces are not refreshed while visible.

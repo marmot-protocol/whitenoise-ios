@@ -614,6 +614,8 @@ final class NotificationCoordinator {
             throw NotificationSettingsActionError.missingApnsToken
         }
         let client = try host.currentMarmotClient()
+        // TODO(marmotkit-next-rc): Review push-v2 key items arriving in the next MarmotKit RC;
+        // MarmotDeployment.whiteNoise() currently carries both push servers' push-v2 KEM keys.
         return try await client.marmot.upsertPushRegistration(
             accountRef: accountRef,
             platform: .apns,

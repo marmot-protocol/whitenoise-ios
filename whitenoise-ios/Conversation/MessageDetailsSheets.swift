@@ -66,7 +66,7 @@ struct MessageInfoSheet: View {
             AvatarBubble(
                 seed: record.sender,
                 title: senderName,
-                pictureURL: appState.avatarURL(forAccountIdHex: record.sender)
+                pictureURL: conversation?.fetchesAvatar(for: record.sender) == false ? nil : appState.avatarURL(forAccountIdHex: record.sender)
             )
             .frame(width: 48, height: 48)
 
@@ -403,8 +403,13 @@ struct ReactionDetailsSheet: View {
         let isMe = user.sender == viewModel.myAccountId
 
         return HStack(spacing: 12) {
-            NativeAvatarBubble(seed: user.sender, title: name,
-                               asset: viewModel.windowIdentities[user.sender]?.avatarAsset)
+            NativeAvatarBubble(
+                seed: user.sender,
+                title: name,
+                asset: viewModel.identityAvatarAsset(for: user.sender),
+                ownerAccountIdHex: user.sender,
+                fallbackRemoteURL: viewModel.windowAvatarURL(for: user.sender)
+            )
                 .frame(width: 44, height: 44)
 
             VStack(alignment: .leading, spacing: 2) {

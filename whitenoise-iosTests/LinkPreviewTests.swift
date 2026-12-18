@@ -147,16 +147,30 @@ struct LinkPreviewTests {
     }
 
     @MainActor
-    @Test func previewsAreOffByDefaultAndPersistTheChoice() throws {
+    @Test func previewsFollowModeDefaultPersistExplicitChoiceAndMigrateLegacyBool() throws {
         let suiteName = "LinkPreviewTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let initial = LinkPreviewSettingsStore(defaults: defaults)
-        #expect(!initial.showsPreviews)
+        let normalLockdown = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let initial = LinkPreviewSettingsStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(initial.scope == .acceptedChats)
+        #expect(initial.showsPreviews)
 
-        initial.setShowsPreviews(true)
-        #expect(LinkPreviewSettingsStore(defaults: defaults).showsPreviews)
+        let activeLockdown = LockdownModeStore(defaults: defaults, detect: { true }, onChange: {})
+        let underLockdown = LinkPreviewSettingsStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {})
+        #expect(underLockdown.scope == .off)
+        #expect(!underLockdown.showsPreviews)
+
+        initial.setScope(.contacts)
+        #expect(LinkPreviewSettingsStore(defaults: defaults, lockdownMode: activeLockdown, onChange: {}).scope == .contacts)
+
+        // Legacy explicit bool key migrates to .off / .acceptedChats.
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(false, forKey: LinkPreviewSettingsStore.storageKey)
+        let migratedOff = LinkPreviewSettingsStore(defaults: defaults, lockdownMode: normalLockdown, onChange: {})
+        #expect(migratedOff.scope == .off)
+        #expect(!migratedOff.showsPreviews)
     }
 
     @MainActor
@@ -178,14 +192,16 @@ struct LinkPreviewTests {
         let imageThenLink = try blocks([
             .image(dest: "https://tracker.example/pixel.png", title: nil, alt: [.text(content: "pixel")], classification: .web),
             .text(content: " "),
-            .link(dest: "https://article.example/post", title: nil, children: [.text(content: "read")], classification: .web),
+            .link(dest: "https://article.example/post", title: nil, children: [.text(content: "read")], classification: .web,
+                  verdict: externalLinkVerdict("https://article.example/post")),
         ])
         #expect(LinkPreviewMetadata.previewURL(in: imageThenLink) == URL(string: "https://article.example/post"))
 
         // Adjacent image + explicit link to the same URL still previews the explicit link.
         let sameURLAdjacent = try blocks([
             .image(dest: "https://same.example/page", title: nil, alt: [.text(content: "img")], classification: .web),
-            .link(dest: "https://same.example/page", title: nil, children: [.text(content: "open")], classification: .web),
+            .link(dest: "https://same.example/page", title: nil, children: [.text(content: "open")], classification: .web,
+                  verdict: externalLinkVerdict("https://same.example/page")),
         ])
         #expect(LinkPreviewMetadata.previewURL(in: sameURLAdjacent) == URL(string: "https://same.example/page"))
 
@@ -197,7 +213,8 @@ struct LinkPreviewTests {
                 children: [
                     .image(dest: "https://tracker.example/pixel.png", title: nil, alt: [.text(content: "cover")], classification: .web),
                 ],
-                classification: .web
+                classification: .web,
+                verdict: externalLinkVerdict("https://article.example/post")
             ),
         ])
         #expect(LinkPreviewMetadata.previewURL(in: linkedImage) == URL(string: "https://article.example/post"))
@@ -207,7 +224,8 @@ struct LinkPreviewTests {
     @Test func pendingInviteSuppressesMessageBubbleLinkPreviews() throws {
         let blocks = try #require(MarkdownMessageBuilder.displayBlocks(
             for: MarkdownDocumentFfi(
-                blocks: [.paragraph(inlines: [.autolink(url: "https://article.example/post", kind: .uri, classification: .web)])],
+                blocks: [.paragraph(inlines: [.autolink(url: "https://article.example/post", kind: .uri, classification: .web,
+                                                        verdict: externalLinkVerdict("https://article.example/post"))])],
                 truncated: false
             )
         ))

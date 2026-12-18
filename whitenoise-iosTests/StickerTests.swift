@@ -7,10 +7,28 @@ import MarmotKit
 
 struct StickerPresentationTests {
     @Test func receivedStickersLoadByThemselvesOnlyFromInstalledPacksWhenPhotosMay() {
-        #expect(StickerLoadPolicy.loadsAutomatically(isFromMe: true, packInstalled: false, autoDownloadImages: false))
-        #expect(StickerLoadPolicy.loadsAutomatically(isFromMe: false, packInstalled: true, autoDownloadImages: true))
-        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: false, packInstalled: true, autoDownloadImages: false))
-        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: false, packInstalled: false, autoDownloadImages: true))
+        func loads(isFromMe: Bool, packInstalled: Bool, autoDownloadImages: Bool, inPendingInvite: Bool = false) -> Bool {
+            StickerLoadPolicy.loadsAutomatically(isFromMe: isFromMe, packInstalled: packInstalled,
+                                                 autoDownloadImages: autoDownloadImages, inPendingInvite: inPendingInvite)
+        }
+        #expect(loads(isFromMe: true, packInstalled: false, autoDownloadImages: false))
+        #expect(loads(isFromMe: false, packInstalled: true, autoDownloadImages: true))
+        #expect(!loads(isFromMe: false, packInstalled: true, autoDownloadImages: false))
+        #expect(!loads(isFromMe: false, packInstalled: false, autoDownloadImages: true))
+    }
+
+    /// An unaccepted invite loads no sticker by itself, not even one this
+    /// account sent: loading contacts the pack author's server.
+    @Test func noStickerLoadsByItselfInAPendingInvite() {
+        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: true, packInstalled: true, autoDownloadImages: true,
+                                                      inPendingInvite: true))
+    }
+
+    /// When Chat Attachments is Off (including Lockdown Mode defaults), even an
+    /// uncached own sticker waits for a tap rather than contacting the pack server.
+    @Test func noStickerLoadsByItselfWhenAttachmentScopeIsOff() {
+        #expect(!StickerLoadPolicy.loadsAutomatically(isFromMe: true, packInstalled: true, autoDownloadImages: true,
+                                                      inPendingInvite: false, attachmentScopeOff: true))
     }
 
     @Test func aStickerStandsAloneOnlyWhenItsMessageCarriesNothingElse() {
@@ -102,6 +120,26 @@ struct StickerAssetStoreTests {
 
     let wave = StickerKey(sticker("wave"))
 
+    @Test func stickerTapAppliesToOneTaskAndOneRuntimeOnly() {
+        let scope = StickerScope(accountRef: "alice", runtimeGeneration: 1)
+        let resumed = StickerScope(accountRef: "alice", runtimeGeneration: 2)
+        var request = StickerLoadRequest()
+        request.request(wave, scope: scope)
+        let first = request.sequence
+        let tapped = request.consume(wave, scope: scope, sequence: first)
+        let replay = request.consume(wave, scope: scope, sequence: first)
+        #expect(tapped)
+        #expect(!replay)
+        request.request(wave, scope: scope)
+        let second = request.sequence
+        let stale = request.consume(wave, scope: scope, sequence: first)
+        let afterResume = request.consume(wave, scope: resumed, sequence: second)
+        let afterReturn = request.consume(wave, scope: scope, sequence: second)
+        #expect(!stale)
+        #expect(!afterResume)
+        #expect(!afterReturn)
+    }
+
     @Test func loadedImagesAreCachedPerAccount() async throws {
         let harness = Harness()
         let first = try #require(await harness.store.image(for: wave))
@@ -161,6 +199,24 @@ struct StickerAssetStoreTests {
         #expect(await result == nil)
         #expect(harness.store.cached(wave) == nil)
         #expect(!harness.store.hasFailed(wave))
+    }
+
+    @Test func cachedIfSyncedReturnsWarmHitsWithoutMutatingOrCrossingScope() async throws {
+        let harness = Harness()
+        #expect(harness.store.cachedIfSynced(wave) == nil)
+
+        let loaded = try #require(await harness.store.image(for: wave))
+        #expect(harness.store.cachedIfSynced(wave)?.image === loaded.image)
+        #expect(harness.fetches.count == 1)
+
+        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 2)
+        #expect(harness.store.cachedIfSynced(wave) == nil)
+        #expect(harness.fetches.count == 1)
+
+        // Returning to the previously synced scope still sees the entry because
+        // `cachedIfSynced` never mutated or cleared the store.
+        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 1)
+        #expect(harness.store.cachedIfSynced(wave)?.image === loaded.image)
     }
 }
 

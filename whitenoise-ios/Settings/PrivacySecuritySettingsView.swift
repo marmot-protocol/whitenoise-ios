@@ -8,6 +8,9 @@ struct PrivacySecuritySettingsView: View {
     @State private var appLockCapability = AppLockCapability(available: false, biometryType: .none)
     @State private var appLockToggle = false
     @State private var appLockGracePeriod = AppLockGracePeriod.immediate
+    @State private var lockdownMode = LockdownModeStore.shared
+    @State private var linkPreviewSettings = LinkPreviewSettingsStore.shared
+    @State private var remoteGIFStore = RemoteGIFLoadingStore.shared
     private let privacyPolicyURL = URL(string: "https://www.whitenoise.chat/privacy")
 
     var body: some View {
@@ -41,6 +44,11 @@ struct PrivacySecuritySettingsView: View {
                     }
                 }
             } header: { Text("App Security") }
+            MediaContentLoadingSection(
+                lockdownMode: lockdownMode,
+                linkPreviewSettings: linkPreviewSettings,
+                remoteGIFStore: remoteGIFStore
+            )
             Section {
                 NavigationLink("Blocked Users") { BlockedUsersView() }
                 if let privacyPolicyURL {

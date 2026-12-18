@@ -470,6 +470,172 @@ struct RecipientSearchTests {
         #expect(merged[1] == aggregate[1])
     }
 
+    @Test func preFoldedMatchFieldsSupportCaseAndDiacriticInsensitiveBrowse() {
+        let fields = RecipientSearch.MatchFields(
+            displayName: "  José García ",
+            nickname: "Ändèrs",
+            nip05: "  Bob@Example.COM "
+        )
+        let candidates = [candidate(alice), candidate(bob)]
+
+        let byDisplayName = RecipientSearch.browse(candidates, query: "jose") { candidate in
+            candidate.accountIdHex == self.alice ? fields : .init()
+        }
+        let byNicknamePrefix = RecipientSearch.browse(candidates, query: "and") { candidate in
+            candidate.accountIdHex == self.alice ? fields : .init()
+        }
+        let byNip05 = RecipientSearch.browse(candidates, query: "example.com") { candidate in
+            candidate.accountIdHex == self.alice ? fields : .init()
+        }
+
+        #expect(byDisplayName.map(\.accountIdHex) == [alice])
+        #expect(byNicknamePrefix.map(\.accountIdHex) == [alice])
+        #expect(byNip05.map(\.accountIdHex) == [alice])
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(5)))
+    func browseCacheTracksProfileFollowExclusionAndAccountChanges() async throws {
+        let appState = searchingAppState()
+        let alice = self.alice
+        let bob = self.bob
+        let carol = self.carol
+
+        let directory = RecipientDirectory { _ in
+            RecipientDirectoryReads(
+                chatList: { _ in [chatListRow(groupIdHex: "chat", title: "Chat")] },
+                memberIdsPage: { _, groupIdsHex in
+                    groupIdsHex.map {
+                        AppGroupMemberIdsFfi(
+                            groupIdHex: $0,
+                            memberIdsHex: [alice, bob],
+                            adminIdsHex: []
+                        )
+                    }
+                },
+                memberIds: { _, _ in [alice, bob] },
+                adminIds: { _, _ in [] }
+            )
+        }
+        await directory.load(using: appState)
+
+        let discoveredCarol = searchResult(carol, radius: 1, field: .displayName, quality: .exact)
+        let subscription = RecipientSearchSubscriptionStub(updates: [
+            UserSearchUpdateFfi(
+                trigger: .resultsFound(radius: 1),
+                newResults: [discoveredCarol],
+                updatedResults: [],
+                totalResultCount: 1
+            ),
+            UserSearchUpdateFfi(
+                trigger: .searchCompleted,
+                newResults: [],
+                updatedResults: [],
+                totalResultCount: 1
+            ),
+        ])
+        let userSearch = RecipientUserSearch(debounce: .zero) { _, _ in
+            RecipientUserSearchOperations(searchUsers: { subscription }, accountFollows: { [] })
+        }
+        userSearch.update(query: "ali", isIdentifierQuery: false, using: appState)
+        try await eventually { !userSearch.isSearching }
+
+        let cache = RecipientBrowseCache()
+        func results(excluding ids: Set<String> = []) -> [RecipientCandidate] {
+            cache.results(directory: directory, query: "ali", excludedAccountIds: ids, userSearch: userSearch)
+        }
+
+        // Initially only discovered carol matches because directory profiles are not hydrated yet.
+        let initial = results()
+        #expect(initial.map(\.accountIdHex) == [carol])
+
+        // Hydrating alice's profile advances directory.searchFieldsVersion and invalidates the cache.
+        appState.profileStore.profileProjectionCache[alice] = ProfileDisplayProjection(
+            profile: UserProfileMetadataFfi(
+                name: nil,
+                displayName: "Alice",
+                about: nil,
+                picture: nil,
+                nip05: nil,
+                lud16: nil
+            ),
+            projectedName: nil,
+            localAccountLabel: nil
+        )
+        directory.refreshSearchFields(using: appState)
+        let afterProfileHydration = results()
+        #expect(afterProfileHydration.map(\.accountIdHex) == [alice, carol])
+
+        // Follow-status update advances userSearch.candidatesVersion and moves carol ahead of alice.
+        userSearch.setFollowStatus(accountIdHex: carol, isFollowing: true)
+        let afterFollow = results()
+        #expect(afterFollow.map(\.accountIdHex) == [carol, alice])
+        #expect(afterFollow.first?.isFollowedBySearcher == true)
+
+        // Changing excludedAccountIds invalidates the cache and omits the excluded account.
+        let afterExclusion = results(excluding: [alice])
+        #expect(afterExclusion.map(\.accountIdHex) == [carol])
+
+        userSearch.cancel()
+        #expect(results(excluding: [alice]).isEmpty)
+        #expect(results().map(\.accountIdHex) == [alice])
+
+        appState.activeAccountRef = nil
+        await directory.load(using: appState)
+        #expect(results().isEmpty)
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(5)))
+    func streamedDuplicateChunksKeepBestMatchAndClearCachedCandidatesOnCancel() async throws {
+        let finish = TestLatch()
+        defer { finish.signal() }
+        let coarseBob = searchResult(bob, radius: 2, field: .displayName, quality: .prefix, isFollowedBySearcher: true)
+        let betterBob = searchResult(bob, radius: 1, field: .displayName, quality: .prefix)
+        let subscription = RecipientSearchSubscriptionStub(updates: [
+            UserSearchUpdateFfi(
+                trigger: .resultsFound(radius: 2),
+                newResults: [coarseBob, coarseBob],
+                updatedResults: [],
+                totalResultCount: 1
+            ),
+            UserSearchUpdateFfi(
+                trigger: .resultsFound(radius: 1),
+                newResults: [betterBob, coarseBob],
+                updatedResults: [],
+                totalResultCount: 1
+            ),
+            UserSearchUpdateFfi(
+                trigger: .searchCompleted,
+                newResults: [],
+                updatedResults: [],
+                totalResultCount: 1
+            ),
+        ], beforeCompletion: finish)
+        let model = RecipientUserSearch(debounce: .zero) { _, _ in
+            RecipientUserSearchOperations(searchUsers: { subscription }, accountFollows: { [] })
+        }
+
+        let appState = searchingAppState()
+        defer { withExtendedLifetime(appState) {} }
+        model.update(query: "bob", isIdentifierQuery: false, using: appState)
+        try await subscription.waitUntilCompletionRequested()
+        #expect(model.results == [coarseBob])
+        // After an unfollow both rows have equal follow status. Radius now wins.
+        model.setFollowStatus(accountIdHex: bob, isFollowing: false)
+        finish.signal()
+        try await eventually { !model.isSearching }
+
+        #expect(model.results == [betterBob])
+        #expect(model.candidates.count == 1)
+        #expect(model.candidates.first?.accountIdHex == bob)
+        #expect(model.candidates.first?.searchRadius == 1)
+
+        model.cancel()
+        #expect(model.results.isEmpty)
+        #expect(model.candidates.isEmpty)
+    }
+
     @Test func emptyReplacementsLeaveTheAggregateUntouched() {
         let aggregate = [
             searchResult(String(repeating: "a", count: 64), radius: 1, field: .name, quality: .exact)
@@ -502,13 +668,31 @@ struct RecipientSearchTests {
 private actor RecipientSearchSubscriptionStub: UserSearchSubscriptionProtocol {
     private var updates: [UserSearchUpdateFfi]
 
-    init(updates: [UserSearchUpdateFfi]) {
+    private let beforeCompletion: TestLatch?
+    private let completionRequested = TestLatch()
+
+    init(updates: [UserSearchUpdateFfi], beforeCompletion: TestLatch? = nil) {
         self.updates = updates
+        self.beforeCompletion = beforeCompletion
+    }
+
+    func waitUntilCompletionRequested() async throws {
+        try await completionRequested.wait()
     }
 
     func nextUpdate() async -> UserSearchUpdateFfi? {
         guard !updates.isEmpty else { return nil }
-        return updates.removeFirst()
+        let update = updates.removeFirst()
+        if case .searchCompleted = update.trigger, let beforeCompletion {
+            completionRequested.signal()
+            do {
+                try await beforeCompletion.wait()
+            } catch {
+                Issue.record(error)
+                return nil
+            }
+        }
+        return update
     }
 }
 

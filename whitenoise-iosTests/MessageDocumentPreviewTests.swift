@@ -1,7 +1,9 @@
+import Contacts
 import Foundation
 import MarmotKit
 import Observation
 import PDFKit
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -64,6 +66,127 @@ struct MessageDocumentPreviewTests {
         #expect(SharedContactPreview(data: Data((card + second).utf8)) == nil)
     }
 
+    @Test func sharedContactPreviewParsesVCardVariantsRoundTripsContactCardExportAndRejectsMalformedOrOversized() throws {
+        let fullCard = """
+            BEGIN:VCARD\r
+            VERSION:3.0\r
+            FN:Ada Lovelace\r
+            N:Lovelace;Ada;;;\r
+            TEL:+1-555-010-9999\r
+            EMAIL:ada@example.invalid\r
+            END:VCARD\r
+            """
+        let full = try #require(SharedContactPreview(data: Data(fullCard.utf8)))
+        #expect(full.name == "Ada Lovelace")
+        #expect(full.primaryPhone == "+1-555-010-9999")
+        #expect(full.primaryEmail == "ada@example.invalid")
+        #expect(full.summaryLines == ["+1-555-010-9999", "ada@example.invalid"])
+
+        let phoneOnlyCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nTEL:+44 20 7946 0958\r\nEND:VCARD\r\n"
+        let phoneOnly = try #require(SharedContactPreview(data: Data(phoneOnlyCard.utf8)))
+        #expect(phoneOnly.primaryPhone == "+44 20 7946 0958")
+        #expect(phoneOnly.emails.isEmpty)
+
+        let emailOnlyCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nEMAIL:only@example.invalid\r\nEND:VCARD\r\n"
+        let emailOnly = try #require(SharedContactPreview(data: Data(emailOnlyCard.utf8)))
+        #expect(emailOnly.primaryEmail == "only@example.invalid")
+        #expect(emailOnly.phones.isEmpty)
+
+        #expect(SharedContactPreview(data: Data("not a vcard".utf8)) == nil)
+        #expect(SharedContactPreview(data: Data(repeating: 0x41, count: DocumentPreviewFormat.contact.byteLimit + 1)) == nil)
+
+        // Round-trip ContactCardExport -> SharedContactPreview
+        let exported = CNMutableContact()
+        exported.givenName = "Grace"
+        exported.familyName = "Hopper"
+        exported.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMain, value: CNPhoneNumber(stringValue: "+1 202-555-0142"))]
+        exported.emailAddresses = [CNLabeledValue(label: CNLabelWork, value: "grace@example.invalid" as NSString)]
+        let vcardData = try ContactCardExport.data(for: exported)
+        let roundTripped = try #require(SharedContactPreview(data: vcardData))
+        #expect(roundTripped.name?.contains("Grace") == true)
+        #expect(roundTripped.primaryPhone == "+1 202-555-0142")
+        #expect(roundTripped.primaryEmail == "grace@example.invalid")
+        #expect(roundTripped.summaryLines == ["+1 202-555-0142", "grace@example.invalid"])
+    }
+
+    @Test func sharedContactCaptionFallbackMatchesAndroidHeuristicAndSanitizesPeerText() throws {
+        let androidCaption = "Satoshi\u{202E} Nakamoto\n+1 (555) 123-4567\nsatoshi@example.invalid"
+        let parsed = try #require(SharedContactPreview(caption: androidCaption))
+        #expect(parsed.name == "Satoshi Nakamoto")
+        #expect(parsed.primaryPhone == "+1 (555) 123-4567")
+        #expect(parsed.primaryEmail == "satoshi@example.invalid")
+        #expect(parsed.summaryLines == ["+1 (555) 123-4567", "satoshi@example.invalid"])
+
+        let phoneOnly = try #require(SharedContactPreview(caption: "555-0199"))
+        #expect(phoneOnly.name == nil)
+        #expect(phoneOnly.primaryPhone == "555-0199")
+
+        let emailOnly = try #require(SharedContactPreview(caption: "bob@example.invalid"))
+        #expect(emailOnly.name == nil)
+        #expect(emailOnly.primaryEmail == "bob@example.invalid")
+
+        // Name-only or ordinary prose captions without phone/email must NOT trigger card rendering.
+        #expect(SharedContactPreview(caption: "Alice Smith") == nil)
+        #expect(SharedContactPreview(caption: "Here is the file you asked for yesterday") == nil)
+        #expect(SharedContactPreview(caption: "Call me at 12345") == nil)
+
+        // Overly long name truncates to the sanitized limit.
+        let longName = String(repeating: "A", count: 300)
+        let truncated = try #require(SharedContactPreview(caption: "\(longName)\nlong@example.invalid"))
+        #expect((truncated.name?.count ?? 0) <= 128)
+
+        // Real-world Contacts phone formatting (NBSP, narrow NBSP, bidi marks) is sanitized before classification.
+        let formattedPhone = try #require(
+            SharedContactPreview(caption: "\u{200E}+33\u{00A0}6\u{202F}12\u{00A0}34\u{00A0}56\u{00A0}78\u{202C}")
+        )
+        #expect(formattedPhone.name == nil)
+        #expect(formattedPhone.primaryPhone == "+33 6 12 34 56 78")
+        #expect(SharedContactPreview.isPureContactShareCaption(androidCaption))
+        #expect(!SharedContactPreview.isPureContactShareCaption(
+            "Check out this contact\nMore notes here\nbob@example.invalid"
+        ))
+
+        // Mentions, bare '@', malformed addresses, and URLs with '@' must NOT classify as emails.
+        #expect(SharedContactPreview(caption: "@") == nil)
+        #expect(SharedContactPreview(caption: "@alice") == nil)
+        #expect(SharedContactPreview(caption: "foo@") == nil)
+        #expect(SharedContactPreview(caption: "Alice\n@alice") == nil)
+        #expect(SharedContactPreview(caption: "https://user@example.com/path") == nil)
+        #expect(SharedContactPreview(caption: "a@b@example.com") == nil)
+    }
+
+    @Test func prefetchDocumentReturnsFullContactMetadataAndSearchRegistersSummaryLines() async throws {
+        let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nTEL:+1-555-010-9999\r\nEMAIL:ada@example.invalid\r\nEND:VCARD\r\n"
+        let cardData = Data(card.utf8)
+        let contactItem = MessageMediaAttachment(
+            id: "vcard-1",
+            reference: nil,
+            fileName: "ada.vcf",
+            mediaType: "text/vcard",
+            dim: nil,
+            localData: cardData
+        )
+        let loader = ConversationMediaLoader { _ in cardData }
+        let metadata = try #require(await loader.prefetchDocument(contactItem, isVisible: true, allowed: false))
+        #expect(metadata.size == cardData.count)
+        #expect(metadata.contactName == "Ada Lovelace")
+        #expect(metadata.contact?.phones == ["+1-555-010-9999"])
+        #expect(metadata.contact?.emails == ["ada@example.invalid"])
+
+        let search = ConversationSearchModel()
+        search.containsContact = { messageID, attachmentID in
+            messageID == "msg-1" && attachmentID == "vcard-1"
+        }
+        let preview = try #require(metadata.contact)
+        search.registerContactPreview(preview, for: "vcard-1", in: "msg-1")
+        #expect(search.displayedContactName(for: "vcard-1") == "Ada Lovelace")
+        #expect(search.displayedContactLabels(for: "vcard-1") == [
+            "Ada Lovelace",
+            "+1-555-010-9999",
+            "ada@example.invalid",
+        ])
+    }
+
     @Test func documentRuntimeScopeNotifiesObserversWhenRuntimeSuspendsOrChangesAccountOrPhase() async throws {
         let appState = AppState.test()
         appState.setPhase(.ready)
@@ -92,4 +215,246 @@ struct MessageDocumentPreviewTests {
             try await appState.runtimeLifecycle.closeForAppErasure()
         }
     }
+
+    @Test func markdownFormatDispatchMatchesMediaTypesAndFallbackExtensions() {
+        let canonical = MessageMediaAttachment(
+            id: "1", reference: nil, fileName: "notes.md", mediaType: "text/markdown", dim: nil, localData: nil
+        )
+        let xMarkdown = MessageMediaAttachment(
+            id: "2", reference: nil, fileName: "guide.markdown", mediaType: "text/x-markdown", dim: nil, localData: nil
+        )
+        let octetStreamMD = MessageMediaAttachment(
+            id: "3", reference: nil, fileName: "README.MD", mediaType: "application/octet-stream", dim: nil, localData: nil
+        )
+        let emptyTypeMarkdown = MessageMediaAttachment(
+            id: "4", reference: nil, fileName: "spec.markdown", mediaType: "", dim: nil, localData: nil
+        )
+        let plainText = MessageMediaAttachment(
+            id: "5", reference: nil, fileName: "notes.md", mediaType: "text/plain", dim: nil, localData: nil
+        )
+
+        #expect(DocumentPreviewFormat(for: canonical) == .markdown)
+        #expect(DocumentPreviewFormat(for: xMarkdown) == .markdown)
+        #expect(DocumentPreviewFormat(for: octetStreamMD) == .markdown)
+        #expect(DocumentPreviewFormat(for: emptyTypeMarkdown) == .markdown)
+        #expect(DocumentPreviewFormat(for: plainText) == .text)
+        #expect(DocumentPreviewFormat.markdown.byteLimit == DocumentPreviewFormat.text.byteLimit)
+    }
+
+    @Test func markdownPreviewSanitizesUnsafeLinksImagesHtmlAndRejectsMalformedOrOversizedInput() async throws {
+        let source = """
+        # Release\u{202e} Notes
+
+        - [Safe](https://example.com/docs)
+        - [Blocked](javascript:alert(1))
+        - ![Diagram](https://evil.example/tracker.png)
+
+        <script>alert("xss")</script>
+
+        > Quoted line
+
+        ```swift
+        let x = 1
+        ```
+        """
+        let preview = try #require(await MessageDocumentPreview.parse(data: Data(source.utf8), format: .markdown))
+        guard case .markdown(let markdown) = preview.content else {
+            Issue.record("Expected a markdown preview")
+            return
+        }
+        #expect(!markdown.source.contains("\u{202e}"))
+
+        // Never retain imageURLs or disallowed link schemes.
+        let imageURLs = markdown.attributed.runs.compactMap(\.imageURL)
+        #expect(imageURLs.isEmpty)
+        let links = markdown.attributed.runs.compactMap(\.link)
+        #expect(links == [URL(string: "https://example.com/docs")!])
+
+        // Formatter scales headings and separates blocks cleanly across Dynamic Type sizes.
+        let normalTraits = UITraitCollection(preferredContentSizeCategory: .large)
+        let largeTraits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+        let renderedNormal = DocumentAttributedFormatter.markdown(markdown, traitCollection: normalTraits)
+        let renderedLarge = DocumentAttributedFormatter.markdown(markdown, traitCollection: largeTraits)
+        #expect(renderedNormal.string.contains("Release Notes"))
+        #expect(renderedNormal.string.contains("• Safe"))
+        #expect(renderedNormal.string.contains("• Blocked"))
+        #expect(renderedNormal.string.contains("Quoted line"))
+        #expect(renderedNormal.string.contains("let x = 1"))
+
+        let normalHeadingFont = try #require(renderedNormal.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        let largeHeadingFont = try #require(renderedLarge.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        #expect(largeHeadingFont.pointSize > normalHeadingFont.pointSize)
+
+        // Malformed UTF-8, empty, and oversized files return nil so openDocument falls back to handoff.
+        #expect(await MessageDocumentPreview.parse(data: Data([0xff, 0xc0]), format: .markdown) == nil)
+        #expect(await MessageDocumentPreview.parse(data: Data(), format: .markdown) == nil)
+        let oversized = Data(repeating: 65, count: DocumentPreviewFormat.markdown.byteLimit + 1)
+        #expect(await MessageDocumentPreview.parse(data: oversized, format: .markdown) == nil)
+    }
+
+    @Test func markdownFormatterResolvesMixedNestedListMarkersFromOwningList() async throws {
+        let markdown = """
+        1. Outer ordered
+           - Nested bullet A
+           - Nested bullet B
+        2. Second ordered
+
+        - Outer bullet
+          1. Nested ordered 1
+          2. Nested ordered 2
+        """
+        let preview = try #require(await MessageDocumentPreview.parse(data: Data(markdown.utf8), format: .markdown))
+        guard case .markdown(let doc) = preview.content else {
+            Issue.record("Expected markdown preview")
+            return
+        }
+        let attributed = DocumentAttributedFormatter.markdown(
+            doc,
+            traitCollection: UITraitCollection()
+        )
+        let formatted = attributed.string
+        let lines = formatted.components(separatedBy: "\n").filter { !$0.isEmpty }
+
+        #expect(lines.contains("1. Outer ordered"))
+        #expect(lines.contains("• Nested bullet A"))
+        #expect(lines.contains("• Nested bullet B"))
+        #expect(lines.contains("2. Second ordered"))
+        #expect(lines.contains("• Outer bullet"))
+        #expect(lines.contains("1. Nested ordered 1"))
+        #expect(lines.contains("2. Nested ordered 2"))
+
+        // Nested list items indent further than top-level list items while keeping a hanging indent.
+        let nsText = formatted as NSString
+        let outerRange = nsText.range(of: "Outer ordered")
+        let nestedRange = nsText.range(of: "Nested bullet A")
+        let outerStyle = try #require(attributed.attribute(.paragraphStyle, at: outerRange.location, effectiveRange: nil) as? NSParagraphStyle)
+        let nestedStyle = try #require(attributed.attribute(.paragraphStyle, at: nestedRange.location, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(nestedStyle.firstLineHeadIndent > outerStyle.firstLineHeadIndent)
+        #expect(nestedStyle.headIndent > nestedStyle.firstLineHeadIndent)
+
+        // Numeric HTML character references that decode to bidi overrides after Markdown parsing are stripped.
+        let entitySource = "Safe &#x202E;reversed&#x202C; text"
+        let entityPreview = try #require(await MessageDocumentPreview.parse(data: Data(entitySource.utf8), format: .markdown))
+        guard case .markdown(let entityDoc) = entityPreview.content else {
+            Issue.record("Expected markdown preview")
+            return
+        }
+        let entityFormatted = DocumentAttributedFormatter.markdown(entityDoc, traitCollection: UITraitCollection()).string
+        #expect(!entityFormatted.contains("\u{202E}"))
+        #expect(!entityFormatted.contains("\u{202C}"))
+        #expect(entityFormatted.contains("Safe reversed text"))
+    }
+
+    @Test func markdownPreviewSheetRendersSelectableTextAndKeepsLinkNavigationExplicit() async throws {
+        let appState = AppState.test()
+        let bytes = Data("# Heading\n\nSelectable passage with [link](https://example.com).".utf8)
+        let preview = try #require(await MessageDocumentPreview.parse(data: bytes, format: .markdown))
+        let item = MessageMediaAttachment(
+            id: "md-1", reference: nil, fileName: "notes.md", mediaType: "text/markdown", dim: nil, localData: bytes
+        )
+        let loader = ConversationMediaLoader { _ in bytes }
+
+        let host = UIHostingController(
+            rootView: MessageDocumentPreviewSheet(preview: preview, item: item, loader: loader)
+                .environment(appState)
+        )
+        try await withHostedWindow(host) { window in
+            try await eventually {
+                window.layoutIfNeeded()
+                return findFirst(UITextView.self, in: window) != nil
+            }
+            let textView = try #require(findFirst(UITextView.self, in: window))
+            #expect(!textView.isEditable)
+            #expect(textView.isSelectable)
+            #expect(textView.dataDetectorTypes.isEmpty)
+            #expect(textView.attributedText.string.contains("Selectable passage"))
+
+            let range = (textView.attributedText.string as NSString).range(of: "Selectable passage")
+            #expect(range.location != NSNotFound)
+            textView.selectedRange = range
+            #expect(textView.selectedRange == range)
+        }
+    }
+
+    @Test func openDocumentFallsBackOnOversizedOrMalformedMarkdownAndDropsStaleCompletionAfterAccountSwitch() async throws {
+        let item = MessageMediaAttachment(
+            id: "md-open", reference: nil, fileName: "notes.md", mediaType: "text/markdown", dim: nil, localData: nil
+        )
+        let shareURL = FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString).md")
+        try Data("# Full file".utf8).write(to: shareURL)
+        defer { try? FileManager.default.removeItem(at: shareURL) }
+
+        let releaser = NoopHandoffReleaser()
+        let lease = AttachmentHandoffLease(
+            lease: String(repeating: "a", count: 32),
+            path: shareURL.path,
+            releaser: releaser
+        )
+
+        // 1. Oversized markdown triggers original-file handoff instead of opening a preview.
+        let presentation = DocumentSharePresentation()
+        var handoffCalls = 0
+        var reportedSize: Int?
+        let oversizedLoader = ConversationMediaLoader(
+            { _ in throw AttachmentReadError.previewLimitExceeded(byteCount: 128 * 1024) },
+            openHandoff: { _, _ in
+                handoffCalls += 1
+                return lease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        let oversizedPreview = try await presentation.openDocument(
+            item,
+            using: oversizedLoader,
+            demand: .explicit,
+            isCurrent: { true },
+            handoffItem: { item },
+            didReadSize: { reportedSize = $0 }
+        )
+        #expect(oversizedPreview == nil)
+        #expect(handoffCalls == 1)
+        #expect(reportedSize == 128 * 1024)
+        #expect(presentation.file?.url == shareURL)
+        presentation.close()
+
+        // 2. Late fetch completing after closing or switching accounts throws CancellationError
+        //    and neither returns a preview nor opens a share sheet.
+        var stillCurrent = true
+        var staleHandoffCalls = 0
+        let staleLoader = ConversationMediaLoader(
+            { _ in
+                stillCurrent = false
+                return Data("# Late markdown".utf8)
+            },
+            openHandoff: { _, _ in
+                staleHandoffCalls += 1
+                return lease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        await #expect(throws: CancellationError.self) {
+            _ = try await presentation.openDocument(
+                item,
+                using: staleLoader,
+                demand: .explicit,
+                isCurrent: { stillCurrent },
+                handoffItem: { item },
+                didReadSize: { _ in }
+            )
+        }
+        #expect(staleHandoffCalls == 0)
+        #expect(presentation.file == nil)
+    }
+
+    private func findFirst<V: UIView>(_ type: V.Type, in root: UIView) -> V? {
+        if let match = root as? V { return match }
+        for subview in root.subviews {
+            if let match = findFirst(type, in: subview) { return match }
+        }
+        return nil
+    }
+}
+
+private actor NoopHandoffReleaser: AttachmentHandoffReleasing {
+    func releaseAttachmentHandoff(lease: String) async throws {}
 }

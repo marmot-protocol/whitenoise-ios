@@ -2508,30 +2508,359 @@ struct AgentItemSupportTests {
         // "compact" (prefix) & "code-review" (prefix) before "clear" (description contains "conversation")
         #expect(prefixRanked.map(\.name) == ["code-review", "compact", "clear"])
 
-        // Multi-agent: shows agent name when 2+ agents advertise commands, deduplicates same name.
+        // Multi-agent: shows agent name when 2+ agents advertise commands, keeps distinct
+        // (agent, command) pairs instead of collapsing duplicate command names.
         let multiSource = singleSource + [
             AgentSlashCommandQuery.SourceSession(
                 agentAccountIdHex: hex("bb"),
                 agentDisplayName: "Codex",
                 commands: [
-                    .init(name: "compact", description: "Duplicate compact", hint: ""),
+                    .init(name: "compact", description: "Codex compact", hint: ""),
                     .init(name: "status", description: "Show status", hint: ""),
                 ]
             )
         ]
         let multiAll = AgentSlashCommandQuery.candidates(from: multiSource, matching: "")
-        #expect(multiAll.filter { $0.name == "compact" }.count == 1)
+        let compactMatches = multiAll.filter { $0.name == "compact" }
+        #expect(compactMatches.count == 2)
+        #expect(Set(compactMatches.map(\.agentAccountIdHex)) == Set([hex("aa"), hex("bb")]))
+        #expect(Set(compactMatches.compactMap(\.agentDisplayName)) == Set(["Claude", "Codex"]))
         #expect(multiAll.first(where: { $0.name == "status" })?.agentDisplayName == "Codex")
         #expect(multiAll.first(where: { $0.name == "review" })?.agentDisplayName == "Claude")
 
-        // Replacement inserts `/<name> ` and avoids double spaces when trailing args exist.
+        // Leading agent mention activates slash query and filters strictly to that agent.
+        let codexNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: hex("bb")))
+        let codexMention = ComposerMentionSelection(
+            utf16Location: 0,
+            utf16Length: "@Codex".utf16.count,
+            displayName: "Codex",
+            npub: codexNpub
+        )
+        let leadingMentionSession = try #require(AgentSlashCommandQuery.active(
+            in: "@Codex /com",
+            selectionUTF16: NSRange(location: 11, length: 0),
+            selectedMentions: [codexMention]
+        ))
+        #expect(leadingMentionSession.query == "com")
+        #expect(leadingMentionSession.tokenStartUTF16 == 7)
+        #expect(leadingMentionSession.tokenUTF16Length == 4)
+        #expect(leadingMentionSession.addressedAgentAccountIdHex == hex("bb"))
+        let filteredForCodex = AgentSlashCommandQuery.candidates(
+            from: multiSource,
+            matching: leadingMentionSession.query,
+            addressedAgentAccountIdHex: leadingMentionSession.addressedAgentAccountIdHex
+        )
+        #expect(filteredForCodex.count == 1)
+        #expect(filteredForCodex.first?.agentAccountIdHex == hex("bb"))
+        #expect(filteredForCodex.first?.name == "compact")
+
+        // Replacing a command after an existing leading mention preserves the mention.
+        let replacedAfterMention = AgentSlashCommandQuery.replacing(
+            session: leadingMentionSession,
+            in: "@Codex /com",
+            with: "compact",
+            explicitAgentDisplayName: "Codex"
+        )
+        #expect(replacedAfterMention.text == "@Codex /compact ")
+        #expect(replacedAfterMention.caretUTF16Location == 16)
+        #expect(replacedAfterMention.insertedLeadingMentionDisplayName == nil)
+
+        // Replacement inserts `/<name> ` directly when no explicit mention is required.
         let replacedEmpty = AgentSlashCommandQuery.replacing(session: emptySession, in: "/", with: "compact")
         #expect(replacedEmpty.text == "/compact ")
         #expect(replacedEmpty.caretUTF16Location == 9)
+        #expect(replacedEmpty.insertedLeadingMentionDisplayName == nil)
+
+        // Replacement prepends `@<agent> ` when explicit addressing is requested.
+        let replacedExplicit = AgentSlashCommandQuery.replacing(
+            session: editingLeadingToken,
+            in: "/rev fix bug",
+            with: "review",
+            explicitAgentDisplayName: "Claude"
+        )
+        #expect(replacedExplicit.text == "@Claude /review fix bug")
+        #expect(replacedExplicit.caretUTF16Location == 16)
+        #expect(replacedExplicit.insertedLeadingMentionDisplayName == "Claude")
 
         let replacedWithArgs = AgentSlashCommandQuery.replacing(session: editingLeadingToken, in: "/rev fix bug", with: "review")
         #expect(replacedWithArgs.text == "/review fix bug")
         #expect(replacedWithArgs.caretUTF16Location == 8)
+    }
+
+    @MainActor
+    @Test func multiAgentSlashCommandsAddressSelectedAgentAndStayScopedAcrossChats() throws {
+        let appState = AppState.test()
+        appState.activeAccountRef = "me"
+        let claudeHex = hex("aa")
+        let codexHex = hex("bb")
+        let claudeNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: claudeHex))
+        let codexNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: codexHex))
+        appState.profileStore.profileProjectionCache[claudeHex] = ProfileDisplayProjection(
+            profile: nil,
+            projectedName: "Claude",
+            localAccountLabel: nil
+        )
+        appState.profileStore.profileProjectionCache[codexHex] = ProfileDisplayProjection(
+            profile: nil,
+            projectedName: "Codex",
+            localAccountLabel: nil
+        )
+
+        let sharedGroup = group(name: "Shared Agents", id: hex("cc"))
+        let viewModel = ConversationViewModel(appState: appState, group: sharedGroup)
+        let claudeSession = timelineRecord(
+            messageIdHex: hex("11"),
+            groupIdHex: sharedGroup.groupIdHex,
+            sender: claudeHex,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [],
+            timelineAt: 100,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemType: "session",
+                state: .running,
+                title: "Claude",
+                fieldsJson: #"{"type":"session","body":{"agent":"Claude","commands":[{"name":"review","description":"Claude review","hint":""}]}}"#
+            )
+        )
+        let codexSession = timelineRecord(
+            messageIdHex: hex("22"),
+            groupIdHex: sharedGroup.groupIdHex,
+            sender: codexHex,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [],
+            timelineAt: 101,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemType: "session",
+                state: .running,
+                title: "Codex",
+                fieldsJson: #"{"type":"session","body":{"agent":"Codex","commands":[{"name":"review","description":"Codex review","hint":""}]}}"#
+            )
+        )
+        viewModel.applyTimelinePage(
+            TimelinePageFfi(messages: [claudeSession, codexSession], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+
+        // Typing `/rev` offers both agents' `/review` commands with distinct IDs and badges.
+        let candidates = viewModel.agentSlashCommandCandidates(
+            for: "/rev",
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        #expect(candidates.count == 2)
+        let claudeCandidate = try #require(candidates.first { $0.agentAccountIdHex.lowercased() == claudeHex })
+        let codexCandidate = try #require(candidates.first { $0.agentAccountIdHex.lowercased() == codexHex })
+        #expect(claudeCandidate.id != codexCandidate.id)
+        #expect(claudeCandidate.agentDisplayName == "Claude")
+        #expect(codexCandidate.agentDisplayName == "Codex")
+
+        // Selecting Codex inserts `@Codex /review ` and canonicalizes to Codex's npub.
+        var codexDraft = "/rev"
+        let codexCaret = viewModel.applyAgentSlashCommand(
+            codexCandidate,
+            to: &codexDraft,
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        #expect(codexDraft == "@Codex /review ")
+        #expect(codexCaret == codexDraft.utf16.count)
+        let codexFinal = codexDraft + "PR #1537"
+        #expect(viewModel.composerMentionDraftState(for: codexFinal).canonicalText == "@\(codexNpub) /review PR #1537")
+
+        // Selecting Claude from a fresh `/rev` draft addresses Claude's npub.
+        var claudeDraft = "/rev"
+        _ = viewModel.applyAgentSlashCommand(
+            claudeCandidate,
+            to: &claudeDraft,
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        #expect(claudeDraft == "@Claude /review ")
+        #expect(viewModel.composerMentionDraftState(for: claudeDraft + "diff").canonicalText == "@\(claudeNpub) /review diff")
+
+        // Leading mention (`@Claude /rev` or case-insensitive `@claude /rev`) filters strictly to Claude and rejects Codex candidate.
+        var leadingDraft = "@claude /rev"
+        let leadingCandidates = viewModel.agentSlashCommandCandidates(
+            for: leadingDraft,
+            selectionUTF16: NSRange(location: leadingDraft.utf16.count, length: 0)
+        )
+        #expect(leadingCandidates.map(\.agentAccountIdHex) == [claudeHex])
+        #expect(viewModel.applyAgentSlashCommand(
+            codexCandidate,
+            to: &leadingDraft,
+            selectionUTF16: NSRange(location: leadingDraft.utf16.count, length: 0)
+        ) == nil)
+        #expect(leadingDraft == "@claude /rev")
+        _ = viewModel.applyAgentSlashCommand(
+            claudeCandidate,
+            to: &leadingDraft,
+            selectionUTF16: NSRange(location: leadingDraft.utf16.count, length: 0)
+        )
+        #expect(leadingDraft == "@claude /review ")
+        #expect(viewModel.composerMentionDraftState(for: leadingDraft).canonicalText == "@\(claudeNpub) /review ")
+
+        // Switching to a single-agent chat keeps insertion direct and rejects stale candidates from other chats.
+        let singleGroup = group(name: "Solo Claude", id: hex("dd"))
+        let singleVM = ConversationViewModel(appState: appState, group: singleGroup)
+        let soloSession = timelineRecord(
+            messageIdHex: hex("33"),
+            groupIdHex: singleGroup.groupIdHex,
+            sender: claudeHex,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [],
+            timelineAt: 102,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemType: "session",
+                state: .running,
+                title: "Claude",
+                fieldsJson: #"{"type":"session","body":{"agent":"Claude","commands":[{"name":"review","description":"Solo review","hint":""}]}}"#
+            )
+        )
+        singleVM.applyTimelinePage(
+            TimelinePageFfi(messages: [soloSession], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+
+        #expect(viewModel.agentSlashCommandSessionToken(for: "/rev", selectionUTF16: nil)
+            != singleVM.agentSlashCommandSessionToken(for: "/rev", selectionUTF16: nil))
+        var soloDraft = "/rev"
+        // Codex is not in singleVM: stale selection must be ignored.
+        #expect(singleVM.applyAgentSlashCommand(codexCandidate, to: &soloDraft, selectionUTF16: nil) == nil)
+        #expect(soloDraft == "/rev")
+
+        let soloCandidates = singleVM.agentSlashCommandCandidates(for: "/rev", selectionUTF16: nil)
+        #expect(soloCandidates.count == 1)
+        #expect(soloCandidates.first?.agentDisplayName == nil)
+        _ = singleVM.applyAgentSlashCommand(try #require(soloCandidates.first), to: &soloDraft, selectionUTF16: nil)
+        #expect(soloDraft == "/review ")
+    }
+
+    @MainActor
+    @Test func multiAgentSlashCommandsGuardCanonicalSpoofingDuplicateMentionsAndEmptyResolvedRoster() throws {
+        let appState = AppState.test()
+        appState.activeAccountRef = "me"
+        let agentAHex = hex("a1")
+        let agentBHex = hex("b2")
+        let agentANpub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: agentAHex))
+        let agentBNpub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: agentBHex))
+
+        // 1. Two agents sharing display name "Alex" disambiguate via IdentityPresentation npub, never raw hex.
+        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
+            profile: nil, projectedName: "Alex", localAccountLabel: nil
+        )
+        appState.profileStore.profileProjectionCache[agentBHex] = ProfileDisplayProjection(
+            profile: nil, projectedName: "Alex", localAccountLabel: nil
+        )
+        let sharedGroup = group(name: "Duplicate Names", id: hex("ee"))
+        let viewModel = ConversationViewModel(appState: appState, group: sharedGroup)
+        let sessionA = timelineRecord(
+            messageIdHex: hex("41"),
+            groupIdHex: sharedGroup.groupIdHex,
+            sender: agentAHex,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [],
+            timelineAt: 200,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemType: "session",
+                state: .running,
+                title: "Alex",
+                fieldsJson: #"{"type":"session","body":{"agent":"Alex","commands":[{"name":"review","description":"A review","hint":""}]}}"#
+            )
+        )
+        let sessionB = timelineRecord(
+            messageIdHex: hex("42"),
+            groupIdHex: sharedGroup.groupIdHex,
+            sender: agentBHex,
+            plaintext: "",
+            kind: MessageSemantics.kindAgentActivity,
+            tags: [],
+            timelineAt: 201,
+            agentItem: makeAgentItem(
+                version: 1,
+                itemType: "session",
+                state: .running,
+                title: "Alex",
+                fieldsJson: #"{"type":"session","body":{"agent":"Alex","commands":[{"name":"review","description":"B review","hint":""}]}}"#
+            )
+        )
+        viewModel.applyTimelinePage(
+            TimelinePageFfi(messages: [sessionA, sessionB], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+
+        let duplicateCandidates = viewModel.agentSlashCommandCandidates(
+            for: "/rev",
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        let candidateA = try #require(duplicateCandidates.first { $0.agentAccountIdHex.lowercased() == agentAHex })
+        let candidateB = try #require(duplicateCandidates.first { $0.agentAccountIdHex.lowercased() == agentBHex })
+        let expectedShortA = try #require(IdentityPresentation.subtitleNpub(accountIdHex: agentAHex, knownName: "Alex"))
+        let expectedShortB = try #require(IdentityPresentation.subtitleNpub(accountIdHex: agentBHex, knownName: "Alex"))
+        #expect(candidateA.agentDisplayName == "Alex · \(expectedShortA)")
+        #expect(candidateB.agentDisplayName == "Alex · \(expectedShortB)")
+        #expect(candidateA.agentDisplayName?.contains("a1a1") == false)
+        #expect(candidateB.agentDisplayName?.contains("b2b2") == false)
+
+        // 2. Prepending `@Alex` for agent A preserves an existing trailing `@Alex` binding to agent B.
+        var duplicateDraft = "/rev ask @Alex about this"
+        let trailingAlexOffset = (duplicateDraft as NSString).range(of: "@Alex").location
+        viewModel.restoreComposerMentionDraftState(ComposerMentionDraftState(
+            draft: duplicateDraft,
+            selectedMentions: [
+                ComposerMentionSelection(
+                    utf16Location: trailingAlexOffset,
+                    utf16Length: "@Alex".utf16.count,
+                    displayName: "Alex",
+                    npub: agentBNpub
+                ),
+            ]
+        ))
+        let caret = viewModel.applyAgentSlashCommand(
+            candidateA,
+            to: &duplicateDraft,
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        #expect(duplicateDraft == "@Alex /review ask @Alex about this")
+        #expect(caret == "@Alex /review ".utf16.count)
+        #expect(
+            viewModel.composerMentionDraftState(for: duplicateDraft).canonicalText
+                == "@\(agentANpub) /review ask @\(agentBNpub) about this"
+        )
+
+        // 3. Display name spoofing another account's canonical npub inserts the selected agent's canonical npub.
+        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
+            profile: nil, projectedName: agentBNpub, localAccountLabel: nil
+        )
+        var spoofDraft = "/rev"
+        _ = viewModel.applyAgentSlashCommand(
+            candidateA,
+            to: &spoofDraft,
+            selectionUTF16: NSRange(location: 4, length: 0)
+        )
+        #expect(spoofDraft == "@\(agentANpub) /review ")
+        #expect(viewModel.composerMentionDraftState(for: spoofDraft).canonicalText == "@\(agentANpub) /review ")
+
+        // 4. Resolved self-only roster excludes departed agents' retained sessions even when addressed by npub.
+        viewModel.applyGroupRoster(GroupRosterFfi(
+            groupIdHex: sharedGroup.groupIdHex,
+            members: [groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true)],
+            epoch: 3,
+            rosterRevision: 3,
+            selfMembership: .member,
+            memberCount: 1,
+            lifecycleState: .stable
+        ))
+        #expect(viewModel.agentSlashCommandCandidates(for: "/rev", selectionUTF16: nil).isEmpty)
+        let addressedDeparted = "@\(agentANpub) /rev"
+        #expect(viewModel.agentSlashCommandCandidates(
+            for: addressedDeparted,
+            selectionUTF16: NSRange(location: addressedDeparted.utf16.count, length: 0)
+        ).isEmpty)
     }
 
     @MainActor
@@ -2983,6 +3312,115 @@ struct AgentItemSupportTests {
         #expect(viewModel.latestAgentSessions.isEmpty)
     }
 
+    @Test func activityBarLeadingStatusPrecedenceAndEmptyState() throws {
+        let agent = hex("ab")
+        func projection(
+            id: String,
+            type: String,
+            title: String,
+            harness: String = "codex",
+            fieldsJson: String
+        ) -> AgentItemProjection {
+            let item = makeAgentItem(
+                itemId: id,
+                itemType: type,
+                state: .running,
+                title: title,
+                harness: harness,
+                fieldsJson: fieldsJson
+            )
+            return AgentItemProjection(
+                messageIdHex: hex(id),
+                sender: agent,
+                item: item,
+                firstEventMissing: false,
+                thread: nil,
+                plaintext: "",
+                body: AgentItemBody.parse(fieldsJson: fieldsJson, expectedType: type),
+                cuts: [],
+                subagentTag: nil
+            )
+        }
+
+        let runningTurn = projection(
+            id: "11",
+            type: "turn",
+            title: "Running tests",
+            fieldsJson: #"{"type":"turn","body":{}}"#
+        )
+        let liveness = projection(
+            id: "12",
+            type: "notice",
+            title: "Online",
+            fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":1000,"heartbeat_secs":900}}}"#
+        )
+        let livenessBody = try #require(liveness.livenessBody)
+        let titledSession = projection(
+            id: "13",
+            type: "session",
+            title: "Session",
+            fieldsJson: #"{"type":"session","body":{"title":"Workspace"}}"#
+        )
+        let untitledSession = projection(
+            id: "14",
+            type: "session",
+            title: "Session",
+            harness: "claude-code",
+            fieldsJson: #"{"type":"session","body":{}}"#
+        )
+        let emptyHarnessSession = projection(
+            id: "15",
+            type: "session",
+            title: "Session",
+            harness: "",
+            fieldsJson: #"{"type":"session","body":{}}"#
+        )
+
+        func participant(
+            session: AgentItemProjection? = nil,
+            runningTurn: AgentItemProjection? = nil,
+            liveness: AgentItemProjection? = nil
+        ) -> AgentChatParticipant {
+            AgentChatParticipant(
+                agentAccountIdHex: agent,
+                session: session,
+                sessionRequests: [],
+                runningTurn: runningTurn,
+                runningTurnRequests: [],
+                livenessNotice: liveness,
+                activeSubagents: [],
+                waitingInteractions: []
+            )
+        }
+
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: titledSession, runningTurn: runningTurn, liveness: liveness)
+            ) == .runningTurn(runningTurn)
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: titledSession, liveness: liveness)
+            ) == .liveness(livenessBody)
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: titledSession)
+            ) == .sessionTitle("Workspace")
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: untitledSession)
+            ) == .harness("claude-code")
+        )
+        #expect(
+            AgentActivityBarPresentation.leadingStatus(
+                for: participant(session: emptyHarnessSession)
+            ) == nil
+        )
+        #expect(AgentActivityBarPresentation.leadingStatus(for: participant()) == nil)
+    }
+
     // MARK: - Helpers
 
     private func appRecord(
@@ -3020,6 +3458,7 @@ struct AgentItemSupportTests {
         itemType: String,
         state: AgentItemStateFfi,
         title: String,
+        harness: String = "codex",
         fieldsJson: String,
         settles: [String] = [],
         alerts: Bool = false
@@ -3028,7 +3467,7 @@ struct AgentItemSupportTests {
             version: version,
             state: state,
             title: title,
-            harness: "codex",
+            harness: harness,
             itemId: itemId,
             seq: 1,
             itemType: itemType,

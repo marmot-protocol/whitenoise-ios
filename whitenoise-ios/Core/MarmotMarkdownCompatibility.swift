@@ -93,6 +93,9 @@ extension AppGroupRecordFfi {
         disbanding: Bool = false,
         disbandRequest: DisbandRequestFfi? = nil,
         disbanded: Bool = false,
+        reinitialized: Bool = false,
+        successorGroupIdHex: String? = nil,
+        successorStatus: ReInitSuccessorStatusFfi? = nil,
         welcomerAccountIdHex: String?,
         viaWelcomeMessageIdHex: String?
     ) {
@@ -122,6 +125,9 @@ extension AppGroupRecordFfi {
             disbanding: disbanding,
             disbandRequest: disbandRequest,
             disbanded: disbanded,
+            reinitialized: reinitialized,
+            successorGroupIdHex: successorGroupIdHex,
+            successorStatus: successorStatus,
             welcomerAccountIdHex: welcomerAccountIdHex,
             viaWelcomeMessageIdHex: viaWelcomeMessageIdHex
         )

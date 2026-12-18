@@ -29,6 +29,7 @@ final class AppAppearanceStore {
     private let themeApplier: ThemeApplier
     private(set) var theme: AppearanceTheme
     private(set) var density: AppDensity
+    private(set) var doubleTapReaction: String
 
     convenience init(defaults: UserDefaults = .standard) {
         self.init(
@@ -48,6 +49,9 @@ final class AppAppearanceStore {
         let storedRawValue = defaults.string(forKey: AppearanceTheme.storageKey)
         self.theme = AppearanceTheme.resolved(rawValue: storedRawValue)
         self.density = AppDensity.resolved(rawValue: defaults.string(forKey: AppDensity.storageKey))
+        self.doubleTapReaction = DoubleTapReaction.resolved(
+            rawValue: defaults.string(forKey: DoubleTapReaction.storageKey)
+        )
         if storedRawValue == AppearanceTheme.legacyTrueBlackRawValue {
             defaults.set(AppearanceTheme.dark.rawValue, forKey: AppearanceTheme.storageKey)
         }
@@ -66,11 +70,21 @@ final class AppAppearanceStore {
         HostSettingsSaveTiming.measure { defaults.set(density.rawValue, forKey: AppDensity.storageKey) }
     }
 
+    func setDoubleTapReaction(_ emoji: String) {
+        let resolved = DoubleTapReaction.resolved(rawValue: emoji)
+        guard self.doubleTapReaction != resolved else { return }
+        self.doubleTapReaction = resolved
+        HostSettingsSaveTiming.measure {
+            defaults.set(resolved, forKey: DoubleTapReaction.storageKey)
+        }
+    }
+
     /// Erase App Data clears the stored preferences; this brings the live
     /// values back in line with them.
     func resetToDefaults() {
         setTheme(.system)
         setDensity(.standard)
+        setDoubleTapReaction(DoubleTapReaction.defaultEmoji)
     }
 
     func applyCurrentTheme() {

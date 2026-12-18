@@ -572,6 +572,89 @@ struct ComposerMentionQueryTests {
         #expect(base != rosterBumped)
         #expect(base != profileBumped)
     }
+
+    @Test func reconcileReturnsEmptyWhenSelectionsAreEmptyAndShiftsMultipleBindings() {
+        #expect(ComposerMentionSelectionTracker.reconcile([], from: "hello", to: "hello").isEmpty)
+        #expect(ComposerMentionSelectionTracker.reconcile([], from: "hello", to: "hello world").isEmpty)
+
+        let original = "hi @Jeff and @Alice"
+        let selections = [
+            ComposerMentionSelection(
+                utf16Location: "hi ".utf16.count,
+                utf16Length: "@Jeff".utf16.count,
+                displayName: "Jeff",
+                npub: jeffNpub
+            ),
+            ComposerMentionSelection(
+                utf16Location: "hi @Jeff and ".utf16.count,
+                utf16Length: "@Alice".utf16.count,
+                displayName: "Alice",
+                npub: aliceNpub
+            ),
+        ]
+
+        let prefixed = "well, " + original
+        let inserted = ComposerMentionSelectionTracker.reconcile(selections, from: original, to: prefixed)
+        let shifted = ComposerMentionSelectionTracker.reconcile(inserted, from: prefixed, to: prefixed + "!")
+        // A single ambiguous replacement cannot prove either mention survived.
+        #expect(ComposerMentionSelectionTracker.reconcile(selections, from: original, to: prefixed + "!").isEmpty)
+        #expect(shifted.map(\.npub) == [jeffNpub, aliceNpub])
+        #expect(shifted.map(\.utf16Location) == [
+            "well, hi ".utf16.count,
+            "well, hi @Jeff and ".utf16.count,
+        ])
+    }
+
+    @Test func outgoingTextSkipsMentionLookupWithoutAtAndRefreshesPreparedCacheOnGenerationBump() {
+        let appState = AppState.test()
+        let controller = ComposerMentionController()
+        let jeffDetails = GroupMemberDetailsFfi(
+            memberIdHex: "111",
+            account: "111",
+            local: false,
+            isAdmin: false,
+            isSelf: false,
+            npub: jeffNpub,
+            displayName: "Jeff"
+        )
+
+        #expect(controller.outgoingText(
+            for: "  hello world  ",
+            appState: appState,
+            members: [],
+            groupMemberDetails: [jeffDetails],
+            rosterGeneration: 1,
+            rosterResolution: .resolved
+        ) == "hello world")
+
+        #expect(controller.outgoingText(
+            for: "ping @Jeff",
+            appState: appState,
+            members: [],
+            groupMemberDetails: [jeffDetails],
+            rosterGeneration: 1,
+            rosterResolution: .resolved
+        ) == "ping @\(jeffNpub)")
+
+        // Same generation reuses cached prepared entries; bumping rosterGeneration rebuilds them.
+        let renamedDetails = GroupMemberDetailsFfi(
+            memberIdHex: "111",
+            account: "111",
+            local: false,
+            isAdmin: false,
+            isSelf: false,
+            npub: jeffNpub,
+            displayName: "Jeffrey"
+        )
+        #expect(controller.outgoingText(
+            for: "ping @Jeffrey",
+            appState: appState,
+            members: [],
+            groupMemberDetails: [renamedDetails],
+            rosterGeneration: 2,
+            rosterResolution: .resolved
+        ) == "ping @\(jeffNpub)")
+    }
 }
 
 @MainActor

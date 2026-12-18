@@ -110,6 +110,10 @@ final class ChatsListViewModel {
         let actions: ChatListRowActionsFfi?
         let searchHaystack: String
         let leaveRequestPending: Bool
+        /// MDK holds the avatars of an ended membership, or a blocked person's
+        /// picture, until asked; the row shows only what MDK already stored,
+        /// and so does every row until the block list says who is blocked.
+        let avatarsHeld: Bool
 
         init(
             row: ChatListRowFfi,
@@ -124,6 +128,7 @@ final class ChatsListViewModel {
             inviterAccountIdHex: String? = nil,
             isMuted: Bool = false,
             leaveRequestPending: Bool = false,
+            avatarsHeld: Bool = false,
             isBlockedDirectPeer: Bool = false,
             draftSummary: MessageDraftSummaryFfi? = nil,
             prepared: PresentedChatRowFfi? = nil,
@@ -152,6 +157,7 @@ final class ChatsListViewModel {
             self.inviterAccountIdHex = inviterAccountIdHex
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
+            self.avatarsHeld = avatarsHeld || row.selfMembership != .member || isBlockedDirectPeer
             self.previewText = previewText
             self.previewSymbolName = isBlockedDirectPeer || previewExpired
                 ? nil
@@ -186,6 +192,34 @@ final class ChatsListViewModel {
             )
         }
 
+        private init(copying item: Item, avatarAsset: AvatarAssetFfi?) {
+            self.row = item.row
+            self.avatarURL = item.avatarURL
+            self.selectedAvatar = item.selectedAvatar
+            self.avatarAsset = avatarAsset
+            self.avatarSeed = item.avatarSeed
+            self.title = item.title
+            self.isTitlePending = item.isTitlePending
+            self.isDirectMessage = item.isDirectMessage
+            self.directPeerAccountIdHex = item.directPeerAccountIdHex
+            self.inviterAccountIdHex = item.inviterAccountIdHex
+            self.isMuted = item.isMuted
+            self.previewText = item.previewText
+            self.previewSymbolName = item.previewSymbolName
+            self.previewExpired = item.previewExpired
+            self.draftPreview = item.draftPreview
+            self.pendingSendPreview = item.pendingSendPreview
+            self.selectedPreview = item.selectedPreview
+            self.actions = item.actions
+            self.searchHaystack = item.searchHaystack
+            self.leaveRequestPending = item.leaveRequestPending
+            self.avatarsHeld = item.avatarsHeld
+        }
+
+        func withAvatarAsset(_ avatarAsset: AvatarAssetFfi?) -> Item {
+            Item(copying: self, avatarAsset: avatarAsset)
+        }
+
         var id: String { row.groupIdHex }
         var unreadCount: UInt64 { row.unreadCount }
         var hasUnread: Bool { row.hasUnread }
@@ -195,6 +229,7 @@ final class ChatsListViewModel {
         var isArchived: Bool { row.archived }
         var isDisbanding: Bool { row.disbanding }
         var isDisbanded: Bool { row.lifecycleState == .disbanded }
+        var isReinitialized: Bool { row.lifecycleState == .reinitialized }
         var selfMembership: SelfMembershipFfi { row.selfMembership }
         var isActiveMember: Bool {
             !leaveRequestPending
@@ -218,7 +253,7 @@ final class ChatsListViewModel {
                 leaveRequestPending: leaveRequestPending
             )
         }
-        var belongsToLeft: Bool { !isActiveMember || isDisbanding || isDisbanded }
+        var belongsToLeft: Bool { !isActiveMember || isDisbanding || isDisbanded || isReinitialized }
         var firstUnreadMessageIdHex: String? { row.firstUnreadMessageIdHex }
         var lastMessage: ChatListMessagePreviewFfi? { previewExpired ? nil : row.lastMessage }
         var projectedGroup: AppGroupRecordFfi {
@@ -254,6 +289,7 @@ final class ChatsListViewModel {
                 disbanding: row.disbanding,
                 disbandRequest: row.disbandRequest,
                 disbanded: row.lifecycleState == .disbanded,
+                reinitialized: row.lifecycleState == .reinitialized,
                 welcomerAccountIdHex: inviterAccountIdHex,
                 viaWelcomeMessageIdHex: nil
             )
@@ -299,6 +335,34 @@ final class ChatsListViewModel {
         case complete
     }
 
+    private struct ItemBuildContext: Equatable {
+        let account: String?
+        let activeAccountRef: String?
+        let accountIdHex: String?
+        let profileRefreshGeneration: Int
+        let formatGeneration: Int
+        let language: AppLanguage
+        let localeIdentifier: String
+        let blockedAccountIdsGeneration: Int
+        let blockListMatchesAccount: Bool
+    }
+
+    private struct ItemBuildStamp {
+        let context: ItemBuildContext
+        let row: ChatListRowFfi
+        let prepared: PresentedChatRowFfi?
+        let selectedPresentation: ConversationPresentationFfi?
+        let avatarAsset: AvatarAssetFfi?
+        let avatarURLOverride: String?
+        let directPeerAccountId: String?
+        let inviterAccountId: String?
+    }
+
+    private enum ReusedItem {
+        case exact(Item)
+        case avatarBackfill(Item)
+    }
+
     private(set) var listMode: ListMode = .complete
     private(set) var windowSnapshot: ChatListWindowSnapshotFfi?
     private(set) var isPaging = false
@@ -306,7 +370,7 @@ final class ChatsListViewModel {
     @ObservationIgnored private var windowSubscription: (any ChatListWindowFeed)?
     @ObservationIgnored private var windowCommandTask: Task<Void, Never>?
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
-    @ObservationIgnored private var destinationItems: [String: Item] = [:]
+    private var destinationItems: [String: Item] = [:]
     @ObservationIgnored private var bindID = UUID()
     @ObservationIgnored var windowWillChange: ((ChatListWindowSnapshotFfi) -> Void)?
 
@@ -319,33 +383,34 @@ final class ChatsListViewModel {
     private(set) var isLoading: Bool = false
     private(set) var loadError: String?
 
-    private weak var appState: AppState?
+    @ObservationIgnored private weak var appState: AppState?
     @ObservationIgnored private let draftStore: ConversationDraftStore
-    private var chatListTask: Task<Void, Never>?
+    @ObservationIgnored private var chatListTask: Task<Void, Never>?
     @ObservationIgnored private var previewExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var muteExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var titleFallbackGrace = ChatTitleFallbackGrace()
     @ObservationIgnored private var titleFallbackGraceTask: Task<Void, Never>?
-    private var chatListTaskID: UUID?
-    private var avatarEnrichmentTask = OwnedTask()
-    private var pendingChatListUpdateTask: Task<Void, Never>?
+    @ObservationIgnored private var chatListTaskID: UUID?
+    @ObservationIgnored private var avatarEnrichmentTask = OwnedTask()
+    @ObservationIgnored private var pendingChatListUpdateTask: Task<Void, Never>?
     private(set) var currentAccount: String?
-    private var rowByGroupId: [String: ChatListRowFfi] = [:]
+    @ObservationIgnored private var rowByGroupId: [String: ChatListRowFfi] = [:]
     private var itemByGroupId: [String: Item] = [:]
-    private var pendingChatListRowsByGroupId: [String: ChatListRowFfi] = [:]
-    private var avatarAssetsByGroupId: [String: AvatarAssetFfi] = [:]
-    private var preparedRowsByGroupId: [String: PresentedChatRowFfi] = [:]
-    private var selectedPresentationByGroupId: [String: ConversationPresentationFfi] = [:]
-    private var presentedCursor = PresentedChatListCursor()
-    private var deferredPresentedSnapshot: PresentedChatListSnapshotFfi?
-    private var avatarURLByGroupId: [String: String] = [:]
-    private var directPeerAccountIdByGroupId: [String: String] = [:]
-    private var inviterAccountIdByGroupId: [String: String] = [:]
-    private var inviterLookupCompletedGroupIds: Set<String> = []
-    private var inviterLookupFailureCountByGroupId: [String: Int] = [:]
-    private var retainedDirectPeerCache = ChatListDirectPeerCache()
-    private var directPeerLookupCompletedGroupIds: Set<String> = []
-    private var pendingDirectPeerRefreshGroupIds: Set<String> = []
+    @ObservationIgnored private var itemBuildStampsByGroupId: [String: ItemBuildStamp] = [:]
+    @ObservationIgnored private var pendingChatListRowsByGroupId: [String: ChatListRowFfi] = [:]
+    @ObservationIgnored private var avatarAssetsByGroupId: [String: AvatarAssetFfi] = [:]
+    @ObservationIgnored private var preparedRowsByGroupId: [String: PresentedChatRowFfi] = [:]
+    @ObservationIgnored private var selectedPresentationByGroupId: [String: ConversationPresentationFfi] = [:]
+    @ObservationIgnored private var presentedCursor = PresentedChatListCursor()
+    @ObservationIgnored private var deferredPresentedSnapshot: PresentedChatListSnapshotFfi?
+    @ObservationIgnored private var avatarURLByGroupId: [String: String] = [:]
+    @ObservationIgnored private var directPeerAccountIdByGroupId: [String: String] = [:]
+    @ObservationIgnored private var inviterAccountIdByGroupId: [String: String] = [:]
+    @ObservationIgnored private var inviterLookupCompletedGroupIds: Set<String> = []
+    @ObservationIgnored private var inviterLookupFailureCountByGroupId: [String: Int] = [:]
+    @ObservationIgnored private var retainedDirectPeerCache = ChatListDirectPeerCache()
+    @ObservationIgnored private var directPeerLookupCompletedGroupIds: Set<String> = []
+    @ObservationIgnored private var pendingDirectPeerRefreshGroupIds: Set<String> = []
     @ObservationIgnored private var defersPinOrderSnapshots = false
     @ObservationIgnored private var pinOrderUITransitionID: UUID?
 
@@ -357,16 +422,27 @@ final class ChatsListViewModel {
     private nonisolated static let inviterLookupFailureLimit = 3
 
     typealias ProjectionClientResolver = @MainActor (AppState) throws -> any ChatListProjectionClient
+    typealias MuteSnapshotResolver = @MainActor () -> ChatMuteStore.NotifyModeSnapshot?
+    typealias PendingSendHandoffResolver = @MainActor (_ accountRef: String, _ groupIdHex: String) -> PendingDraftSendHandoff?
 
     @ObservationIgnored private let projectionClient: ProjectionClientResolver
+    @ObservationIgnored private let muteSnapshot: MuteSnapshotResolver
+    @ObservationIgnored private let pendingSendHandoffResolver: PendingSendHandoffResolver
 
     init(
         appState: AppState,
-        projectionClient: @escaping ProjectionClientResolver = ChatsListViewModel.runtimeProjectionClient
+        projectionClient: @escaping ProjectionClientResolver = ChatsListViewModel.runtimeProjectionClient,
+        muteSnapshot: @escaping MuteSnapshotResolver = { ChatMuteStore.notifyModeSnapshot() },
+        pendingSendHandoff: PendingSendHandoffResolver? = nil
     ) {
         self.appState = appState
-        self.draftStore = appState.conversationDraftStore
+        let draftStore = appState.conversationDraftStore
+        self.draftStore = draftStore
         self.projectionClient = projectionClient
+        self.muteSnapshot = muteSnapshot
+        self.pendingSendHandoffResolver = pendingSendHandoff ?? { accountRef, groupIdHex in
+            draftStore.pendingSendHandoff(accountRef: accountRef, groupIdHex: groupIdHex)
+        }
     }
 
     private static func runtimeProjectionClient(_ appState: AppState) throws -> any ChatListProjectionClient {
@@ -401,6 +477,7 @@ final class ChatsListViewModel {
             items = []
             archivedItems = []
             itemByGroupId = [:]
+            itemBuildStampsByGroupId = [:]
             destinationItems = [:]
             titleFallbackGrace.reset()
             titleFallbackGraceTask?.cancel()
@@ -443,6 +520,7 @@ final class ChatsListViewModel {
             avatarAssetsByGroupId = [:]
             rowByGroupId = [:]
             itemByGroupId = [:]
+            itemBuildStampsByGroupId = [:]
             items = []
             archivedItems = []
             if hadPublishedRows {
@@ -592,8 +670,8 @@ final class ChatsListViewModel {
     private func installWindowSnapshot(_ snapshot: ChatListWindowSnapshotFfi) {
         if !PresentedChatRowFfi.sameContent(windowSnapshot?.rows, snapshot.rows) { windowWillChange?(snapshot) }
         windowSnapshot = snapshot
-        loadError = nil
-        isLoading = false
+        if loadError != nil { loadError = nil }
+        if isLoading { isLoading = false }
         applyPresentedRows(snapshot.rows)
     }
 
@@ -669,7 +747,8 @@ final class ChatsListViewModel {
         let muteLookup = currentMuteLookup()
         return snapshot.rows.filter {
             !$0.row.pendingConfirmation && $0.row.selfMembership == .member
-                && !$0.row.leaveRequestPending && !$0.row.disbanding && $0.row.lifecycleState != .disbanded
+                && !$0.row.leaveRequestPending && !$0.row.disbanding
+                && $0.row.lifecycleState != .disbanded && $0.row.lifecycleState != .reinitialized
                 && ($0.row.hasUnread || $0.row.manuallyMarkedUnread)
         }.map { makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0) }
     }
@@ -800,7 +879,8 @@ final class ChatsListViewModel {
     }
 
     func retainDestination(groupIdHex: String) {
-        destinationItems = item(groupIdHex: groupIdHex).map { [groupIdHex: $0] } ?? [:]
+        let next = item(groupIdHex: groupIdHex).map { [groupIdHex: $0] } ?? [:]
+        if destinationItems != next { destinationItems = next }
     }
 
     /// Forwarding should use the same live, enriched projection as the chat
@@ -847,6 +927,18 @@ final class ChatsListViewModel {
     }
 
     private func applyPresentedRows(_ rows: [PresentedChatRowFfi]) {
+        let previousDirectPeers = Set(
+            preparedRowsByGroupId.values.compactMap { entry -> String? in
+                guard entry.row.conversationKind == .direct,
+                      !entry.row.pendingConfirmation,
+                      entry.row.selfMembership == .member,
+                      let peer = entry.presentation.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                      !peer.isEmpty
+                else { return nil }
+                return peer
+            }
+        )
+        let hadPreparedRows = !preparedRowsByGroupId.isEmpty
         preparedRowsByGroupId = Dictionary(rows.map { ($0.row.groupIdHex, $0) }, uniquingKeysWith: { _, latest in latest })
         avatarAssetsByGroupId = Dictionary(rows.compactMap { row in
             row.avatarAsset.map { (row.row.groupIdHex, $0) }
@@ -857,39 +949,86 @@ final class ChatsListViewModel {
         for row in rows {
             directPeerAccountIdByGroupId[row.row.groupIdHex] = row.presentation.peerId
         }
+        let nextDirectPeers = Set(
+            rows.compactMap { entry -> String? in
+                guard entry.row.conversationKind == .direct,
+                      !entry.row.pendingConfirmation,
+                      entry.row.selfMembership == .member,
+                      let peer = entry.presentation.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                      !peer.isEmpty
+                else { return nil }
+                return peer
+            }
+        )
+        if hadPreparedRows, previousDirectPeers != nextDirectPeers {
+            appState?.attachmentPolicyBridge.refreshContactsIfChanged()
+        }
         applyChatListSnapshot(rows.map(\.row))
         for id in destinationItems.keys {
-            if let updated = itemByGroupId[id] { destinationItems[id] = updated }
+            if let updated = itemByGroupId[id], destinationItems[id] != updated {
+                destinationItems[id] = updated
+            }
         }
     }
 
     func applyChatListSnapshot(_ snapshot: [ChatListRowFfi]) {
-        loadError = nil
+        if loadError != nil { loadError = nil }
         pendingChatListUpdateTask?.cancel()
         pendingChatListUpdateTask = nil
         pendingChatListRowsByGroupId = [:]
         let previousRows = rowByGroupId
         let previousItems = itemByGroupId
         var nextRows: [String: ChatListRowFfi] = [:]
+        nextRows.reserveCapacity(snapshot.count)
         var nextItems: [String: Item] = [:]
+        nextItems.reserveCapacity(snapshot.count)
         var changed = false
-        let muteLookup = currentMuteLookup()
+        let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
+        let context = currentItemBuildContext(accountIdHex: muteLookup.accountIdHex)
         for row in snapshot {
-            let item = makeItem(for: row, muteLookup: muteLookup)
-            nextRows[row.groupIdHex] = row
-            nextItems[row.groupIdHex] = item
-            if previousRows[row.groupIdHex] != row || previousItems[row.groupIdHex] != item {
+            let groupId = row.groupIdHex
+            let item: Item
+            let reusedExact: Bool
+            if let reused = reusableItem(
+                for: row,
+                previousItem: previousItems[groupId],
+                context: context,
+                muteLookup: muteLookup,
+                now: now
+            ) {
+                switch reused {
+                case .exact(let existing):
+                    item = existing
+                    reusedExact = true
+                case .avatarBackfill(let updated):
+                    item = updated
+                    reusedExact = false
+                }
+            } else {
+                item = makeItem(for: row, muteLookup: muteLookup, now: now)
+                recordBuildStamp(for: row, context: context)
+                reusedExact = false
+            }
+            nextRows[groupId] = row
+            nextItems[groupId] = item
+            if !reusedExact, previousRows[groupId] != row || previousItems[groupId] != item {
                 changed = true
             }
         }
-        if Set(previousRows.keys) != Set(nextRows.keys) {
+        let hasRemovedKeys = previousRows.keys.contains { nextRows[$0] == nil }
+        if previousRows.count != nextRows.count || hasRemovedKeys {
             changed = true
         }
         rowByGroupId = nextRows
-        itemByGroupId = nextItems
-        pruneEnrichmentCaches(toSurviving: Set(rowByGroupId.keys))
+        if changed || itemByGroupId.count != nextItems.count {
+            itemByGroupId = nextItems
+        }
+        if hasRemovedKeys {
+            pruneEnrichmentCaches(toSurviving: Set(rowByGroupId.keys))
+        }
         if changed {
-            publishItems()
+            publishItems(muteLookup: muteLookup)
         }
         scheduleRowEnrichment(for: snapshot)
     }
@@ -902,7 +1041,9 @@ final class ChatsListViewModel {
             uniqueKeysWithValues: orderedGroupIds.enumerated().map { ($0.element, UInt32($0.offset)) }
         )
         var changed = false
-        let muteLookup = currentMuteLookup()
+        let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
+        let context = currentItemBuildContext(accountIdHex: muteLookup.accountIdHex)
 
         for groupId in Array(rowByGroupId.keys) {
             guard var row = rowByGroupId[groupId] else { continue }
@@ -913,12 +1054,13 @@ final class ChatsListViewModel {
             row.pinned = pinned
             row.pinnedPosition = position
             rowByGroupId[groupId] = row
-            itemByGroupId[groupId] = makeItem(for: row, muteLookup: muteLookup)
+            itemByGroupId[groupId] = makeItem(for: row, muteLookup: muteLookup, now: now)
+            recordBuildStamp(for: row, context: context)
             changed = true
         }
 
         if changed {
-            publishItems()
+            publishItems(muteLookup: muteLookup)
         }
     }
 
@@ -929,6 +1071,7 @@ final class ChatsListViewModel {
     /// lifetime of the account binding. Mirrors `removeChatListRow`'s per-group
     /// cleanup for every group absent from the snapshot.
     private func pruneEnrichmentCaches(toSurviving surviving: Set<String>) {
+        itemBuildStampsByGroupId = Self.intersecting(itemBuildStampsByGroupId, with: surviving)
         avatarURLByGroupId = Self.intersecting(avatarURLByGroupId, with: surviving)
         directPeerAccountIdByGroupId = Self.intersecting(directPeerAccountIdByGroupId, with: surviving)
         inviterAccountIdByGroupId = Self.intersecting(inviterAccountIdByGroupId, with: surviving)
@@ -968,8 +1111,10 @@ final class ChatsListViewModel {
 
     func applyChatListRow(_ row: ChatListRowFfi) {
         pendingChatListRowsByGroupId[row.groupIdHex] = nil
-        if storeRow(row) {
-            publishItems()
+        let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
+        if storeRow(row, muteLookup: muteLookup, now: now) {
+            publishItems(muteLookup: muteLookup)
         }
         scheduleRowEnrichment(for: [row])
     }
@@ -1016,6 +1161,7 @@ final class ChatsListViewModel {
         let hadPublishedRow = rowByGroupId[groupIdHex] != nil || itemByGroupId[groupIdHex] != nil
         rowByGroupId[groupIdHex] = nil
         itemByGroupId[groupIdHex] = nil
+        itemBuildStampsByGroupId[groupIdHex] = nil
         avatarURLByGroupId[groupIdHex] = nil
         directPeerAccountIdByGroupId[groupIdHex] = nil
         inviterAccountIdByGroupId[groupIdHex] = nil
@@ -1034,7 +1180,9 @@ final class ChatsListViewModel {
     func markGroupLeavePending(groupIdHex: String) {
         guard var row = rowByGroupId[groupIdHex], row.selfMembership == .member else { return }
         row.leaveRequestPending = true
-        if storeRow(row) { publishItems() }
+        let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
+        if storeRow(row, muteLookup: muteLookup, now: now) { publishItems(muteLookup: muteLookup) }
     }
 
     func markGroupLeft(groupIdHex: String) {
@@ -1042,17 +1190,19 @@ final class ChatsListViewModel {
         if let currentAccount {
             draftStore.removeDraft(accountRef: currentAccount, groupIdHex: groupIdHex)
         }
+        let now = Date()
         row.leaveRequestPending = true
         row.leaveRequestedAtMs = row.leaveRequestedAtMs
-            ?? UInt64(Date().timeIntervalSince1970 * 1_000)
+            ?? UInt64(now.timeIntervalSince1970 * 1_000)
         // Marmot's own `leaveGroup` records the voluntary departure locally the
         // moment the SelfRemove publishes, so mirror it here. Recording only the
         // pending flag left the row claiming an active membership it no longer
         // has, and the pending flag alone never clears until some remaining
         // member commits the removal.
         row.selfMembership = .left
-        if storeRow(row) {
-            publishItems()
+        let muteLookup = currentMuteLookup(now: now)
+        if storeRow(row, muteLookup: muteLookup, now: now) {
+            publishItems(muteLookup: muteLookup)
         }
     }
 
@@ -1074,8 +1224,10 @@ final class ChatsListViewModel {
             row.title = name
         }
         avatarURLByGroupId[record.groupIdHex] = record.avatarUrl
-        if storeRow(row) {
-            publishItems()
+        let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
+        if storeRow(row, muteLookup: muteLookup, now: now) {
+            publishItems(muteLookup: muteLookup)
         }
         // The command returns a group record, not the new prepared action hints.
         let account = currentAccount
@@ -1105,18 +1257,19 @@ final class ChatsListViewModel {
         defer { appState?.productAnalytics.recordTiming(.inboxBatch, since: timing) }
 
         var changed = false
-        let muteLookup = currentMuteLookup()
+        let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
         for row in pendingRows {
-            changed = storeRow(row, muteLookup: muteLookup) || changed
+            changed = storeRow(row, muteLookup: muteLookup, now: now) || changed
         }
         if changed {
-            publishItems()
+            publishItems(muteLookup: muteLookup)
         }
         scheduleRowEnrichment(for: pendingRows)
     }
 
     @discardableResult
-    private func storeRow(_ row: ChatListRowFfi, muteLookup: MuteLookup? = nil) -> Bool {
+    private func storeRow(_ row: ChatListRowFfi, muteLookup: MuteLookup? = nil, now: Date = Date()) -> Bool {
         if row.conversationKind == .group {
             directPeerAccountIdByGroupId[row.groupIdHex] = nil
             directPeerLookupCompletedGroupIds.insert(row.groupIdHex)
@@ -1126,45 +1279,63 @@ final class ChatsListViewModel {
             inviterLookupCompletedGroupIds.remove(row.groupIdHex)
             inviterLookupFailureCountByGroupId[row.groupIdHex] = nil
         }
-        let item = makeItem(for: row, muteLookup: muteLookup)
+        let muteLookup = muteLookup ?? currentMuteLookup(now: now)
+        let item = makeItem(for: row, muteLookup: muteLookup, now: now)
         let changed = itemByGroupId[row.groupIdHex] != item
         rowByGroupId[row.groupIdHex] = row
         itemByGroupId[row.groupIdHex] = item
+        recordBuildStamp(for: row, context: currentItemBuildContext(accountIdHex: muteLookup.accountIdHex))
         return changed
     }
 
     /// Direct peers this account blocks, from the live block-list
     /// subscription the inbox owns. Held only while the list is on screen.
     private(set) var blockedAccountIds: Set<String> = []
+    /// The account `blockedAccountIds` was loaded for. Rows of any other
+    /// account, including one just switched to, hold their avatars.
+    @ObservationIgnored private var blockListAccount: String?
+    @ObservationIgnored private var blockedAccountIdsGeneration = 0
 
-    func applyBlockedAccounts(_ accountIdHexes: Set<String>) {
-        let normalized = Set(accountIdHexes.map { $0.lowercased() })
-        guard blockedAccountIds != normalized else { return }
+    /// `accountIdHexes` is `account`'s loaded block list, `nil` before it loads.
+    func applyBlockedAccounts(_ accountIdHexes: Set<String>?, account: String?) {
+        let normalized = Set((accountIdHexes ?? []).map { $0.lowercased() })
+        let loadedFor = accountIdHexes == nil ? nil : account
+        guard blockedAccountIds != normalized || blockListAccount != loadedFor else { return }
         blockedAccountIds = normalized
+        blockListAccount = loadedFor
+        blockedAccountIdsGeneration &+= 1
         refreshDisplayProjections()
     }
 
     func refreshDisplayProjections() {
+        let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
         guard !rowByGroupId.isEmpty else {
-            scheduleMuteExpiry()
+            scheduleMuteExpiry(muteLookup: muteLookup)
             return
         }
         let timing = appState?.productAnalytics.beginTiming()
         defer { appState?.productAnalytics.recordTiming(.inboxRefresh, since: timing) }
 
         var changed = false
-        let muteLookup = currentMuteLookup()
+        let context = currentItemBuildContext(accountIdHex: muteLookup.accountIdHex)
+        // Reconcile every row before replacing the expiry timer. Other mutes can
+        // expire while a bulk change is being applied.
         for (groupId, row) in rowByGroupId {
-            let item = makeItem(for: row, muteLookup: muteLookup)
+            let item = makeItem(for: row, muteLookup: muteLookup, now: now)
+            recordBuildStamp(for: row, context: context)
             if itemByGroupId[groupId] != item {
                 itemByGroupId[groupId] = item
                 changed = true
             }
+            if destinationItems[groupId] != nil, destinationItems[groupId] != item {
+                destinationItems[groupId] = item
+            }
         }
         if changed {
-            publishItems()
+            publishItems(muteLookup: muteLookup)
         } else {
-            scheduleMuteExpiry()
+            scheduleMuteExpiry(muteLookup: muteLookup)
         }
     }
 
@@ -1172,20 +1343,131 @@ final class ChatsListViewModel {
     /// the account scan run once per pass, not once per row.
     private struct MuteLookup {
         let accountIdHex: String?
-        let mutedChatKeys: Set<String>
+        let snapshot: ChatMuteStore.NotifyModeSnapshot?
+        let now: Date
+
+        func isMuted(_ groupIdHex: String) -> Bool {
+            guard let accountIdHex, let snapshot else { return false }
+            return ChatMuteStore.notifyMode(
+                accountIdHex: accountIdHex,
+                groupIdHex: groupIdHex,
+                in: snapshot,
+                now: now
+            ) == .nothing
+        }
     }
 
-    private func currentMuteLookup() -> MuteLookup {
-        MuteLookup(accountIdHex: currentAccountIdHex, mutedChatKeys: ChatMuteStore.mutedChatKeys())
+    private func currentMuteLookup(now: Date = .now) -> MuteLookup {
+        MuteLookup(
+            accountIdHex: currentAccountIdHex,
+            snapshot: muteSnapshot(),
+            now: now
+        )
+    }
+
+    private func currentItemBuildContext(accountIdHex: String?) -> ItemBuildContext {
+        ItemBuildContext(
+            account: currentAccount,
+            activeAccountRef: appState?.activeAccountRef,
+            accountIdHex: accountIdHex,
+            profileRefreshGeneration: appState?.profileRefreshGeneration ?? 0,
+            formatGeneration: appState?.markdownTimestampClock.formatGeneration ?? 0,
+            language: AppLanguage.current,
+            localeIdentifier: Locale.current.identifier,
+            blockedAccountIdsGeneration: blockedAccountIdsGeneration,
+            blockListMatchesAccount: blockListAccount != nil && blockListAccount == currentAccount
+        )
+    }
+
+    private func resolvedDirectPeerAccountId(
+        for groupIdHex: String,
+        selected: ConversationPresentationFfi?
+    ) -> String? {
+        if let directPeer = directPeerAccountIdByGroupId[groupIdHex] {
+            return directPeer
+        }
+        guard selected == nil,
+              let appState,
+              let accountRef = appState.activeAccountRef
+        else { return nil }
+        return appState.directChatPeerAccountId(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
+    private func activePendingSendHandoff(groupIdHex: String) -> PendingDraftSendHandoff? {
+        currentAccount.flatMap {
+            pendingSendHandoffResolver($0, groupIdHex)
+        }
+    }
+
+    private func recordBuildStamp(for row: ChatListRowFfi, context: ItemBuildContext) {
+        let id = row.groupIdHex
+        let selected = selectedPresentationByGroupId[id]
+        itemBuildStampsByGroupId[id] = ItemBuildStamp(
+            context: context,
+            row: row,
+            prepared: preparedRowsByGroupId[id],
+            selectedPresentation: selected,
+            avatarAsset: avatarAssetsByGroupId[id],
+            avatarURLOverride: avatarURLByGroupId[id],
+            directPeerAccountId: resolvedDirectPeerAccountId(for: id, selected: selected),
+            inviterAccountId: inviterAccountIdByGroupId[id]
+        )
+    }
+
+    private func reusableItem(
+        for row: ChatListRowFfi,
+        previousItem: Item?,
+        context: ItemBuildContext,
+        muteLookup: MuteLookup,
+        now: Date
+    ) -> ReusedItem? {
+        let id = row.groupIdHex
+        guard let previousItem,
+              let stamp = itemBuildStampsByGroupId[id],
+              stamp.context == context,
+              stamp.row == row,
+              previousItem.pendingSendPreview == nil,
+              activePendingSendHandoff(groupIdHex: id) == nil,
+              previousItem.previewExpired || !ChatPreviewRetention.isExpired(row.lastMessage, at: now),
+              !previousItem.isTitlePending,
+              previousItem.isMuted == muteLookup.isMuted(id)
+        else { return nil }
+
+        let nextSelected = selectedPresentationByGroupId[id]
+        guard stamp.selectedPresentation == nextSelected,
+              stamp.avatarURLOverride == avatarURLByGroupId[id],
+              stamp.inviterAccountId == inviterAccountIdByGroupId[id],
+              stamp.directPeerAccountId == resolvedDirectPeerAccountId(for: id, selected: nextSelected)
+        else { return nil }
+
+        let nextPrepared = preparedRowsByGroupId[id]
+        let preparedMatchesIgnoringAvatar: Bool
+        switch (stamp.prepared, nextPrepared) {
+        case (nil, nil):
+            preparedMatchesIgnoringAvatar = true
+        case (let previous?, let next?):
+            preparedMatchesIgnoringAvatar = previous.hasSameContentIgnoringAvatarAsset(as: next)
+        default:
+            preparedMatchesIgnoringAvatar = false
+        }
+        guard preparedMatchesIgnoringAvatar else { return nil }
+
+        let nextAvatarAsset = avatarAssetsByGroupId[id]
+        if stamp.avatarAsset == nextAvatarAsset {
+            return .exact(previousItem)
+        }
+        let updated = previousItem.withAvatarAsset(nextAvatarAsset)
+        recordBuildStamp(for: row, context: context)
+        return .avatarBackfill(updated)
     }
 
     private func makeItem(
         for row: ChatListRowFfi, muteLookup: MuteLookup? = nil, selected: ConversationPresentationFfi? = nil,
-        prepared: PresentedChatRowFfi? = nil
+        prepared: PresentedChatRowFfi? = nil, now: Date = Date()
     ) -> Item {
         let selected = selected ?? selectedPresentationByGroupId[row.groupIdHex]
         let display = display(for: row, selected: selected)
-        let muteLookup = muteLookup ?? currentMuteLookup()
+        let muteLookup = muteLookup ?? currentMuteLookup(now: now)
         return Item(
             row: row,
             avatarURL: display.avatarURL,
@@ -1204,10 +1486,12 @@ final class ChatsListViewModel {
                 directPeerAccountIdHex: display.directPeerAccountIdHex
                     ?? directPeerAccountIdByGroupId[row.groupIdHex]
             ),
-            isMuted: muteLookup.accountIdHex.map {
-                ChatMuteStore.isMuted(accountIdHex: $0, groupIdHex: row.groupIdHex, in: muteLookup.mutedChatKeys)
-            } ?? false,
+            isMuted: muteLookup.isMuted(row.groupIdHex),
             leaveRequestPending: row.leaveRequestPending,
+            avatarsHeld: blockListAccount == nil || blockListAccount != currentAccount
+                || selected.flatMap(SelectedChatPresentation.avatarPeer).map {
+                    blockedAccountIds.contains($0.lowercased())
+                } == true,
             isBlockedDirectPeer: BlockedUsersPresentation.showsBlockedPeerPreview(
                 isDirectMessage: display.isDirectMessage,
                 directPeerAccountIdHex: display.directPeerAccountIdHex
@@ -1215,9 +1499,7 @@ final class ChatsListViewModel {
                 blockedAccountIds: blockedAccountIds
             ),
             prepared: prepared ?? preparedRowsByGroupId[row.groupIdHex],
-            pendingSend: currentAccount.flatMap {
-                draftStore.pendingSendHandoff(accountRef: $0, groupIdHex: row.groupIdHex)
-            },
+            pendingSend: activePendingSendHandoff(groupIdHex: row.groupIdHex),
             mentionDisplayName: { [weak appState] entity in
                 appState?.mentionDisplayName(for: entity)
             },
@@ -1229,7 +1511,8 @@ final class ChatsListViewModel {
                         knownName: appState?.knownDisplayName(forAccountIdHex: accountIdHex)
                     )
                 }
-            )
+            ),
+            now: now
         )
     }
 
@@ -1449,10 +1732,10 @@ final class ChatsListViewModel {
     }
 
     @discardableResult
-    private func publishItems() -> Bool {
+    private func publishItems(muteLookup: MuteLookup? = nil) -> Bool {
         defer {
             schedulePreviewExpiry()
-            scheduleMuteExpiry()
+            scheduleMuteExpiry(muteLookup: muteLookup)
             scheduleTitleFallbackGrace()
         }
         let timing = appState?.productAnalytics.beginTiming()
@@ -1473,24 +1756,39 @@ final class ChatsListViewModel {
 
     func refreshExpiredPreviews() {
         let now = Date()
+        let muteLookup = currentMuteLookup(now: now)
+        let context = currentItemBuildContext(accountIdHex: muteLookup.accountIdHex)
         for (id, item) in itemByGroupId where !item.previewExpired
             && ChatPreviewRetention.isExpired(item.row.lastMessage, at: now) {
-            itemByGroupId[id] = makeItem(for: item.row)
+            itemByGroupId[id] = makeItem(for: item.row, muteLookup: muteLookup, now: now)
+            recordBuildStamp(for: item.row, context: context)
         }
         for (id, item) in destinationItems where !item.previewExpired
             && ChatPreviewRetention.isExpired(item.row.lastMessage, at: now) {
-            destinationItems[id] = makeItem(for: item.row)
+            destinationItems[id] = makeItem(for: item.row, muteLookup: muteLookup, now: now)
         }
-        publishItems()
+        publishItems(muteLookup: muteLookup)
     }
 
-    private func scheduleMuteExpiry() {
+    private func scheduleMuteExpiry(muteLookup: MuteLookup? = nil) {
         muteExpiryTask?.cancel()
-        guard let accountIdHex = currentAccountIdHex,
-              let snapshot = ChatMuteStore.notifyModeSnapshot(),
-              let next = ChatMuteStore.nextMuteExpiry(accountIdHex: accountIdHex, in: snapshot)
+        let accountIdHex: String?
+        let snapshot: ChatMuteStore.NotifyModeSnapshot?
+        let now: Date
+        if let muteLookup {
+            accountIdHex = muteLookup.accountIdHex
+            snapshot = muteLookup.snapshot
+            now = muteLookup.now
+        } else {
+            accountIdHex = currentAccountIdHex
+            snapshot = muteSnapshot()
+            now = .now
+        }
+        guard let accountIdHex,
+              let snapshot,
+              let next = ChatMuteStore.nextMuteExpiry(accountIdHex: accountIdHex, in: snapshot, now: now)
         else { muteExpiryTask = nil; return }
-        let delay = max(0.01, min(next.timeIntervalSinceNow, 86_400))
+        let delay = max(0.01, min(next.timeIntervalSince(now), 86_400))
         muteExpiryTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) }
             catch { return }
@@ -1556,7 +1854,6 @@ final class ChatsListViewModel {
 
                 var changed = false
                 var unresolvedGroupIds: Set<String> = []
-                let muteLookup = self.currentMuteLookup()
                 let membership: GroupMembershipPageLoadResult
                 do {
                     let client = try appState.currentMarmotClient()
@@ -1644,6 +1941,9 @@ final class ChatsListViewModel {
                       self.ownsAvatarEnrichmentTask(taskID: taskID, accountRef: accountRef)
                 else { return }
 
+                let now = Date()
+                let muteLookup = self.currentMuteLookup(now: now)
+                let context = self.currentItemBuildContext(accountIdHex: muteLookup.accountIdHex)
                 for groupId in groupIds {
                     guard let row = self.rowByGroupId[groupId] else { continue }
                     if membership.memberIdsByGroupId[groupId] != nil {
@@ -1675,7 +1975,8 @@ final class ChatsListViewModel {
                             )
                         }
                     }
-                    let item = self.makeItem(for: row, muteLookup: muteLookup)
+                    let item = self.makeItem(for: row, muteLookup: muteLookup, now: now)
+                    self.recordBuildStamp(for: row, context: context)
                     if self.itemByGroupId[groupId] != item {
                         self.itemByGroupId[groupId] = item
                         changed = true
@@ -1689,7 +1990,7 @@ final class ChatsListViewModel {
                     unresolvedGroupIds.filter { self.rowByGroupId[$0] != nil }
                 )
                 if changed {
-                    self.publishItems()
+                    self.publishItems(muteLookup: muteLookup)
                 }
                 if !unresolvedGroupIds.isEmpty {
                     do {
@@ -1776,7 +2077,7 @@ final class ChatsListViewModel {
             pinnedPosition: nil,
             archived: group.archived,
             pendingConfirmation: group.pendingConfirmation,
-            lifecycleState: group.disbanded ? .disbanded : .stable,
+            lifecycleState: group.disbanded ? .disbanded : (group.reinitialized ? .reinitialized : .stable),
             disbanding: group.disbanding,
             disbandRequest: group.disbandRequest,
             title: title,
@@ -1809,11 +2110,16 @@ final class ChatsListViewModel {
 extension PresentedChatRowFfi {
     /// `draftVersion` is an opaque, device-local correlation token (MDK 0.13
     /// object, not `Equatable`); it is never rendered, so rows that differ only
-    /// there keep the same window layout. Items are still rebuilt from every
-    /// accepted snapshot, which re-checks any pending-send draft handoff.
+    /// there keep the same window layout. `applyChatListSnapshot` skips item
+    /// reuse whenever a pending-send draft handoff is active or displayed, so
+    /// accepted snapshots still re-check handoffs.
     nonisolated func hasSameContent(as other: PresentedChatRowFfi) -> Bool {
+        hasSameContentIgnoringAvatarAsset(as: other) && avatarAsset == other.avatarAsset
+    }
+
+    nonisolated func hasSameContentIgnoringAvatarAsset(as other: PresentedChatRowFfi) -> Bool {
         preview == other.preview && actions == other.actions && row == other.row
-            && presentation == other.presentation && avatarAsset == other.avatarAsset
+            && presentation == other.presentation
     }
 
     nonisolated static func sameContent(_ lhs: [PresentedChatRowFfi]?, _ rhs: [PresentedChatRowFfi]?) -> Bool {

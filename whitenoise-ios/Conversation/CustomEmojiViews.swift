@@ -71,6 +71,7 @@ enum CustomEmojiTextComposer {
 /// Loads a message row's inline emoji images while the row is visible.
 struct CustomEmojiInlineLoader: ViewModifier {
     @Environment(\.customEmojiStore) private var store
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.timelineRowIsVisible) private var isVisible
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiInlineMetrics.bodyPointSize
@@ -102,11 +103,11 @@ struct CustomEmojiInlineLoader: ViewModifier {
                 itemIDs: resolution.inline.values.map(\.id).sorted(),
                 isVisible: isVisible,
                 pixelSize: size,
-                policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision
+                policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)
             )) {
                 images = images.filter { $0.key.scope == scope }
                 guard isVisible, let store, scope != nil, !resolution.inline.isEmpty else { return }
-                let revision = MediaAutoDownloadStore.shared.attachmentPolicyRevision
+                let revision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)
                 let unique = Dictionary(resolution.inline.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 for (_, item) in unique.sorted(by: { $0.key < $1.key }) {
                     guard let loaded = await store.inlineImage(for: item, pixelSize: size,
@@ -170,6 +171,7 @@ struct StandaloneCustomEmoji<Fallback: View>: View {
 /// or if it can't. VoiceOver reads the shortcode name either way.
 struct CustomEmojiReactionLabel: View {
     @Environment(\.customEmojiStore) private var store
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiReactionLabel.defaultPointSize
 
@@ -211,7 +213,7 @@ struct CustomEmojiReactionLabel: View {
         let artworkSize = min(pointSize, maximumPointSize)
         let size = CustomEmojiInlineMetrics.pixelSize(pointSize: artworkSize, scale: displayScale)
         let artworkID = ArtworkID(scope: scope, emoji: emoji, reactionMessageIdHex: reactionMessageIdHex, pixelSize: size)
-        let loadID = LoadID(artwork: artworkID, policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision)
+        let loadID = LoadID(artwork: artworkID, policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads))
         Group {
             if let loaded, loaded.id == artworkID {
                 Image(uiImage: loaded.image)

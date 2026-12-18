@@ -50,9 +50,12 @@ nonisolated enum StickerLoadPolicy {
     /// Whether a sticker in the timeline loads without a tap. Loading contacts
     /// the pack author's server, so a received sticker loads by itself only
     /// from a pack the person installed, and only while Photos auto-download
-    /// allows it. Their own stickers were already loaded to send them.
-    static func loadsAutomatically(isFromMe: Bool, packInstalled: Bool, autoDownloadImages: Bool) -> Bool {
-        isFromMe || (packInstalled && autoDownloadImages)
+    /// allows it. Their own stickers were already loaded to send them. Nothing
+    /// loads by itself in an invite the person hasn't accepted.
+    static func loadsAutomatically(isFromMe: Bool, packInstalled: Bool, autoDownloadImages: Bool,
+                                   inPendingInvite: Bool, attachmentScopeOff: Bool = false) -> Bool {
+        guard !inPendingInvite, !attachmentScopeOff else { return false }
+        return isFromMe || (packInstalled && autoDownloadImages)
     }
 
     /// The text that stands in for a sticker: its emoji when the pack names
@@ -219,6 +222,17 @@ final class StickerAssetStore {
         self.scopeProvider = scopeProvider
         self.fetch = fetch
         self.decode = decode
+    }
+
+    var currentScope: StickerScope? {
+        scopeProvider()
+    }
+
+    /// Read-only cache lookup for SwiftUI view bodies. Never mutates store state;
+    /// returns nil if the active scope has moved past what was last synced.
+    func cachedIfSynced(_ sticker: StickerKey) -> Loaded? {
+        guard let scope, scopeProvider() == scope else { return nil }
+        return images[Key(scope: scope, sticker: sticker)]
     }
 
     func cached(_ sticker: StickerKey) -> Loaded? {

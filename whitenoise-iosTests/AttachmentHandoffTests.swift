@@ -81,8 +81,20 @@ struct AttachmentHandoffTests {
 
     @Test func completionAndDismissalReleaseTheLeaseOnce() async {
         let releaser = FakeReleaser()
-        let handoff = AttachmentHandoffFfi(lease: lease, path: "/tmp/handoff/\(lease)/Report.pdf",
-                                           byteCount: 3, mediaType: "application/pdf", fileName: "Report.pdf")
+        let handoff = AttachmentHandoffFfi(
+            lease: lease,
+            path: "/tmp/handoff/\(lease)/Report.pdf",
+            byteCount: 3,
+            mediaType: "application/pdf",
+            fileName: "Report.pdf",
+            verification: AttachmentVerificationFfi(
+                kind: .pdf,
+                declaredMediaType: "application/pdf",
+                declaredMatch: .matches,
+                openClass: .document,
+                fileName: "Report.pdf"
+            )
+        )
         let leased = AttachmentHandoffLease(handoff, releaser: releaser)
         let file = AttachmentShareFile(lease: leased)
         #expect(file.url.lastPathComponent == "Report.pdf")
@@ -152,6 +164,119 @@ struct AttachmentHandoffTests {
         let file = AttachmentShareFile(hostURL: URL(fileURLWithPath: "/tmp/draft.pdf"))
         #expect(file.lease == nil)
         file.finish()
+    }
+
+    // MARK: Warnings
+
+    /// Other apps open a shared file by its extension, which the sender chose.
+    /// A received copy whose extension can install or run something, or names a
+    /// different kind of file than the sender declared, warns before sharing.
+    @Test func receivedCopyWarnsWhenItsExtensionIsRiskyOrDisagreesWithTheDeclaredType() {
+        func warning(_ fileName: String, declared: String) -> AttachmentHandoffWarning? {
+            let handoff = AttachmentHandoffFfi(
+                lease: lease,
+                path: "/tmp/handoff/\(lease)/\(fileName)",
+                byteCount: 3,
+                mediaType: declared,
+                fileName: fileName,
+                verification: AttachmentVerificationFfi(
+                    kind: .unknown,
+                    declaredMediaType: declared,
+                    declaredMatch: .unrecognized,
+                    openClass: .document,
+                    fileName: fileName
+                )
+            )
+            let file = AttachmentShareFile(lease: AttachmentHandoffLease(handoff, releaser: FakeReleaser()))
+            defer { file.finish() }
+            return file.warning
+        }
+
+        #expect(warning("Settings.mobileconfig", declared: "application/pdf") == .riskyType(fileExtension: "mobileconfig"))
+        #expect(warning("Invoice.pdf.APP", declared: "application/octet-stream") == .riskyType(fileExtension: "app"))
+        #expect(warning("page.html", declared: "text/html") == .riskyType(fileExtension: "html"))
+        #expect(warning("installer.apk", declared: "application/vnd.android.package-archive") == .riskyType(fileExtension: "apk"))
+        #expect(warning("photo.zip", declared: "image/jpeg") == .typeMismatch(fileExtension: "zip"))
+        #expect(warning("report.docx", declared: "application/pdf") == .typeMismatch(fileExtension: "docx"))
+
+        #expect(warning("photo.jpg", declared: "image/jpeg") == nil)
+        #expect(warning("note.mp4", declared: "audio/mp4") == nil)
+        #expect(warning("voice.m4a", declared: "audio/aac") == nil)
+        #expect(warning("card.vcf", declared: "text/vcard") == nil)
+        #expect(warning("report.pdf", declared: "application/pdf; name=report.pdf") == nil)
+        #expect(warning("archive.zip", declared: "application/octet-stream") == nil)
+        #expect(warning("README", declared: "image/png") == nil)
+        #expect(warning("clip.unknownext", declared: "video/mp4") == nil)
+    }
+
+    @Test func byteVerificationOverridesDeclaredTypeForHandoffWarningsAndPreviews() {
+        let exeHandoff = AttachmentHandoffFfi(
+            lease: lease,
+            path: "/tmp/handoff/\(lease)/photo.jpg",
+            byteCount: 16,
+            mediaType: "image/jpeg",
+            fileName: "photo.jpg",
+            verification: AttachmentVerificationFfi(
+                kind: .executable,
+                declaredMediaType: "image/jpeg",
+                declaredMatch: .differs,
+                openClass: .runsCode,
+                fileName: "photo.bin"
+            )
+        )
+        let exeShare = AttachmentShareFile(lease: AttachmentHandoffLease(exeHandoff, releaser: FakeReleaser()))
+        defer { exeShare.finish() }
+        #expect(exeShare.warning == .riskyType(fileExtension: "jpg"))
+
+        let mismatchHandoff = AttachmentHandoffFfi(
+            lease: lease,
+            path: "/tmp/handoff/\(lease)/photo.pdf",
+            byteCount: 16,
+            mediaType: "image/jpeg",
+            fileName: "photo.pdf",
+            verification: AttachmentVerificationFfi(
+                kind: .pdf,
+                declaredMediaType: "image/jpeg",
+                declaredMatch: .differs,
+                openClass: .document,
+                fileName: "photo.pdf"
+            )
+        )
+        let mismatchShare = AttachmentShareFile(lease: AttachmentHandoffLease(mismatchHandoff, releaser: FakeReleaser()))
+        defer { mismatchShare.finish() }
+        #expect(mismatchShare.warning == .contentMismatch(verifiedKind: .pdf))
+
+        var spoofedImage = MessageMediaAttachment(
+            id: "spoofed",
+            reference: nil,
+            fileName: "pic.jpg",
+            mediaType: "image/jpeg",
+            dim: nil,
+            localData: nil
+        )
+        #expect(spoofedImage.isImage)
+        spoofedImage.verifiedKind = .pdf
+        #expect(!spoofedImage.isImage)
+        #expect(spoofedImage.isDocument)
+        #expect(spoofedImage.kind == .document)
+        #expect(spoofedImage.effectiveMediaType == "application/pdf")
+
+        // `.unknown` falls back to the declared mediaType so formats outside MDK's signature table still render.
+        var movVideo = MessageMediaAttachment(
+            id: "mov",
+            reference: nil,
+            fileName: "clip.mov",
+            mediaType: "video/quicktime",
+            dim: nil,
+            localData: nil
+        )
+        movVideo.verifiedKind = .unknown
+        #expect(movVideo.isVideo)
+    }
+
+    @Test func ownExportCarriesNoWarning() {
+        let file = AttachmentShareFile(hostURL: URL(fileURLWithPath: "/tmp/draft.mobileconfig"))
+        #expect(file.warning == nil)
     }
 
     // MARK: Protection
@@ -463,7 +588,7 @@ struct AttachmentHandoffTests {
         let leaseToken = lease
         let downloader = ConversationMediaDownloader(
             cache: cache,
-            downloadMedia: { _, _, _, _ in
+            downloadMedia: { _, _, _, _, _ in
                 legacyDownloads += 1
                 throw AttachmentReadError.unavailable
             },
@@ -479,7 +604,14 @@ struct AttachmentHandoffTests {
                     path: leasedFile.path,
                     byteCount: 11,
                     mediaType: "video/mp4",
-                    fileName: "clip.mp4"
+                    fileName: "clip.mp4",
+                    verification: AttachmentVerificationFfi(
+                        kind: .mp4,
+                        declaredMediaType: "video/mp4",
+                        declaredMatch: .matches,
+                        openClass: .media,
+                        fileName: "clip.mp4"
+                    )
                 )
             }
         )

@@ -213,7 +213,7 @@ struct CustomEmojiResolverTests {
         // `[here](https://example.com/:party:)` renders only "here".
         let document = MarkdownDocumentFfi(blocks: [.paragraph(inlines: [
             .link(dest: "https://example.com/:party:", title: nil, children: [.text(content: "here")],
-                  classification: .web),
+                  classification: .web, verdict: externalLinkVerdict("https://example.com/:party:")),
         ])], truncated: false)
         let blocks = try #require(MarkdownMessageBuilder.displayBlocks(for: document))
         let runs = CustomEmojiDisplayText.runs(in: blocks)
@@ -225,7 +225,7 @@ struct CustomEmojiResolverTests {
         // The same shortcode in the link's visible text is claimed.
         let visible = MarkdownDocumentFfi(blocks: [.paragraph(inlines: [
             .link(dest: "https://example.com", title: nil, children: [.text(content: "go :party:")],
-                  classification: .web),
+                  classification: .web, verdict: externalLinkVerdict("https://example.com")),
         ])], truncated: false)
         let visibleRuns = CustomEmojiDisplayText.runs(in: try #require(MarkdownMessageBuilder.displayBlocks(for: visible)))
         let claimed = CustomEmojiResolver.claim(candidates, attachments: items, displayedRuns: visibleRuns)

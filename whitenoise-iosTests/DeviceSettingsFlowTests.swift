@@ -84,6 +84,49 @@ struct DeviceSettingsFlowTests {
         #expect(!state.shouldPresentRecovery(runtimeReady: true))
     }
 
+    @Test func shouldPresentRecoveryEvaluatesRuntimeReadinessLazily() throws {
+        let suite = "ErasureLazyReadiness.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = AppDataErasureState(defaults: defaults)
+        var evaluations = 0
+        func readRuntimeReady(_ value: Bool) -> Bool {
+            evaluations += 1
+            return value
+        }
+
+        // Ordinary app state (no erasure recovery pending) must not read runtime readiness.
+        let ordinary = state.shouldPresentRecovery(runtimeReady: readRuntimeReady(true))
+        #expect(!ordinary)
+        #expect(evaluations == 0)
+
+        // When the phase does not own a live runtime, readiness is not read even if recovery is needed.
+        state.begin()
+        state.failed()
+        let failedPhase = state.shouldPresentRecovery(runtimeReady: readRuntimeReady(true), phaseOwnsLiveRuntime: false)
+        #expect(!failedPhase)
+        #expect(evaluations == 0)
+
+        // Once recovery is pending on a live phase and not yet presented, readiness decides presentation.
+        let ready = state.shouldPresentRecovery(runtimeReady: readRuntimeReady(true))
+        #expect(ready)
+        #expect(evaluations == 1)
+        let unavailable = state.shouldPresentRecovery(runtimeReady: readRuntimeReady(false))
+        #expect(!unavailable)
+        #expect(evaluations == 2)
+
+        // Once presented (or while retrying), readiness is no longer needed to stay mounted.
+        state.noteRecoveryPresented()
+        let presented = state.shouldPresentRecovery(runtimeReady: readRuntimeReady(false))
+        #expect(presented)
+        #expect(evaluations == 2)
+        state.begin()
+        let retrying = state.shouldPresentRecovery(runtimeReady: readRuntimeReady(false))
+        #expect(retrying)
+        #expect(evaluations == 2)
+    }
+
     @Test func interruptedSignInRequiresExplicitCompletionAcrossLaunches() throws {
         let name = "SignInAttemptTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -244,6 +287,7 @@ struct DeviceSettingsFlowTests {
         appState.deviceLinks.observe(.deviceUnlinked(accountIdHex: hex("aa"), accountLabel: "alice"), using: appState)
         appState.startupDiagnosticsEnabled = true
         #expect(defaults.object(forKey: StartupDiagnosticsPreference.key) != nil)
+        appState.pendingInviteAvatarReveals.reveal(account: "alice", groupIdHex: hex("11"))
 
         // Cancel and clear the demo setup and reset preferences before wiping
         // persistent defaults, mirroring `eraseAppData()`, then wipe in-memory state.
@@ -257,6 +301,7 @@ struct DeviceSettingsFlowTests {
         #expect(!appState.appReviewDemo.hasSavedSetup)
         #expect(appState.appReviewDemo.status == .idle)
         #expect(appState.deviceLinks.unlinkedNotice == nil)
+        #expect(!appState.pendingInviteAvatarReveals.isRevealed(account: "alice", groupIdHex: hex("11")))
         var unlinked = accountSummary("alice", byte: "aa", signedOut: true)
         unlinked.unlinked = true
         appState.deviceLinks.remindUnlinkedProfiles([unlinked])

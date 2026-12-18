@@ -1,4 +1,5 @@
 import ImageIO
+import MarmotKit
 import OSLog
 import SwiftUI
 import UIKit
@@ -14,20 +15,83 @@ nonisolated private enum GiphyPlaybackDiagnostics {
 @MainActor
 @Observable
 final class RemoteGIFLoadingStore {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     static let shared = RemoteGIFLoadingStore()
     static let storageKey = "media.automaticallyLoadRemoteGIFs"
+    static let scopeStorageKey = "media.remoteGIFScope"
 
     private let defaults: UserDefaults
-    private(set) var automaticallyLoads: Bool
+    private let lockdownMode: LockdownModeStore
+    @ObservationIgnored private let onChange: @MainActor () -> Void
+    private(set) var storedScope: MediaAutoLoadScope?
 
-    init(defaults: UserDefaults = .standard) {
+    var scope: MediaAutoLoadScope { storedScope ?? lockdownMode.defaultScope }
+    var hasCustomScope: Bool { storedScope != nil }
+    var automaticallyLoads: Bool { scope != .off }
+
+    init(
+        defaults: UserDefaults = .standard,
+        lockdownMode: LockdownModeStore? = nil,
+        onChange: @escaping @MainActor () -> Void = { AttachmentPolicyBridge.shared.policyDidChange() }
+    ) {
         self.defaults = defaults
-        self.automaticallyLoads = defaults.bool(forKey: Self.storageKey)
+        self.lockdownMode = lockdownMode ?? .shared
+        self.onChange = onChange
+        if let raw = defaults.string(forKey: Self.scopeStorageKey),
+           let parsed = MediaAutoLoadScope(rawValue: raw) {
+            self.storedScope = parsed
+        } else if defaults.object(forKey: Self.storageKey) != nil {
+            self.storedScope = defaults.bool(forKey: Self.storageKey) ? .acceptedChats : .off
+        } else {
+            self.storedScope = nil
+        }
+    }
+
+    func loadsAutomatically(
+        forSender senderAccountIdHex: String?,
+        isFromMe: Bool,
+        viewerAccountKey: String?,
+        viewerAccountIdHex: String? = nil
+    ) -> Bool {
+        lockdownMode.allowsSender(
+            scope: scope,
+            senderAccountIdHex: senderAccountIdHex,
+            isFromMe: isFromMe,
+            viewerAccountKey: viewerAccountKey,
+            viewerAccountIdHex: viewerAccountIdHex
+        )
+    }
+
+    func setScope(_ scope: MediaAutoLoadScope) {
+        guard storedScope != scope else { return }
+        let previous = self.scope
+        storedScope = scope
+        HostSettingsSaveTiming.measure {
+            defaults.set(scope.rawValue, forKey: Self.scopeStorageKey)
+            defaults.removeObject(forKey: Self.storageKey)
+        }
+        if scope == .contacts || previous == .contacts {
+            onChange()
+        }
     }
 
     func setAutomaticallyLoads(_ enabled: Bool) {
-        automaticallyLoads = enabled
-        HostSettingsSaveTiming.measure { defaults.set(enabled, forKey: Self.storageKey) }
+        setScope(enabled ? .acceptedChats : .off)
+    }
+
+    func resetToDefault() {
+        let previous = scope
+        storedScope = nil
+        HostSettingsSaveTiming.measure {
+            defaults.removeObject(forKey: Self.scopeStorageKey)
+            defaults.removeObject(forKey: Self.storageKey)
+        }
+        if previous == .contacts {
+            onChange()
+        }
     }
 }
 
@@ -163,12 +227,12 @@ nonisolated enum GiphyRemoteMediaLoader {
         guard let admitted = GIFPlaybackAdmission.inspect(data) else {
             throw Failure.unsupportedMedia
         }
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        let options = AllowedImageFormat.sourceOptions(hint: .gif) as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options),
               CGImageSourceGetCount(source) == admitted.frameCount,
               CGImageSourceGetStatus(source) == .statusComplete,
               let type = CGImageSourceGetType(source),
-              UTType(type as String)?.conforms(to: .gif) == true
+              AllowedImageFormat.matches(detectedType: type, expected: .gif)
         else {
             GiphyPlaybackDiagnostics.log.error("image_decode_failed bytes=\(data.count, privacy: .public)")
             throw Failure.unsupportedMedia
@@ -367,7 +431,12 @@ final class GiphyAnimatedImageUIView: UIImageView {
         let options = loopMode == .forever ? [kCGImageAnimationLoopCount: Double.infinity] as CFDictionary : nil
         var remainingFrames: Int?
         if loopMode == .source,
-           let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+           let hint = AllowedImageFormat.sniff(data),
+           let source = CGImageSourceCreateWithData(
+               data as CFData,
+               AllowedImageFormat.sourceOptions(hint: hint) as CFDictionary
+           ),
+           AllowedImageFormat.matches(detectedType: CGImageSourceGetType(source), expected: hint) {
             let loops = Self.sourceLoopCount(for: source)
             if loops > 0 {
                 remainingFrames = CGImageSourceGetCount(source) * loops
@@ -444,18 +513,64 @@ private struct GiphyPlaybackView: View {
     }
 }
 
+nonisolated enum GiphySearchPreviewPolicy {
+    static func allowsAutomaticLoad(lockdownModeEnabled: Bool, loadRequested: Bool) -> Bool {
+        !lockdownModeEnabled || loadRequested
+    }
+
+    /// A search tile stays interactive when Lockdown Mode requires an explicit
+    /// tap to load its preview, or once the preview has finished loading.
+    static func isTileEnabled(
+        lockdownModeEnabled: Bool,
+        loadRequested: Bool,
+        loadState: GiphyPlaybackLoadState
+    ) -> Bool {
+        !allowsAutomaticLoad(lockdownModeEnabled: lockdownModeEnabled, loadRequested: loadRequested)
+            || loadState.canSelect
+    }
+}
+
+nonisolated enum RemoteGiphyPlaybackTransition {
+    static func shouldStop(isVisible: Bool, shouldLoad: Bool) -> Bool {
+        !isVisible || !shouldLoad
+    }
+}
+
 struct GiphySearchPreviewView: View {
     let media: RemoteGiphyMedia
     @Binding var loadState: GiphyPlaybackLoadState
+    var loadRequested: Bool = false
 
     private let playbackBudget = GiphyPlaybackBudget.shared
+    @State private var remoteGIFStore = RemoteGIFLoadingStore.shared
     @State private var playback: GiphyPlaybackSession?
+
+    private var requiresExplicitLoad: Bool {
+        remoteGIFStore.scope == .off
+    }
+
+    private var canLoadPreview: Bool {
+        GiphySearchPreviewPolicy.allowsAutomaticLoad(
+            lockdownModeEnabled: requiresExplicitLoad,
+            loadRequested: loadRequested
+        )
+    }
 
     var body: some View {
         ZStack {
             Color(.tertiarySystemFill)
             if let playback {
                 GiphyPlaybackView(playback: playback)
+            } else if !canLoadPreview {
+                VStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                        .font(.callout)
+                    Text(L10n.string("Load Preview"))
+                        .font(.caption2.weight(.medium))
+                }
+                .foregroundStyle(.secondary)
+                .padding(8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if loadState == .unavailable || loadState == .retryableFailure {
                 VStack(spacing: 6) {
                     Image(systemName: "photo")
@@ -472,7 +587,11 @@ struct GiphySearchPreviewView: View {
                     .controlSize(.small)
             }
         }
-        .task(id: media.url) {
+        .task(id: "\(media.url.absoluteString):\(canLoadPreview)") {
+            guard canLoadPreview else {
+                stopPlayback()
+                return
+            }
             guard playback == nil, loadState == .loading,
                   let reservation = await playbackBudget.acquire()
             else { return }
@@ -495,6 +614,11 @@ struct GiphySearchPreviewView: View {
             } catch {
                 playbackBudget.release(reservation)
                 loadState = .failed(with: error)
+            }
+        }
+        .onChange(of: requiresExplicitLoad) { _, restricted in
+            if restricted {
+                stopPlayback()
             }
         }
         .onDisappear { stopPlayback() }
@@ -525,7 +649,10 @@ struct RemoteGiphyMediaView: View {
     @State private var failureState: GiphyPlaybackLoadState?
     @State private var playback: GiphyPlaybackSession?
     @State private var displayGeometry: StableGiphyDisplayGeometry
+    @Environment(AppState.self) private var appState: AppState?
+    @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
 
     init(media: RemoteGiphyMedia, mayLoadAutomatically: Bool) {
         self.media = media
@@ -535,8 +662,18 @@ struct RemoteGiphyMediaView: View {
         )
     }
 
+    private var loadsAutomatically: Bool {
+        allowsAutomaticMediaLoads
+            && loadingStore.loadsAutomatically(
+                forSender: mediaSenderAccountIdHex,
+                isFromMe: mayLoadAutomatically,
+                viewerAccountKey: appState?.activeAccountRef,
+                viewerAccountIdHex: appState?.activeAccount?.accountIdHex
+            )
+    }
+
     private var shouldLoad: Bool {
-        mayLoadAutomatically || loadingStore.automaticallyLoads || loadRequested
+        loadsAutomatically || loadRequested
     }
 
     var body: some View {
@@ -557,7 +694,7 @@ struct RemoteGiphyMediaView: View {
                 TimelineSearchText(media.displayedCredit, keepsMatchVisible: true)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if !mayLoadAutomatically && !loadingStore.automaticallyLoads && playback != nil {
+                if !loadsAutomatically && playback != nil {
                     Image(systemName: "hand.tap")
                         .accessibilityHidden(true)
                 }
@@ -573,12 +710,25 @@ struct RemoteGiphyMediaView: View {
             isEligible: isTimelineRowVisible && shouldLoad,
             requestGeneration: loadRequestGeneration
         )) {
-            guard isTimelineRowVisible, shouldLoad, playback == nil, failureState == nil else { return }
+            if RemoteGiphyPlaybackTransition.shouldStop(
+                isVisible: isTimelineRowVisible,
+                shouldLoad: shouldLoad
+            ) {
+                stopPlayback()
+                return
+            }
+            guard playback == nil, failureState == nil else { return }
             await load()
         }
         .onDisappear { stopPlayback() }
         .onChange(of: isTimelineRowVisible) { _, isVisible in
             if !isVisible { stopPlayback() }
+        }
+        .onChange(of: loadingStore.scope) { _, nextScope in
+            if nextScope == .off {
+                loadRequested = false
+                stopPlayback()
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(L10n.string("GIF via GIPHY"))

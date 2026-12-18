@@ -70,6 +70,10 @@ final class ConversationMarkdownProjectionCache {
         projectionsByRowId[item.id]?.blocks
     }
 
+    func mentionedAccountIds(for item: TimelineItem) -> Set<String>? {
+        projectionsByRowId[item.id]?.mentionedAccountIds
+    }
+
     func linkCopyActions(
         for item: TimelineItem,
         languageKey: String = ConversationMarkdownProjectionCache.currentLinkCopyLanguageKey

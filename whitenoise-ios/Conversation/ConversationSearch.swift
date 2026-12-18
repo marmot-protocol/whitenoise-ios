@@ -222,11 +222,16 @@ final class ConversationSearchModel {
         return observation
     }
 
-    // Keep a loaded card's name for as long as its source is in this window, including
-    // when SwiftUI recycles the row. Memory pressure must not change the search results.
-    private struct ContactLabel {
+    // Keep a loaded card's display labels for as long as its source is in this window,
+    // including when SwiftUI recycles the row. Memory pressure must not change search results.
+    private struct ContactLabel: Equatable {
         let messageID: String
-        let name: String
+        let name: String?
+        let summaryLines: [String]
+
+        var searchableLabels: [String] {
+            (name.map { [$0] } ?? []) + summaryLines
+        }
     }
     @ObservationIgnored private var displayedContactNames: [String: ContactLabel] = [:]
     @ObservationIgnored private var contactRevision: Int?
@@ -242,14 +247,34 @@ final class ConversationSearchModel {
 
     func registerContactName(_ name: String, for attachmentID: String, in messageID: String) {
         updateContactRevision()
-        guard containsContact?(messageID, attachmentID) == true, displayedContactNames[attachmentID]?.name != name else { return }
-        displayedContactNames[attachmentID] = ContactLabel(messageID: messageID, name: name)
+        let updated = ContactLabel(
+            messageID: messageID,
+            name: name,
+            summaryLines: displayedContactNames[attachmentID]?.summaryLines ?? []
+        )
+        guard containsContact?(messageID, attachmentID) == true, displayedContactNames[attachmentID] != updated else { return }
+        displayedContactNames[attachmentID] = updated
+        refreshAfterSearchableContentChange()
+    }
+
+    func registerContactPreview(_ contact: SharedContactPreview, for attachmentID: String, in messageID: String) {
+        updateContactRevision()
+        let updated = ContactLabel(messageID: messageID, name: contact.name, summaryLines: contact.summaryLines)
+        guard containsContact?(messageID, attachmentID) == true,
+              !updated.searchableLabels.isEmpty,
+              displayedContactNames[attachmentID] != updated else { return }
+        displayedContactNames[attachmentID] = updated
         refreshAfterSearchableContentChange()
     }
 
     func displayedContactName(for attachmentID: String) -> String? {
         updateContactRevision()
         return displayedContactNames[attachmentID]?.name
+    }
+
+    func displayedContactLabels(for attachmentID: String) -> [String] {
+        updateContactRevision()
+        return displayedContactNames[attachmentID]?.searchableLabels ?? []
     }
 
     func refreshAfterTimelineChange() {
