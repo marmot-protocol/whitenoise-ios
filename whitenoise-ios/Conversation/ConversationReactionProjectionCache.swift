@@ -68,7 +68,11 @@ final class ConversationReactionProjectionCache {
     // MARK: Server summary (ingest write-path)
 
     func setSummary(_ summary: TimelineReactionSummaryFfi, forMessageId messageIdHex: String) {
-        summariesByTarget[messageIdHex] = summary
+        if summary.byEmoji.isEmpty && summary.userReactions.isEmpty {
+            summariesByTarget.removeValue(forKey: messageIdHex)
+        } else {
+            summariesByTarget[messageIdHex] = summary
+        }
     }
 
     func removeSummary(forMessageId messageIdHex: String) {
@@ -117,8 +121,9 @@ final class ConversationReactionProjectionCache {
         preparedCache[target] = nil
     }
 
-    func prunePrepared(keeping targets: Set<String>) {
+    func prunePrepared(keeping activeTargets: @autoclosure () -> Set<String>) {
         guard !preparedCache.isEmpty else { return }
+        let targets = activeTargets()
         preparedCache = preparedCache.filter { targets.contains($0.key) }
     }
 
@@ -295,6 +300,8 @@ final class ConversationReactionProjectionCache {
     @discardableResult
     func recompute(targets: Set<String>, deletedMessageIds: Set<String>, me: String) -> Bool {
         guard !targets.isEmpty else { return false }
+        if summariesByTarget.isEmpty, detailsByTarget.isEmpty,
+           optimisticRecords.isEmpty, optimisticRemovals.isEmpty { return false }
         var next = detailsByTarget
         for target in targets where !target.isEmpty {
             let details = ConversationViewModel.reactionDetails(

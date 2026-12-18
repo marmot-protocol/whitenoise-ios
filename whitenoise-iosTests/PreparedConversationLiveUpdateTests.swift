@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 import MarmotKit
 @testable import whitenoise_ios
@@ -208,6 +210,91 @@ struct PreparedConversationLiveUpdateTests {
         #expect(model.timelineStore.canStageOutgoingMessage)
     }
 
+    @Test func clearingConfirmedLocalEchoesRestoresObservedSendCapacity() {
+        let state = AppState.test()
+        let model = ConversationViewModel(appState: state, group: group(name: "Team"))
+        let store = model.timelineStore
+        let pending = ConversationViewModel.appMessageRecord(from: timelineRecord(
+            messageIdHex: "", plaintext: "Queued", timelineAt: 100
+        ))
+        for index in 0..<TimelineStore.maximumLocalEchoes {
+            let id = "pending-\(index)"
+            model.applyPendingOutgoingMessage(tempId: id, record: pending)
+            store.confirmSent(tempId: id, record: pending, messageId: "confirmed-\(index)", published: false)
+        }
+        let invalidated = Mutex(false)
+        let canStage = withObservationTracking {
+            store.canStageOutgoingMessage
+        } onChange: {
+            invalidated.withLock { $0 = true }
+        }
+        #expect(!canStage)
+        store.resetOptimisticState()
+        #expect(invalidated.withLock { $0 })
+        #expect(store.canStageOutgoingMessage)
+        #expect(model.timeline.isEmpty)
+    }
+
+    @Test func arrivalUpdatesClusterAndVisibleRecordsWithoutLosingConcurrentChanges() throws {
+        let state = AppState.test()
+        let model = ConversationViewModel(appState: state, group: group(name: "Team"))
+        let store = model.timelineStore
+        let first = timelineRecord(messageIdHex: hex("aa"), plaintext: "Before", timelineAt: 100)
+        let second = timelineRecord(messageIdHex: hex("bb"), plaintext: "Next", timelineAt: 110)
+        let third = timelineRecord(messageIdHex: hex("cc"), plaintext: "Later", timelineAt: 120)
+        func install(_ records: [TimelineMessageRecordFfi], title: String = "Team") {
+            model.installConversationWindow(conversationWindowSnapshot(
+                title: title, messages: records.map { conversationMessage($0) }
+            ))
+        }
+
+        install([first])
+        let original = try #require(model.timeline.first)
+        #expect(model.messageClusterPresentation(for: original).endsCluster)
+        install([first, second])
+        let tail = try #require(model.timeline.last)
+        #expect(!model.messageClusterPresentation(for: original).endsCluster)
+        #expect(!model.messageClusterPresentation(for: tail).startsCluster)
+        #expect(store.records(forRowFrameKeys: [tail.rowFrameKey]).first?.plaintext == "Next")
+        #expect(store.timelineIndex(forMessageIdHex: second.messageIdHex) == 1)
+        #expect(store.visibleIndexRange(forRowFrameKeys: [tail.rowFrameKey]) == 1...1)
+        #expect(store.visibleIndexRange(forRowFrameKeys: []) == nil)
+        #expect(store.visibleIndexRange(forRowFrameKeys: ["unknown"]) == nil)
+
+        var edited = first
+        edited.plaintext = "After"
+        install([edited, second, third], title: "Renamed")
+        #expect(model.displayTitle == "Renamed")
+        #expect(store.records(forRowFrameKeys: [original.rowFrameKey]).first?.plaintext == "After")
+        let last = try #require(model.timeline.last)
+        #expect(last.id == model.displayID(for: third.messageIdHex))
+        #expect(store.visibleIndexRange(forRowFrameKeys: [last.rowFrameKey, original.rowFrameKey]) == 0...2)
+    }
+
+    @Test func optimisticReactionUpdatesExistingTallyBeforeWindowConfirmation() throws {
+        let cache = ConversationReactionProjectionCache()
+        let target = String(repeating: "ab", count: 32)
+        let snapshot = ConversationReactionsFfi(totalCount: 1, totalKinds: 1, items: [
+            ConversationReactionFfi(emoji: "👍", count: 1, reactors: ["peer"], viewerReacted: false, reactionMessageIdHex: nil)
+        ], omittedKinds: 0)
+        let initial = try #require(cache.preparedDetails(snapshot, target: target, me: "me").groups.first)
+        #expect(!initial.mine && initial.count == 1)
+
+        let reaction = AppMessageRecordFfi(
+            messageIdHex: "local", direction: "sent", groupIdHex: "group", sender: "me", plaintext: "👍",
+            kind: MessageSemantics.kindReaction, tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, target])],
+            recordedAt: 1, receivedAt: 1
+        )
+        cache.setRecord(reaction, forKey: reaction.messageIdHex)
+        let added = try #require(cache.preparedDetails(snapshot, target: target, me: "me").groups.first)
+        #expect(added.mine && added.count == 2)
+
+        // The same unconfirmed snapshot must also reflect a local rollback.
+        cache.removeRecord(forKey: reaction.messageIdHex)
+        let restored = try #require(cache.preparedDetails(snapshot, target: target, me: "me").groups.first)
+        #expect(!restored.mine && restored.count == 1)
+    }
+
     @Test func preparedReactionOverlayUsesViewerFlagEvenOutsideReactorPreview() {
         let cache = ConversationReactionProjectionCache()
         let value = ConversationReactionsFfi(totalCount: 35, totalKinds: 2, items: [ConversationReactionFfi(
@@ -260,6 +347,101 @@ struct PreparedConversationLiveUpdateTests {
         #expect(first.headerIDByItemID[rows[1].id] == rows[0].id)
         #expect(first.headerIDByItemID[rows[2].id] == rows[2].id)
         #expect(first.headerIDByItemID[rows[3].id] == rows[2].id)
+        #expect(first.indexByHeaderID == [rows[0].id: 0, rows[2].id: 1])
+        #expect(first.headings.map(\.label) == [
+            ConversationDateHeader.label(timestamp: UInt64(first.headings[0].day.timeIntervalSince1970), now: now, calendar: calendar),
+            ConversationDateHeader.label(timestamp: UInt64(first.headings[1].day.timeIntervalSince1970), now: now, calendar: calendar),
+        ])
+
+        let french = cache.headingsProjection(for: rows, generation: 1, calendar: calendar, locale: Locale(identifier: "fr_FR"), now: now)
+        let english = cache.headingsProjection(for: rows, generation: 1, calendar: calendar, locale: Locale(identifier: "en_US"), now: now)
+        #expect(french.headings.map(\.label) != english.headings.map(\.label))
+        #expect(french.indexByHeaderID == [rows[0].id: 0, rows[2].id: 1])
+        #expect(TimelineDatePinning.presentation(
+            orderedHeaderIDs: french.orderedHeaderIDs,
+            positions: [:],
+            topRowHeaderID: rows[2].id,
+            indexByHeaderID: french.indexByHeaderID
+        ) == .init(headerID: rows[2].id, offset: 0))
+    }
+
+    @Test func customEmojiCachesEmptyResolutionWithoutCallingDisplayBodyForMarkdownRows() throws {
+        let store = TimelineStore(appState: AppState.test(), groupIdHex: hex("aa"))
+        var mentionLookups = 0
+        let entity = MarkdownNostrEntityFfi(hrp: .npub, bech32: "npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq")
+        store.mentionResolver = { _ in
+            mentionLookups += 1
+            return "Alice"
+        }
+        let plainMarkdown = timelineRecord(
+            messageIdHex: hex("01"),
+            plaintext: "hi @alice",
+            contentTokens: MarkdownDocumentFfi(blocks: [
+                .paragraph(inlines: [.text(content: "hi "), .nostrMention(entity: entity)]),
+            ], truncated: false),
+            timelineAt: 10
+        )
+        let builtinEmojiMarkdown = timelineRecord(
+            messageIdHex: hex("02"),
+            plaintext: "hi :marmot:",
+            contentTokens: MarkdownDocumentFfi(blocks: [
+                .paragraph(inlines: [.text(content: "hi :marmot:")]),
+            ], truncated: false),
+            timelineAt: 20
+        )
+        let fallbackGroupSystem = timelineRecord(
+            messageIdHex: hex("03"),
+            plaintext: #"{"v":1,"system_type":"member_added","text":"Member added","data":{"actor":"\#(hex("11"))","subject":"\#(hex("22"))"}}"#,
+            kind: MessageSemantics.kindGroupSystem,
+            tags: [MessageTagFfi(values: ["system", "member_added"])],
+            timelineAt: 30,
+            groupSystem: GroupSystemEventFfi(
+                provenance: .authenticatedGroupState,
+                actorDisplayName: nil,
+                subjectDisplayName: nil,
+                systemType: "member_added",
+                text: "Member added",
+                actorAccountIdHex: hex("11"),
+                subjectAccountIdHex: hex("22"),
+                name: nil,
+                oldName: nil,
+                oldRetentionSeconds: nil,
+                newRetentionSeconds: nil
+            )
+        )
+        var identityLookups = 0
+        store.identityNameResolver = { _ in
+            identityLookups += 1
+            return "Bob"
+        }
+        store.applyTimelinePage(
+            TimelinePageFfi(messages: [plainMarkdown, builtinEmojiMarkdown, fallbackGroupSystem], hasMoreBefore: false, hasMoreAfter: false),
+            placement: .window
+        )
+        let plainRow = try #require(store.timeline.first { $0.id == "msg:\(plainMarkdown.messageIdHex)" })
+        let builtinRow = try #require(store.timeline.first { $0.id == "msg:\(builtinEmojiMarkdown.messageIdHex)" })
+        let fallbackRow = try #require(store.timeline.first { $0.id == "msg:\(fallbackGroupSystem.messageIdHex)" })
+
+        // Reset counters after initial markdown projection build.
+        mentionLookups = 0
+        identityLookups = 0
+
+        // Markdown row without a colon resolves to .empty from its blocks without running displayBody.
+        #expect(store.customEmoji(for: plainRow) == .empty)
+        #expect(store.customEmoji(for: plainRow) == .empty)
+        #expect(store.mediaItems(for: plainRow).isEmpty)
+        #expect(mentionLookups == 0)
+
+        // Built-in shortcode in markdown blocks still resolves.
+        let marmot = try #require(CustomEmojiShortcode("marmot"))
+        #expect(store.customEmoji(for: builtinRow).builtin.contains(marmot))
+
+        // Row without markdown blocks runs displayBody once, caches .empty, and reuses it.
+        #expect(store.customEmoji(for: fallbackRow) == .empty)
+        let lookupsAfterFirstRead = identityLookups
+        #expect(lookupsAfterFirstRead > 0)
+        #expect(store.customEmoji(for: fallbackRow) == .empty)
+        #expect(identityLookups == lookupsAfterFirstRead)
     }
 
     @Test func preparedReactionDetailsCacheReusesResultsUntilInputsOrOptimisticStateChange() {

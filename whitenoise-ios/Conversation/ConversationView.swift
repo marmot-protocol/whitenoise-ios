@@ -33,12 +33,14 @@ enum TimelineBottom {
     /// justify it while the viewport is not already sitting at the tail. A
     /// forward edge left open by a bounded refresh must not strand the button
     /// on a bottomed-out timeline.
+    /// Read tail state only when it affects visibility, so leaving the
+    /// bottom of a fully loaded window doesn't invalidate the timeline.
     static func shouldShowScrollToBottomControl(
         userMovedAwayFromBottom: Bool,
         hasMoreAfter: Bool,
-        isAtBottom: Bool
+        isAtBottom: @autoclosure () -> Bool
     ) -> Bool {
-        userMovedAwayFromBottom || (hasMoreAfter && !isAtBottom)
+        userMovedAwayFromBottom || (hasMoreAfter && !isAtBottom())
     }
 
     /// Sending is an unambiguous intent to be at the tail, so it clears a
@@ -1196,6 +1198,7 @@ struct ConversationView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceTranscriptMotion
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.locale) private var locale
     @Environment(\.appDensity) private var density
     let chat: AppGroupRecordFfi
     let draftAccountRef: String?
@@ -1298,7 +1301,7 @@ struct ConversationView: View {
     @State private var pendingInitialPositionTarget: TimelineInitialPositionTarget?
     @State private var timelineTargetVisibility = TimelineTargetVisibilityStore()
     @State private var timelineOverscroll = TimelineOverscrollStore()
-    @State private var initialTimelinePositionRequestGeneration = 0
+    @State private var initialPositionRequest = TimelinePositionRequest()
     @State private var appliedInitialPositionGeneration: Int?
     @State private var pendingBottomScrollRequest: TimelineBottomScrollRequest?
     @State private var pendingBottomScrollTask: Task<Void, Never>?
@@ -1505,13 +1508,17 @@ struct ConversationView: View {
     }
 
     private var conversationChromeView: some View {
-        timeline
+        ConversationTimelineContent(viewModel: viewModel, content: { timeline }, onProjectionChange: { model in
+            pruneSpeech(in: model)
+            reconcileVoicePlayback(in: model)
+            model.search.refreshAfterTimelineChange()
+        })
             .bottomInputChromeAccessory {
                 // `onGeometryChange`'s transform is nonisolated and @Sendable, so
                 // the observable reads happen here in `body` — which also makes
                 // them tracked dependencies rather than untracked layout-time reads.
-                let windowEpoch = viewModel?.conversationWindow?.header.epoch
-                let windowCanSend = viewModel?.conversationWindow?.header.capabilities.canSend
+                let windowEpoch = viewModel?.windowHeader?.epoch
+                let windowCanSend = viewModel?.windowHeader?.capabilities.canSend
                 let peerBlocked = blockedPeerNpub != nil
                 let searching = viewModel?.search.isActive == true
                 let sendEnabled = viewModel?.canSendMessages == true
@@ -1633,12 +1640,6 @@ struct ConversationView: View {
 
     private var conversationMessageSheets: some View {
         conversationChromeView
-            .onChange(of: viewModel?.timelineProjectionGeneration) { _, _ in
-                guard let viewModel else { return }
-                pruneSpeech(in: viewModel)
-                reconcileVoicePlayback(in: viewModel)
-                viewModel.search.refreshAfterTimelineChange()
-            }
             .onChange(of: viewModel?.searchRowContext) { _, _ in
                 viewModel?.search.refreshAfterTimelineChange()
             }
@@ -2052,7 +2053,7 @@ struct ConversationView: View {
                 refreshComposerTextOverage()
             }
             .onChange(of: timestampRenderKey, initial: true) { _, key in
-                viewModel?.applyTimestampRenderGeneration(key.generation)
+                viewModel?.applyTimestampRenderGeneration(key.generation, formatGeneration: key.formatGeneration)
             }
             .onChange(of: relativeTimestampRefreshActive, initial: true) { _, active in
                 viewModel?.setRelativeTimestampRefreshActive(active)
@@ -2147,6 +2148,7 @@ struct ConversationView: View {
 
     private struct TimestampRenderKey: Equatable {
         let generation: Int
+        let formatGeneration: Int
         let hasViewModel: Bool
     }
 
@@ -2155,6 +2157,7 @@ struct ConversationView: View {
     private var timestampRenderKey: TimestampRenderKey {
         TimestampRenderKey(
             generation: appState.markdownTimestampClock.generation,
+            formatGeneration: appState.markdownTimestampClock.formatGeneration,
             hasViewModel: viewModel != nil
         )
     }
@@ -2476,15 +2479,15 @@ struct ConversationView: View {
         GroupAvatarBubble(
             groupIdHex: viewModel.group.groupIdHex,
             imageHashHex: viewModel.selectedImageHash,
-            seed: viewModel.conversationWindow != nil ? viewModel.selectedAvatarSeed
+            seed: viewModel.windowHeader != nil ? viewModel.selectedAvatarSeed
                 : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
             title: title,
             pictureURL: viewModel.selectedAvatarURL,
             profileAccountIdHex: viewModel.headerAvatarOwnerAccountIdHex,
             nativeAsset: !viewModel.showsAvatars ? nil
-                : (viewModel.conversationWindow != nil
-                    ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
-            usesNativeAsset: viewModel.conversationWindow != nil || initialAvatarSeed != nil
+                : (viewModel.windowHeader != nil
+                    ? viewModel.windowHeader?.avatarAsset : initialAvatarAsset),
+            usesNativeAsset: viewModel.windowHeader != nil || initialAvatarSeed != nil
         )
         .environment(\.requestsAvatars, !viewModel.avatarsHeld)
         .frame(width: 40, height: 40)
@@ -2614,7 +2617,7 @@ struct ConversationView: View {
                     .contentShape(.rect)
                     .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             } else if viewModel.timeline.isEmpty {
-                let hasWindow = viewModel.conversationWindow != nil
+                let hasWindow = viewModel.windowHeader != nil
                 let loading = viewModel.isLoading
                 emptyTimeline(viewModel: viewModel)
                     .onGeometryChange(for: Bool.self) { geometry in
@@ -2628,11 +2631,17 @@ struct ConversationView: View {
                 let concealInitialTimeline = shouldConcealInitialTimelineContent(viewModel: viewModel)
                 let showsSenderIdentity = !viewModel.groupDisplay.isDirectMessage
                 let searchResultID = viewModel.search.isActive ? viewModel.search.currentMatch?.itemId : nil
-                let dayProjection = viewModel.timelineDayHeadings()
+                let normalizedSearchQuery = viewModel.search.isActive
+                    ? ConversationSearchEngine.normalizedQuery(viewModel.search.query)
+                    : nil
+                let mediaScope = MessageBubble.MediaOpenScope(viewModel, appState: appState)
+                let mediaForwardingContext = forwardingContext(for: viewModel)
+                let dayProjection = viewModel.timelineDayHeadings(locale: locale)
                 let dateHeadings = dayProjection.headings
                 let dayHeaders = dayProjection.headersByID
+                let sequence = viewModel.conversationWindow?.revision.sequence ?? 0
                 let renderedTailID = viewModel.timeline.last?.id
-                let hasWindow = viewModel.conversationWindow != nil
+                let hasWindow = viewModel.windowHeader != nil
                 let loading = viewModel.isLoading
                 ScrollViewReader { proxy in
                     GeometryReader { outer in
@@ -2647,27 +2656,39 @@ struct ConversationView: View {
                                             before: item,
                                             firstUnreadMessageIdHex: viewModel.visibleUnreadDividerID
                                         )
-                                        VStack(alignment: .leading, spacing: density.metrics.timelineHeadingSpacing) {
-                                            if let heading = dayHeaders[item.id] {
-                                                TimelineInlineDateHeader(
-                                                    heading: heading,
-                                                    isFirst: heading.id == dateHeadings.first?.id,
-                                                    viewport: timelineDateViewport
-                                                )
-                                                .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
-                                            }
-                                            if showsUnreadDivider {
-                                                UnreadMessagesDivider()
-                                                    .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
-                                                    .id(unreadDividerID(for: viewModel.initialWindowUnreadMessageId ?? ""))
-                                            }
-                                            if let origin = viewModel.historyImportBoundary(before: item) {
-                                                HistoryImportDivider(origin: origin)
+                                        let cluster = viewModel.clusterAtUnreadBoundary(for: item)
+                                        let heading = dayHeaders[item.id]
+                                        let origin = viewModel.historyImportBoundary(before: item)
+                                        let spacing = density.metrics.timelineHeadingSpacing
+                                        VStack(alignment: .leading, spacing: spacing) {
+                                            if heading != nil || showsUnreadDivider || origin != nil {
+                                                VStack(alignment: .leading, spacing: spacing) {
+                                                    if let heading {
+                                                        TimelineInlineDateHeader(
+                                                            heading: heading,
+                                                            isFirst: heading.id == dateHeadings.first?.id,
+                                                            viewport: timelineDateViewport
+                                                        )
+                                                        .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
+                                                    }
+                                                    if showsUnreadDivider {
+                                                        UnreadMessagesDivider()
+                                                            .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
+                                                            .id(unreadDividerID(for: viewModel.initialWindowUnreadMessageId ?? ""))
+                                                    }
+                                                    if let origin {
+                                                        HistoryImportDivider(origin: origin)
+                                                    }
+                                                }
                                             }
                                             row(
                                                 for: item,
                                                 viewModel: viewModel,
-                                                showsSenderIdentity: showsSenderIdentity
+                                                showsSenderIdentity: showsSenderIdentity,
+                                                cluster: cluster,
+                                                mediaScope: mediaScope,
+                                                mediaForwardingContext: mediaForwardingContext,
+                                                normalizedSearchQuery: normalizedSearchQuery
                                             )
                                                 .background {
                                                     if highlightedMentionRowID == item.id {
@@ -2694,7 +2715,7 @@ struct ConversationView: View {
                                                 }
                                                 .background {
                                                     ChatListRowAnchor(groupId: item.id,
-                                                        sequence: viewModel.conversationWindow?.revision.sequence ?? 0,
+                                                        sequence: sequence,
                                                         viewport: conversationViewport)
                                                 }
                                                 .modifier(TimelineRowVisibilityModifier(
@@ -2718,7 +2739,7 @@ struct ConversationView: View {
                                                 .onAppear { finishTimelineJump(reaching: item.id) }
                                         }
                                         .modifier(MessageActionRowStacking())
-                                        .padding(.top, dayHeaders[item.id] == nil && viewModel.clusterAtUnreadBoundary(for: item).startsCluster
+                                        .padding(.top, heading == nil && cluster.startsCluster
                                             ? density.metrics.timelineClusterSpacing - density.metrics.timelineRowSpacing : 0)
                                     }
                                     newerTimelineTrigger(viewModel: viewModel)
@@ -2742,8 +2763,13 @@ struct ConversationView: View {
                         }
                         .environment(\.timelinePreviewSearch, viewModel.search)
                         .onChange(of: dateHeadings) { noteTopVisibleRowDay(viewModel: viewModel) }
-                        .modifier(TimelinePinnedDateModifier(orderedHeaderIDs: dayProjection.orderedHeaderIDs, headingsByID: dayHeaders,
-                                                             dimsForSearch: searchResultID != nil, viewport: timelineDateViewport))
+                        .modifier(TimelinePinnedDateModifier(
+                            orderedHeaderIDs: dayProjection.orderedHeaderIDs,
+                            headingsByID: dayHeaders,
+                            indexByHeaderID: dayProjection.indexByHeaderID,
+                            dimsForSearch: searchResultID != nil,
+                            viewport: timelineDateViewport
+                        ))
                         .overlay(alignment: .bottomTrailing) {
                             floatingTimelineControls(proxy: proxy, viewModel: viewModel)
                         }
@@ -2767,13 +2793,13 @@ struct ConversationView: View {
                             hasMoreAfter: viewModel.hasMoreAfter,
                             isPaging: viewModel.isAwaitingPageCompletion
                         ), for: .sizeChanges)
-                        .task(id: initialTimelinePositionRequestGeneration) {
+                        .modifier(TimelinePositionTask(request: initialPositionRequest) {
                             await Task.yield()
                             guard !Task.isCancelled,
                                   let target = pendingInitialPositionTarget
                             else { return }
                             scrollToInitialTimelineTarget(target, proxy: proxy)
-                            appliedInitialPositionGeneration = initialTimelinePositionRequestGeneration
+                            appliedInitialPositionGeneration = initialPositionRequest.generation
                             settleInitialTimelinePositionIfTargetVisible(viewModel: viewModel)
                             // A re-aim cancels this. If no callback re-aims or
                             // settles, never leave the timeline hidden behind a spinner.
@@ -2783,7 +2809,7 @@ struct ConversationView: View {
                             else { return }
                             scrollToInitialTimelineTarget(target, proxy: proxy)
                             settleInitialTimelinePosition(viewModel: viewModel)
-                        }
+                        })
                         .onChange(of: isInitialTimelinePositionSettled) { _, settled in
                             guard settled, TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
                                 overscrollPastBottom: timelineOverscroll.pastBottom,
@@ -3045,7 +3071,11 @@ struct ConversationView: View {
     private func row(
         for item: TimelineItem,
         viewModel: ConversationViewModel,
-        showsSenderIdentity: Bool
+        showsSenderIdentity: Bool,
+        cluster: MessageClusterPresentation,
+        mediaScope: MessageBubble.MediaOpenScope,
+        mediaForwardingContext: MediaForwardingContext,
+        normalizedSearchQuery: String?
     ) -> some View {
         switch item.kind {
         case .message(let record, let status):
@@ -3058,7 +3088,11 @@ struct ConversationView: View {
                     status: status,
                     viewModel: viewModel,
                     showsSenderIdentity: showsSenderIdentity,
-                    usesSelectionLayout: isSelectingMessages
+                    usesSelectionLayout: isSelectingMessages,
+                    cluster: cluster,
+                    mediaScope: mediaScope,
+                    mediaForwardingContext: mediaForwardingContext,
+                    normalizedSearchQuery: normalizedSearchQuery
                 )
             } else if let agentProjection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
                 let jumpToStartedBy: (() -> Void)? = {
@@ -3150,7 +3184,8 @@ struct ConversationView: View {
                 if agentDisplay.kind == .activity {
                     messageBubble(for: item, record: record, status: status, viewModel: viewModel,
                                   showsSenderIdentity: showsSenderIdentity, usesSelectionLayout: isSelectingMessages,
-                                  agentActivity: agentDisplay)
+                                  agentActivity: agentDisplay, cluster: cluster, mediaScope: mediaScope,
+                                  mediaForwardingContext: mediaForwardingContext, normalizedSearchQuery: normalizedSearchQuery)
                 } else {
                     AgentEventRow(
                         senderName: viewModel.windowDisplayName(for: record.sender),
@@ -3170,7 +3205,11 @@ struct ConversationView: View {
                     record: record,
                     status: status,
                     viewModel: viewModel,
-                    showsSenderIdentity: showsSenderIdentity
+                    showsSenderIdentity: showsSenderIdentity,
+                    cluster: cluster,
+                    mediaScope: mediaScope,
+                    mediaForwardingContext: mediaForwardingContext,
+                    normalizedSearchQuery: normalizedSearchQuery
                 )
             }
         case .systemEvent(let event):
@@ -3195,7 +3234,11 @@ struct ConversationView: View {
         record: AppMessageRecordFfi,
         status: MessageStatus,
         viewModel: ConversationViewModel,
-        showsSenderIdentity: Bool
+        showsSenderIdentity: Bool,
+        cluster: MessageClusterPresentation,
+        mediaScope: MessageBubble.MediaOpenScope,
+        mediaForwardingContext: MediaForwardingContext,
+        normalizedSearchQuery: String?
     ) -> some View {
         let debugStyle = appState.streamingDebugEnabled
             ? MessageSemantics.debugStyle(for: record)
@@ -3225,6 +3268,10 @@ struct ConversationView: View {
             viewModel: viewModel,
             showsSenderIdentity: showsSenderIdentity,
             usesSelectionLayout: isSelectingMessages,
+            cluster: cluster,
+            mediaScope: mediaScope,
+            mediaForwardingContext: mediaForwardingContext,
+            normalizedSearchQuery: normalizedSearchQuery,
             showMessageActions: allowsActions && !isDeleted && (!record.messageIdHex.isEmpty || status == .failed) ? { surface in
                 Haptics.tap()
                 beginActionsPresentation(for: record, status: status, rowId: item.id, rowFrameKey: item.rowFrameKey, pressedSurface: surface)
@@ -3414,21 +3461,26 @@ struct ConversationView: View {
         usesSelectionLayout: Bool,
         agentActivity: AgentEventPresentation.Display? = nil,
         displaysReader: Bool = false,
+        cluster: MessageClusterPresentation? = nil,
+        mediaScope: MessageBubble.MediaOpenScope? = nil,
+        mediaForwardingContext: MediaForwardingContext? = nil,
+        normalizedSearchQuery: String? = nil,
         showMessageActions: ((MessageActionSurface) -> Void)? = nil,
         onDoubleTapReact: (() -> Void)? = nil
     ) -> some View {
         let debugStyle = appState.streamingDebugEnabled
             ? MessageSemantics.debugStyle(for: record)
             : nil
-        var cluster = viewModel.clusterAtUnreadBoundary(for: item)
+        var cluster = cluster ?? viewModel.clusterAtUnreadBoundary(for: item)
         if usesSelectionLayout {
             cluster.reservesIdentityLane = false
             cluster.showsAvatar = false
         }
         let selectionInset = viewModel.isMessageMine(record) ? Self.selectionIndicatorSize : Self.receivedSelectionInset
         let incompleteMarkdown = viewModel.timelineStore.markdownProjections.isTruncated(for: item)
-        let mediaScope = MessageBubble.MediaOpenScope(viewModel, appState: appState)
-        let mediaItems = viewModel.mediaItems(for: item)
+        let mediaScope = mediaScope ?? MessageBubble.MediaOpenScope(viewModel, appState: appState)
+        let customEmoji = viewModel.customEmoji(for: item)
+        let mediaItems = viewModel.mediaItems(for: item, customEmoji: customEmoji)
         let canReact = viewModel.canSendMessages && !isSelectingMessages && !viewModel.search.isActive && !record.messageIdHex.isEmpty
         return MessageBubble(
             record: record,
@@ -3448,7 +3500,7 @@ struct ConversationView: View {
             mediaItems: mediaItems,
             voiceTranscript: voiceTranscriptDisplay(for: record, in: viewModel),
             readingSpeech: speech.readingID == record.messageIdHex ? speech : nil,
-            customEmoji: viewModel.customEmoji(for: item),
+            customEmoji: customEmoji,
             markdownBlocks: viewModel.markdownDisplayBlocks(for: item),
             allowsLinkPreviews: !viewModel.hasPendingInvite,
             incompleteMarkdown: incompleteMarkdown,
@@ -3492,7 +3544,7 @@ struct ConversationView: View {
                 let target = TranscriptMediaTarget(item: media, scope: mediaScope, initialData: data, row: item, media: mediaItems)
                 openTranscriptMedia(target, rowID: item.id, in: viewModel)
             },
-            mediaForwardingContext: forwardingContext(for: viewModel),
+            mediaForwardingContext: mediaForwardingContext ?? forwardingContext(for: viewModel),
             onGoToMessage: { messageIdHex in
                 navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
             },
@@ -3523,7 +3575,7 @@ struct ConversationView: View {
         .refreshingAttachments(on: AttachmentPresentationState.shared.revision)
         .padding(.leading, usesSelectionLayout ? selectionInset : 0)
         .environment(\.timelineSearchQuery, viewModel.search.isActive && viewModel.search.matchingItemIDs.contains(item.id)
-            ? ConversationSearchEngine.normalizedQuery(viewModel.search.query) : nil)
+            ? (normalizedSearchQuery ?? ConversationSearchEngine.normalizedQuery(viewModel.search.query)) : nil)
         .environment(\.customEmojiStore, viewModel.customEmojiStore)
         .environment(\.stickerAssets, viewModel.stickerAssets)
         .environment(\.stickerLibrary, viewModel.stickerLibrary)
@@ -3841,21 +3893,13 @@ struct ConversationView: View {
         if let unreadId, let key = viewModel.historyOrderKey(for: unreadId) {
             firstUnreadOrderKey = key
         }
-        let visible = TimelineDownArrowPolicy.visibleIndices(
-            rowKeys: viewModel.timeline.lazy.map(\.rowFrameKey),
-            visibleRowKeys: timelineVisibility.visibleRowKeys
-        )
+        let visible = viewModel.timelineStore.visibleIndexRange(forRowFrameKeys: timelineVisibility.visibleRowKeys)
         // The window page alone: local sends kept beside it sit at the
         // optimistic head and would stretch the range over a dropped newer row.
-        let loadedOrderKeys = TimelineDownArrowPolicy.orderKeyRange(
-            viewModel.conversationWindow?.messages.map { TimelineHistoryOrderKey($0.timeline) } ?? []
-        )
+        let loadedOrderKeys = viewModel.loadedOrderKeys
         func stop(_ messageIdHex: String?, orderKey: TimelineHistoryOrderKey?) -> TimelineDownArrowPolicy.Stop? {
             guard let messageIdHex else { return nil }
-            let index = viewModel.timeline.firstIndex { item in
-                guard case .message(let record, _) = item.kind else { return false }
-                return record.messageIdHex == messageIdHex
-            }
+            let index = viewModel.timelineStore.timelineIndex(forMessageIdHex: messageIdHex)
             return TimelineDownArrowPolicy.Stop(
                 messageIdHex: messageIdHex,
                 placement: TimelineDownArrowStopPlacement.of(
@@ -3945,7 +3989,7 @@ struct ConversationView: View {
         isInitialTimelinePositionSettled = false
         appliedInitialPositionGeneration = nil
         pendingInitialPositionTarget = target
-        initialTimelinePositionRequestGeneration &+= 1
+        initialPositionRequest.generation &+= 1
     }
 
     private func maintainInitialTimelinePosition(viewModel: ConversationViewModel) {
@@ -3964,7 +4008,7 @@ struct ConversationView: View {
         ) {
             settleInitialTimelinePosition(viewModel: viewModel)
         } else {
-            initialTimelinePositionRequestGeneration &+= 1
+            initialPositionRequest.generation &+= 1
         }
     }
 
@@ -3990,7 +4034,7 @@ struct ConversationView: View {
     }
 
     private var didApplyRequestedInitialPosition: Bool {
-        appliedInitialPositionGeneration == initialTimelinePositionRequestGeneration
+        appliedInitialPositionGeneration == initialPositionRequest.generation
     }
 
     private var isInitialTimelinePositioning: Bool {
@@ -4099,12 +4143,11 @@ struct ConversationView: View {
 
     /// Tells the pinned date which day the topmost visible row belongs to.
     private func noteTopVisibleRowDay(viewModel: ConversationViewModel) {
-        let visible = timelineVisibility.visibleRowKeys
-        guard let top = viewModel.timeline.first(where: { visible.contains($0.rowFrameKey) }) else {
-            timelineDateViewport.headerID = nil
+        guard let top = viewModel.timelineStore.topmostVisibleRow(forRowFrameKeys: timelineVisibility.visibleRowKeys) else {
+            if timelineDateViewport.headerID != nil { timelineDateViewport.headerID = nil }
             return
         }
-        let headerID = viewModel.timelineDayHeadings().headerIDByItemID[top.id]
+        let headerID = viewModel.timelineDayHeadings(locale: locale).headerIDByItemID[top.id]
         if timelineDateViewport.headerID != headerID { timelineDateViewport.headerID = headerID }
     }
 
@@ -6563,6 +6606,22 @@ final class TimelineVisibilityStore {
     }
 }
 
+// Only the positioning task needs to restart when the target is re-aimed.
+@Observable
+@MainActor
+private final class TimelinePositionRequest {
+    var generation = 0
+}
+
+private struct TimelinePositionTask: ViewModifier {
+    let request: TimelinePositionRequest
+    let action: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        content.task(id: request.generation) { await action() }
+    }
+}
+
 private struct TimelineRowVisibilityModifier: ViewModifier {
     let rowKey: String
     let store: TimelineVisibilityStore
@@ -6788,5 +6847,18 @@ final class TimelineKeyboardDismissAttachmentView: UIView {
             candidate = view.superview
         }
         return nil
+    }
+}
+
+private struct ConversationTimelineContent<Content: View>: View {
+    let viewModel: ConversationViewModel?
+    let content: () -> Content
+    let onProjectionChange: (ConversationViewModel) -> Void
+
+    var body: some View {
+        content()
+            .onChange(of: viewModel?.timelineProjectionGeneration) {
+                if let viewModel { onProjectionChange(viewModel) }
+            }
     }
 }

@@ -131,16 +131,4 @@ nonisolated enum TimelineDownArrowPolicy {
         }
         return range
     }
-
-    /// Index range of the visible rows in timeline order, or nil when none are.
-    static func visibleIndices<RowKeys: BidirectionalCollection>(
-        rowKeys: RowKeys,
-        visibleRowKeys: Set<String>
-    ) -> ClosedRange<Int>? where RowKeys.Element == String, RowKeys.Index == Int {
-        guard !visibleRowKeys.isEmpty,
-              let first = rowKeys.firstIndex(where: visibleRowKeys.contains),
-              let last = rowKeys.lastIndex(where: visibleRowKeys.contains)
-        else { return nil }
-        return first...last
-    }
 }
