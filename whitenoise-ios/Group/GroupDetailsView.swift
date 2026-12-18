@@ -1523,6 +1523,7 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
     case upgrading
     case upgradeNotReceived
     case upgradedPredecessor
+    case standard
 
     /// GroupReInitOriginV1 (`0x8010`). MDK's `is_allowed_reinit_upgrade`
     /// only allows strictly upward ciphersuite upgrades (`0x0001 -> 0x0020`),
@@ -1551,14 +1552,15 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
         if mlsState.requiredAppComponents.contains(groupReInitComponentID) {
             return .upgradedToQuantumSafe
         }
-        return nil
+        return .standard
     }
 
     var symbolName: String {
         switch self {
-        case .upgradedToQuantumSafe, .upgradedPredecessor: "checkmark.shield.fill"
+        case .upgradedToQuantumSafe, .upgradedPredecessor: "lock.circle.fill"
         case .upgrading: "arrow.triangle.2.circlepath"
         case .upgradeNotReceived: "exclamationmark.shield.fill"
+        case .standard: "lock.circle.dotted"
         }
     }
 
@@ -1567,17 +1569,20 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
         case .upgradedToQuantumSafe, .upgradedPredecessor: QuantumSafePalette.accent
         case .upgrading: .blue
         case .upgradeNotReceived: .orange
+        case .standard: .secondary
         }
     }
 
     var title: String {
         switch self {
         case .upgradedToQuantumSafe:
-            L10n.string("Quantum-safe encryption")
+            L10n.string("Quantum-Safe")
         case .upgrading:
             L10n.string("Upgrading to quantum-safe…")
         case .upgradeNotReceived, .upgradedPredecessor:
             L10n.string("Upgraded to quantum-safe encryption")
+        case .standard:
+            L10n.string("Standard encryption")
         }
     }
 
@@ -1591,6 +1596,8 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
             L10n.string("The updated chat didn’t arrive.")
         case .upgradedPredecessor:
             L10n.string("This chat was replaced by an upgraded chat.")
+        case .standard:
+            L10n.string("Not yet upgraded to quantum-safe. Upgrades automatically once everyone updates.")
         }
     }
 }
