@@ -297,11 +297,7 @@ nonisolated enum MessageExpirationPresentation {
         case .expired:
             return L10n.formatted("Expired", arguments: [], locale: locale)
         case .relative(let expirationDate):
-            let formatter = RelativeDateTimeFormatter()
-            formatter.locale = locale
-            formatter.dateTimeStyle = .numeric
-            formatter.unitsStyle = .full
-            return formatter.localizedString(for: expirationDate, relativeTo: now)
+            return RelativeDateLabel.text(for: expirationDate, relativeTo: now, locale: locale)
         case .absolute(let expirationDate):
             let style = Date.FormatStyle(date: .long, time: .standard).locale(locale)
             return expirationDate.formatted(style)

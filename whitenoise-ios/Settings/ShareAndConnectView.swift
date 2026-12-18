@@ -14,8 +14,7 @@ struct ShareAndConnectView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @State private var mode = Mode.share
-    @State private var qrImage: UIImage?
-    @State private var qrUnavailable = false
+    @State private var qrResult: (link: String, image: UIImage?)?
     @State private var scannedNpub: String?
     @State private var previouslyScannedPayload: String?
     @State private var scanHint: String?
@@ -37,6 +36,8 @@ struct ShareAndConnectView: View {
     }
 
     var body: some View {
+        let link = deepLink
+        let currentQR = qrResult?.link == link ? qrResult : nil
         ZStack {
             if mode == .share {
                 ShareProfileContent(
@@ -44,8 +45,8 @@ struct ShareAndConnectView: View {
                     displayName: appState.displayName(forAccountIdHex: accountIdHex),
                     avatarURL: appState.avatarURL(forAccountIdHex: accountIdHex),
                     npub: npub,
-                    qrImage: qrImage,
-                    qrUnavailable: qrUnavailable,
+                    qrImage: currentQR?.image,
+                    qrUnavailable: currentQR != nil && currentQR?.image == nil,
                     nostrAddress: ContentSanitizer.profileAddress(
                         appState.cachedProfile(forAccountIdHex: accountIdHex)?.nip05
                     )
@@ -72,7 +73,7 @@ struct ShareAndConnectView: View {
                 .frame(width: 180)
             }
 
-            if mode == .share, let deepLink {
+            if mode == .share, let deepLink = link {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         ShareLink(item: deepLink) {
@@ -99,9 +100,18 @@ struct ShareAndConnectView: View {
         .modifier(ShareAndConnectNavigationChrome(
             isScanning: mode == .connect && cameraFailureReason == nil
         ))
-        .task(id: deepLink) {
-            qrImage = deepLink.flatMap { QRCode.image(from: $0) }
-            qrUnavailable = deepLink != nil && qrImage == nil
+        .task(id: link) {
+            guard let link else {
+                qrResult = nil
+                return
+            }
+            guard currentQR?.image == nil else { return }
+            qrResult = nil
+            let image = await Task.detached(priority: .userInitiated) {
+                QRCode.image(from: link)
+            }.value
+            guard !Task.isCancelled, deepLink == link else { return }
+            qrResult = (link, image)
         }
         .onChange(of: mode) { _, newValue in
             cancelPicture()
