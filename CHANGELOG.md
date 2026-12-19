@@ -13,17 +13,125 @@ Format:
 
 ## Unreleased
 
+## 2026.12.18
+
 ### Added
 
-- Added this changelog.
+- Post-quantum readiness, key package slots, chat encryption status, and unified encryption copy.
+- Lockdown Mode and additional untrusted message content hardening.
+- Double-tap to react with a configurable default emoji.
+- Unread mention jump chip in conversations.
+- In-app Markdown attachment reader.
+- Automatic sequential playback for consecutive voice notes and reviewing locked voice notes before sending.
+- Sharing Nostr user profile cards in chat and rendering contact details in received vCard message bubbles.
+- Pasting file attachments directly into the conversation composer.
+- Custom closing durations in the poll composer.
+- Selecting a member or admin role when inviting people to a group.
+- Typed shared-media counts in chat info, hiding empty sections.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.24.0` (from `0.23.0`), adopting post-quantum and multi-device APIs and accepting stripped outbound image digests.
+- Unified automatic media loading scopes, added avatar tap-to-load, and reorganized settings.
+- Improved scrolling, search, and composer responsiveness by reusing chat rows, previews, unread labels, composer measurements, mention candidates, picker resources, recipient search results, and shared formatters, scoping profile observation, and streamlining text scanning.
 
 ### Fixed
 
-- Filled missing localized strings for shared app copy and Info.plist privacy
-  prompts across the supported languages.
-- Removed a bogus empty-string localization catalog entry.
-- Cleaned up Swift concurrency build warnings by marking pure presentation and
-  helper types as `nonisolated`.
+- Avoided a Swift 6.4.2 compiler crash in `NativeAvatarBubble.load`.
+- Recovered from stale draft revisions and kept conflict recovery usable.
+- Stopped parsing received video containers with AVFoundation before tap.
+- Required a confirmed "with me" answer before showing the device-link emoji.
+- Cleared delivered notifications when this device is unlinked.
+- Separated profile completeness from freshness to recover missing and stale avatars.
+- Enabled Chat Info and detail navigation in iPad split view.
+- Addressed the selected agent for slash commands in multi-agent chats.
+- Added Liquid Glass chrome to the agent activity bar and warning banner.
+- Coordinated pending chat push navigation with modal dismissal and guarded bar visibility.
+- Kept the Add Profile sheet at full height, labeled the two-profile switch row "Switch Profile", and made enabled switches distinct from off tracks in dark mode.
+- Made `ManageStorageModel` live dependencies `nonisolated`.
+
+## 2026.12.09
+
+### Added
+
+- iPad split-view layout for browsing chats alongside open conversations.
+- Full Marmot agents-in-chats protocol parity (`v0.1.0-rc.2`) with interactive agent session controls, prompts, and timeline hydration.
+- Copy group member lists as CSV in Developer Tools.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.23.0` (from `0.22.0`), including fixes for large-group reconnect storms, background convergence CPU spins, transient storage errors during live receive, external ratchet-tree invites, and NIP-13 proof-of-work support on outbound Welcomes.
+- Tapping Sign In or Sign Up on the Welcome screen now accepts terms directly.
+- Improved open-conversation responsiveness by keeping lifecycle reads out of view evaluation.
+
+### Fixed
+
+- Kept message actions available while reconnecting.
+- Stopped auto-presenting incoming device link approval sheets over the current screen.
+- Made disappearing-message controls visibly read-only for non-admins.
+- Made both participants admins when starting a separate direct chat.
+- Showed the latest system message as the chat-list preview and localized group disbanded and other system messages.
+- Cleared manual unread reminders when opening a chat and preserved cleared state across local item rebuilds.
+- Showed member names instead of `npub`s for mentions in notifications.
+
+## 2026.12.06
+
+### Added
+
+- Play animated WebP attachments in message bubbles and the media viewer.
+- Tap a reaction to see who reacted; touch and hold to open the reaction picker.
+- Show a passphrase strength meter when exporting a key, and require at least 12 characters.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.22.0` (from `0.21.0`), including smaller per-recipient Welcome messages, notifications for messages that arrived before their push, withheld notifications for messages deleted or expired before display, sends no longer held up by other groups' subscription repairs, and shorter catch-up work slices.
+
+### Fixed
+
+- Explain what to do in a group where you are the only member, instead of asking you to promote another admin.
+- Turning on linked devices for a chat now shows as pending until the change is confirmed.
+- Kept native push notifications off when they are turned off while being restored.
+
+## 2026.12.04
+
+### Added
+
+- Offer White Noise in the iOS share sheet for sendable files.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.21.0` (from `0.20.0`), including durable slow-group recovery route pacing, NIP-77 recheck storm fixes, stalled-relay member lookup fixes, Blossom upload token preflight, and Welcome send/size-check performance improvements.
+
+### Fixed
+
+- Prevented duplicate attachments and sends across draft restore, media retry, and timeline binding.
+- Fixed Swift concurrency isolation for AVFoundation media objects and main-actor default arguments.
+
+## 2026.12.01
+
+### Added
+
+- AI agent chats with interactive session controls, slash commands, approval/question prompts, and subagent thread views.
+- Multi-device readiness UI, in-chat linked-devices prompts, and post-link chat sync status banners.
+- Save gallery images and videos directly to the Photos library.
+- Retry failed media sends from their staged bytes without re-picking attachments.
+- Profile name setup prompt when signing in with an `nsec` that has no published profile.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.20.0` (from `0.19.0`).
+
+### Fixed
+
+- Kept filled button labels legible in dark mode across controls.
+- Kept the 7-emoji device-linking verification grid formatted 4 over 3 across all screen sizes and Dynamic Type settings, and stacked the "More info" action cleanly under the post-link banner.
+- Prevented chats from hanging on the opening spinner or landing past the end of the timeline.
+- Restored large video drafts without creating a second copy and cancelled in-flight copies when leaving a chat.
+- Showed clear free-space guidance when saving media fails because Photos storage is full.
+- Showed each undelivered group change notice before acknowledging it.
+- Kept joined emoji sequences intact in chat list previews and kept message reactions anchored as the picker opens.
+- Deduplicated message edit history versions before numbering.
+- Scoped attachment policy bridges to their runtime owners and fixed concurrency isolation in link preview waiters and the notification extension wake queue.
 
 ## 2026-07-08
 
