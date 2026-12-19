@@ -24,6 +24,17 @@ nonisolated enum IncomingFileInbox {
             .appendingPathComponent("Inbox", isDirectory: true)
     }
 
+    static var sharedItemsDirectory: URL? {
+        AppContainerConfig.sharedBase().map(IncomingShareHandoff.directory(inContainer:))
+    }
+
+    static func removeAllStale(keeping pending: [URL]) {
+        removeStale(keeping: pending)
+        if let sharedItemsDirectory {
+            IncomingShareHandoff.removeStale(in: sharedItemsDirectory)
+        }
+    }
+
     static func remove(_ urls: [URL]) {
         for url in urls where url.isFileURL {
             try? FileManager.default.removeItem(at: url)

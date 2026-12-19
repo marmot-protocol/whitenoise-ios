@@ -580,6 +580,8 @@ final class AppState {
     }
 
     @ObservationIgnored private var checkedRetainedUndeliveredChanges = false
+    @ObservationIgnored var sharedItemsClaim: Task<Void, Never>?
+    @ObservationIgnored var recoversSharedItemClaims = true
 
     var groupRecoveryUpdate: GroupRecoveryUpdate?
     var groupMembershipUpdate: GroupRecoveryUpdate?
@@ -903,7 +905,7 @@ final class AppState {
     @MainActor
     func bootstrap() async {
         let pendingIncomingFiles = navigation.pendingIncomingFiles
-        Task.detached(priority: .utility) { IncomingFileInbox.removeStale(keeping: pendingIncomingFiles) }
+        Task.detached(priority: .utility) { IncomingFileInbox.removeAllStale(keeping: pendingIncomingFiles) }
         await runtimeLifecycle.bootstrap()
     }
 
@@ -1530,6 +1532,7 @@ final class AppState {
             await RemoteAvatarImageLoader.clearCachesAndDrain()
             await GroupAvatarImageLoader.clearCachesAndDrain()
             let root = URL(fileURLWithPath: erasingClient.rootPath, isDirectory: true)
+            await sharedItemsClaim?.value
             try await Task.detached(priority: .userInitiated) {
                 try AppDataErasure.eraseClosedRuntime(at: root)
                 try AppDataErasure.clearContainerFiles()
@@ -1552,6 +1555,7 @@ final class AppState {
             pendingWipeReport = nil
             navigation.clearPendingProfile()
             navigation.clearPendingChat()
+            navigation.clearIncomingFiles()
             accountUnreadStore.pruneToCurrentAccounts([])
             scheduleApplicationBadgeSynchronization()
             developerMode = false

@@ -94,7 +94,7 @@ ARCHIVE_ARGS=(
   # iOS SDK forbids ad-hoc signing (`CODE_SIGN_IDENTITY=-`). Archive unsigned
   # so ephemeral runners do not mint Development certificates; exportArchive
   # then cloud-signs with the Admin ASC API key, and the post-export codesign
-  # checks below verify app and NSE entitlements before upload.
+  # checks below verify app and extension entitlements before upload.
   CODE_SIGNING_ALLOWED=NO
 )
 if [[ -n "$BUILD_NUMBER_OVERRIDE" ]]; then
@@ -112,7 +112,7 @@ fi
 echo "==> Verifying analytics configuration on archived app"
 python3 scripts/check-analytics-release-config.py "$ARCHIVED_APP/Info.plist"
 
-echo "==> Embedding resolved entitlements on archived app and NSE before cloud-signed export"
+echo "==> Embedding resolved entitlements on archived app and extensions before cloud-signed export"
 BUILD_SETTINGS_FILE="$WORK_TMP/build-settings.txt"
 xcodebuild -showBuildSettings \
   -project whitenoise-ios.xcodeproj \
@@ -121,12 +121,14 @@ xcodebuild -showBuildSettings \
 
 APP_ENTITLEMENTS_FILE="$WORK_TMP/app.entitlements"
 NSE_ENTITLEMENTS_FILE="$WORK_TMP/nse.entitlements"
+SHARE_ENTITLEMENTS_FILE="$WORK_TMP/share.entitlements"
 python3 - "$BUILD_SETTINGS_FILE" "$APPLE_TEAM_ID" \
   "whitenoise-ios/whitenoise-ios.entitlements" "$APP_ENTITLEMENTS_FILE" \
-  "NotificationServiceExtension/NotificationServiceExtension.entitlements" "$NSE_ENTITLEMENTS_FILE" <<'PY'
+  "NotificationServiceExtension/NotificationServiceExtension.entitlements" "$NSE_ENTITLEMENTS_FILE" \
+  "ShareExtension/ShareExtension.entitlements" "$SHARE_ENTITLEMENTS_FILE" <<'PY'
 import pathlib, re, sys
 
-settings_path, team_id, app_in, app_out, nse_in, nse_out = sys.argv[1:]
+settings_path, team_id, app_in, app_out, nse_in, nse_out, share_in, share_out = sys.argv[1:]
 settings = {"AppIdentifierPrefix": f"{team_id}."}
 for line in pathlib.Path(settings_path).read_text(encoding="utf-8").splitlines():
     if " = " in line:
@@ -155,13 +157,18 @@ def render(src: str, dst: str) -> None:
 
 render(app_in, app_out)
 render(nse_in, nse_out)
+render(share_in, share_out)
 PY
 
-ARCHIVED_NSE="$(find "$ARCHIVED_APP/PlugIns" -maxdepth 1 -name '*.appex' -print -quit)"
-if [[ -z "$ARCHIVED_NSE" ]]; then
-  echo "error: archived Notification Service Extension (.appex) not found under $ARCHIVED_APP/PlugIns" >&2
-  exit 1
-fi
+ARCHIVED_NSE="$ARCHIVED_APP/PlugIns/NotificationServiceExtension.appex"
+ARCHIVED_SHARE="$ARCHIVED_APP/PlugIns/ShareExtension.appex"
+for APPEX in "$ARCHIVED_NSE" "$ARCHIVED_SHARE"; do
+  if [[ ! -d "$APPEX" ]]; then
+    echo "error: archived extension $(basename "$APPEX") not found under $ARCHIVED_APP/PlugIns" >&2
+    exit 1
+  fi
+done
+codesign --force --sign - --entitlements "$SHARE_ENTITLEMENTS_FILE" "$ARCHIVED_SHARE"
 codesign --force --sign - --entitlements "$NSE_ENTITLEMENTS_FILE" "$ARCHIVED_NSE"
 codesign --force --sign - --entitlements "$APP_ENTITLEMENTS_FILE" "$ARCHIVED_APP"
 
@@ -226,9 +233,9 @@ if ! grep -Fq "aps-environment" <<<"$APP_ENTITLEMENTS"; then
   exit 1
 fi
 
-EXPORTED_NSE="$(find "$EXPORTED_APP/PlugIns" -maxdepth 1 -name '*.appex' -print -quit)"
-if [[ -z "$EXPORTED_NSE" ]]; then
-  echo "error: Notification Service Extension (.appex) not found in exported app." >&2
+EXPORTED_NSE="$EXPORTED_APP/PlugIns/NotificationServiceExtension.appex"
+if [[ ! -d "$EXPORTED_NSE" ]]; then
+  echo "error: NotificationServiceExtension.appex not found in exported app." >&2
   exit 1
 fi
 NSE_ENTITLEMENTS="$(codesign -d --entitlements :- "$EXPORTED_NSE" 2>/dev/null)"
@@ -240,7 +247,18 @@ if ! grep -Fq "$EXPECTED_KEYCHAIN_GROUP" <<<"$NSE_ENTITLEMENTS"; then
   echo "error: exported NSE is missing keychain-access-groups entitlement '${EXPECTED_KEYCHAIN_GROUP}'." >&2
   exit 1
 fi
-echo "✓ Verified app and NSE entitlements (${EXPECTED_APP_GROUP}, ${EXPECTED_KEYCHAIN_GROUP}, aps-environment)"
+
+EXPORTED_SHARE="$EXPORTED_APP/PlugIns/ShareExtension.appex"
+if [[ ! -d "$EXPORTED_SHARE" ]]; then
+  echo "error: ShareExtension.appex not found in exported app." >&2
+  exit 1
+fi
+SHARE_ENTITLEMENTS="$(codesign -d --entitlements :- "$EXPORTED_SHARE" 2>/dev/null)"
+if ! grep -Fq "$EXPECTED_APP_GROUP" <<<"$SHARE_ENTITLEMENTS"; then
+  echo "error: exported Share Extension is missing App Group entitlement '${EXPECTED_APP_GROUP}'." >&2
+  exit 1
+fi
+echo "✓ Verified app, NSE and Share Extension entitlements (${EXPECTED_APP_GROUP}, ${EXPECTED_KEYCHAIN_GROUP}, aps-environment)"
 
 echo "==> Uploading verified IPA to TestFlight"
 xcrun altool --upload-app \

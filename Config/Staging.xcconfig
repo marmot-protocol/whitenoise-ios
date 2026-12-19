@@ -8,6 +8,7 @@ WN_LEGACY_URL_SCHEME = whitenoise-staging
 
 PRODUCT_BUNDLE_IDENTIFIER = dev.ipf.whitenoise.ios.staging
 NSE_BUNDLE_IDENTIFIER = dev.ipf.whitenoise.ios.staging.NotificationService
+SHARE_EXTENSION_BUNDLE_IDENTIFIER = dev.ipf.whitenoise.ios.staging.ShareExtension
 
 // NSE shares the app's App Group and keychain group (keyed to the app bundle id).
 APP_GROUP_IDENTIFIER = group.dev.ipf.whitenoise.ios.staging
