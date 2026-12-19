@@ -79,9 +79,7 @@ struct GroupRetentionEditorSheet: View {
                         selection = .custom
                     }
                 } footer: {
-                    Text(selection == .preset(0)
-                        ? "Messages are kept until you delete them."
-                        : "Messages are deleted for everyone after the selected time.")
+                    RetentionTimerFooter(isOff: selection == .preset(0))
                 }
 
                 if selection == .custom {
@@ -174,5 +172,20 @@ struct GroupRetentionEditorSheet: View {
                 dismiss()
             }
         }
+    }
+}
+
+/// The footer under the disappearing-messages timer choices: each sentence is its own paragraph,
+/// and VoiceOver reads them as one.
+struct RetentionTimerFooter: View {
+    let isOff: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(GroupRetentionPresentation.timerFooterParagraphs(isOff: isOff), id: \.self) { paragraph in
+                Text(paragraph)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

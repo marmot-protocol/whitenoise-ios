@@ -261,6 +261,77 @@
         }
       }
     },
+    "If someone stays offline from the time a message is sent until its timer runs out, they may miss it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn jemand vom Senden einer Nachricht bis zum Ablauf ihres Timers offline bleibt, verpasst er sie möglicherweise."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If someone stays offline from the time a message is sent until its timer runs out, they may miss it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si alguien permanece sin conexión desde que se envía un mensaje hasta que termina su temporizador, es posible que no lo reciba."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jos joku on offline-tilassa viestin lähettämisestä sen ajastimen päättymiseen asti, hän ei välttämättä saa viestiä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si quelqu’un reste hors ligne entre l’envoi d’un message et la fin de son minuteur, il risque de ne pas le recevoir."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se qualcuno resta offline dal momento in cui un messaggio viene inviato fino allo scadere del suo timer, potrebbe non riceverlo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se alguém ficar offline desde o envio de uma mensagem até o fim do seu temporizador, pode não recebê-la."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если кто-то остаётся не в сети с момента отправки сообщения до истечения его таймера, он может его не получить."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Biri, bir mesajın gönderildiği andan zamanlayıcısı dolana kadar çevrimdışı kalırsa mesajı alamayabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果有人从消息发送起到计时结束一直处于离线状态，可能会错过这条消息。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果有人從訊息送出到計時結束一直處於離線狀態，可能會錯過這則訊息。"
+          }
+        }
+      }
+    },
     "Invited admins can manage members, edit group info, and change group settings." : {
       "extractionState" : "manual",
       "localizations" : {
