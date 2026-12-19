@@ -2040,8 +2040,7 @@ struct ChatsListView: View {
             requiresSelfDemotion: GroupManagementPresentation.shouldSelfDemoteBeforeLeave(state: state),
             blockedMessage: GroupManagementPresentation.leaveHelpMessage(
                 state: state,
-                fallbackIsLastAdmin: false,
-                isArchived: row.archived
+                fallbackIsLastAdmin: false
             )
         )
     }

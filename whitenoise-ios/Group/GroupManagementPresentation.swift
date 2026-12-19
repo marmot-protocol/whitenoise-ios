@@ -229,29 +229,93 @@ nonisolated enum GroupManagementPresentation {
         return memberActions.allSatisfy(\.isSelf)
     }
 
+    /// Returns `true` when an active participant is confirmed to be the sole
+    /// remaining member and cannot leave through MLS, so the existing local
+    /// Delete action can be offered directly instead of a disabled Leave row.
+    static func canDeleteSoloGroup(
+        state: GroupManagementStateFfi?,
+        fallbackIsLastAdmin: Bool,
+        isActiveParticipant: Bool,
+        departureStatus: ChatDepartureStatus?,
+        isDisbanding: Bool,
+        otherMemberCount: Int? = nil
+    ) -> Bool {
+        guard isActiveParticipant,
+              departureStatus == nil,
+              !isDisbanding,
+              state?.leaveRequestPending != true,
+              state?.disbanding != true,
+              state?.lifecycleState != .disbanded,
+              state?.lifecycleState != .reinitialized,
+              !BlockedLeavePresentation.isBlocked(state),
+              !canLeave(state: state, fallbackIsLastAdmin: fallbackIsLastAdmin),
+              state?.isLastAdmin == true || fallbackIsLastAdmin
+        else {
+            return false
+        }
+        if case .pending = state?.disbandRequest {
+            return false
+        }
+        return isSoloMember(state: state, otherMemberCount: otherMemberCount)
+    }
+
+    /// Evaluates an authoritative MDK management-state read before locally
+    /// deleting a group that appeared active. Returns `nil` only when local
+    /// deletion is safe (confirmed solo last admin, or membership has already
+    /// ended); otherwise returns the user-facing refusal message.
+    static func activeLocalDeleteRefusalMessage(
+        liveState: GroupManagementStateFfi
+    ) -> String? {
+        if liveState.leaveRequestPending {
+            return leavingGroupComposerMessage
+        }
+        if liveState.disbanding {
+            return disbandingComposerMessage
+        }
+        if case .pending = liveState.disbandRequest {
+            return disbandingComposerMessage
+        }
+        if liveState.lifecycleState == .disbanded || liveState.lifecycleState == .reinitialized {
+            return nil
+        }
+        if !liveState.memberActions.isEmpty,
+           !liveState.memberActions.contains(where: \.isSelf),
+           !liveState.isSelfAdmin,
+           !liveState.canLeave,
+           !liveState.requiresSelfDemoteBeforeLeave {
+            return nil
+        }
+        if canDeleteSoloGroup(
+            state: liveState,
+            fallbackIsLastAdmin: false,
+            isActiveParticipant: true,
+            departureStatus: nil,
+            isDisbanding: false
+        ) {
+            return nil
+        }
+        return L10n.string("Leave this group before deleting the local copy.")
+    }
+
     static func soloLeaveGuidance(
         state: GroupManagementStateFfi?,
-        inGroupDetails: Bool,
-        isArchived: Bool = false
+        inGroupDetails: Bool
     ) -> String {
-        if shouldShowEndGroup(state: state), canEndGroup(state: state) {
-            return inGroupDetails
-                ? L10n.string("You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history.")
-                : L10n.string("You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history.")
+        if state?.disbanding == true {
+            return disbandingComposerMessage
         }
-        if isArchived {
-            return L10n.string("You're the only member left, so no one else can be made an admin. This group is already archived.")
+        if case .pending = state?.disbandRequest {
+            return disbandingComposerMessage
         }
         return inGroupDetails
-            ? L10n.string("You're the only member left, so no one else can be made an admin. Use Archive above to hide this group.")
-            : L10n.string("You're the only member left, so no one else can be made an admin. Open Group Info and tap Archive to hide this group.")
+            ? L10n.string("You're the only member left. Use Delete Local Copy above to remove this group from this device.")
+            : L10n.string("You're the only member left. Open Group Info and tap Delete Local Copy to remove this group from this device.")
     }
 
     static func leaveHelpMessage(
         state: GroupManagementStateFfi?,
         fallbackIsLastAdmin: Bool,
-        otherMemberCount: Int? = nil,
-        isArchived: Bool = false
+        otherMemberCount: Int? = nil
     ) -> String {
         if BlockedLeavePresentation.isBlocked(state) {
             return BlockedLeavePresentation.title
@@ -261,7 +325,7 @@ nonisolated enum GroupManagementPresentation {
         }
         if state?.isLastAdmin == true || fallbackIsLastAdmin {
             if isSoloMember(state: state, otherMemberCount: otherMemberCount) {
-                return soloLeaveGuidance(state: state, inGroupDetails: false, isArchived: isArchived)
+                return soloLeaveGuidance(state: state, inGroupDetails: false)
             }
             return L10n.string("You're the only admin. Make another member an admin before you leave.")
         }
@@ -271,8 +335,7 @@ nonisolated enum GroupManagementPresentation {
     static func leaveFooter(
         state: GroupManagementStateFfi?,
         fallbackIsLastAdmin: Bool,
-        otherMemberCount: Int? = nil,
-        isArchived: Bool = false
+        otherMemberCount: Int? = nil
     ) -> String? {
         if BlockedLeavePresentation.isBlocked(state) {
             return BlockedLeavePresentation.detail
@@ -282,7 +345,7 @@ nonisolated enum GroupManagementPresentation {
         }
         if state?.isLastAdmin == true || fallbackIsLastAdmin {
             if isSoloMember(state: state, otherMemberCount: otherMemberCount) {
-                return soloLeaveGuidance(state: state, inGroupDetails: true, isArchived: isArchived)
+                return soloLeaveGuidance(state: state, inGroupDetails: true)
             }
             return L10n.string("You're the only admin. Make another member an admin before you leave.")
         }
