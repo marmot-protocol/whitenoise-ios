@@ -10,6 +10,10 @@ import UniformTypeIdentifiers
 @Observable
 @MainActor
 final class TimelineRowVisibility {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     var isVisible = false
 }
 
