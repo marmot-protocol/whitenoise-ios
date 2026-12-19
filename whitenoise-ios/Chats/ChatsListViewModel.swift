@@ -95,6 +95,12 @@ final class ChatsListViewModel {
         let isTitlePending: Bool
         let isDirectMessage: Bool?
         let directPeerAccountIdHex: String?
+        var isOfficialAccount: Bool {
+            OfficialAccount.isOfficialDirectChat(
+                isDirectMessage: isDirectMessage,
+                peerPublicKeyOrReference: directPeerAccountIdHex
+            )
+        }
         /// Who invited this account, for rows still awaiting a reply. Marmot's
         /// chat-list row carries no welcomer, so this is enriched separately.
         let inviterAccountIdHex: String?

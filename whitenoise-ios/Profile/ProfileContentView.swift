@@ -167,6 +167,7 @@ struct ProfileContentView: View {
                 profileName: nickname == nil ? nil : ContentSanitizer.displayName(effectiveProfile?.displayName ?? effectiveProfile?.name),
                 nostrAddress: declaredNip05,
                 isAddressVerified: model.verifiedNip05 == declaredNip05,
+                isOfficialAccount: OfficialAccount.isOfficial(ProfileReferenceResolution.accountIdHex(npub) ?? npub),
                 bottomPadding: 0,
                 showsIdentityValues: about == nil
             ) { size in

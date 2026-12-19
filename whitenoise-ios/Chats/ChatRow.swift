@@ -77,43 +77,77 @@ struct ChatRow: View {
 
     @ViewBuilder
     private var titleCluster: some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(.headline)
-                .redacted(reason: item.isTitlePending ? .placeholder : [])
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .fixedSize(horizontal: false, vertical: true)
-            if item.isMuted {
-                Image(systemName: MuteBadgePresentation.systemImageName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(Text(L10n.string("Muted")))
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                titleText
+                if item.isOfficialAccount || hasTitleStatusIcons {
+                    HStack(spacing: 5) {
+                        if item.isOfficialAccount {
+                            OfficialAccountBadge(style: .compact)
+                        }
+                        titleStatusIcons
+                    }
+                }
             }
-            if item.isDisbanding {
-                Image(systemName: "hourglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(Text(L10n.string("Ending group…")))
-            } else if item.isDisbanded {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(Text(L10n.string("Group ended")))
-            } else if item.departureStatus == .leaving {
-                Image(systemName: "hourglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(Text(L10n.string("Leaving…")))
-            } else if case .membershipEnded(let membership) = item.departureStatus {
-                Image(systemName: "rectangle.portrait.and.arrow.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(
-                        membership == .left
-                            ? Text("Left chat")
-                            : Text("Removed from chat")
-                    )
+        } else {
+            HStack(spacing: 5) {
+                titleText
+                if item.isOfficialAccount {
+                    OfficialAccountBadge(style: .compact)
+                }
+                titleStatusIcons
             }
+        }
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.headline)
+            .redacted(reason: item.isTitlePending ? .placeholder : [])
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var hasTitleStatusIcons: Bool {
+        if item.isMuted || item.isDisbanding || item.isDisbanded { return true }
+        switch item.departureStatus {
+        case .leaving, .membershipEnded: return true
+        case .pendingInvite, nil: return false
+        }
+    }
+
+    @ViewBuilder
+    private var titleStatusIcons: some View {
+        if item.isMuted {
+            Image(systemName: MuteBadgePresentation.systemImageName)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Text(L10n.string("Muted")))
+        }
+        if item.isDisbanding {
+            Image(systemName: "hourglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Text(L10n.string("Ending group…")))
+        } else if item.isDisbanded {
+            Image(systemName: "xmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Text(L10n.string("Group ended")))
+        } else if item.departureStatus == .leaving {
+            Image(systemName: "hourglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Text(L10n.string("Leaving…")))
+        } else if case .membershipEnded(let membership) = item.departureStatus {
+            Image(systemName: "rectangle.portrait.and.arrow.right")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(
+                    membership == .left
+                        ? Text("Left chat")
+                        : Text("Removed from chat")
+                )
         }
     }
 
