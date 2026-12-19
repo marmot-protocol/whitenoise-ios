@@ -274,11 +274,9 @@ struct SettingsView: View {
                     Button {
                         showQuantumChatTooltip = true
                     } label: {
-                        Image(systemName: "checkmark.shield.fill")
-                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "lock.circle.fill")
+                            .font(.title3)
                             .foregroundStyle(QuantumSafePalette.accent)
-                            .frame(width: 28, height: 28)
-                            .background(QuantumSafePalette.badgeFill, in: Circle())
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(.rect)
                     }

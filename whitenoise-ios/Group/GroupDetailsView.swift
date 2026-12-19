@@ -1396,17 +1396,24 @@ enum GroupDetailsActionError: Equatable, LocalizedError {
 }
 
 nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
+    case quantumSafe
     case upgradedToQuantumSafe
     case upgrading
     case upgradeNotReceived
     case upgradedPredecessor
+    case standard
 
     /// GroupReInitOriginV1 (`0x8010`). MDK's `is_allowed_reinit_upgrade`
     /// only allows strictly upward ciphersuite upgrades (`0x0001 -> 0x0020`),
-    /// so an active group carrying `0x8010` is proven to be a quantum-safe
-    /// upgrade successor. By contrast, `0x8011` (Identity Proof v3) can also
-    /// be required on classical `0x0001` groups and is not used here.
+    /// so an active group carrying `0x8010` is a quantum-safe upgrade successor.
     static let groupReInitComponentID: UInt16 = 0x8010
+
+    /// Identity Proof v3 (`0x8011`). Temporary parity with `whitenoise-mac`
+    /// for chats created directly on a post-quantum suite (without ReInit).
+    /// Note: `0x8011` can also be required on classical `0x0001` groups;
+    /// replace this heuristic once marmot-protocol/mdk#4504 exposes the
+    /// active chat ciphersuite / post-quantum status on `AppGroupMlsStateFfi`.
+    static let pqIdentityProofComponentID: UInt16 = 0x8011
 
     static func resolve(
         isReinitialized: Bool,
@@ -1428,38 +1435,47 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
         if mlsState.requiredAppComponents.contains(groupReInitComponentID) {
             return .upgradedToQuantumSafe
         }
-        return nil
+        if mlsState.requiredAppComponents.contains(pqIdentityProofComponentID) {
+            return .quantumSafe
+        }
+        return .standard
     }
 
     var symbolName: String {
         switch self {
-        case .upgradedToQuantumSafe, .upgradedPredecessor: "checkmark.shield.fill"
+        case .quantumSafe, .upgradedToQuantumSafe, .upgradedPredecessor: "lock.circle.fill"
         case .upgrading: "arrow.triangle.2.circlepath"
         case .upgradeNotReceived: "exclamationmark.shield.fill"
+        case .standard: "lock.circle.dotted"
         }
     }
 
     var tintColor: Color {
         switch self {
-        case .upgradedToQuantumSafe, .upgradedPredecessor: QuantumSafePalette.accent
+        case .quantumSafe, .upgradedToQuantumSafe, .upgradedPredecessor: QuantumSafePalette.accent
         case .upgrading: .blue
         case .upgradeNotReceived: .orange
+        case .standard: .secondary
         }
     }
 
     var title: String {
         switch self {
-        case .upgradedToQuantumSafe:
-            L10n.string("Quantum-safe encryption")
+        case .quantumSafe, .upgradedToQuantumSafe:
+            L10n.string("Quantum-Safe")
         case .upgrading:
             L10n.string("Upgrading to quantum-safe…")
         case .upgradeNotReceived, .upgradedPredecessor:
             L10n.string("Upgraded to quantum-safe encryption")
+        case .standard:
+            L10n.string("Standard encryption")
         }
     }
 
     var subtitle: String {
         switch self {
+        case .quantumSafe:
+            L10n.string("Protected with quantum-safe encryption.")
         case .upgradedToQuantumSafe:
             L10n.string("Upgraded to quantum-safe encryption.")
         case .upgrading:
@@ -1468,6 +1484,8 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
             L10n.string("The updated chat didn’t arrive.")
         case .upgradedPredecessor:
             L10n.string("This chat was replaced by an upgraded chat.")
+        case .standard:
+            L10n.string("Not yet upgraded to quantum-safe. Upgrades automatically once everyone updates.")
         }
     }
 }

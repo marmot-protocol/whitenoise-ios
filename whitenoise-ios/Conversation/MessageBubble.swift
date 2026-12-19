@@ -1655,6 +1655,7 @@ struct MessageBubble: View {
             }
             .tint(MessageBubblePalette.foreground(isFromMe: isFromMe))
             .environment(\.messageTextIsOutgoing, isFromMe)
+            .environment(\.showsCodeBlockCopyButton, actionBodySize == nil && snippet == nil)
             .environment(\.openURL, OpenURLAction(handler: handleMessageLink))
             .environment(\.copyMessageLink, MessageLinkCopyAction { [appState] target in
                 MessageLinkCopyAction.copy(target, presenting: appState)
