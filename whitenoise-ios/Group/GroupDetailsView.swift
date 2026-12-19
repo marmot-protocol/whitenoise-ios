@@ -585,7 +585,8 @@ struct GroupDetailsView: View {
         )
     }
 
-    /// In an unaccepted invite, a tap loads the chat's pictures instead of opening one.
+    /// When avatars are held (unaccepted invite, Lockdown Mode, or fetch policy),
+    /// a tap loads the chat's pictures instead of opening one.
     private func avatarRevealButton(@ViewBuilder avatar: () -> some View) -> some View {
         Button {
             viewModel.revealAvatars()
@@ -607,10 +608,7 @@ struct GroupDetailsView: View {
            asset.availability == .ready || asset.availability == .stale {
             return true
         }
-        return appState.avatarManualReveals.isChatRevealed(
-            account: appState.activeAccountRef,
-            groupIdHex: viewModel.group.groupIdHex
-        ) && contactFallbackAvatarURL != nil
+        return viewModel.isHeaderAvatarManuallyRevealed && contactFallbackAvatarURL != nil
     }
 
     private var contactIdentitySection: some View {
@@ -1270,10 +1268,7 @@ struct GroupDetailsView: View {
         if let window = viewModel.conversationWindow {
             let availability = window.header.avatarAsset?.availability
             if availability == .ready || availability == .stale { return true }
-            if appState.avatarManualReveals.isChatRevealed(
-                account: appState.activeAccountRef,
-                groupIdHex: viewModel.group.groupIdHex
-            ) {
+            if viewModel.isHeaderAvatarManuallyRevealed {
                 return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
             }
             return false
