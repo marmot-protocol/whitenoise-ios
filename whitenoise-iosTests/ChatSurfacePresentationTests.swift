@@ -602,6 +602,39 @@ struct ChatSurfacePresentationTests {
         #expect(apple.url.host == "maps.apple.com")
     }
 
+    @Test func sharedLocationFastRejectMatchesCanonicalParsingOnEdgeInputs() throws {
+        let upperGoogle = try #require(SharedLocationText.location(
+            from: "  \n\tHTTPS://WWW.GOOGLE.COM/maps/search/?api=1&query=9.076500%2C7.398600 \n"
+        ))
+        #expect(upperGoogle.latitude == 9.0765)
+        #expect(upperGoogle.longitude == 7.3986)
+
+        let encodedPath = try #require(SharedLocationText.location(
+            from: "https://www.google.com/%6Daps/search/?api=1&query=9.076500%2C7.398600"
+        ))
+        #expect(encodedPath.latitude == upperGoogle.latitude)
+        #expect(encodedPath.longitude == upperGoogle.longitude)
+
+        let appleNoSlash = try #require(SharedLocationText.location(
+            from: "\u{00A0}HTTPS://MAPS.APPLE.COM?ll=-33.856800,151.215300"
+        ))
+        #expect(appleNoSlash.latitude == -33.8568)
+        #expect(appleNoSlash.longitude == 151.2153)
+
+        for rejected in [
+            "",
+            "ok",
+            "😀",
+            "こんにちは",
+            "http://www.google.com/maps/search/?api=1&query=9.0%2C7.0",
+            "http://maps.apple.com/?ll=9.0,7.0",
+            "https://maps.apple.com.evil.example/?ll=9.0,7.0",
+            "https://example.com/maps/search/?api=1&query=9.0%2C7.0",
+        ] {
+            #expect(SharedLocationText.location(from: rejected) == nil)
+        }
+    }
+
     @Test func sharedLocationRejectsNonCanonicalOrInvalidMapURLs() {
         let invalidValues = [
             "Meet here: https://www.google.com/maps/search/?api=1&query=9.0%2C7.0",

@@ -1659,6 +1659,7 @@ struct ConversationView: View {
             .sheet(item: $longMessageTarget) { target in
                 NavigationStack {
                     longMessageReader(target)
+                        .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 Button("Done") { longMessageTarget = nil }
@@ -2750,6 +2751,7 @@ struct ConversationView: View {
                                     }
                                 }
                                 .scrollTargetLayout()
+                                .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
                             }
                             .padding(.top, 8)
                             // Keep short conversations bottom-aligned by making
@@ -3502,6 +3504,7 @@ struct ConversationView: View {
             readingSpeech: speech.readingID == record.messageIdHex ? speech : nil,
             customEmoji: customEmoji,
             markdownBlocks: viewModel.markdownDisplayBlocks(for: item),
+            markdownContainsTimestamps: viewModel.timelineStore.markdownProjections.containsTimestamps(for: item),
             allowsLinkPreviews: !viewModel.hasPendingInvite,
             incompleteMarkdown: incompleteMarkdown,
             poll: viewModel.poll(for: record.messageIdHex),
@@ -5976,6 +5979,7 @@ struct ConversationView: View {
                         showsSenderIdentity: !viewModel.groupDisplay.isDirectMessage,
                         usesSelectionLayout: actionsPhase == .returning && isSelectingMessages
                     )
+                    .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
                     .environment(\.liftedDocuments, actionsReturnGeometry?.documents ?? [:])
                     .environment(\.messageActionBodySize, layout.excerptBodyHeight.flatMap { height in
                         bodySize.map { CGSize(width: $0.width, height: height) }
