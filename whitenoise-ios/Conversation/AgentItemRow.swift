@@ -8,6 +8,7 @@ struct AgentItemRow: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     let projection: AgentItemProjection
     let timestamp: UInt64
+    let formatGeneration: Int
     let senderName: String
     let showsSenderName: Bool
     let isTwoPersonChat: Bool
@@ -16,7 +17,7 @@ struct AgentItemRow: View {
     let stopPending: Bool
     let answeredByName: String?
     let subagentSummary: AgentSubagentThreadSummary?
-    let pendingForSubagentItem: (String) -> AgentInteractionStore.PendingRequest?
+    let pendingSubagentRequests: [String: AgentInteractionStore.PendingRequest]
     let onApproveChoice: (AgentItemBody.ApprovalChoice, AgentItemProjection) -> Void
     let onAnswerQuestion: ([AgentQuestionReplyPayload], AgentItemProjection, Bool, String) -> Void
     let onStop: (AgentItemProjection) -> Void
@@ -1031,7 +1032,7 @@ struct AgentItemRow: View {
                     .lineLimit(2)
             }
             if case .approval(let approval) = waiting.body {
-                if let pending = pendingForSubagentItem(waiting.messageIdHex), !pending.sendFailed {
+                if let pending = pendingSubagentRequests[waiting.messageIdHex], !pending.sendFailed {
                     pendingStatusRow(pending)
                 } else if canInteract {
                     AgentFlowLayout(spacing: 6) {
@@ -1061,7 +1062,7 @@ struct AgentItemRow: View {
                     }
                 }
             } else if case .question = waiting.body {
-                if let pending = pendingForSubagentItem(waiting.messageIdHex), !pending.sendFailed {
+                if let pending = pendingSubagentRequests[waiting.messageIdHex], !pending.sendFailed {
                     pendingStatusRow(pending)
                 } else if canInteract {
                     Button {
@@ -1395,6 +1396,28 @@ struct AgentItemRow: View {
         guard !replies.isEmpty else { return }
         let summary = hasSecret ? L10n.string("Answer sent") : (summaryParts.isEmpty ? L10n.string("Answered") : summaryParts.joined(separator: ", "))
         onAnswerQuestion(replies, projection, hasSecret, summary)
+    }
+}
+
+extension AgentItemRow: Equatable {
+    static func == (lhs: AgentItemRow, rhs: AgentItemRow) -> Bool {
+        lhs.projection == rhs.projection
+            && lhs.timestamp == rhs.timestamp
+            && lhs.formatGeneration == rhs.formatGeneration
+            && lhs.senderName == rhs.senderName
+            && lhs.showsSenderName == rhs.showsSenderName
+            && lhs.isTwoPersonChat == rhs.isTwoPersonChat
+            && lhs.canInteract == rhs.canInteract
+            && lhs.pendingRequest == rhs.pendingRequest
+            && lhs.stopPending == rhs.stopPending
+            && lhs.answeredByName == rhs.answeredByName
+            && lhs.subagentSummary == rhs.subagentSummary
+            && lhs.pendingSubagentRequests == rhs.pendingSubagentRequests
+            && lhs.replyPreview == rhs.replyPreview
+            && (lhs.onTapReplyPreview == nil) == (rhs.onTapReplyPreview == nil)
+            && lhs.canInterrupt == rhs.canInterrupt
+            && lhs.waitingForText == rhs.waitingForText
+            && lhs.debugStyle == rhs.debugStyle
     }
 }
 

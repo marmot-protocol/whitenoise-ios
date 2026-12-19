@@ -140,6 +140,17 @@ final class AgentInteractionStore {
         pendingByKey[Self.itemKey(targetEventIdHex: messageIdHex)]
     }
 
+    func pendingRequests(for summary: AgentSubagentThreadSummary?) -> [String: PendingRequest] {
+        guard let summary else { return [:] }
+        var result: [String: PendingRequest] = [:]
+        for item in summary.waitingInteractions {
+            if let pending = pendingRequest(forItemEventId: item.messageIdHex) {
+                result[item.messageIdHex] = pending
+            }
+        }
+        return result
+    }
+
     func isPending(key: String) -> Bool {
         guard let pending = pendingByKey[key] else { return false }
         return !pending.sendFailed
