@@ -18,9 +18,17 @@ final class NativeAvatarImageCache {
         let maxPixelSize: Int
     }
 
+    // A manual reveal can outlive automatic permission for the same pixels.
+    // Only share pending reads when the owner's permission checks also match.
+    private struct InFlightKey: Hashable {
+        let image: Key
+        let ownerAccountIdHex: String?
+        let isManuallyRevealed: Bool
+    }
+
     private var images: [Key: UIImage] = [:]
     private var recency: [Key] = []
-    private let inFlight = ImageLoadPool<Key, NativeAvatarBubble.LoadResult>()
+    private let inFlight = ImageLoadPool<InFlightKey, NativeAvatarBubble.LoadResult>()
     private var erasureGeneration: UInt64 = 0
     private let capacity: Int
     let allowsLoading: @MainActor () -> Bool
@@ -86,6 +94,8 @@ final class NativeAvatarImageCache {
         reference: String,
         revision: UInt64,
         maxPixelSize: Int = thumbnailPixelSize,
+        ownerAccountIdHex: String? = nil,
+        isManuallyRevealed: Bool = false,
         isCurrent: () -> Bool,
         operation: @escaping @MainActor () async throws -> NativeAvatarBubble.LoadResult?
     ) async throws -> NativeAvatarBubble.LoadResult? {
@@ -102,7 +112,8 @@ final class NativeAvatarImageCache {
             touch(key)
             return NativeAvatarBubble.LoadResult(reference: reference, revision: revision, image: cached)
         }
-        let result = try await inFlight.value(for: key) { [weak self] in
+        let readKey = InFlightKey(image: key, ownerAccountIdHex: ownerAccountIdHex, isManuallyRevealed: isManuallyRevealed)
+        let result = try await inFlight.value(for: readKey) { [weak self] in
             guard let self, self.allowsLoading(), self.erasureGeneration == capturedErasureGeneration else { return nil }
             return try await operation()
         }

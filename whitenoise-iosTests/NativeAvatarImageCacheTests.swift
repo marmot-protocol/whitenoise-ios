@@ -381,6 +381,63 @@ struct NativeAvatarImageCacheTests {
         #expect(cache.image(account: "alice", generation: 1, reference: "ref-stale", revision: 1) == nil)
     }
 
+    @Test(arguments: [false, true])
+    func permittedAvatarSurvivesAnotherRowsPermissionRevocation(manualReveal: Bool) async throws {
+        let suite = "NativeAvatarImageCacheTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let policy = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let sender = String(repeating: "a", count: 64)
+        let other = String(repeating: "b", count: 64)
+        policy.setAvatarScope(.contacts)
+        policy.updateContacts([sender, other], forAccountIdHex: "viewer")
+        let cache = NativeAvatarImageCache()
+        let asset = AvatarAssetFfi(target: "sender", reference: "ref", availability: .ready,
+                                   acquisition: nil, contentRevision: 1, byteCount: 3)
+        let started = TestLatch()
+        let joining = TestLatch()
+        let release = TestLatch()
+        let decoded = UIImage()
+
+        func resolve(owner: String, revealed: Bool, first: Bool) -> Task<NativeAvatarBubble.LoadResult?, Error> {
+            Task { @MainActor in
+                @MainActor func allowed() -> Bool {
+                    policy.allowsAvatar(viewerAccountKey: "viewer", ownerAccountIdHex: owner,
+                                        isManuallyRevealed: revealed)
+                }
+                if !first { joining.signal() }
+                return try await NativeAvatarBubble.resolveOrFallback(
+                    asset: asset, account: "viewer", generation: 1, maxPixelSize: 64, cache: cache,
+                    ownerAccountIdHex: owner, allowsAvatar: allowed(), requestsAssets: false,
+                    isManuallyRevealed: revealed,
+                    hasFallbackSource: false, usesMixedAvatarFallback: false, isCurrent: allowed,
+                    isPolicyReconciled: { true }, isOnline: { true }, requestAssets: { _, _ in [] },
+                    readAssets: { _, _, _ in
+                        if first { started.signal() }
+                        try await release.wait()
+                        guard allowed() else { return [] }
+                        return [AvatarBytesFfi(reference: "ref", availability: .ready, contentRevision: 1,
+                            byteCount: 3, deferred: false, bytes: Data([1, 2, 3]), mediaType: "image/png", width: 1, height: 1)]
+                    },
+                    decodeImage: { _, _ in decoded },
+                    fetchFallback: { nil }
+                )
+            }
+        }
+
+        let automatic = resolve(owner: sender, revealed: false, first: true)
+        try await started.wait()
+        // The second row either reveals the same sender or belongs to another allowed contact.
+        let permitted = resolve(owner: manualReveal ? sender : other, revealed: manualReveal, first: false)
+        try await joining.wait()
+        policy.updateContacts([other], forAccountIdHex: "viewer")
+        release.signal()
+        let hidden = try await automatic.value
+        let visible = try await permitted.value
+        #expect(hidden == nil)
+        #expect(visible?.image === decoded)
+    }
+
     @Test func concurrentReadsCoalesceAndSurviveSingleWaiterCancellation() async throws {
         let cache = NativeAvatarImageCache()
         let asset = AvatarAssetFfi(

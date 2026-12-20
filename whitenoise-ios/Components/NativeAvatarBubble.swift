@@ -310,6 +310,8 @@ struct NativeAvatarBubble: View {
         generation: Int,
         maxPixelSize: Int,
         cache: NativeAvatarImageCache? = nil,
+        ownerAccountIdHex: String? = nil,
+        isManuallyRevealed: Bool = false,
         requestsAssets: Bool = true,
         requestAssets: (String, [String]) async throws -> [AvatarAssetFfi],
         readAssets: @escaping @MainActor (String, [String], UInt64) async throws -> [AvatarBytesFfi],
@@ -357,6 +359,8 @@ struct NativeAvatarBubble: View {
             reference: reference,
             revision: available.contentRevision,
             maxPixelSize: maxPixelSize,
+            ownerAccountIdHex: ownerAccountIdHex,
+            isManuallyRevealed: isManuallyRevealed,
             isCurrent: isCurrent
         ) {
             let bytes = try await readAssets(account, [reference], 16 * 1024 * 1024)
@@ -378,6 +382,7 @@ struct NativeAvatarBubble: View {
         generation: Int,
         maxPixelSize: Int,
         cache: NativeAvatarImageCache? = nil,
+        ownerAccountIdHex: String? = nil,
         allowsAvatar: Bool,
         requestsAssets: Bool,
         isManuallyRevealed: Bool,
@@ -401,6 +406,8 @@ struct NativeAvatarBubble: View {
                 generation: generation,
                 maxPixelSize: maxPixelSize,
                 cache: cache,
+                ownerAccountIdHex: ownerAccountIdHex,
+                isManuallyRevealed: isManuallyRevealed,
                 requestsAssets: requestsAssets,
                 requestAssets: requestAssets,
                 readAssets: readAssets,
@@ -445,6 +452,7 @@ struct NativeAvatarBubble: View {
                 account: account,
                 generation: current.generation,
                 maxPixelSize: current.maxPixelSize,
+                ownerAccountIdHex: current.ownerAccountIdHex,
                 allowsAvatar: current.allowsAvatar,
                 requestsAssets: current.requestsAssets,
                 isManuallyRevealed: current.isManuallyRevealed,
