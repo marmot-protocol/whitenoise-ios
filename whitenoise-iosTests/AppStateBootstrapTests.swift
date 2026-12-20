@@ -4225,6 +4225,87 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    @Test func signOutAndSignBackInRestoresNativePushAndReregistersAcrossRelaunch() async throws {
+        // Regression for issue #1605: reversible sign-out turns native push off
+        // while signed out, and signing back in (even after a relaunch) must
+        // restore the user's pre-sign-out preference and re-register push.
+        var client: MarmotClient? = try ownedTestClient()
+        let rootPath = client!.rootPath
+        let relayUrls = client!.relayUrls
+        let initialNotifications = deniedNotifications()
+        let appState = try ownedAppState(
+            client: client!,
+            notifications: initialNotifications,
+            accountDefaults: accountDefaults
+        )
+        await appState.bootstrap()
+        let account = try await appState.createIdentity()
+        appState.activeAccountRef = account.label
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        _ = try await client!.marmot.setNativePushEnabled(accountRef: account.label, enabled: true)
+
+        #expect(await appState.signOut())
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+        #expect(await appState.pushRegistration(for: account.label) == nil)
+        #expect(appState.nativePushRestoreIntents.accountRefs == [account.label])
+
+        // Reopen on the same root and defaults to prove the intent survives
+        // relaunch and does not re-enable push while the profile is signed out.
+        await appState.startRuntimeSuspension().value
+        client = nil
+        let relaunchedNotifications = deniedNotifications()
+        relaunchedNotifications.recordDeviceToken(Data([0xab, 0xcd]))
+        let reborn = try ownedAppState(
+            client: try reopenedClient(rootPath: rootPath, relayUrls: relayUrls),
+            notifications: relaunchedNotifications,
+            accountDefaults: accountDefaults
+        )
+        await reborn.bootstrap()
+        await reborn.restorePendingNativePush()
+        #expect(await reborn.notificationSettings(for: account.label)?.nativePushEnabled == false)
+        #expect(reborn.nativePushRestoreIntents.accountRefs == [account.label])
+
+        await reborn.activateAccount(account.label)
+
+        try await eventually {
+            let settings = await reborn.notificationSettings(for: account.label)
+            let registration = await reborn.pushRegistration(for: account.label)
+            return settings?.nativePushEnabled == true
+                && registration != nil
+                && reborn.nativePushRestoreIntents.accountRefs.isEmpty
+        }
+
+        await stopReadyRuntime(reborn)
+    }
+
+    @Test func signOutAndSignBackInKeepsNativePushDisabledWhenOptedOut() async throws {
+        let notifications = deniedNotifications()
+        notifications.recordDeviceToken(Data([0xab, 0xcd]))
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        appState.activeAccountRef = account.label
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+
+        #expect(await appState.signOut())
+        #expect(appState.nativePushRestoreIntents.accountRefs.isEmpty)
+
+        await appState.activateAccount(account.label)
+        await appState.notificationCoordinator.syncNativePushRegistrationIfEnabled(host: appState)
+
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+        #expect(await appState.pushRegistration(for: account.label) == nil)
+
+        await stopReadyRuntime(appState)
+    }
+
     @Test func laterLeavesAnUnlinkedProfileSignedOutWhenTheRefreshFails() async throws {
         let reads = AccountRefreshReadsStub()
         let seeded = try await readyAppStateWithCreatedIdentities(refreshReads: reads)
