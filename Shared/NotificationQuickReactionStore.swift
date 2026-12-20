@@ -11,6 +11,10 @@ nonisolated enum NotificationQuickReactionStore {
     static let registeredEmojisStorageKey = "notifications.registeredQuickReactionEmojis"
     static let defaultEmoji = "❤️"
     static let maxRetainedRegisteredEmojis = 12
+    /// Upper bound on extra categories retained solely for still-live delivered
+    /// or pending notifications in Notification Center (matching iOS's 64-item
+    /// pending notification ceiling). Never persisted to `UserDefaults`.
+    static let maxLiveNotificationEmojis = 64
 
     static var defaults: UserDefaults? {
         UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
@@ -100,6 +104,29 @@ nonisolated enum NotificationQuickReactionStore {
             } ?? [defaultEmoji]
         }
         return registeredEmojis(current: current, defaults: defaults)
+    }
+
+    /// Extracts bounded, deduplicated quick-reaction emojis referenced by
+    /// currently delivered or pending notifications so older notifications keep
+    /// their Reply, React, and Mark as read actions even after newer selections
+    /// evict them from the persisted MRU list.
+    static func liveNotificationEmojis(
+        fromCategoryIdentifiers identifiers: [String],
+        excluding existing: [String] = []
+    ) -> [String] {
+        var seen = Set(existing)
+        var live: [String] = []
+        for identifier in identifiers {
+            guard let emoji = NotificationActionCategory.quickReactionEmoji(
+                fromCategoryIdentifier: identifier
+            ) else { continue }
+            guard seen.insert(emoji).inserted else { continue }
+            live.append(emoji)
+            if live.count >= maxLiveNotificationEmojis {
+                break
+            }
+        }
+        return live
     }
 
     @discardableResult

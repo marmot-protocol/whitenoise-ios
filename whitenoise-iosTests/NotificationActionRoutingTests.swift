@@ -704,6 +704,71 @@ struct NotificationActionCategoryTests {
                 == [NotificationQuickReactionStore.defaultEmoji]
         )
     }
+
+    @Test func evictedQuickReactionEmojiStaysRegisteredWhileReferencedByLiveNotifications() async throws {
+        // Round-trip decoding and invalid category rejection.
+        for emoji in ["🔥", "❤️", "👨‍👩‍👧‍👦"] {
+            let categoryID = NotificationActionCategory.messageWithReaction(emoji: emoji)
+            #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: categoryID) == emoji)
+        }
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: NotificationActionCategory.message) == nil)
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_zz") == nil)
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_3a637573746f6d3a") == nil)
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_\(String(repeating: "61", count: 140))") == nil)
+
+        let suiteName = "NotificationQuickReactionEviction.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fireCategoryID = NotificationActionCategory.messageWithReaction(emoji: "🔥")
+        let activeCategoryIDs = Mutex<[String]>([fireCategoryID, NotificationActionCategory.message, "unrelated_category"])
+        let latestCategories = Mutex<Set<UNNotificationCategory>>([])
+
+        let notifications = AppNotifications(
+            notificationCategoriesSetter: { categories in
+                latestCategories.withLock { $0 = categories }
+            },
+            activeNotificationCategoryIdentifiersProvider: {
+                activeCategoryIDs.withLock { $0 }
+            },
+            quickReactionDefaultsSuiteName: suiteName
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        await notifications.drainNotificationCenterMutations()
+
+        appState.setQuickReactions(["🔥"])
+        await notifications.drainNotificationCenterMutations()
+
+        // Twelve distinct subsequent emojis evict 🔥 from the bounded persisted MRU list.
+        let replacementEmojis = ["😂", "👍", "🎉", "🚀", "🙏", "👀", "💯", "😍", "🤯", "🫡", "👏", "🦫"]
+        for emoji in replacementEmojis {
+            appState.setQuickReactions([emoji])
+        }
+        await notifications.drainNotificationCenterMutations()
+
+        let persisted = NotificationQuickReactionStore.registeredEmojis(defaults: defaults)
+        #expect(persisted.count == NotificationQuickReactionStore.maxRetainedRegisteredEmojis)
+        #expect(!persisted.contains("🔥"))
+
+        // While a delivered/pending notification still references 🔥, its category (and all three
+        // actions: Reply, React 🔥, Mark as read) remains registered without inflating persisted storage.
+        let retainedFireCategory = try #require(
+            latestCategories.withLock { $0.first { $0.identifier == fireCategoryID } }
+        )
+        #expect(retainedFireCategory.actions.map(\.identifier) == [
+            NotificationActionCategory.replyActionIdentifier,
+            NotificationActionCategory.reactActionIdentifier,
+            NotificationActionCategory.markReadActionIdentifier,
+        ])
+
+        // Once the older notification is dismissed/removed, the evicted category drops on next registration.
+        activeCategoryIDs.withLock { $0 = [] }
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+
+        #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+    }
 }
 
 private func actionTestUpdate(

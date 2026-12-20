@@ -11,12 +11,38 @@ nonisolated enum NotificationActionCategory {
     static let reactActionIdentifier = "dm_action_react"
     static let markReadActionIdentifier = "dm_action_mark_read"
 
+    /// Maximum UTF-8 hex length decoded from a reaction category identifier
+    /// (128 UTF-8 bytes comfortably covers multi-scalar Unicode emojis).
+    private static let maxReactionCategoryHexLength = 256
+
     /// Stable, emoji-specific category identifier so changing quick-reaction
     /// settings later never mutates the `React %@` title on already-delivered
     /// notifications in Notification Center.
     static func messageWithReaction(emoji: String) -> String {
         let hex = emoji.utf8.map { String(format: "%02x", $0) }.joined()
         return "\(messageWithReactionPrefix)\(hex)"
+    }
+
+    /// Extracts the validated quick-reaction emoji encoded in a
+    /// `dm_message_actions_react_<hex>` category identifier, if any.
+    static func quickReactionEmoji(fromCategoryIdentifier identifier: String) -> String? {
+        guard identifier.hasPrefix(messageWithReactionPrefix) else { return nil }
+        let hex = identifier.dropFirst(messageWithReactionPrefix.count)
+        guard !hex.isEmpty,
+              hex.count <= maxReactionCategoryHexLength,
+              hex.count.isMultiple(of: 2)
+        else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let nextIndex = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<nextIndex], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = nextIndex
+        }
+        guard let decoded = String(bytes: bytes, encoding: .utf8) else { return nil }
+        return NotificationQuickReactionStore.validatedEmoji(decoded)
     }
 
     static func isMessageCategory(_ identifier: String?) -> Bool {
