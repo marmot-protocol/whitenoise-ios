@@ -460,7 +460,7 @@ struct NativeAvatarBubble: View {
                 readAssets: { [appState, lockdownMode] accountRef, references, maxBytes in
                     // The first row can disappear while another waiter still needs these bytes.
                     // Check the shared scope and permission independently of that row's lifetime.
-                    func canRead() -> Bool {
+                    @MainActor func canRead() -> Bool {
                         !Task.isCancelled && appState.activeAccountRef == accountRef &&
                             appState.runtimeGeneration == current.generation &&
                             appState.canUseRuntimeForLocalForegroundWork &&
