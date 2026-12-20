@@ -636,7 +636,8 @@ final class NotificationCoordinator {
 
         if NativePushRegistrationPolicy.shouldRequestRemoteToken(
             accountRefs: accountRefs,
-            currentToken: host.notifications.apnsTokenHex
+            currentToken: host.notifications.apnsTokenHex,
+            hasRegistrationError: host.notifications.lastRegistrationError != nil
         ) {
             await host.notifications.registerForRemoteNotificationsIfAuthorized()
         }
@@ -756,6 +757,9 @@ final class NotificationCoordinator {
         connectivityRestored: Bool = false
     ) {
         connectivityRestoredPending = connectivityRestoredPending || connectivityRestored
+        if connectivityRestored {
+            scheduleNativePushRegistrationIfEnabled(host: host)
+        }
         guard connectivityCatchUpTask == nil else { return }
         let id = UUID()
         connectivityCatchUpTaskID = id
