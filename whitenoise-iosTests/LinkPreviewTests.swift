@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import SwiftUI
 import Synchronization
 import Testing
@@ -199,8 +200,13 @@ struct LinkPreviewTests {
         let key = LinkPreviewLoader.Key(accountID: "alice", url: url)
         let response = URLResponse(url: url, mimeType: "text/html", expectedContentLength: 0, textEncodingName: nil)
         let start = Date()
-        await #expect(throws: URLError(.notConnectedToInternet)) {
-            _ = try await LinkPreviewLoader.metadata(for: key, now: start) { _ in throw URLError(.notConnectedToInternet) }
+        await #expect(throws: HostResolutionGuard.GuardError.resolutionFailed) {
+            _ = try await LinkPreviewLoader.metadata(for: key, now: start) { _ in
+                throw HostResolutionGuard.GuardError.resolutionFailed
+            }
+        }
+        await #expect(throws: NWError.posix(.ENETDOWN)) {
+            _ = try await LinkPreviewLoader.metadata(for: key, now: start) { _ in throw NWError.posix(.ENETDOWN) }
         }
         let empty = try await LinkPreviewLoader.metadata(for: key, now: start) { _ in (Data(), response) }
         #expect(empty == nil)

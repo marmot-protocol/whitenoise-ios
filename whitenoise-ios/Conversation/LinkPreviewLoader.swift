@@ -141,10 +141,12 @@ enum LinkPreviewLoader {
                         memory.setObject(hit, forKey: key as NSString, cost: cost(record.value))
                         return record.value
                     } catch {
-                        // Going offline says nothing about whether a page offers a preview.
+                        // Only remember unusable responses. DNS and connection
+                        // failures say nothing about whether a preview exists.
                         let code = (error as? URLError)?.code
-                        if !Task.isCancelled, !(error is CancellationError), code != .cancelled,
-                           code != .notConnectedToInternet, code != .networkConnectionLost,
+                        let unusable = error is PinnedHTTPSFetcher.FetchError
+                            || code == .cannotDecodeContentData || code == .dataLengthExceedsMaximum
+                        if unusable, !Task.isCancelled,
                            !AvatarCacheErasure.isInProgress, flights[key]?.id == id {
                             let failure = Cached(.failure(error), expires: now.addingTimeInterval(retryInterval))
                             memory.setObject(failure, forKey: key as NSString)
