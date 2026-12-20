@@ -9,6 +9,12 @@ nonisolated enum QRCode {
     // `CIContext` is immutable and thread-safe per CoreImage documentation.
     private static let context = CIContext()
 
+    @concurrent
+    static func render(from string: String) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        return image(from: string)
+    }
+
     static func image(
         from string: String,
         scale: CGFloat = 12,

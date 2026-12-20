@@ -61,7 +61,7 @@ nonisolated enum SharedMediaLibraryPresentation {
         let calendar = calendar == .autoupdatingCurrent ? Calendar.current : calendar
         let formatterKey = MonthFormatterKey(
             calendar: calendar,
-            locale: locale == .autoupdatingCurrent ? .current : locale
+            locale: locale.formatterSnapshot
         )
         var sections: [MonthSection] = []
         var previousKey: String?
