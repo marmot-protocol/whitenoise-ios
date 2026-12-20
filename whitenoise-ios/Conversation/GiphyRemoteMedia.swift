@@ -651,7 +651,8 @@ struct RemoteGiphyMediaView: View {
     @State private var displayGeometry: StableGiphyDisplayGeometry
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
 
     init(media: RemoteGiphyMedia, mayLoadAutomatically: Bool) {

@@ -617,4 +617,71 @@ struct ChatSurfacePresentationTests {
             #expect(SharedLocationText.location(from: value) == nil)
         }
     }
+
+    @Test(arguments: [CGFloat(320), CGFloat(200)])
+    func transcriptAlignsAvatarWithSurfaceAndKeepsOutgoingBubblesTrailing(width: CGFloat) async throws {
+        var frames = [String: CGRect]()
+        let limit: CGFloat = 160
+        let lane: CGFloat = 32
+        func block(_ name: String, width: CGFloat? = nil, height: CGFloat) -> some View {
+            Color.clear.frame(width: width, height: height)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("transcript")) } action: {
+                    frames[name] = $0
+                }
+        }
+        func row(mine: Bool) -> some View {
+            MessageBubbleChromeLayout(isFromMe: mine) {
+                block(mine ? "outgoing" : "incoming", height: 48)
+                block("metadata", height: 12)
+            }
+            .modifier(TranscriptLine(
+                showsSenderIdentity: !mine, mine: mine, oppositeInset: lane, bubbleMaxWidth: limit,
+                identity: { block("avatar", width: lane, height: lane) },
+                header: { block("sender", width: 60, height: 17) }
+            ))
+        }
+        let fixture = VStack {
+            row(mine: false)
+            row(mine: true)
+        }
+        .frame(width: width)
+        .coordinateSpace(name: "transcript")
+        .environment(\.layoutDirection, .leftToRight)
+        let host = UIHostingController(rootView: fixture)
+        try await withHostedWindow(host) { _ in
+            try await settleLayout(host.view) { frames }
+            let avatar = try #require(frames["avatar"])
+            let sender = try #require(frames["sender"])
+            let incoming = try #require(frames["incoming"])
+            let outgoing = try #require(frames["outgoing"])
+            #expect(abs(avatar.maxY - incoming.maxY) < 0.5)
+            #expect(avatar.maxX <= incoming.minX)
+            #expect(sender.maxY < incoming.minY)
+            #expect(abs(sender.minX - incoming.minX) < 0.5)
+            let available = width - avatar.width - lane
+            #expect(abs(incoming.width - min(limit, available)) < 0.5)
+            #expect(incoming.maxX <= width - lane + 0.5)
+            #expect(abs(outgoing.maxX - width) < 0.5)
+        }
+    }
+
+    @Test func messageBubbleChromeFitsBothNarrowAndWideMetadata() {
+        let surface = CGSize(width: 140, height: 40)
+        let metadataHeight: CGFloat = 14
+        let available = CGSize(width: 300, height: 200)
+        func measure(metadataWidth: CGFloat, outgoing: Bool) -> CGSize {
+            let host = UIHostingController(rootView: MessageBubbleChromeLayout(isFromMe: outgoing, spacing: 3) {
+                Color.clear.frame(width: surface.width, height: surface.height)
+                Color.clear.frame(width: metadataWidth, height: metadataHeight)
+            })
+            return host.sizeThatFits(in: available)
+        }
+        let narrow = measure(metadataWidth: surface.width / 2, outgoing: true)
+        let widerLabel = surface.width + 40
+        let wide = measure(metadataWidth: widerLabel, outgoing: false)
+        #expect(abs(narrow.width - surface.width) < 0.5)
+        #expect(abs(wide.width - widerLabel) < 0.5)
+        #expect(narrow.height > surface.height + metadataHeight)
+        #expect(abs(wide.height - narrow.height) < 0.5)
+    }
 }

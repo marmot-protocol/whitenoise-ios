@@ -3118,9 +3118,13 @@ struct ConversationView: View {
                         return nil
                     }
                 }()
+                let subagentSummary = agentProjection.isSubagentTask
+                    ? viewModel.subagentThreadSummary(forTaskMessageId: agentProjection.messageIdHex)
+                    : nil
                 AgentItemRow(
                     projection: agentProjection,
                     timestamp: item.timestamp,
+                    formatGeneration: appState.markdownTimestampClock.formatGeneration,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: showsSenderIdentity,
                     isTwoPersonChat: viewModel.isTwoPersonChat,
@@ -3133,12 +3137,8 @@ struct ConversationView: View {
                         )
                     ),
                     answeredByName: viewModel.answeredByDisplayName(for: agentProjection),
-                    subagentSummary: agentProjection.isSubagentTask
-                        ? viewModel.subagentThreadSummary(forTaskMessageId: agentProjection.messageIdHex)
-                        : nil,
-                    pendingForSubagentItem: { id in
-                        viewModel.agentInteractions.pendingRequest(forItemEventId: id)
-                    },
+                    subagentSummary: subagentSummary,
+                    pendingSubagentRequests: viewModel.agentInteractions.pendingRequests(for: subagentSummary),
                     onApproveChoice: { choice, target in
                         Task { await viewModel.sendAgentApprovalChoice(choice, for: target) }
                     },
@@ -3180,6 +3180,7 @@ struct ConversationView: View {
                     waitingForText: waitingText,
                     debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
                 )
+                .equatable()
             } else if let agentDisplay = viewModel.agentEventDisplay(for: item) {
                 if agentDisplay.kind == .activity {
                     messageBubble(for: item, record: record, status: status, viewModel: viewModel,
@@ -6631,16 +6632,17 @@ private struct TimelineRowVisibilityModifier: ViewModifier {
     /// doesn't report (relative timestamps track their own rows).
     var onVisibilityChange: (Bool) -> Void = { _ in }
 
-    @State private var isVisible = false
+    // Only media views that read this object need a new body when visibility changes.
+    @State private var visibility = TimelineRowVisibility()
 
     func body(content: Content) -> some View {
         content
-            .environment(\.timelineRowIsVisible, isVisible)
+            .environment(\.timelineRowVisibility, visibility)
             .onScrollVisibilityChange(
                 threshold: TimelineViewportVisibility.minimumVisibleFraction
             ) { nextIsVisible in
-                guard nextIsVisible != isVisible else { return }
-                isVisible = nextIsVisible
+                guard nextIsVisible != visibility.isVisible else { return }
+                visibility.isVisible = nextIsVisible
                 onVisibilityChange(nextIsVisible)
                 guard store.set(rowKey, isVisible: nextIsVisible) else { return }
                 if nextIsVisible {
@@ -6651,8 +6653,8 @@ private struct TimelineRowVisibilityModifier: ViewModifier {
             }
             // A lazy timeline can drop a row in a jump, before it is seen leaving.
             .onDisappear {
-                guard isVisible else { return }
-                isVisible = false
+                guard visibility.isVisible else { return }
+                visibility.isVisible = false
                 onVisibilityChange(false)
                 if store.set(rowKey, isVisible: false) { onBecameHidden() }
             }

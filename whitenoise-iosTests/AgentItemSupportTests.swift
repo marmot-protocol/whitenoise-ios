@@ -3485,4 +3485,70 @@ struct AgentItemSupportTests {
         let data = try #require(string.data(using: .utf8))
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
+
+    @MainActor
+    @Test func agentItemRowEqualitySkipsFreshClosuresAndDetectsSubagentPendingChanges() {
+        let taskId = hex("20")
+        let childApprovalId = hex("22")
+        let agent = hex("aa")
+        let projection = AgentItemProjection.parse(
+            messageIdHex: taskId,
+            sender: agent,
+            item: makeAgentItem(
+                itemId: "task:sub1",
+                itemType: "task",
+                state: .running,
+                title: "Subagent",
+                fieldsJson: #"{"type":"task","body":{"kind":"subagent","description":"Run checks"}}"#
+            ),
+            firstEventMissing: false,
+            thread: nil,
+            plaintext: "Run checks",
+            tags: []
+        )
+
+        func makeRow(
+            formatGeneration: Int = 0,
+            pendingSubagentRequests: [String: AgentInteractionStore.PendingRequest] = [:]
+        ) -> AgentItemRow {
+            AgentItemRow(
+                projection: projection,
+                timestamp: 1_700_000_000,
+                formatGeneration: formatGeneration,
+                senderName: "Codex",
+                showsSenderName: true,
+                isTwoPersonChat: true,
+                canInteract: true,
+                pendingRequest: nil,
+                stopPending: false,
+                answeredByName: nil,
+                subagentSummary: nil,
+                pendingSubagentRequests: pendingSubagentRequests,
+                onApproveChoice: { _, _ in },
+                onAnswerQuestion: { _, _, _, _ in },
+                onStop: { _ in },
+                onOpenSessionControls: { _ in },
+                onOpenSubagentThread: { _ in },
+                onInsertDraftText: { _ in }
+            )
+        }
+
+        #expect(makeRow() == makeRow())
+        #expect(makeRow() != makeRow(formatGeneration: 1))
+
+        let pending = AgentInteractionStore.PendingRequest(
+            key: AgentInteractionStore.itemKey(targetEventIdHex: childApprovalId),
+            clientToken: "token-1",
+            payload: AgentRequestBuilder.approvalChoice(
+                agentPubkeyHex: agent,
+                targetEventIdHex: childApprovalId,
+                choiceId: "c0",
+                choiceLabel: "Allow once"
+            ),
+            summary: "Allow once",
+            senderAccountIdHex: hex("11"),
+            requestEventIdHex: hex("99")
+        )
+        #expect(makeRow() != makeRow(pendingSubagentRequests: [childApprovalId: pending]))
+    }
 }

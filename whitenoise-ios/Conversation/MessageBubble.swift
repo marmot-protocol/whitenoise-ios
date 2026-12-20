@@ -7,15 +7,18 @@ import AVFoundation
 import AVKit
 import UniformTypeIdentifiers
 
-private struct TimelineRowVisibleEnvironmentKey: EnvironmentKey {
-    static let defaultValue = true
+@Observable
+@MainActor
+final class TimelineRowVisibility {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
+    var isVisible = false
 }
 
 extension EnvironmentValues {
-    var timelineRowIsVisible: Bool {
-        get { self[TimelineRowVisibleEnvironmentKey.self] }
-        set { self[TimelineRowVisibleEnvironmentKey.self] = newValue }
-    }
+    @Entry var timelineRowVisibility: TimelineRowVisibility?
 
     @Entry var mediaOpenIntent: MediaOpenIntent? = nil
 
@@ -452,6 +455,128 @@ extension MessageBubble: Equatable {
     }
 }
 
+// Keep the bubble content independent of the layout used for the sender lane.
+struct TranscriptLine<Identity: View, Header: View>: ViewModifier {
+    let showsSenderIdentity: Bool
+    let mine: Bool
+    let oppositeInset: CGFloat
+    let bubbleMaxWidth: CGFloat?
+    @ViewBuilder let identity: () -> Identity
+    @ViewBuilder let header: () -> Header
+
+    func body(content: Content) -> some View {
+        // Keep the bubble in the same slot if a group changes to a direct chat mid-gesture.
+        TranscriptLineLayout(mine: mine, oppositeInset: oppositeInset, bubbleMaxWidth: bubbleMaxWidth) {
+            if showsSenderIdentity {
+                identity().layoutValue(key: TranscriptLineRole.self, value: .avatar)
+                header()
+                    .modifier(ReplySwipeContentOffset())
+                    .layoutValue(key: TranscriptLineRole.self, value: .sender)
+            }
+            content.modifier(ReplySwipeContentOffset())
+        }
+    }
+}
+
+nonisolated private enum TranscriptLineRole: LayoutValueKey {
+    case avatar, sender, bubble
+    static let defaultValue = Self.bubble
+}
+
+private struct TranscriptLineLayout: Layout {
+    let mine: Bool
+    let oppositeInset: CGFloat
+    let bubbleMaxWidth: CGFloat?
+
+    struct Fit {
+        let proposedWidth: CGFloat?
+        let oppositeInset: CGFloat
+        let bubbleMaxWidth: CGFloat?
+        let size: CGSize
+        let proposal: ProposedViewSize
+        let avatar: CGSize
+        let labelOffset: CGFloat
+        let bodyOffset: CGFloat
+        let avatarOffset: CGFloat
+        let hasLabel: Bool
+    }
+
+    private func fit(_ proposal: ProposedViewSize, _ views: Subviews) -> Fit {
+        let count = views.count
+        let hasAvatar = count > 1 && views[0][TranscriptLineRole.self] == .avatar
+        let hasLabel = count > 1 && views[count - 2][TranscriptLineRole.self] == .sender
+        let avatar = hasAvatar ? views[0].sizeThatFits(.unspecified) : .zero
+        let available = proposal.width.flatMap { $0.isFinite ? max(0, $0 - oppositeInset - avatar.width) : nil }
+        let width = bubbleMaxWidth.map { min($0, available ?? $0) } ?? available
+        let inner = ProposedViewSize(width: width, height: nil)
+        let label = hasLabel ? views[count - 2].sizeThatFits(inner) : .zero
+        let labelSpace = hasLabel ? label.height + 4 : 0
+        let bubble = views[count - 1]
+        let body: CGSize
+        let bottom: CGFloat
+        if hasAvatar {
+            let dimensions = bubble.dimensions(in: inner)
+            body = CGSize(width: dimensions.width, height: dimensions.height)
+            bottom = dimensions[VerticalAlignment.messageSurfaceBottom]
+        } else {
+            body = bubble.sizeThatFits(inner)
+            bottom = 0
+        }
+        let start = max(0, avatar.height - labelSpace - bottom)
+        let naturalWidth = avatar.width + max(label.width, body.width) + oppositeInset
+        let size = CGSize(
+            width: proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? naturalWidth,
+            height: start + labelSpace + body.height
+        )
+        return Fit(
+            proposedWidth: proposal.width, oppositeInset: oppositeInset, bubbleMaxWidth: bubbleMaxWidth,
+            size: size, proposal: inner, avatar: avatar, labelOffset: start,
+            bodyOffset: start + labelSpace, avatarOffset: start + labelSpace + bottom - avatar.height,
+            hasLabel: hasLabel
+        )
+    }
+
+    func makeCache(subviews: Subviews) -> Fit? { nil }
+
+    func updateCache(_ cache: inout Fit?, subviews: Subviews) {
+        cache = nil
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Fit?) -> CGSize {
+        let measured = fit(proposal, subviews)
+        cache = measured
+        return measured.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Fit?) {
+        let f: Fit
+        if let cache, cache.proposedWidth == bounds.width,
+           cache.oppositeInset == oppositeInset, cache.bubbleMaxWidth == bubbleMaxWidth {
+            f = cache
+        } else {
+            f = fit(.init(width: bounds.width, height: nil), subviews)
+        }
+        let x = mine ? bounds.maxX : bounds.minX + f.avatar.width
+        let anchor: UnitPoint = mine ? .topTrailing : .topLeading
+        if f.avatar.width > 0 {
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + f.avatarOffset),
+                anchor: .topLeading, proposal: .unspecified
+            )
+        }
+        if f.hasLabel {
+            subviews[subviews.count - 2].place(
+                at: CGPoint(x: x, y: bounds.minY + f.labelOffset),
+                anchor: anchor, proposal: f.proposal
+            )
+        }
+        subviews[subviews.count - 1].place(
+            at: CGPoint(x: x, y: bounds.minY + f.bodyOffset),
+            anchor: anchor, proposal: f.proposal
+        )
+    }
+}
+
 struct MessageBubble: View {
     struct MediaOpenScope: Equatable {
         let model: ObjectIdentifier
@@ -478,7 +603,6 @@ struct MessageBubble: View {
     }
 
     @Environment(\.messageActionBodySize) private var actionBodySize
-    @Environment(\.messageActionHoldsEnabled) private var messageActionHoldsEnabled
     @Environment(\.actionRowMeasurementKey) private var actionRowMeasurementKey
     @Environment(AppState.self) private var appState
     @Environment(\.appDensity) private var density
@@ -870,6 +994,7 @@ struct MessageBubble: View {
         let location = showsStandardBody ? sharedLocation : nil
         let userCard = showsStandardBody && location == nil ? sharedUser : nil
         let previewURL = showsStandardBody && location == nil && userCard == nil ? linkPreviewURL : nil
+        let offersReader = offersSourceReader
         let presentation = BodyPresentation.resolve(
             plaintext: record.plaintext,
             hasMarkdownTokens: !record.contentTokens.blocks.isEmpty,
@@ -885,80 +1010,78 @@ struct MessageBubble: View {
             hasSharedLocation: location != nil,
             hasLinkPreviewURL: previewURL != nil,
             showsReactionStrip: showsReactionStrip,
-            offersSourceReader: offersSourceReader,
+            offersSourceReader: offersReader,
             resolvableCustomEmoji: customEmoji.shortcodes,
             searchQuery: searchQuery,
             sanitizedBody: { sanitizedBodyText }
         )
-        return HStack(alignment: .messageSurfaceBottom, spacing: 0) {
-            if isFromMe { Spacer(minLength: oppositeInset) }
-
-            if showsSenderIdentity, !isFromMe, clusterPresentation.reservesIdentityLane {
-                GroupMessageIdentityLane(
-                    accountIdHex: record.sender,
-                    showsAvatar: clusterPresentation.showsAvatar,
-                    projectedName: identityName?(record.sender),
-                    projectedAvatar: identityAvatar?(record.sender),
-                    usesProjection: identityAvatar != nil,
-                    nativeAsset: identityAvatarAsset?(record.sender),
-                    usesNativeAsset: identityAvatarAsset != nil,
-                    onTap: onSenderAvatarTap
-                )
-                .environment(\.avatarMonogramFont, .subheadline.weight(.semibold))
-                .padding(.trailing, 7)
-                .zIndex(1)
-            }
-
-            VStack(alignment: isFromMe ? .trailing : .leading, spacing: 4) {
-                if showsSenderIdentity, !isFromMe, clusterPresentation.showsSenderName {
+        let mine = isFromMe
+        return MessageBubbleChromeLayout(isFromMe: mine, spacing: 0, widensTextForReactions: presentation.widensTextForReactions) {
+            messageSurface(
+                presentation: presentation,
+                remoteGiphyMedia: giphyMedia,
+                sharedLocation: location,
+                sharedUser: userCard,
+                linkPreviewURL: previewURL
+            )
+                .modifier(MessageActionHold(isEnabled: showMessageActions != nil, onDoubleTap: onDoubleTapReact) {
+                    showMessageActions?(.bubble)
+                })
+                .background(alignment: .leading) { BubbleReplyIndicator() }
+                .background(alignment: .bottomTrailing) {
+                    if !showsMetadataFooter {
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .accessibilityRepresentation {
+                                messageMetadataFooter.accessibilityElement(children: .combine)
+                            }
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background {
+                    if let key = actionRowMeasurementKey {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: RowFramesKey.self, value: [
+                                RowFramePreference(part: .bubble, key: key, frame: proxy.frame(in: .global))
+                            ])
+                        }
+                    }
+                }
+            bubbleMetadataRow
+        }
+        .modifier(TranscriptLine(
+            showsSenderIdentity: showsSenderIdentity,
+            mine: mine,
+            oppositeInset: oppositeInset,
+            bubbleMaxWidth: bubbleMaxWidth,
+            identity: {
+                if !mine, clusterPresentation.reservesIdentityLane {
+                    let showsAvatar = clusterPresentation.showsAvatar
+                    GroupMessageIdentityLane(
+                        accountIdHex: record.sender,
+                        showsAvatar: showsAvatar,
+                        projectedName: showsAvatar ? identityName?(record.sender) : nil,
+                        projectedAvatar: showsAvatar ? identityAvatar?(record.sender) : nil,
+                        usesProjection: identityAvatar != nil,
+                        nativeAsset: showsAvatar ? identityAvatarAsset?(record.sender) : nil,
+                        usesNativeAsset: identityAvatarAsset != nil,
+                        onTap: onSenderAvatarTap
+                    )
+                    .environment(\.avatarMonogramFont, .subheadline.weight(.semibold))
+                    .padding(.trailing, 7)
+                    .zIndex(1)
+                }
+            },
+            header: {
+                if !mine, clusterPresentation.showsSenderName {
                     if let onSenderAvatarTap {
                         Button(action: onSenderAvatarTap) { senderLabel }.buttonStyle(.plain)
                     } else {
                         senderLabel
                     }
                 }
-
-                MessageBubbleChromeLayout(isFromMe: isFromMe, spacing: 0, widensTextForReactions: presentation.widensTextForReactions) {
-                    messageSurface(
-                        presentation: presentation,
-                        remoteGiphyMedia: giphyMedia,
-                        sharedLocation: location,
-                        sharedUser: userCard,
-                        linkPreviewURL: previewURL
-                    )
-                        .alignmentGuide(.messageSurfaceBottom) { $0[.bottom] }
-                        .modifier(MessageActionHold(isEnabled: showMessageActions != nil, onDoubleTap: onDoubleTapReact) {
-                            showMessageActions?(.bubble)
-                        })
-                        .background(alignment: .leading) { BubbleReplyIndicator() }
-                        .background(alignment: .bottomTrailing) {
-                            if !showsMetadataFooter {
-                                Color.clear
-                                    .frame(width: 1, height: 1)
-                                    .accessibilityRepresentation {
-                                        messageMetadataFooter.accessibilityElement(children: .combine)
-                                    }
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .background {
-                            if let key = actionRowMeasurementKey {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(key: RowFramesKey.self, value: [
-                                        RowFramePreference(part: .bubble, key: key, frame: proxy.frame(in: .global))
-                                    ])
-                                }
-                            }
-                        }
-                    bubbleMetadataRow
-                }
             }
-            .frame(maxWidth: bubbleMaxWidth, alignment: isFromMe ? .trailing : .leading)
-            .modifier(ReplySwipeContentOffset())
-            .layoutPriority(1)
-
-            if !isFromMe { Spacer(minLength: oppositeInset) }
-        }
+        ))
         .environment(\.mediaSenderAccountIdHex, record.sender)
         .environment(\.avatarGroupIdHex, record.groupIdHex)
         .padding(.horizontal, ChatBubbleMetrics.timelineMargin)
@@ -1422,13 +1545,7 @@ struct MessageBubble: View {
                 .padding(.horizontal, 6)
                 .padding(.bottom, 3)
             case .checkFailed:
-                let hint: LocalizedStringKey = messageActionHoldsEnabled && showMessageActions != nil
-                    ? "Couldn’t verify the recording. Touch and hold this message to try again." : "Couldn’t verify the recording."
-                Text(hint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 3)
+                VoiceTranscriptCheckFailedHint(hasMessageActions: showMessageActions != nil)
             case nil: EmptyView()
             }
         }
@@ -1782,17 +1899,11 @@ struct MessageBubble: View {
             isFromMe: isFromMe
         )
 
-        return HStack(spacing: 8) {
-            if timestampOnLeading {
-                messageMetadataFooter
-                Spacer(minLength: 8)
-            } else {
-                Spacer(minLength: 8)
-                messageMetadataFooter
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, density.metrics.bubbleHorizontalInset)
+        // Leave the same minimum gap on the side opposite the timestamp.
+        return messageMetadataFooter
+            .padding(timestampOnLeading ? .trailing : .leading, 16)
+            .frame(maxWidth: .infinity, alignment: timestampOnLeading ? .leading : .trailing)
+            .padding(.horizontal, density.metrics.bubbleHorizontalInset)
     }
 
     private func reactionMetadata(showsTimestamp: Bool) -> some View {
@@ -1810,9 +1921,11 @@ struct MessageBubble: View {
                     }
                     .layoutValue(key: ReactionMetadataSubviewRoleKey.self, value: .reaction(index))
                 }
-                ForEach(0..<max(1, pills.count), id: \.self) { hiddenRenderedCount in
-                    let hiddenCount = preHiddenCount + hiddenRenderedCount
-                    if hiddenCount > 0 {
+                // A lone visible reaction has no overflow variant.
+                if preHiddenCount > 0 || pills.count > 1 {
+                    let firstHidden = preHiddenCount > 0 ? 0 : 1
+                    ForEach(firstHidden..<max(1, pills.count), id: \.self) { hiddenRenderedCount in
+                        let hiddenCount = preHiddenCount + hiddenRenderedCount
                         let includesMine = allPills.suffix(hiddenRenderedCount + allPills.count - pills.count).contains(where: \.mine)
                         reactionChip(emoji: nil, mine: includesMine) {
                             if pills.isEmpty {
@@ -1859,25 +1972,10 @@ struct MessageBubble: View {
 
     private func reactionChip<Label: View>(emoji: String?, mine: Bool,
                                            @ViewBuilder label: () -> Label) -> some View {
-        label()
-            .font(.system(size: 12, weight: .bold, design: .monospaced))
-            .foregroundStyle(Color.primary)
-            .padding(.horizontal, 7)
-            .frame(minWidth: ReactionPillPresentation.minimumWidth)
-            .frame(height: ReactionPillPresentation.height)
-            .background(mine ? Color(.systemGray4) : Color(.secondarySystemBackground), in: Capsule())
-            .overlay { Capsule().strokeBorder(Color(.opaqueSeparator), lineWidth: 1) }
-            .fixedSize()
-            .frame(height: 44, alignment: .top)
-            // The strip proposes zero width to omitted chips, including their hit targets.
-            .frame(minWidth: 0, maxWidth: .infinity)
-            .clipped()
-            .contentShape(.rect)
-            .gesture(
-                LongPressGesture()
-                    .onEnded { _ in onOpenReactionPicker?() }
-                    .exclusively(before: TapGesture().onEnded { onShowReactionDetails(emoji) })
-            )
+        label().modifier(ReactionChipStyle(
+            emoji: emoji, mine: mine, onOpenReactionPicker: onOpenReactionPicker,
+            onShowReactionDetails: onShowReactionDetails
+        ))
     }
 
     private func reactionLabel(_ tally: ConversationViewModel.ReactionTally) -> some View {
@@ -1904,8 +2002,7 @@ struct MessageBubble: View {
     }
 
     private var timeLabel: String {
-        _ = appState.markdownTimestampClock.formatGeneration
-        return Self.timeLabel(recordedAt: record.recordedAt)
+        appState.markdownTimestampClock.shortTime(Date(timeIntervalSince1970: TimeInterval(record.recordedAt)))
     }
 
     @ViewBuilder
@@ -1928,14 +2025,23 @@ struct MessageBubble: View {
     static func receivedBubbleColor(dark: Bool) -> UIColor {
         .systemGray5
     }
+}
 
-    static func timeLabel(
-        recordedAt: UInt64,
-        locale: Locale = .autoupdatingCurrent,
-        formatters: RelativeTimeFormatters? = nil
-    ) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(recordedAt))
-        return RelativeTime.shortTime(date, locale: locale, formatters: formatters)
+/// Isolated child so reading `messageActionHoldsEnabled` only invalidates
+/// voice-transcript failure rows rather than every visible `MessageBubble`.
+private struct VoiceTranscriptCheckFailedHint: View {
+    @Environment(\.messageActionHoldsEnabled) private var messageActionHoldsEnabled
+    let hasMessageActions: Bool
+
+    var body: some View {
+        let hint: LocalizedStringKey = messageActionHoldsEnabled && hasMessageActions
+            ? "Couldn’t verify the recording. Touch and hold this message to try again."
+            : "Couldn’t verify the recording."
+        Text(hint)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 3)
     }
 }
 
@@ -2052,6 +2158,35 @@ nonisolated private struct ReactionMetadataSubviewRoleKey: LayoutValueKey {
     static let defaultValue = ReactionMetadataSubviewRole.unassigned
 }
 
+private struct ReactionChipStyle: ViewModifier {
+    let emoji: String?
+    let mine: Bool
+    let onOpenReactionPicker: (() -> Void)?
+    let onShowReactionDetails: (String?) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 12, weight: .bold, design: .monospaced))
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 7)
+            .frame(minWidth: ReactionPillPresentation.minimumWidth,
+                   minHeight: ReactionPillPresentation.height, maxHeight: ReactionPillPresentation.height)
+            .background(mine ? Color(.systemGray4) : Color(.secondarySystemBackground), in: Capsule())
+            .overlay { Capsule().strokeBorder(Color(.opaqueSeparator), lineWidth: 1) }
+            .fixedSize()
+            .frame(height: 44, alignment: .top)
+            // The strip proposes zero width to omitted chips, including their hit targets.
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .clipped()
+            .contentShape(.rect)
+            .gesture(
+                LongPressGesture()
+                    .onEnded { _ in onOpenReactionPicker?() }
+                    .exclusively(before: TapGesture().onEnded { onShowReactionDetails(emoji) })
+            )
+    }
+}
+
 private struct ReactionPillLayout: Layout {
     struct Cache {
         var sizes: [CGSize]
@@ -2087,15 +2222,11 @@ private struct ReactionPillLayout: Layout {
         subviews: Subviews,
         cache: inout Cache
     ) -> CGSize {
-        let naturalWidth = fitting(
-            availableWidth: .greatestFiniteMagnitude,
-            cache: cache
-        ).requiredWidth
         let width: CGFloat
         if let proposedWidth = proposal.width, proposedWidth.isFinite {
             width = max(0, proposedWidth)
         } else {
-            width = naturalWidth
+            width = fitting(availableWidth: .greatestFiniteMagnitude, cache: cache).requiredWidth
         }
         let fit = fitting(availableWidth: width, cache: cache)
         cache.resolvedWidth = width
@@ -2223,8 +2354,8 @@ private struct ReactionMetadataRowLayout: Layout {
         let strip = subviews[0]
         let footer = subviews.dropFirst().first?.sizeThatFits(.unspecified) ?? .zero
         let reserved = footer.width > 0 ? footer.width + ReactionMetadataFitting.metadataSpacing : 0
-        let idealWidth = (strip.sizeThatFits(.unspecified).width + reserved).rounded(.up)
-        let width = proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil } ?? idealWidth
+        let width = proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
+            ?? (strip.sizeThatFits(.unspecified).width + reserved).rounded(.up)
         let available = max(0, width - reserved)
         var reactions = strip.sizeThatFits(.init(width: available, height: nil))
         let stacksFooter = footer.width > 0 && reactions.width > available
@@ -2889,7 +3020,8 @@ private struct MessageMediaTile: View {
     let onOpenVideo: (MessageMediaAttachment) -> Void
 
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @State private var image: UIImage?
     @State private var gifData: Data?
     @State private var gifReplay = 0
@@ -3150,7 +3282,8 @@ struct MessageMediaPlaceholderBackground: View {
     var usesSentBubbleColors = false
 
     @State private var image: UIImage?
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
     var body: some View {
         ZStack {
@@ -3198,7 +3331,8 @@ private struct MessageReplyMediaThumbnail: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @State private var image: UIImage?
     @State private var loadedItemID: String?
 
@@ -3445,7 +3579,8 @@ private struct MessageVideoAttachmentView: View {
     @State private var previewThumbnail: UIImage?
     @State private var localDuration: Double?
     @State private var lastAdmittedRequest: TimelineMediaTaskID?
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
     private var thumbnailCacheKey: String {
         MessageVideoThumbnailPresentation.cacheKey(for: item)
@@ -3582,7 +3717,8 @@ private struct MessageAudioAttachmentView: View {
     @State private var progressTask: Task<Void, Never>?
     @State private var playbackLoadTask: Task<Void, Never>?
     @State private var audioSessionLease: VoiceAudioSession.Lease?
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
     @ScaledMetric(relativeTo: .subheadline)
     private var playIconSize: CGFloat = 16
@@ -3987,7 +4123,8 @@ private struct MessageDocumentAttachmentView: View {
     @Environment(\.mediaOpenIntent) private var openIntent
     @Environment(\.timelinePreviewSearch) private var transcriptSearch
     @Environment(\.locale) private var locale
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     let item: MessageMediaAttachment
     var captionText: String? = nil
     let isFromMe: Bool
