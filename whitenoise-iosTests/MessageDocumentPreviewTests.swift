@@ -1,3 +1,4 @@
+import Contacts
 import Foundation
 import MarmotKit
 import Observation
@@ -63,6 +64,127 @@ struct MessageDocumentPreviewTests {
         #expect(preview.emails == ["avery@example.invalid"])
         let second = card.replacingOccurrences(of: "Avery", with: "Robin")
         #expect(SharedContactPreview(data: Data((card + second).utf8)) == nil)
+    }
+
+    @Test func sharedContactPreviewParsesVCardVariantsRoundTripsContactCardExportAndRejectsMalformedOrOversized() throws {
+        let fullCard = """
+            BEGIN:VCARD\r
+            VERSION:3.0\r
+            FN:Ada Lovelace\r
+            N:Lovelace;Ada;;;\r
+            TEL:+1-555-010-9999\r
+            EMAIL:ada@example.invalid\r
+            END:VCARD\r
+            """
+        let full = try #require(SharedContactPreview(data: Data(fullCard.utf8)))
+        #expect(full.name == "Ada Lovelace")
+        #expect(full.primaryPhone == "+1-555-010-9999")
+        #expect(full.primaryEmail == "ada@example.invalid")
+        #expect(full.summaryLines == ["+1-555-010-9999", "ada@example.invalid"])
+
+        let phoneOnlyCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nTEL:+44 20 7946 0958\r\nEND:VCARD\r\n"
+        let phoneOnly = try #require(SharedContactPreview(data: Data(phoneOnlyCard.utf8)))
+        #expect(phoneOnly.primaryPhone == "+44 20 7946 0958")
+        #expect(phoneOnly.emails.isEmpty)
+
+        let emailOnlyCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nEMAIL:only@example.invalid\r\nEND:VCARD\r\n"
+        let emailOnly = try #require(SharedContactPreview(data: Data(emailOnlyCard.utf8)))
+        #expect(emailOnly.primaryEmail == "only@example.invalid")
+        #expect(emailOnly.phones.isEmpty)
+
+        #expect(SharedContactPreview(data: Data("not a vcard".utf8)) == nil)
+        #expect(SharedContactPreview(data: Data(repeating: 0x41, count: DocumentPreviewFormat.contact.byteLimit + 1)) == nil)
+
+        // Round-trip ContactCardExport -> SharedContactPreview
+        let exported = CNMutableContact()
+        exported.givenName = "Grace"
+        exported.familyName = "Hopper"
+        exported.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMain, value: CNPhoneNumber(stringValue: "+1 202-555-0142"))]
+        exported.emailAddresses = [CNLabeledValue(label: CNLabelWork, value: "grace@example.invalid" as NSString)]
+        let vcardData = try ContactCardExport.data(for: exported)
+        let roundTripped = try #require(SharedContactPreview(data: vcardData))
+        #expect(roundTripped.name?.contains("Grace") == true)
+        #expect(roundTripped.primaryPhone == "+1 202-555-0142")
+        #expect(roundTripped.primaryEmail == "grace@example.invalid")
+        #expect(roundTripped.summaryLines == ["+1 202-555-0142", "grace@example.invalid"])
+    }
+
+    @Test func sharedContactCaptionFallbackMatchesAndroidHeuristicAndSanitizesPeerText() throws {
+        let androidCaption = "Satoshi\u{202E} Nakamoto\n+1 (555) 123-4567\nsatoshi@example.invalid"
+        let parsed = try #require(SharedContactPreview(caption: androidCaption))
+        #expect(parsed.name == "Satoshi Nakamoto")
+        #expect(parsed.primaryPhone == "+1 (555) 123-4567")
+        #expect(parsed.primaryEmail == "satoshi@example.invalid")
+        #expect(parsed.summaryLines == ["+1 (555) 123-4567", "satoshi@example.invalid"])
+
+        let phoneOnly = try #require(SharedContactPreview(caption: "555-0199"))
+        #expect(phoneOnly.name == nil)
+        #expect(phoneOnly.primaryPhone == "555-0199")
+
+        let emailOnly = try #require(SharedContactPreview(caption: "bob@example.invalid"))
+        #expect(emailOnly.name == nil)
+        #expect(emailOnly.primaryEmail == "bob@example.invalid")
+
+        // Name-only or ordinary prose captions without phone/email must NOT trigger card rendering.
+        #expect(SharedContactPreview(caption: "Alice Smith") == nil)
+        #expect(SharedContactPreview(caption: "Here is the file you asked for yesterday") == nil)
+        #expect(SharedContactPreview(caption: "Call me at 12345") == nil)
+
+        // Overly long name truncates to the sanitized limit.
+        let longName = String(repeating: "A", count: 300)
+        let truncated = try #require(SharedContactPreview(caption: "\(longName)\nlong@example.invalid"))
+        #expect((truncated.name?.count ?? 0) <= 128)
+
+        // Real-world Contacts phone formatting (NBSP, narrow NBSP, bidi marks) is sanitized before classification.
+        let formattedPhone = try #require(
+            SharedContactPreview(caption: "\u{200E}+33\u{00A0}6\u{202F}12\u{00A0}34\u{00A0}56\u{00A0}78\u{202C}")
+        )
+        #expect(formattedPhone.name == nil)
+        #expect(formattedPhone.primaryPhone == "+33 6 12 34 56 78")
+        #expect(SharedContactPreview.isPureContactShareCaption(androidCaption))
+        #expect(!SharedContactPreview.isPureContactShareCaption(
+            "Check out this contact\nMore notes here\nbob@example.invalid"
+        ))
+
+        // Mentions, bare '@', malformed addresses, and URLs with '@' must NOT classify as emails.
+        #expect(SharedContactPreview(caption: "@") == nil)
+        #expect(SharedContactPreview(caption: "@alice") == nil)
+        #expect(SharedContactPreview(caption: "foo@") == nil)
+        #expect(SharedContactPreview(caption: "Alice\n@alice") == nil)
+        #expect(SharedContactPreview(caption: "https://user@example.com/path") == nil)
+        #expect(SharedContactPreview(caption: "a@b@example.com") == nil)
+    }
+
+    @Test func prefetchDocumentReturnsFullContactMetadataAndSearchRegistersSummaryLines() async throws {
+        let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nTEL:+1-555-010-9999\r\nEMAIL:ada@example.invalid\r\nEND:VCARD\r\n"
+        let cardData = Data(card.utf8)
+        let contactItem = MessageMediaAttachment(
+            id: "vcard-1",
+            reference: nil,
+            fileName: "ada.vcf",
+            mediaType: "text/vcard",
+            dim: nil,
+            localData: cardData
+        )
+        let loader = ConversationMediaLoader { _ in cardData }
+        let metadata = try #require(await loader.prefetchDocument(contactItem, isVisible: true, allowed: false))
+        #expect(metadata.size == cardData.count)
+        #expect(metadata.contactName == "Ada Lovelace")
+        #expect(metadata.contact?.phones == ["+1-555-010-9999"])
+        #expect(metadata.contact?.emails == ["ada@example.invalid"])
+
+        let search = ConversationSearchModel()
+        search.containsContact = { messageID, attachmentID in
+            messageID == "msg-1" && attachmentID == "vcard-1"
+        }
+        let preview = try #require(metadata.contact)
+        search.registerContactPreview(preview, for: "vcard-1", in: "msg-1")
+        #expect(search.displayedContactName(for: "vcard-1") == "Ada Lovelace")
+        #expect(search.displayedContactLabels(for: "vcard-1") == [
+            "Ada Lovelace",
+            "+1-555-010-9999",
+            "ada@example.invalid",
+        ])
     }
 
     @Test func documentRuntimeScopeNotifiesObserversWhenRuntimeSuspendsOrChangesAccountOrPhase() async throws {

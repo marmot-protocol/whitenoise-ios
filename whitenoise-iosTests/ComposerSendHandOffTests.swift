@@ -277,4 +277,103 @@ struct ComposerSendHandOffTests {
         #expect(surfacedErrors.count == 1)
         #expect(appState.activeToast != nil)
     }
+
+    @Test func rewrittenUploadDigestIsPreservedForDraftAndNonDraftSendsWithoutCachingUnstrippedBytes() async throws {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-ref"
+        let groupId = hex("aa")
+        let timelineStore = TimelineStore(appState: appState, groupIdHex: groupId)
+        let marmot = ComposerMarmotDouble()
+        let composer = ComposerModel(
+            appState: appState,
+            groupIdHex: groupId,
+            timelineStore: timelineStore,
+            marmotCalls: marmot.calls
+        )
+        composer.canSendMessages = { true }
+        composer.canSendMediaAttachments = { true }
+        var surfacedErrors: [String] = []
+        composer.onError = { surfacedErrors.append($0) }
+
+        let originalPhoto = MediaDraftAttachment(
+            fileName: "photo.jpg",
+            mediaType: "image/jpeg",
+            data: Data("jpeg-with-exif".utf8),
+            dim: "100x100"
+        )
+        let draftStrippedSha = String(repeating: "7", count: 64)
+        let draftRef = MediaAttachmentReferenceFfi(
+            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/draft")],
+            ciphertextSha256: hex("11"),
+            plaintextSha256: draftStrippedSha,
+            nonceHex: String(repeating: "2", count: 24),
+            fileName: "photo.jpg",
+            mediaType: "image/jpeg",
+            version: .v2,
+            sourceEpoch: 3,
+            dim: "100x100",
+            thumbhash: nil
+        )
+        let directStrippedSha = String(repeating: "8", count: 64)
+        let directRef = MediaAttachmentReferenceFfi(
+            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/direct")],
+            ciphertextSha256: hex("22"),
+            plaintextSha256: directStrippedSha,
+            nonceHex: String(repeating: "3", count: 24),
+            fileName: "photo.jpg",
+            mediaType: "image/jpeg",
+            version: .v2,
+            sourceEpoch: 3,
+            dim: "100x100",
+            thumbhash: nil
+        )
+        defer {
+            Task {
+                await MessageMediaCache.removeCachedData(forPlaintextHashes: [draftStrippedSha, directStrippedSha])
+            }
+        }
+
+        var draftSentRefs: [MediaAttachmentReferenceFfi] = []
+        marmot.uploadMedia = { _, _, request, token in
+            let ref = request.send ? directRef : draftRef
+            let acceptance = request.send
+                ? LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("dd"))
+                : nil
+            return MediaUploadSubmissionFfi(
+                upload: MediaUploadResultFfi(
+                    attachments: [MediaUploadAttachmentResultFfi(reference: ref, encryptedSizeBytes: 64)],
+                    sent: nil
+                ),
+                acceptance: acceptance
+            )
+        }
+        marmot.sendDraft = { _, _, attachments, token in
+            draftSentRefs = attachments
+            return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("cc"))
+        }
+
+        let revision = MessageDraftRevisionFfi(noPointer: .init())
+        await composer.sendMedia([originalPhoto], caption: "", draftRevision: revision)
+        #expect(draftSentRefs.map(\.plaintextSha256) == [draftStrippedSha])
+        #expect(await MessageMediaCache.cachedData(for: draftRef) == nil)
+
+        await composer.sendMedia([originalPhoto], caption: "", draftRevision: nil)
+        let directRecord = AppMessageRecordFfi(
+            messageIdHex: hex("dd"),
+            direction: "sent",
+            groupIdHex: groupId,
+            sender: hex("11"),
+            plaintext: "",
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 1,
+            receivedAt: 1
+        )
+        let directRowRefs = timelineStore.mediaProjections
+            .build(for: directRecord, ownerId: "msg:\(hex("dd"))")
+            .compactMap(\.reference?.plaintextSha256)
+        #expect(directRowRefs == [directStrippedSha])
+        #expect(await MessageMediaCache.cachedData(for: directRef) == nil)
+        #expect(surfacedErrors.isEmpty)
+    }
 }

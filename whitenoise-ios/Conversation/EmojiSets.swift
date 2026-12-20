@@ -205,6 +205,7 @@ final class EmojiSetLibrary {
     typealias Decode = @MainActor (Data, Int, CGFloat) async -> UIImage?
 
     private(set) var installedSets: [EmojiSetFfi] = []
+    private(set) var installedCoordinates: Set<String> = []
     /// Installed emoji in MDK's order: set install order, then set order.
     private(set) var installedEmoji: [InstalledCustomEmojiFfi] = []
     private(set) var hasLoadedInstalled = false
@@ -243,7 +244,7 @@ final class EmojiSetLibrary {
     /// Reads observed state before the unobserved scope check, so a view
     /// body that asks before the first load still updates after it.
     func isInstalled(_ coordinate: String) -> Bool {
-        let contains = installedSets.contains { $0.coordinate == coordinate }
+        let contains = installedCoordinates.contains(coordinate)
         return contains && scopeProvider() == scope
     }
 
@@ -272,6 +273,7 @@ final class EmojiSetLibrary {
             let (loadedSets, loadedEmoji) = try await (sets, emoji)
             guard currentScope() == scope else { return }
             installedSets = loadedSets
+            installedCoordinates = Set(loadedSets.map(\.coordinate))
             installedEmoji = loadedEmoji
             hasLoadedInstalled = true
         } catch {
@@ -313,7 +315,7 @@ final class EmojiSetLibrary {
         let query = search?.trimmingCharacters(in: .whitespacesAndNewlines)
         let found = try await calls.sets(scope.accountRef, false, query?.isEmpty == false ? query : nil)
         guard currentScope() == scope else { throw CancellationError() }
-        return EmojiSetPresentation.discoverable(found, installed: Set(installedSets.map(\.coordinate)))
+        return EmojiSetPresentation.discoverable(found, installed: installedCoordinates)
     }
 
     /// Sets the account's own emoji list points to. Text only.
@@ -321,7 +323,7 @@ final class EmojiSetLibrary {
         guard let scope = currentScope() else { throw CancellationError() }
         let list = try await calls.userList(scope.accountRef)
         guard currentScope() == scope else { throw CancellationError() }
-        return EmojiSetPresentation.suggestions(list, installed: Set(installedSets.map(\.coordinate)))
+        return EmojiSetPresentation.suggestions(list, installed: installedCoordinates)
     }
 
     func lookUp(_ input: String) async throws -> EmojiSetFfi {
@@ -355,7 +357,10 @@ final class EmojiSetLibrary {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self, self.controls[coordinate] === control else { return }
-                self.installProgress[coordinate] = control.progress()
+                let next = control.progress()
+                if self.installProgress[coordinate] != next {
+                    self.installProgress[coordinate] = next
+                }
             }
         }
         defer {
@@ -388,6 +393,7 @@ final class EmojiSetLibrary {
         if current != scope {
             scope = current
             installedSets = []
+            installedCoordinates = []
             installedEmoji = []
             hasLoadedInstalled = false
             loadingInstalled?.cancel()
@@ -438,6 +444,13 @@ final class EmojiSetImageStore {
         self.scopeProvider = scopeProvider
         self.calls = calls
         self.decode = decode
+    }
+
+    var currentScope: EmojiSetScope? { scopeProvider() }
+
+    func cachedImageIfSynced(_ source: Source, pixelSize: Int) -> UIImage? {
+        guard let scope, scopeProvider() == scope else { return nil }
+        return images[Key(scope: scope, source: source, pixelSize: pixelSize)]
     }
 
     func cached(_ source: Source, pixelSize: Int) -> UIImage? {

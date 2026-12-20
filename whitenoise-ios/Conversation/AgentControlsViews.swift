@@ -1376,6 +1376,7 @@ struct AgentSubagentThreadView: View {
 }
 
 private struct AgentSubagentThreadContent: View {
+    @Environment(AppState.self) private var appState
     let viewModel: ConversationViewModel
     let taskMessageIdHex: String
     let onOpenSessionControls: (AgentItemProjection) -> Void
@@ -1508,9 +1509,13 @@ private struct AgentSubagentThreadContent: View {
     private func threadRow(for item: TimelineItem) -> some View {
         if case .message(let record, _) = item.kind {
             if let projection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
+                let subagentSummary = projection.isSubagentTask
+                    ? viewModel.subagentThreadSummary(forTaskMessageId: projection.messageIdHex)
+                    : nil
                 AgentItemRow(
                     projection: projection,
                     timestamp: item.timestamp,
+                    formatGeneration: appState.markdownTimestampClock.formatGeneration,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: false,
                     isTwoPersonChat: viewModel.isTwoPersonChat,
@@ -1523,12 +1528,8 @@ private struct AgentSubagentThreadContent: View {
                         )
                     ),
                     answeredByName: viewModel.answeredByDisplayName(for: projection),
-                    subagentSummary: projection.isSubagentTask
-                        ? viewModel.subagentThreadSummary(forTaskMessageId: projection.messageIdHex)
-                        : nil,
-                    pendingForSubagentItem: { id in
-                        viewModel.agentInteractions.pendingRequest(forItemEventId: id)
-                    },
+                    subagentSummary: subagentSummary,
+                    pendingSubagentRequests: viewModel.agentInteractions.pendingRequests(for: subagentSummary),
                     onApproveChoice: { choice, target in
                         Task { await viewModel.sendAgentApprovalChoice(choice, for: target) }
                     },
@@ -1570,6 +1571,7 @@ private struct AgentSubagentThreadContent: View {
                         }
                     }()
                 )
+                .equatable()
             } else {
                 // Subagent words (kind 1111 comment) or human reply in thread.
                 let display = AgentSubagentReplyPresentation.display(

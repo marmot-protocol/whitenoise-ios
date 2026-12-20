@@ -53,6 +53,13 @@ nonisolated enum IdentityPresentation {
     struct Resolved: Equatable {
         let text: String
         let source: Source
+
+        func subtitleNpub(accountIdHex: String?, abbreviation: Abbreviation = .short) -> String? {
+            guard source == .name, let npub = IdentityPresentation.canonicalNpub(accountIdHex: accountIdHex) else {
+                return nil
+            }
+            return abbreviation.apply(npub)
+        }
     }
 
     /// The canonical lowercase npub for an account id, or nil when the value is
@@ -109,9 +116,8 @@ nonisolated enum IdentityPresentation {
         knownName: String? = nil,
         abbreviation: Abbreviation = .short
     ) -> String? {
-        guard resolve(accountIdHex: accountIdHex, knownName: knownName).source == .name,
-              let npub = canonicalNpub(accountIdHex: accountIdHex) else { return nil }
-        return abbreviation.apply(npub)
+        resolve(accountIdHex: accountIdHex, knownName: knownName)
+            .subtitleNpub(accountIdHex: accountIdHex, abbreviation: abbreviation)
     }
 
     static func text(

@@ -621,19 +621,24 @@ struct TimelineProjectionBoundaryTests {
         #expect(downloaded.referenceHashes.isEmpty)
     }
 
-    @Test func mediaUploadIntegrityDropsMismatchedReferences() async {
-        let acceptedData = Data([0x01, 0x02])
-        let rejectedData = Data([0x03, 0x04])
-        let acceptedReference = mediaReference(sourceEpoch: 7, plaintext: acceptedData)
-        let rejectedReference = mediaReference(sourceEpoch: 8, plaintext: Data([0xff]))
+    @Test func mediaUploadIntegrityKeepsRewrittenReferencesWithoutMarkingThemCacheable() async {
+        let unchangedData = Data([0x01, 0x02])
+        let rewrittenData = Data([0x03, 0x04])
+        let unchangedReference = mediaReference(sourceEpoch: 7, plaintext: unchangedData)
+        let rewrittenReference = mediaReference(sourceEpoch: 8, plaintext: Data([0xff]))
 
         let verified = await MediaUploadIntegrity.verifiedAttachments(
-            plaintexts: [acceptedData, rejectedData],
-            references: [acceptedReference, rejectedReference]
+            plaintexts: [unchangedData, rewrittenData],
+            references: [unchangedReference, rewrittenReference]
         )
 
-        #expect(verified.map(\.data) == [acceptedData])
-        #expect(verified.map(\.reference.plaintextSha256) == [acceptedReference.plaintextSha256])
+        #expect(verified.map(\.index) == [0, 1])
+        #expect(verified.map(\.data) == [unchangedData, rewrittenData])
+        #expect(verified.map(\.reference.plaintextSha256) == [
+            unchangedReference.plaintextSha256,
+            rewrittenReference.plaintextSha256,
+        ])
+        #expect(verified.map(\.matchesLocalPlaintext) == [true, false])
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)

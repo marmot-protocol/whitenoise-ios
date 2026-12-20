@@ -30,6 +30,8 @@ final class RecipientUserSearch {
     nonisolated deinit {}
 
     private(set) var results: [UserDirectorySearchResultFfi] = []
+    private(set) var candidates: [RecipientCandidate] = []
+    private(set) var candidatesVersion = 0
     private(set) var followedAccountIds: Set<String> = []
     private(set) var isSearching = false
     private(set) var isIncomplete = false
@@ -81,19 +83,13 @@ final class RecipientUserSearch {
         )
     }
 
-    var candidates: [RecipientCandidate] {
-        results.map {
-            RecipientCandidate(
-                accountIdHex: $0.accountIdHex.lowercased(),
-                npub: $0.npub,
-                lastActivityAt: 0,
-                directChatGroupIdHex: nil,
-                sharedChatCount: 0,
-                searchProfile: $0.profile,
-                searchRadius: $0.radius,
-                isFollowedBySearcher: Self.isFollowed($0, followedAccountIds: followedAccountIds, overrides: followStatusOverrides)
-            )
-        }
+    private nonisolated struct RankedResult {
+        let result: UserDirectorySearchResultFfi
+        let lowercasedAccountId: String
+        let isFollowed: Bool
+        let providerRank: Double
+        let qualityRank: Int
+        let fieldRank: Int
     }
 
     func update(
@@ -102,7 +98,8 @@ final class RecipientUserSearch {
         using appState: AppState
     ) {
         let query = Self.normalizedQuery(rawQuery)
-        resetForUpdate(query: query)
+        cancel()
+        activeQuery = query
 
         guard Self.shouldSearch(query: query, isIdentifierQuery: isIdentifierQuery),
               let accountIdHex = appState.activeAccount?.accountIdHex,
@@ -142,13 +139,13 @@ final class RecipientUserSearch {
                           self.requestIsCurrent(id: id, query: query),
                           !Task.isCancelled
                     else { return }
-                    self.followedAccountIds = self.applyingFollowStatusOverrides(
+                    let nextFollowed = self.applyingFollowStatusOverrides(
                         to: followedAccountIds
                     )
-                    self.results = Self.sortedUniqueResults(
-                        self.results,
-                        followedAccountIds: self.followedAccountIds, followStatusOverrides: self.followStatusOverrides
-                    )
+                    if nextFollowed != self.followedAccountIds {
+                        self.followedAccountIds = nextFollowed
+                    }
+                    self.applySortedResults(self.results)
                     self.finishFollowsRequest(id: id, query: query)
                 }
                 self.followsTask = followsTask
@@ -170,21 +167,6 @@ final class RecipientUserSearch {
         }
     }
 
-    private func resetForUpdate(query: String) {
-        task?.cancel()
-        followsTask?.cancel()
-        task = nil
-        followsTask = nil
-        requestID = nil
-        activeQuery = query
-        followStatusOverrides = [:]
-        results = []
-        followedAccountIds = []
-        isSearching = false
-        isIncomplete = false
-        didFail = false
-    }
-
     func retry(using appState: AppState) {
         update(query: activeQuery, isIdentifierQuery: false, using: appState)
     }
@@ -196,11 +178,15 @@ final class RecipientUserSearch {
         followsTask = nil
         requestID = nil
         followStatusOverrides = [:]
-        results = []
-        followedAccountIds = []
-        isSearching = false
-        isIncomplete = false
-        didFail = false
+        if !results.isEmpty { results = [] }
+        if !candidates.isEmpty {
+            candidates = []
+            candidatesVersion &+= 1
+        }
+        if !followedAccountIds.isEmpty { followedAccountIds = [] }
+        if isSearching { isSearching = false }
+        if isIncomplete { isIncomplete = false }
+        if didFail { didFail = false }
     }
 
     private func consume(
@@ -211,12 +197,10 @@ final class RecipientUserSearch {
         var aggregate: [UserDirectorySearchResultFfi] = []
         while !Task.isCancelled, let update = await subscription.nextUpdate() {
             guard requestIsCurrent(id: id, query: query), !Task.isCancelled else { return }
+            // Follow information can change the winning duplicate between updates.
             aggregate.append(contentsOf: update.newResults)
             aggregate = Self.applyingReplacements(update.updatedResults, to: aggregate)
-            results = Self.sortedUniqueResults(
-                aggregate,
-                followedAccountIds: followedAccountIds, followStatusOverrides: followStatusOverrides
-            )
+            applySortedResults(aggregate)
 
             switch update.trigger {
             case .radiusTimeout, .radiusTruncated:
@@ -270,10 +254,35 @@ final class RecipientUserSearch {
         } else {
             followedAccountIds.remove(accountIdHex)
         }
-        results = Self.sortedUniqueResults(
-            results,
-            followedAccountIds: followedAccountIds, followStatusOverrides: followStatusOverrides
+        applySortedResults(results)
+    }
+
+    private func applySortedResults(_ input: [UserDirectorySearchResultFfi]) {
+        let ranked = Self.rankedUniqueResults(
+            input,
+            followedAccountIds: followedAccountIds,
+            followStatusOverrides: followStatusOverrides
         )
+        let nextResults = ranked.map(\.result)
+        if nextResults != results {
+            results = nextResults
+        }
+        let nextCandidates = ranked.map { entry in
+            RecipientCandidate(
+                accountIdHex: entry.lowercasedAccountId,
+                npub: entry.result.npub,
+                lastActivityAt: 0,
+                directChatGroupIdHex: nil,
+                sharedChatCount: 0,
+                searchProfile: entry.result.profile,
+                searchRadius: entry.result.radius,
+                isFollowedBySearcher: entry.isFollowed
+            )
+        }
+        if nextCandidates != candidates {
+            candidates = nextCandidates
+            candidatesVersion &+= 1
+        }
     }
 
     private func applyingFollowStatusOverrides(to followedAccountIds: Set<String>) -> Set<String> {
@@ -312,43 +321,54 @@ final class RecipientUserSearch {
         followedAccountIds: Set<String> = [],
         followStatusOverrides: [String: Bool] = [:]
     ) -> [UserDirectorySearchResultFfi] {
-        let sorted = results.sorted {
-            let lhsFollowed = isFollowed($0, followedAccountIds: followedAccountIds, overrides: followStatusOverrides)
-            let rhsFollowed = isFollowed($1, followedAccountIds: followedAccountIds, overrides: followStatusOverrides)
-            if lhsFollowed != rhsFollowed {
-                return lhsFollowed
-            }
-            if $0.radius != $1.radius {
-                return $0.radius < $1.radius
-            }
-            let lhsProviderRank = $0.providerRank ?? -.infinity
-            let rhsProviderRank = $1.providerRank ?? -.infinity
-            if lhsProviderRank != rhsProviderRank {
-                return lhsProviderRank > rhsProviderRank
-            }
-            let lhsQuality = matchQualityRank($0.matchQuality)
-            let rhsQuality = matchQualityRank($1.matchQuality)
-            if lhsQuality != rhsQuality {
-                return lhsQuality < rhsQuality
-            }
-            let lhsField = matchedFieldRank($0.matchedField)
-            let rhsField = matchedFieldRank($1.matchedField)
-            if lhsField != rhsField {
-                return lhsField < rhsField
-            }
-            return $0.accountIdHex < $1.accountIdHex
-        }
-        var seen: Set<String> = []
-        return sorted.filter {
-            seen.insert($0.accountIdHex.lowercased()).inserted
-        }
+        rankedUniqueResults(
+            results,
+            followedAccountIds: followedAccountIds,
+            followStatusOverrides: followStatusOverrides
+        ).map(\.result)
     }
 
-    private nonisolated static func isFollowed(
-        _ result: UserDirectorySearchResultFfi, followedAccountIds: Set<String>, overrides: [String: Bool]
-    ) -> Bool {
-        let id = result.accountIdHex.lowercased()
-        return overrides[id] ?? (result.isFollowedBySearcher || followedAccountIds.contains(id))
+    private nonisolated static func rankedUniqueResults(
+        _ results: [UserDirectorySearchResultFfi],
+        followedAccountIds: Set<String>,
+        followStatusOverrides: [String: Bool]
+    ) -> [RankedResult] {
+        let ranked = results.map { result in
+            let lowercasedId = result.accountIdHex.lowercased()
+            let followed = followStatusOverrides[lowercasedId]
+                ?? (result.isFollowedBySearcher || followedAccountIds.contains(lowercasedId))
+            return RankedResult(
+                result: result,
+                lowercasedAccountId: lowercasedId,
+                isFollowed: followed,
+                providerRank: result.providerRank ?? -.infinity,
+                qualityRank: matchQualityRank(result.matchQuality),
+                fieldRank: matchedFieldRank(result.matchedField)
+            )
+        }
+        let sorted = ranked.sorted { lhs, rhs in
+            if lhs.isFollowed != rhs.isFollowed {
+                return lhs.isFollowed
+            }
+            if lhs.result.radius != rhs.result.radius {
+                return lhs.result.radius < rhs.result.radius
+            }
+            if lhs.providerRank != rhs.providerRank {
+                return lhs.providerRank > rhs.providerRank
+            }
+            if lhs.qualityRank != rhs.qualityRank {
+                return lhs.qualityRank < rhs.qualityRank
+            }
+            if lhs.fieldRank != rhs.fieldRank {
+                return lhs.fieldRank < rhs.fieldRank
+            }
+            return lhs.result.accountIdHex < rhs.result.accountIdHex
+        }
+        var seen: Set<String> = []
+        seen.reserveCapacity(sorted.count)
+        return sorted.filter {
+            seen.insert($0.lowercasedAccountId).inserted
+        }
     }
 
     private nonisolated static func normalizedQuery(_ query: String) -> String {

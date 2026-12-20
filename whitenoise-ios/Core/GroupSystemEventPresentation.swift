@@ -117,22 +117,46 @@ nonisolated enum GroupSystemEventPresentation {
         seconds == 0 ? L10n.string("Off") : retentionDurationText(seconds: seconds, locale: locale)
     }
 
+    private struct RetentionDurationFormatterKey: Hashable, Sendable {
+        let locale: Locale
+        let calendarIdentifier: Calendar.Identifier
+        let timeZoneIdentifier: String
+        let unitsStyleRawValue: Int
+    }
+
+    private static let retentionDurationFormatters = BoundedFormatterCache<
+        RetentionDurationFormatterKey,
+        DateComponentsFormatter
+    >()
+
     static func retentionDurationText(
         seconds: UInt64,
         locale: Locale = AppLanguage.currentLocale,
         calendar: Calendar = .autoupdatingCurrent,
         unitsStyle: DateComponentsFormatter.UnitsStyle = .full
     ) -> String {
-        let formatter = DateComponentsFormatter()
-        var localizedCalendar = calendar
-        localizedCalendar.locale = locale
-        formatter.calendar = localizedCalendar
-        formatter.allowedUnits = [.day, .hour, .minute, .second]
-        formatter.unitsStyle = unitsStyle
-        formatter.maximumUnitCount = 2
+        let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+        let key = RetentionDurationFormatterKey(
+            locale: locale,
+            calendarIdentifier: calendar.identifier,
+            timeZoneIdentifier: calendar.timeZone.identifier,
+            unitsStyleRawValue: unitsStyle.rawValue
+        )
         let clamped = min(seconds, UInt64(Int.max))
-        return formatter.string(from: elapsedDurationComponents(seconds: clamped))
-            ?? fallbackRetentionDuration(seconds: clamped, locale: locale)
+        let components = elapsedDurationComponents(seconds: clamped)
+        let formatted = retentionDurationFormatters.withFormatter(for: key) {
+            let formatter = DateComponentsFormatter()
+            var localizedCalendar = calendar
+            localizedCalendar.locale = locale
+            formatter.calendar = localizedCalendar
+            formatter.allowedUnits = [.day, .hour, .minute, .second]
+            formatter.unitsStyle = unitsStyle
+            formatter.maximumUnitCount = 2
+            return formatter
+        } use: { formatter in
+            formatter.string(from: components)
+        }
+        return formatted ?? fallbackRetentionDuration(seconds: clamped, locale: locale)
     }
 
     /// Retention is an exact elapsed duration, not a wall-clock interval.

@@ -988,6 +988,326 @@ struct ConversationDraftStoreBindingTests {
             #expect(draftTokens == [staged.clientToken, staged.clientToken, staged.clientToken])
         }
     }
+
+    @Test func draftConflictReconciliationAllowsSafeRebaseAndPreservesCompetingEdits() {
+        func content(
+            _ text: String,
+            reply: String? = nil,
+            attachments: [SelectedMessageDraftAttachmentFfi] = []
+        ) -> SelectedMessageDraftContentFfi {
+            SelectedMessageDraftContentFfi(
+                groupIdHex: "group",
+                content: text,
+                replyToMessageIdHex: reply,
+                mediaAttachments: attachments,
+                createdAtMs: 1,
+                updatedAtMs: 2
+            )
+        }
+        let file = MediaDraftAttachment(
+            id: "att-1",
+            fileName: "doc.txt",
+            mediaType: "text/plain",
+            data: Data("hello".utf8),
+            dim: nil
+        )
+        let storedFile = SelectedMessageDraftAttachmentFfi(
+            id: file.id,
+            fileName: file.fileName,
+            mediaType: file.mediaType,
+            plaintextSize: UInt64(file.data.count),
+            dim: nil,
+            thumbhash: nil,
+            durationSeconds: nil,
+            waveformSamples: [],
+            fileBacked: false
+        )
+        let localSnapshot = ConversationDraftSnapshot(
+            canonicalText: "local edit",
+            replyToMessageIdHex: hex("11"),
+            mediaAttachments: [file]
+        )
+
+        // Authoritatively empty saved draft (e.g. consumed by send): delete is already satisfied, save retries once.
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("before"),
+            fresh: nil,
+            intent: .delete(keepsSavedFiles: false)
+        ) == .alreadySatisfied)
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("before"),
+            fresh: nil,
+            intent: .save(localSnapshot, keepsSavedFiles: false)
+        ) == .retryOnFresh)
+
+        // Identical saved content under a bumped revision: safe single retry.
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("base", reply: hex("11"), attachments: [storedFile]),
+            fresh: content("base", reply: hex("11"), attachments: [storedFile]),
+            intent: .save(localSnapshot, keepsSavedFiles: false)
+        ) == .retryOnFresh)
+
+        // Fresh state already matches the pending save exactly (when not keeping unnamed files).
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("base"),
+            fresh: content("local edit", reply: hex("11"), attachments: [storedFile]),
+            intent: .save(localSnapshot, keepsSavedFiles: false)
+        ) == .alreadySatisfied)
+
+        // Competing text, reply target, or attachment changes must surface a genuine conflict.
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("base"),
+            fresh: content("other device edit"),
+            intent: .save(localSnapshot, keepsSavedFiles: false)
+        ) == .conflict)
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("base", reply: hex("11")),
+            fresh: content("base", reply: hex("22")),
+            intent: .save(localSnapshot, keepsSavedFiles: false)
+        ) == .conflict)
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("base"),
+            fresh: content("base", attachments: [storedFile]),
+            intent: .save(localSnapshot, keepsSavedFiles: false)
+        ) == .conflict)
+        #expect(ConversationDraftConflictReconciliation.decide(
+            previous: content("base"),
+            fresh: content("other device edit"),
+            intent: .delete(keepsSavedFiles: false)
+        ) == .conflict)
+    }
+
+    @Test func acceptedSendWithFailedPostSendRefreshClearsStaleRevisionForSequentialSends() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "DraftPostSendRefreshTests.\(UUID())"))
+            let store = ConversationDraftStore(
+                legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            )
+            let state = AppState.test(
+                client: client,
+                conversationDraftStore: store,
+                accountDefaults: defaults,
+                erasureDefaults: defaults,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Sequential send recovery did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Sequential Sends",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+
+            // First message: claim revision and accept in MDK, then suspend the runtime
+            // before finishSend runs so post-send selectedMessageDraft refresh fails.
+            let first = textSnapshot("first message")
+            let firstRevision = try await store.prepareSend(first, accountRef: account.label, groupIdHex: groupIdHex)
+            _ = try await ComposerMarmotCalls.live.sendDraft(
+                state,
+                account.label,
+                firstRevision,
+                [],
+                UUID().uuidString
+            )
+            await state.runtimeLifecycle.startRuntimeSuspension().value
+            await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: true)
+
+            // Runtime resumes: typing and sending the second message must not hit a stale revision conflict.
+            await state.runtimeLifecycle.startForegroundActivation().value
+            let second = ConversationDraftSnapshot(
+                canonicalText: "second message",
+                replyToMessageIdHex: hex("aa"),
+                mediaAttachments: []
+            )
+            store.setDraft(second, accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            #expect(store.conflictedKeys.isEmpty)
+            let secondRevision = try await store.prepareSend(second, accountRef: account.label, groupIdHex: groupIdHex)
+            _ = try await ComposerMarmotCalls.live.sendDraft(
+                state,
+                account.label,
+                secondRevision,
+                [],
+                UUID().uuidString
+            )
+            await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: true)
+            #expect(store.conflictedKeys.isEmpty)
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
+        }
+    }
+
+    @Test func staleRevisionReconcilesWhenAuthoritativeDraftIsEmptyAndSurfacesGenuineCompetingEdits() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "DraftReconcileTests.\(UUID())"))
+            let store = ConversationDraftStore(
+                legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            )
+            let state = AppState.test(
+                client: client,
+                conversationDraftStore: store,
+                accountDefaults: defaults,
+                erasureDefaults: defaults,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Draft reconciliation did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Reconcile",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let key = ConversationDraftKey(accountRef: account.label, groupIdHex: groupIdHex)
+
+            // 1. Seed a saved draft so the store caches its revision, then clear it directly in MDK.
+            store.setDraft(textSnapshot("initial"), accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            let current = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+            _ = try await client.clearMessageDraftIfRevision(accountRef: account.label, revision: current.revision)
+
+            // Saving a new draft with reply & inline attachment against the stale cached revision
+            // must reconcile silently because MDK's authoritative saved draft is empty.
+            let attachment = MediaDraftAttachment(
+                id: UUID().uuidString,
+                fileName: "note.txt",
+                mediaType: "text/plain",
+                data: Data("inline".utf8),
+                dim: nil
+            )
+            let next = ConversationDraftSnapshot(
+                canonicalText: "fresh draft",
+                replyToMessageIdHex: hex("bb"),
+                mediaAttachments: [attachment]
+            )
+            store.setDraft(next, accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            #expect(store.conflictedKeys.isEmpty)
+            let saved = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+            #expect(saved.draft?.content == "fresh draft")
+            #expect(saved.draft?.replyToMessageIdHex == hex("bb"))
+            #expect(saved.draft?.mediaAttachments.map(\.id) == [attachment.id])
+
+            // Clearing a draft that MDK already cleared must also settle without a conflict.
+            _ = try await client.clearMessageDraftIfRevision(accountRef: account.label, revision: saved.revision)
+            store.removeDraft(accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            #expect(store.conflictedKeys.isEmpty)
+
+            // 2. Genuine competing edit: save a competing draft directly in MDK while the store holds an older revision.
+            store.setDraft(textSnapshot("base draft"), accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            let base = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+            _ = try await client.saveMessageDraftIfRevision(
+                accountRef: account.label,
+                revision: base.revision,
+                snapshot: textSnapshot("competing edit from another device")
+            )
+
+            store.setDraft(textSnapshot("my local edit"), accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            #expect(store.conflictedKeys.contains(key))
+            // Competing draft in MDK must NOT be overwritten.
+            #expect(
+                try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content
+                    == "competing edit from another device"
+            )
+
+            // 3. Transient failure during resolveConflict (suspended runtime) keeps the conflict latched and recoverable.
+            await state.runtimeLifecycle.startRuntimeSuspension().value
+            await #expect(throws: Error.self) {
+                try await store.resolveConflict(accountRef: account.label, groupIdHex: groupIdHex, keepLocal: true)
+            }
+            #expect(store.conflictedKeys.contains(key))
+
+            // 4. Retrying "Keep my draft" once runtime is back clears the conflict, writes local draft,
+            // and allows immediate prepareSend without a second conflict.
+            await state.runtimeLifecycle.startForegroundActivation().value
+            try await store.resolveConflict(accountRef: account.label, groupIdHex: groupIdHex, keepLocal: true)
+            #expect(!store.conflictedKeys.contains(key))
+            #expect(
+                try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content
+                    == "my local edit"
+            )
+            let claimed = try await store.prepareSend(
+                textSnapshot("my local edit"),
+                accountRef: account.label,
+                groupIdHex: groupIdHex
+            )
+            _ = try await ComposerMarmotCalls.live.sendDraft(
+                state,
+                account.label,
+                claimed,
+                [],
+                UUID().uuidString
+            )
+            await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: true)
+            #expect(store.conflictedKeys.isEmpty)
+
+            // 5. "Use saved draft" discards the pending local edit and adopts the saved version.
+            store.setDraft(textSnapshot("second base"), accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            let secondBase = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+            _ = try await client.saveMessageDraftIfRevision(
+                accountRef: account.label,
+                revision: secondBase.revision,
+                snapshot: textSnapshot("saved version wins")
+            )
+            store.setDraft(textSnapshot("discard me"), accountRef: account.label, groupIdHex: groupIdHex)
+            await store.flush()
+            #expect(store.conflictedKeys.contains(key))
+
+            try await store.resolveConflict(accountRef: account.label, groupIdHex: groupIdHex, keepLocal: false)
+            #expect(!store.conflictedKeys.contains(key))
+            #expect(await store.snapshot(accountRef: account.label, groupIdHex: groupIdHex)?.canonicalText == "saved version wins")
+
+            // 6. Send-time conflict (composer emptied, submitted snapshot pending in store):
+            // resolving with keepLocal: true must save the submitted draft without clearing it.
+            let thirdBase = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+            _ = try await client.saveMessageDraftIfRevision(
+                accountRef: account.label,
+                revision: thirdBase.revision,
+                snapshot: textSnapshot("remote edit before send")
+            )
+            store.beginQueuedSend(accountRef: account.label, groupIdHex: groupIdHex)
+            await #expect(throws: MarmotKitError.MessageDraftRevisionConflict) {
+                _ = try await store.prepareSend(
+                    textSnapshot("submitted text"),
+                    accountRef: account.label,
+                    groupIdHex: groupIdHex
+                )
+            }
+            #expect(store.conflictedKeys.contains(key))
+            try await store.resolveConflict(accountRef: account.label, groupIdHex: groupIdHex, keepLocal: true)
+            #expect(!store.conflictedKeys.contains(key))
+            #expect(
+                try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft?.content
+                    == "submitted text"
+            )
+        }
+    }
+
+    private func textSnapshot(_ text: String) -> ConversationDraftSnapshot {
+        ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: [])
+    }
 }
 
 @MainActor

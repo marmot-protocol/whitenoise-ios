@@ -6,6 +6,7 @@ import MarmotKit
 struct NativePushDisableCoordinator {
     let setNativePushEnabled: (Bool) async throws -> NotificationSettingsFfi
     let clearPushRegistration: () async throws -> Void
+    let restorePushRegistration: () async -> Void
 
     func disable() async throws -> NotificationSettingsFfi {
         let disabledSettings = try await setNativePushEnabled(false)
@@ -13,7 +14,9 @@ struct NativePushDisableCoordinator {
             try await clearPushRegistration()
             return disabledSettings
         } catch {
-            _ = try? await setNativePushEnabled(true)
+            if (try? await setNativePushEnabled(true)) != nil {
+                await restorePushRegistration()
+            }
             throw error
         }
     }
@@ -71,18 +74,10 @@ nonisolated enum NativePushRelayHintPolicy {
 nonisolated enum NotificationPresentationRuntimeGate {
     static func canPresent(
         isTaskCancelled: Bool,
-        isAppSceneActive: Bool,
-        runtimeSuspendedForBackground: Bool,
-        isRuntimeSuspending: Bool,
-        isSigningOut: Bool,
-        hasRuntimeClient: Bool
+        canUseLiveRuntime: Bool,
+        isSigningOut: Bool
     ) -> Bool {
-        !isTaskCancelled
-            && isAppSceneActive
-            && !runtimeSuspendedForBackground
-            && !isRuntimeSuspending
-            && !isSigningOut
-            && hasRuntimeClient
+        !isTaskCancelled && canUseLiveRuntime && !isSigningOut
     }
 }
 
@@ -161,6 +156,7 @@ protocol NotificationCoordinatorHost: AnyObject {
     var client: MarmotClient? { get }
     var notifications: AppNotifications { get }
     var isAppSceneActive: Bool { get }
+    var canUseLiveRuntime: Bool { get }
     var runtimeSuspendedForBackground: Bool { get }
     var isRuntimeSuspendingForNotificationCoordinator: Bool { get }
     var isSigningOutForNotificationCoordinator: Bool { get }
@@ -358,11 +354,8 @@ final class NotificationCoordinator {
     private func canPresentRuntimeNotificationUpdate(host: NotificationCoordinatorHost) -> Bool {
         NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: Task.isCancelled,
-            isAppSceneActive: host.isAppSceneActive,
-            runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
-            isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator,
-            isSigningOut: host.isSigningOutForNotificationCoordinator,
-            hasRuntimeClient: host.client != nil
+            canUseLiveRuntime: host.canUseLiveRuntime,
+            isSigningOut: host.isSigningOutForNotificationCoordinator
         )
     }
 
@@ -386,9 +379,7 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> Bool {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
-              !host.runtimeSuspendedForBackground,
-              !host.isRuntimeSuspendingForNotificationCoordinator,
+              host.canUseLiveRuntime,
               let client = host.client
         else { return false }
         let now = ContinuousClock.now
@@ -418,9 +409,7 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> Bool {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
-              !host.runtimeSuspendedForBackground,
-              !host.isRuntimeSuspendingForNotificationCoordinator,
+              host.canUseLiveRuntime,
               let client = host.client
         else { return true }
         return await client.localNotificationsEnabledForPresentation(accountRef: accountRef)
@@ -431,9 +420,7 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> [String: String] {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
-              !host.runtimeSuspendedForBackground,
-              !host.isRuntimeSuspendingForNotificationCoordinator,
+              host.canUseLiveRuntime,
               let client = host.client
         else { return [:] }
         return await mentionNameRead.read(client, update)
@@ -476,9 +463,10 @@ final class NotificationCoordinator {
     @discardableResult
     func setLocalNotificationsEnabled(
         _ enabled: Bool,
+        accountRef: String? = nil,
         host: NotificationCoordinatorHost
     ) async throws -> NotificationSettingsFfi {
-        guard let accountRef = host.activeAccountRef else {
+        guard let accountRef = accountRef ?? host.activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
         if enabled {
@@ -492,10 +480,11 @@ final class NotificationCoordinator {
     @discardableResult
     func setNativePushEnabled(
         _ enabled: Bool,
+        accountRef: String? = nil,
         host: NotificationCoordinatorHost
     ) async throws -> NotificationSettingsFfi {
         Self.tracePushToggle(enabled ? "enable.begin" : "disable.begin")
-        guard let accountRef = host.activeAccountRef else {
+        guard let accountRef = accountRef ?? host.activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
 
@@ -564,9 +553,20 @@ final class NotificationCoordinator {
                 Self.tracePushToggle("disable.registration.clear.begin")
                 _ = try await marmot.clearPushRegistration(accountRef: accountRef)
                 Self.tracePushToggle("disable.registration.clear.end")
+            },
+            // Awaited locally via the tracked foreground registration task so
+            // sign-out and suspension can still cancel and drain the restore.
+            restorePushRegistration: { [self, host] in
+                await self.restoreNativePushRegistration(host: host)
             }
         )
         return try await coordinator.disable()
+    }
+
+    func restoreNativePushRegistration(host: NotificationCoordinatorHost) async {
+        Self.tracePushToggle("disable.rollback.registration.begin")
+        await scheduleNativePushRegistrationIfEnabled(host: host)?.value
+        Self.tracePushToggle("disable.rollback.registration.end")
     }
 
     private static func tracePushToggle(_ stage: String) {
@@ -575,30 +575,38 @@ final class NotificationCoordinator {
         #endif
     }
 
+    /// Applies first-time notification defaults for a newly activated profile.
+    /// Returns `true` once the authorization outcome has been persisted so
+    /// callers clear any pending-defaults retry intent only after completion.
+    /// Does not roll `nativePushEnabled` back on registration sync errors; the
+    /// normal foreground push sync retries and surfaces attention state instead.
+    @discardableResult
     func enableNotificationsByDefault(
         for accountRef: String,
         host: NotificationCoordinatorHost
-    ) async {
+    ) async -> Bool {
         do {
             await cancelNativePushRegistrationTask()
+            try Task.checkCancellation()
             let granted = try await host.notifications.requestAuthorization()
             try Task.checkCancellation()
+            let client = try host.currentMarmotClient()
             guard granted else {
-                _ = try? await host.currentMarmotClient()
-                    .setLocalNotificationsEnabled(accountRef: accountRef, enabled: false)
-                return
+                _ = try await client.setLocalNotificationsEnabled(accountRef: accountRef, enabled: false)
+                return true
             }
 
-            _ = try await host.currentMarmotClient()
-                .setLocalNotificationsEnabled(accountRef: accountRef, enabled: true)
+            _ = try await client.setLocalNotificationsEnabled(accountRef: accountRef, enabled: true)
             try Task.checkCancellation()
 
-            guard NativePushServerConfig.current() != nil else { return }
+            guard NativePushServerConfig.current() != nil else { return true }
             host.notifications.registerForRemoteNotifications()
-            _ = try await enableNativePush(accountRef: accountRef, host: host)
+            _ = try await client.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)
+            return true
         } catch {
             // Notification defaults are best-effort: account activation should
-            // still succeed if iOS permission or push registration is blocked.
+            // still succeed if iOS permission or preference persistence fails.
+            return false
         }
     }
 
@@ -635,14 +643,17 @@ final class NotificationCoordinator {
         // An account exit interrupted by suspension leaves push off for a
         // profile that stayed; turn it back on before choosing accounts.
         await host.restorePendingNativePush()
+        guard !Task.isCancelled else { return }
         let accountRefs = await nativePushEnabledAccountRefs(host: host)
-        guard !accountRefs.isEmpty,
+        guard !Task.isCancelled,
+              !accountRefs.isEmpty,
               NativePushServerConfig.current() != nil
         else { return }
 
         if NativePushRegistrationPolicy.shouldRequestRemoteToken(
             accountRefs: accountRefs,
-            currentToken: host.notifications.apnsTokenHex
+            currentToken: host.notifications.apnsTokenHex,
+            hasRegistrationError: host.notifications.lastRegistrationError != nil
         ) {
             await host.notifications.registerForRemoteNotificationsIfAuthorized()
         }
@@ -684,16 +695,17 @@ final class NotificationCoordinator {
         }
     }
 
-    func scheduleNativePushRegistrationIfEnabled(host: NotificationCoordinatorHost) {
+    @discardableResult
+    func scheduleNativePushRegistrationIfEnabled(host: NotificationCoordinatorHost) -> Task<Void, Never>? {
         guard NativePushRegistrationScheduleGate.canSchedule(
             isAppSceneActive: host.isAppSceneActive,
             runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
             isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator,
             isSigningOut: host.isSigningOutForNotificationCoordinator
-        ) else { return }
+        ) else { return nil }
         let previousTask = nativePushRegistrationTask
         previousTask?.cancel()
-        nativePushRegistrationTask = Task { [weak self, weak host] in
+        let task = Task { [weak self, weak host] in
             // Drain the prior (now-cancelled) registration task before starting
             // a fresh sync so overlapping per-account upsertPushRegistration FFI
             // writes cannot run concurrently. The per-account loop only checks
@@ -704,6 +716,8 @@ final class NotificationCoordinator {
             guard let self, let host else { return }
             await self.syncNativePushRegistrationIfEnabled(host: host)
         }
+        nativePushRegistrationTask = task
+        return task
     }
 
     func cancelNativePushRegistrationTaskWithoutAwaiting() {
@@ -762,6 +776,9 @@ final class NotificationCoordinator {
         connectivityRestored: Bool = false
     ) {
         connectivityRestoredPending = connectivityRestoredPending || connectivityRestored
+        if connectivityRestored {
+            scheduleNativePushRegistrationIfEnabled(host: host)
+        }
         guard connectivityCatchUpTask == nil else { return }
         let id = UUID()
         connectivityCatchUpTaskID = id

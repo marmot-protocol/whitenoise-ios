@@ -661,6 +661,82 @@ struct LockdownModeTests {
         #expect(fallbackCalls == 0)
     }
 
+    @Test func avatarExplicitFallbackNeedsManualRevealMatrix() {
+        func asset(
+            availability: AvatarAvailabilityFfi = .missing,
+            acquisition: AvatarAcquisitionStateFfi? = .heldForPolicy
+        ) -> AvatarAssetFfi {
+            AvatarAssetFfi(
+                target: "profile:abc",
+                reference: availability == .ready || availability == .stale ? "ref" : nil,
+                availability: availability,
+                acquisition: acquisition,
+                contentRevision: 1,
+                byteCount: availability == .ready || availability == .stale ? 64 : 0
+            )
+        }
+
+        // Uncached `.heldForPolicy` avatar in non-mixed scope needs a manual tap to load.
+        #expect(AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(availability: .missing, acquisition: .heldForPolicy),
+            hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+        #expect(AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(availability: .invalidated, acquisition: .heldForPolicy),
+            hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+
+        // Cached bytes already render; never overlay a reveal badge on a visible photo.
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(availability: .ready, acquisition: .heldForPolicy),
+            hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(availability: .stale, acquisition: .heldForPolicy),
+            hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+
+        // Already revealed, mixed-scope auto-fallback, missing fallback URL, held chat,
+        // or Lockdown-disallowed scope (handled by Lockdown reveal itself) return false.
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
+            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: true
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(), hasFallbackSource: false, usesMixedAvatarFallback: false
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: false, isManuallyRevealed: false,
+            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: false, requestsAssets: true, isManuallyRevealed: false,
+            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+
+        // Non-policy acquisition states (automatic MDK fetch or blocked accounts) never offer reveal.
+        for acquisition: AvatarAcquisitionStateFfi? in [.idle, .queued, .fetching, .retryScheduled, .blocked, .heldForBlockedAccount, nil] {
+            #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+                allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+                asset: asset(availability: .missing, acquisition: acquisition),
+                hasFallbackSource: true, usesMixedAvatarFallback: false
+            ))
+        }
+        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
+            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
+            asset: nil, hasFallbackSource: true, usesMixedAvatarFallback: false
+        ))
+    }
+
     @Test func customEmojiStoreAllowsFetchWhenLockdownAttachmentScopeIsEnabled() async throws {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

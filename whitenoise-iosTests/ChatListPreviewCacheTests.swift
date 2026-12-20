@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 @testable import whitenoise_ios
 @testable import MarmotKit
@@ -163,6 +165,164 @@ struct ChatListPreviewCacheTests {
             activeAccountIdHex: "self",
             senderName: { _ in "Fallback" }
         ) == ChatRowPreviewPresentation(prefix: nil, body: "hello"))
+    }
+
+    @Test func groupPreviewSkipsSenderNameFallbackWhenProjectedSenderDisplayNameIsPresent() {
+        let withProjectedName = ChatsListViewModel.Item(
+            row: row(lastMessage: preview(senderDisplayName: " Alice ")),
+            avatarURL: nil,
+            title: "Room",
+            isDirectMessage: false
+        )
+        var senderNameCalls = 0
+
+        let projected = ChatRow.previewPresentation(
+            for: withProjectedName,
+            activeAccountIdHex: "self",
+            senderName: { _ in
+                senderNameCalls += 1
+                return "Fallback"
+            }
+        )
+
+        #expect(projected == ChatRowPreviewPresentation(prefix: "Alice", body: "hello"))
+        #expect(senderNameCalls == 0)
+
+        let withBlankProjectedName = ChatsListViewModel.Item(
+            row: row(lastMessage: preview(senderDisplayName: "   ")),
+            avatarURL: nil,
+            title: "Room",
+            isDirectMessage: false
+        )
+        let fallback = ChatRow.previewPresentation(
+            for: withBlankProjectedName,
+            activeAccountIdHex: "self",
+            senderName: { _ in
+                senderNameCalls += 1
+                return "Fallback"
+            }
+        )
+
+        #expect(fallback == ChatRowPreviewPresentation(prefix: "Fallback", body: "hello"))
+        #expect(senderNameCalls == 1)
+    }
+
+    @Test func unchangedPresentedSnapshotReusesItemsAndRebuildsOnChanges() throws {
+        let appState = AppState.test()
+        let owner = hex("01")
+        let mentioned = hex("ab")
+        let bech32 = try #require(NostrProfileReference.npub(fromAccountIdHex: mentioned))
+        appState.accountStore.accounts = [
+            AccountSummaryFfi(label: "owner", accountIdHex: owner, localSigning: true, signedOut: false, running: true)
+        ]
+        appState.activeAccountRef = "owner"
+
+        let suite = "ChatListPreviewCacheTests.Mute.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = ChatsListViewModel(
+            appState: appState,
+            muteSnapshot: { ChatMuteStore.notifyModeSnapshot(defaults: defaults) }
+        )
+
+        let tokens = MarkdownDocumentFfi(blocks: [
+            .paragraph(inlines: [
+                .text(content: "ping "),
+                .nostrMention(entity: MarkdownNostrEntityFfi(hrp: .npub, bech32: bech32)),
+            ]),
+        ], truncated: false)
+        let rowA = row(
+            groupIdHex: hex("a1"),
+            title: "Élodie Room",
+            lastMessage: preview(messageIdHex: hex("b1"), plaintext: "fallback", contentTokens: tokens)
+        )
+        let rowB = row(
+            groupIdHex: hex("a2"),
+            title: "Second Room",
+            lastMessage: preview(messageIdHex: hex("b2"), plaintext: "fallback", contentTokens: tokens)
+        )
+
+        func makePresented(_ row: ChatListRowFfi, avatarAsset: AvatarAssetFfi? = nil) -> PresentedChatRowFfi {
+            PresentedChatRowFfi(
+                row: row,
+                presentation: ConversationPresentationFfi(
+                    title: .literal(text: row.title),
+                    avatar: .placeholder(stableSeed: row.groupIdHex, source: .groupFallback),
+                    titleSource: .group,
+                    avatarSource: .groupFallback,
+                    peerId: nil,
+                    resolution: .lastKnown
+                ),
+                avatarAsset: avatarAsset
+            )
+        }
+
+        let version = PresentationVersionFfi(accountStoreEpoch: Data([1]), revision: 1)
+        let initialSnapshot = PresentedChatListSnapshotFfi(
+            rows: [makePresented(rowA), makePresented(rowB)],
+            presentationVersion: version
+        )
+        model.applyPresentedSnapshot(initialSnapshot)
+        let initialRevision = model.visibleRowsRevision
+        let initialPreviewA = try #require(model.item(groupIdHex: rowA.groupIdHex)?.previewText)
+        let initialHaystackA = try #require(model.item(groupIdHex: rowA.groupIdHex)?.searchHaystack)
+        #expect(initialPreviewA.hasPrefix("ping @npub1"))
+        #expect(ChatListSearch.matches(query: "elodie room", in: initialHaystackA))
+
+        // No-op snapshot reuses items without firing observation changes on itemByGroupId.
+        let observedChanges = Mutex(0)
+        withObservationTracking {
+            _ = model.item(groupIdHex: rowA.groupIdHex)
+        } onChange: {
+            observedChanges.withLock { $0 += 1 }
+        }
+        model.applyPresentedSnapshot(initialSnapshot)
+        #expect(observedChanges.withLock { $0 } == 0)
+        #expect(model.visibleRowsRevision == initialRevision)
+
+        // Avatar-only backfill updates avatarAsset while preserving previewText and search haystack.
+        let readyAsset = AvatarAssetFfi(
+            target: "avatar-a",
+            reference: "ref-a",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 1,
+            byteCount: 64
+        )
+        let backfilledSnapshot = PresentedChatListSnapshotFfi(
+            rows: [makePresented(rowA, avatarAsset: readyAsset), makePresented(rowB)],
+            presentationVersion: version
+        )
+        model.applyPresentedSnapshot(backfilledSnapshot)
+        #expect(model.item(groupIdHex: rowA.groupIdHex)?.avatarAsset == readyAsset)
+        #expect(model.item(groupIdHex: rowA.groupIdHex)?.previewText == initialPreviewA)
+        #expect(model.item(groupIdHex: rowA.groupIdHex)?.searchHaystack == initialHaystackA)
+        #expect(model.visibleRowsRevision != initialRevision)
+
+        // Mute state changes invalidate reuse even when the presented snapshot is identical.
+        ChatMuteStore.setMuted(true, accountIdHex: owner, groupIdHex: rowA.groupIdHex, defaults: defaults)
+        model.applyPresentedSnapshot(backfilledSnapshot)
+        #expect(model.item(groupIdHex: rowA.groupIdHex)?.isMuted == true)
+        #expect(model.item(groupIdHex: rowB.groupIdHex)?.isMuted == false)
+
+        // Profile refresh invalidates reuse on the next snapshot.
+        appState.seedDiscoveredProfile(profileMetadata(displayName: "Alice"), forAccountIdHex: mentioned)
+        model.applyPresentedSnapshot(backfilledSnapshot)
+        #expect(model.item(groupIdHex: rowA.groupIdHex)?.previewText == "ping @Alice")
+        #expect(model.item(groupIdHex: rowB.groupIdHex)?.previewText == "ping @Alice")
+
+        // Model another chat's deadline crossing before the mute update refreshes the list.
+        ChatMuteStore.setTimedMute(until: .now.addingTimeInterval(3600), accountIdHex: owner,
+                                   groupIdHex: rowB.groupIdHex, defaults: defaults)
+        model.applyPresentedSnapshot(backfilledSnapshot)
+        #expect(model.item(groupIdHex: rowB.groupIdHex)?.isMuted == true)
+        ChatMuteStore.setTimedMute(until: .now.addingTimeInterval(-1), accountIdHex: owner,
+                                   groupIdHex: rowB.groupIdHex, defaults: defaults)
+        ChatMuteStore.setMuted(false, accountIdHex: owner, groupIdHex: rowA.groupIdHex, defaults: defaults)
+        model.refreshDisplayProjections()
+        #expect(model.item(groupIdHex: rowA.groupIdHex)?.isMuted == false)
+        #expect(model.item(groupIdHex: rowB.groupIdHex)?.isMuted == false)
     }
 
     @Test func mediaOnlyGroupPreviewShowsAttachmentLabelAndIcon() {

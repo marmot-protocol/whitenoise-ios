@@ -69,6 +69,24 @@ nonisolated struct MessageClusterPresentation: Equatable, Hashable {
     )
 }
 
+/// Adjacent rows usually share a calendar day. Use a half-open interval
+/// so midnight starts a new day even across daylight saving transitions.
+nonisolated struct TimelineDayLookup {
+    let calendar: Calendar
+    private var interval: DateInterval?
+
+    init(calendar: Calendar) {
+        self.calendar = calendar
+    }
+
+    mutating func start(for timestamp: UInt64) -> Date {
+        let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        if let interval, date >= interval.start, date < interval.end { return interval.start }
+        interval = calendar.dateInterval(of: .day, for: date)
+        return interval?.start ?? calendar.startOfDay(for: date)
+    }
+}
+
 nonisolated enum MessageClusterProjection {
     static let maximumGap: UInt64 = 5 * 60
 
@@ -90,6 +108,7 @@ nonisolated enum MessageClusterProjection {
         var result: [String: MessageClusterPresentation] = [:]
         result.reserveCapacity(timeline.count)
         var previous: PreviousMessage?
+        var days = TimelineDayLookup(calendar: calendar)
 
         for item in timeline {
             guard case .message(let record, _) = item.kind,
@@ -103,8 +122,7 @@ nonisolated enum MessageClusterProjection {
             let outgoing = MessageOwnership.isMine(
                 direction: record.direction, sender: record.sender, myAccountId: myAccountId
             )
-            let date = Date(timeIntervalSince1970: TimeInterval(item.timestamp))
-            let day = calendar.startOfDay(for: date)
+            let day = days.start(for: item.timestamp)
             let continuesPrevious: Bool
             if let previous, historyImportBoundaries[item.id] == nil {
                 continuesPrevious = previous.sender == record.sender

@@ -49,22 +49,36 @@ struct NativePushRegistrationPolicyTests {
         #expect(enabled == ["account-a"])
     }
 
-    @Test func remoteTokenIsRequestedOnlyWhenEnabledAccountsLackAToken() {
+    @Test func remoteTokenIsRequestedWhenEnabledAccountsLackATokenOrRegistrationFailed() {
         #expect(NativePushRegistrationPolicy.shouldRequestRemoteToken(
             accountRefs: ["account-a"],
-            currentToken: nil
+            currentToken: nil,
+            hasRegistrationError: false
         ))
         #expect(NativePushRegistrationPolicy.shouldRequestRemoteToken(
             accountRefs: ["account-a"],
-            currentToken: ""
+            currentToken: "",
+            hasRegistrationError: false
         ))
         #expect(!NativePushRegistrationPolicy.shouldRequestRemoteToken(
             accountRefs: ["account-a"],
-            currentToken: "abc123"
+            currentToken: "abc123",
+            hasRegistrationError: false
+        ))
+        #expect(NativePushRegistrationPolicy.shouldRequestRemoteToken(
+            accountRefs: ["account-a"],
+            currentToken: "abc123",
+            hasRegistrationError: true
         ))
         #expect(!NativePushRegistrationPolicy.shouldRequestRemoteToken(
             accountRefs: [],
-            currentToken: nil
+            currentToken: nil,
+            hasRegistrationError: false
+        ))
+        #expect(!NativePushRegistrationPolicy.shouldRequestRemoteToken(
+            accountRefs: [],
+            currentToken: nil,
+            hasRegistrationError: true
         ))
     }
 

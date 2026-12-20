@@ -3,6 +3,7 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var timelineSearchQuery: String?
     @Entry var messageTextIsOutgoing = false
+    @Entry var showsCodeBlockCopyButton = true
 }
 
 extension AttributedString {
@@ -30,8 +31,12 @@ private enum TimelineMatchAttribute: AttributedStringKey {
 enum TimelineTextMark: TextAttribute {
     case mention, search
 
+    static func containsMarks(_ value: AttributedString) -> Bool {
+        value.runs.contains { $0[TimelineMatchAttribute.self] == true || $0[MarkdownMentionAttribute.self] == true }
+    }
+
     static func text(_ value: AttributedString, emoji: CustomEmojiInlineContext = .none) -> Text {
-        guard value.runs.contains(where: { $0[TimelineMatchAttribute.self] == true || $0[MarkdownMentionAttribute.self] == true }) else {
+        guard containsMarks(value) else {
             return CustomEmojiTextComposer.text(value, context: emoji)
         }
         if !emoji.isEmpty {
@@ -126,13 +131,11 @@ struct TimelineSearchText: View {
 /// `ScrollView`, no `maxWidth: .infinity`) or every markdown bubble balloons
 /// to the timeline's full width.
 struct MarkdownMessageView: View {
-    @Environment(\.timelineSearchQuery) private var searchQuery
-    @Environment(\.messageTextIsOutgoing) private var isOutgoing
-    @Environment(\.customEmojiInline) private var customEmoji
     let blocks: [MarkdownDisplayBlock]
     var quoteBar: Color = .accentColor
     var indentDepth: Int = 0
     var spacing: CGFloat = 8
+    var containsTimestamps: Bool = true
 
     /// Quote-bar chrome stops accumulating past this depth so deeply nested
     /// content doesn't march off the right edge of a narrow bubble; the
@@ -142,45 +145,57 @@ struct MarkdownMessageView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            ForEach(blocks.indices, id: \.self) { index in
-                blockView(blocks[index])
+        if blocks.count == 1, case .paragraph = blocks[0] {
+            blockView(blocks[0])
+        } else {
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(blocks.indices, id: \.self) { index in
+                    blockView(blocks[index])
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder
     private func blockView(_ block: MarkdownDisplayBlock) -> some View {
+        MarkdownBlockView(
+            block: block,
+            quoteBar: quoteBar,
+            indentDepth: indentDepth,
+            spacing: spacing,
+            containsTimestamps: containsTimestamps
+        )
+    }
+}
+
+private struct MarkdownBlockView: View {
+    @Environment(\.timelineSearchQuery) private var searchQuery
+    @Environment(\.messageTextIsOutgoing) private var isOutgoing
+    @Environment(\.customEmojiInline) private var customEmoji
+    let block: MarkdownDisplayBlock
+    let quoteBar: Color
+    let indentDepth: Int
+    let spacing: CGFloat
+    let containsTimestamps: Bool
+
+    var body: some View {
         switch block {
         case .paragraph(let text), .heading(let text):
             MarkdownLinkText(text.highlightingTimelineMatches(searchQuery))
                 .fixedSize(horizontal: false, vertical: true)
-                .modifier(MarkdownTimestampAccessibility(text: text))
+                .modifier(MarkdownTimestampAccessibility(text: text, enabled: containsTimestamps))
 
         case .codeBlock(let code, let language):
-            VStack(alignment: .leading, spacing: 6) {
-                if let language {
-                    TimelineSearchText(language)
-                        .lineLimit(1)
-                        .font(.caption2.weight(.medium))
-                        .opacity(0.7)
-                }
-                TimelineTextMark.text(code.highlightingTimelineMatches(searchQuery), emoji: customEmoji)
-                    .textRenderer(TimelineTextRenderer())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(6)
-            .background(MessageBubblePalette.foreground(isFromMe: isOutgoing).opacity(isOutgoing ? 0.12 : 0.06),
-                        in: .rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius))
+            MarkdownCodeBlockView(code: code, language: language)
 
         case .blockQuote(let nested):
-            if Self.isIndentFrozen(at: indentDepth) {
+            if MarkdownMessageView.isIndentFrozen(at: indentDepth) {
                 MarkdownMessageView(
                     blocks: nested,
                     quoteBar: quoteBar,
                     indentDepth: indentDepth + 1,
-                    spacing: spacing
+                    spacing: spacing,
+                    containsTimestamps: containsTimestamps
                 )
             } else {
                 HStack(alignment: .top, spacing: 7) {
@@ -191,7 +206,8 @@ struct MarkdownMessageView: View {
                         blocks: nested,
                         quoteBar: quoteBar,
                         indentDepth: indentDepth + 1,
-                        spacing: spacing
+                        spacing: spacing,
+                        containsTimestamps: containsTimestamps
                     )
                     .layoutPriority(1)
                 }
@@ -224,7 +240,8 @@ struct MarkdownMessageView: View {
                 blocks: item.blocks,
                 quoteBar: quoteBar,
                 indentDepth: indentDepth + 1,
-                spacing: 2
+                spacing: 2,
+                containsTimestamps: containsTimestamps
             )
             .layoutPriority(1)
         }
@@ -247,6 +264,56 @@ struct MarkdownMessageView: View {
     }
 }
 
+/// Compact fenced/indented code block (or math block) inside a message bubble.
+/// Uses a trailing overlay instead of `Spacer` so short blocks never balloon
+/// the bubble horizontally (see `MarkdownMessageView` width discipline).
+private struct MarkdownCodeBlockView: View {
+    @Environment(\.timelineSearchQuery) private var searchQuery
+    @Environment(\.messageTextIsOutgoing) private var isOutgoing
+    @Environment(\.customEmojiInline) private var customEmoji
+    @Environment(\.showsCodeBlockCopyButton) private var showsCopyButton
+    let code: AttributedString
+    let language: String?
+
+    var body: some View {
+        let rawCode = String(code.characters)
+        let canCopy = showsCopyButton && !rawCode.isEmpty
+        let foreground = MessageBubblePalette.foreground(isFromMe: isOutgoing)
+        VStack(alignment: .leading, spacing: 6) {
+            if let language {
+                TimelineSearchText(language)
+                    .lineLimit(1)
+                    .font(.caption2.weight(.medium))
+                    .opacity(0.7)
+                    .frame(minHeight: canCopy ? 20 : nil, alignment: .leading)
+                    .padding(.trailing, canCopy ? 28 : 0)
+            }
+            TimelineTextMark.text(code.highlightingTimelineMatches(searchQuery), emoji: customEmoji)
+                .textRenderer(TimelineTextRenderer())
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.trailing, canCopy && language == nil ? 28 : 0)
+        }
+        .padding(8)
+        .overlay(alignment: .topTrailing) {
+            if canCopy {
+                WNCopyButton(value: rawCode, accessibilityTitle: L10n.string("Copy")) { copied in
+                    WNCopyIcon(copied: copied)
+                        .font(.caption)
+                        .foregroundStyle(foreground.opacity(copied ? 1.0 : 0.7))
+                        .frame(width: 28, height: 28)
+                        .animation(.default, value: copied)
+                        // Expand the hit area to 44x44 without changing the code block's layout.
+                        .contentShape(Rectangle().inset(by: -8))
+                }
+                .buttonStyle(.plain)
+                .padding(2)
+            }
+        }
+        .background(foreground.opacity(isOutgoing ? 0.12 : 0.06),
+                    in: .rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius))
+    }
+}
+
 /// VoiceOver hears a timestamp as displayed ("in 5 minutes"); the absolute
 /// instant is offered as custom content. SwiftUI `Text` has no per-run
 /// replacement label, and Foundation's accessibility attributes only adjust
@@ -254,8 +321,8 @@ struct MarkdownMessageView: View {
 private struct MarkdownTimestampAccessibility: ViewModifier {
     let descriptions: [String]
 
-    init(text: AttributedString) {
-        descriptions = MarkdownTimestampDescriptionAttribute.descriptions(in: text)
+    init(text: AttributedString, enabled: Bool) {
+        descriptions = enabled ? MarkdownTimestampDescriptionAttribute.descriptions(in: text) : []
     }
 
     @ViewBuilder

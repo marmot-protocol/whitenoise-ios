@@ -25,6 +25,18 @@ struct AccountMediaLibraryView: View {
         count: 3
     )
 
+    private struct FilterChatsTaskID: Equatable {
+        let scope: AccountAttachmentScope?
+        let itemsSignature: [String]
+    }
+
+    private func filterChatsTaskID(scope: AccountAttachmentScope?) -> FilterChatsTaskID {
+        FilterChatsTaskID(
+            scope: scope,
+            itemsSignature: chatsViewModel?.items.map { "\($0.id)|\($0.title)|\($0.isArchived)" } ?? []
+        )
+    }
+
     var body: some View {
         let availability = AccountAttachmentScope.Availability(appState)
         let scope = availability.readable
@@ -100,16 +112,13 @@ struct AccountMediaLibraryView: View {
         }
         .task(id: availability) {
             if activeDownloaderScope != scope {
-                await downloader.stopAndDrain()
                 activeDownloaderScope = nil
+                await downloader.stopAndDrain()
             }
             guard !Task.isCancelled else { return }
             if let scope {
                 activeDownloaderScope = scope
                 downloader.resume()
-                if let chatsViewModel {
-                    filterChats = await chatsViewModel.allChatFilterItems()
-                }
             }
             await model.load(using: appState)
             guard scope != nil else { return }
@@ -118,11 +127,11 @@ struct AccountMediaLibraryView: View {
                 await model.refreshVersion(using: appState)
             }
         }
-        .onChange(of: chatsViewModel?.items.map { "\($0.id)|\($0.title)|\($0.isArchived)" }) { _, _ in
-            guard scope != nil, let chatsViewModel else { return }
-            Task {
-                filterChats = await chatsViewModel.allChatFilterItems()
-            }
+        .task(id: filterChatsTaskID(scope: scope)) {
+            guard let scope, let chatsViewModel else { return }
+            let loaded = await chatsViewModel.allChatFilterItems()
+            guard !Task.isCancelled, AccountAttachmentScope(appState: appState) == scope else { return }
+            filterChats = loaded
         }
         .onChange(of: appState.activeAccountRef) { _, _ in
             selectedMessageTarget = nil
