@@ -1305,13 +1305,14 @@ final class AppState {
                     kind: .notificationPreviews
                 ))
             }
+            let clearedPreviews = await LinkPreviewLoader.eraseCaches()
             let clearedDecryptedMedia = await MessageMediaCache.purgeAllDecryptedMedia()
             await RemoteAvatarImageLoader.clearCachesAndDrain()
             await GroupAvatarImageLoader.clearCachesAndDrain()
             let clearedProfileAvatars = await RemoteAvatarDiskCache.shared.removeAll()
             let clearedGroupAvatars = await RemoteAvatarDiskCache.groupShared.removeAll()
             let clearedGroupThumbnails = await RemoteAvatarDiskCache.groupThumbnailShared.removeAll()
-            if !clearedDecryptedMedia || !clearedProfileAvatars || !clearedGroupAvatars || !clearedGroupThumbnails {
+            if !clearedPreviews || !clearedDecryptedMedia || !clearedProfileAvatars || !clearedGroupAvatars || !clearedGroupThumbnails {
                 localCleanupFailures.append(WipeFailureItem(
                     subject: nil,
                     reason: L10n.string("Some decrypted media may remain on this device."),
@@ -1565,6 +1566,9 @@ final class AppState {
             await runtimeLifecycle.prepareForAppErasure()
             _ = try? await attachmentPolicyTail?.value
             await attachmentPolicyBridge.revokeAndDetach(client: erasingClient)
+            guard await LinkPreviewLoader.eraseCaches() else {
+                throw ForegroundRuntimeMutationError.runtimeUnavailable
+            }
             let stored = try await erasingClient.listAccounts()
             for account in stored {
                 _ = try? await erasingClient.marmot.clearPushRegistration(accountRef: account.label)
@@ -1625,7 +1629,6 @@ final class AppState {
             MediaQualityStore.setQuality(.standard)
             RemoteGIFLoadingStore.shared.resetToDefault()
             LinkPreviewSettingsStore.shared.resetToDefault()
-            LinkPreviewLoader.clearCaches()
             await notifications.drainNotificationCenterMutations()
             notifications.resetScheduledQuickReactionState()
             if let bundleID = Bundle.main.bundleIdentifier {

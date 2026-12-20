@@ -1527,11 +1527,12 @@ struct MessageBubble: View {
                             }
                         }
                     } else {
-                        if let previewURL {
-                            LinkPreviewCard(url: previewURL, isFromMe: isFromMe) {
+                        if let previewURL, let accountID = appState.activeAccount?.accountIdHex {
+                            let key = LinkPreviewLoader.Key(accountID: accountID, url: previewURL)
+                            LinkPreviewCard(key: key, isFromMe: isFromMe) {
                                 _ = handleMessageLink(previewURL)
                             }
-                            .id(previewURL)
+                            .id(key)
                         }
                         messageBodyText(
                             hasReply: replyPreview != nil,

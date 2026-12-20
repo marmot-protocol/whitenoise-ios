@@ -5,24 +5,24 @@ extension EnvironmentValues {
 }
 
 struct LinkPreviewCard: View {
-    let url: URL
+    let key: LinkPreviewLoader.Key
     let isFromMe: Bool
     let onOpen: () -> Void
 
     @Environment(\.timelineRowVisibility) private var rowVisibility
     private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @Environment(\.timelinePreviewSearch) private var previewSearch
-    @Environment(\.displayScale) private var displayScale
     @State private var metadata: LinkPreviewMetadata?
     @State private var image: UIImage?
     @State private var imageFailed = false
-    @State private var cardWidth: CGFloat = 0
 
-    init(url: URL, isFromMe: Bool, onOpen: @escaping () -> Void) {
-        self.url = url
+    init(key: LinkPreviewLoader.Key, isFromMe: Bool, onOpen: @escaping () -> Void) {
+        self.key = key
         self.isFromMe = isFromMe
         self.onOpen = onOpen
-        _metadata = State(initialValue: LinkPreviewLoader.cachedMetadata(for: url) ?? nil)
+        let cached = LinkPreviewLoader.cachedMetadata(for: key)
+        _metadata = State(initialValue: cached)
+        _image = State(initialValue: cached?.imageURL.flatMap { LinkPreviewLoader.cachedImage(for: key.image($0)) })
     }
 
     var body: some View {
@@ -32,14 +32,13 @@ struct LinkPreviewCard: View {
                     LinkPreviewCardContent(
                         title: metadata.title,
                         summary: metadata.summary,
-                        host: LinkPreviewCardContent.host(for: url),
+                        host: LinkPreviewCardContent.host(for: key.url),
                         image: image,
                         showsImageSlot: metadata.imageURL != nil && !imageFailed,
                         isFromMe: isFromMe
                     )
                 }
                 .buttonStyle(.plain)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cardWidth = $0 }
                 .padding(.horizontal, MessageBubbleReplyLayout.cardOuterInset)
                 .padding(.top, MessageBubbleReplyLayout.cardOuterInset)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -48,7 +47,7 @@ struct LinkPreviewCard: View {
             }
         }
         .onChange(of: metadata) { _, _ in previewSearch?.refreshAfterSearchableContentChange() }
-        .task(id: LinkPreviewTaskID(url: url, isVisible: isTimelineRowVisible, cardWidth: cardWidth)) {
+        .task(id: isTimelineRowVisible) {
             guard isTimelineRowVisible else { return }
             await load()
         }
@@ -56,25 +55,21 @@ struct LinkPreviewCard: View {
 
     private func load() async {
         if metadata == nil {
-            guard let loaded = try? await LinkPreviewLoader.metadata(for: url) else { return }
+            guard let loaded = try? await LinkPreviewLoader.metadata(for: key) else { return }
             metadata = loaded
         }
-        guard image == nil, !imageFailed, cardWidth > 0, let imageURL = metadata?.imageURL else { return }
-        let maxPixelSize = Int((cardWidth * displayScale).rounded(.up))
+        guard image == nil, !imageFailed, let imageURL = metadata?.imageURL else { return }
         do {
-            image = try await LinkPreviewLoader.image(for: imageURL, maxPixelSize: maxPixelSize, scale: displayScale)
+            image = try await LinkPreviewLoader.image(for: key.image(imageURL))
         } catch {
             if !(error is CancellationError), !Task.isCancelled { imageFailed = true }
         }
     }
 }
 
-private struct LinkPreviewTaskID: Equatable {
-    let url: URL
-    let isVisible: Bool
-    let cardWidth: CGFloat
-}
-
 #Preview {
-    LinkPreviewCard(url: URL(string: "https://example.com/article")!, isFromMe: false) {}
+    LinkPreviewCard(
+        key: .init(accountID: "preview", url: URL(string: "https://example.com/article")!),
+        isFromMe: false
+    ) {}
 }
