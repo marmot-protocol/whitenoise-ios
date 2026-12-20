@@ -136,6 +136,10 @@ nonisolated struct NotificationServiceWakeEnvironment: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     var sleep: @MainActor @Sendable (Duration) async throws -> Void
     var submitAdditionalPresentation: @MainActor @Sendable (LocalNotificationPresentation, _ applicationBadgeCount: Int?) -> Void
+    var contentionRetryDelays: [Duration] = NotificationServiceTimeoutPolicy.runtimeOwnershipContentionRetryDelays
+    var contentionRetrySleep: @MainActor @Sendable (Duration) async throws -> Void = { duration in
+        try await Task.sleep(for: duration)
+    }
 
     static let live = Self(
         makeRuntime: { try LiveNotificationServiceWakeRuntime() },
@@ -675,7 +679,10 @@ private final class NotificationServiceWakeSession {
         }
 
         do {
-            let runtime = try environment.makeRuntime()
+            guard let runtime = try await openRuntime() else {
+                finish()
+                return
+            }
             activeRuntime = runtime
             onRuntimeOpened(runtimeReleaseBarrier)
             // Before `start()` opens accounts, whose recorders keep the source they open with.
@@ -803,6 +810,37 @@ private final class NotificationServiceWakeSession {
         }
 
         finish()
+    }
+
+    private func openRuntime() async throws -> (any NotificationServiceWakeRuntime)? {
+        var attempt = 0
+        while true {
+            guard !Task.isCancelled, !expirationInProgress, delivery.isPending else {
+                return nil
+            }
+            do {
+                return try environment.makeRuntime()
+            } catch let error as MarmotKitError where error.isRuntimeOwnershipContention {
+                guard attempt < environment.contentionRetryDelays.count else {
+                    throw error
+                }
+                let delay = environment.contentionRetryDelays[attempt]
+                attempt += 1
+                let elapsed = wakeStartedAt.duration(to: environment.now())
+                guard NotificationServiceTimeoutPolicy.canRetryRuntimeOwnershipContention(
+                    delay: delay,
+                    proactiveBudget: environment.proactiveBudget,
+                    elapsed: elapsed
+                ) else {
+                    throw error
+                }
+                do {
+                    try await environment.contentionRetrySleep(delay)
+                } catch is CancellationError {
+                    return nil
+                }
+            }
+        }
     }
 
     private func continueCollection(using runtime: any NotificationServiceWakeRuntime) async -> Bool {

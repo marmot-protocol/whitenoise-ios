@@ -114,6 +114,227 @@ struct NotificationServiceWakeCoordinatorTests {
         #expect(shutdown1Done < created2)
     }
 
+    /// Regression for #1607: an APNs wake arriving while the main app is
+    /// draining its runtime on `.background` hits `RuntimeBusy` briefly and
+    /// should retry within the wake budget instead of immediately falling back.
+    @Test func wakeCoordinatorRetriesRuntimeOwnershipContentionBeforeDecorating() async throws {
+        let events = WakeEventLog()
+        let delivered = TestLatch()
+        var deliveredContents: [UNNotificationContent] = []
+        var makeAttempts = 0
+        var recordedDelays: [Duration] = []
+
+        let update = notificationUpdate(
+            notificationKey: "after-contention-retry",
+            senderName: "Alice",
+            previewText: "Arrived during suspend drain",
+            timestampMs: 2_500
+        )
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                makeAttempts += 1
+                if makeAttempts <= 2 {
+                    throw MarmotKitError.RuntimeBusy
+                }
+                return FakeNotificationServiceWakeRuntime(
+                    id: makeAttempts,
+                    events: events,
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(
+                            status: .newData,
+                            notifications: [update],
+                            error: nil
+                        )
+                    }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            contentionRetrySleep: { delay in
+                recordedDelays.append(delay)
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "retry-wake", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { content in
+            deliveredContents.append(content)
+            delivered.signal()
+        }
+
+        try await delivered.wait()
+
+        #expect(makeAttempts == 3)
+        #expect(recordedDelays == Array(NotificationServiceTimeoutPolicy.runtimeOwnershipContentionRetryDelays.prefix(2)))
+        #expect(deliveredContents.count == 1)
+        #expect(deliveredContents.first?.title == "Alice")
+        #expect(deliveredContents.first?.body == "Arrived during suspend drain")
+    }
+
+    @Test func wakeCoordinatorStopsContentionRetryWhenBudgetExhaustedAndFallsBack() async throws {
+        let delivered = TestLatch()
+        var deliveredContents: [UNNotificationContent] = []
+        var makeAttempts = 0
+        var retrySleeps = 0
+        let clock = Mutex(ContinuousClock.now)
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                makeAttempts += 1
+                throw MarmotKitError.RuntimeBusy
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: .milliseconds(1_250),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            contentionRetryDelays: [.milliseconds(100), .milliseconds(200), .milliseconds(400)],
+            contentionRetrySleep: { delay in
+                retrySleeps += 1
+                clock.withLock { $0 += delay }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let request = UNNotificationRequest(identifier: "budget-wake", content: UNNotificationContent(), trigger: nil)
+        coordinator.didReceive(request, ownerID: UUID()) { content in
+            deliveredContents.append(content)
+            delivered.signal()
+        }
+
+        try await delivered.wait()
+
+        // Remaining budget starts at 1250ms; only the 100ms sleep leaves >1000ms
+        // remaining (1150ms), while the 200ms sleep would dip below 1000ms.
+        #expect(retrySleeps == 1)
+        #expect(makeAttempts == 2)
+        #expect(deliveredContents.count == 1)
+        #expect(deliveredContents.first?.userInfo[LocalNotificationProjection.deliveryDispositionKey] as? String
+            == LocalNotificationProjection.fallbackDisposition)
+    }
+
+    @Test func wakeCoordinatorCancelsContentionRetryWhenReplacedByNewerWake() async throws {
+        let events = WakeEventLog()
+        let retrySleepEntered = TestLatch()
+        let retrySleepCancelled = TestLatch()
+        let wake1Delivered = TestLatch()
+        let wake2Delivered = TestLatch()
+        var wake1Contents: [UNNotificationContent] = []
+        var wake2Contents: [UNNotificationContent] = []
+        var makeAttempts = 0
+
+        let wake2Update = notificationUpdate(
+            notificationKey: "wake-2-after-cancel",
+            senderName: "Bob",
+            previewText: "Delivered on wake 2",
+            timestampMs: 3_000
+        )
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                makeAttempts += 1
+                if makeAttempts == 1 {
+                    throw MarmotKitError.RuntimeBusy
+                }
+                return FakeNotificationServiceWakeRuntime(
+                    id: makeAttempts,
+                    events: events,
+                    onCollect: { _ in
+                        BackgroundNotificationCollectionFfi(
+                            status: .newData,
+                            notifications: [wake2Update],
+                            error: nil
+                        )
+                    }
+                )
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            contentionRetrySleep: { _ in
+                retrySleepEntered.signal()
+                try await withTaskCancellationHandler {
+                    try await parkUntilCancelled()
+                } onCancel: {
+                    retrySleepCancelled.signal()
+                }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        let owner = UUID()
+        coordinator.didReceive(
+            UNNotificationRequest(identifier: "wake-1", content: UNNotificationContent(), trigger: nil),
+            ownerID: owner
+        ) { content in
+            wake1Contents.append(content)
+            wake1Delivered.signal()
+        }
+        try await retrySleepEntered.wait()
+
+        coordinator.didReceive(
+            UNNotificationRequest(identifier: "wake-2", content: UNNotificationContent(), trigger: nil),
+            ownerID: owner
+        ) { content in
+            wake2Contents.append(content)
+            wake2Delivered.signal()
+        }
+
+        try await retrySleepCancelled.wait()
+        try await wake1Delivered.wait()
+        try await wake2Delivered.wait()
+
+        #expect(makeAttempts == 2)
+        #expect(wake1Contents.first?.userInfo[LocalNotificationProjection.deliveryDispositionKey] as? String
+            == LocalNotificationProjection.fallbackDisposition)
+        #expect(wake2Contents.first?.title == "Bob")
+    }
+
+    @Test func wakeCoordinatorDoesNotRetryNonContentionRuntimeErrors() async throws {
+        let delivered = TestLatch()
+        var makeAttempts = 0
+        var retrySleeps = 0
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                makeAttempts += 1
+                throw MarmotKitError.StorageClosed(details: "closed")
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            contentionRetrySleep: { _ in
+                retrySleeps += 1
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        coordinator.didReceive(
+            UNNotificationRequest(identifier: "non-contention", content: UNNotificationContent(), trigger: nil),
+            ownerID: UUID()
+        ) { _ in
+            delivered.signal()
+        }
+
+        try await delivered.wait()
+
+        #expect(makeAttempts == 1)
+        #expect(retrySleeps == 0)
+    }
+
     @Test func wakeCoordinatorCancelsActiveWakeOneAndClosesItsRuntimeBeforeWakeTwoOpens() async throws {
         let events = WakeEventLog()
         let wake1StartEntered = TestLatch()

@@ -71,14 +71,12 @@ nonisolated enum NativePushRelayHintPolicy {
 nonisolated enum NotificationPresentationRuntimeGate {
     static func canPresent(
         isTaskCancelled: Bool,
-        isAppSceneActive: Bool,
         runtimeSuspendedForBackground: Bool,
         isRuntimeSuspending: Bool,
         isSigningOut: Bool,
         hasRuntimeClient: Bool
     ) -> Bool {
         !isTaskCancelled
-            && isAppSceneActive
             && !runtimeSuspendedForBackground
             && !isRuntimeSuspending
             && !isSigningOut
@@ -358,7 +356,6 @@ final class NotificationCoordinator {
     private func canPresentRuntimeNotificationUpdate(host: NotificationCoordinatorHost) -> Bool {
         NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: Task.isCancelled,
-            isAppSceneActive: host.isAppSceneActive,
             runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
             isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator,
             isSigningOut: host.isSigningOutForNotificationCoordinator,
@@ -386,7 +383,6 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> Bool {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
               !host.runtimeSuspendedForBackground,
               !host.isRuntimeSuspendingForNotificationCoordinator,
               let client = host.client
@@ -418,7 +414,6 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> Bool {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
               !host.runtimeSuspendedForBackground,
               !host.isRuntimeSuspendingForNotificationCoordinator,
               let client = host.client
@@ -431,7 +426,6 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> [String: String] {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
               !host.runtimeSuspendedForBackground,
               !host.isRuntimeSuspendingForNotificationCoordinator,
               let client = host.client

@@ -51,6 +51,25 @@ nonisolated enum NotificationServiceTimeoutPolicy {
     /// Minimum remaining proactive budget required before starting the optional
     /// aggregate SQLite badge scan, leaving margin for terminal storage closure.
     static let minimumBadgeScanRemainingBudget: Duration = .seconds(6)
+    /// Bounded backoff when `makeRuntime()` briefly contends with the main
+    /// app's background suspension drain releasing `.marmot-runtime.lock`.
+    static let runtimeOwnershipContentionRetryDelays: [Duration] = [
+        .milliseconds(100),
+        .milliseconds(200),
+        .milliseconds(400),
+        .milliseconds(800),
+    ]
+    /// Minimum remaining proactive budget that must survive after a contention
+    /// backoff sleep so the wake still has room to start, collect, and close.
+    static let minimumContentionRetryRemainingBudget: Duration = .seconds(1)
+
+    static func canRetryRuntimeOwnershipContention(
+        delay: Duration,
+        proactiveBudget: Duration = proactiveExpirationDelay,
+        elapsed: Duration
+    ) -> Bool {
+        proactiveBudget - elapsed > delay + minimumContentionRetryRemainingBudget
+    }
 
     /// Bounds `collectNotificationsAfterWake`'s wait window to what remains of
     /// `proactiveBudget` after prior-runtime draining and runtime startup,
