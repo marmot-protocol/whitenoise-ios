@@ -3007,6 +3007,87 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    @Test func connectivityRestoredRetriesApnsRegistrationAndPushSyncIndependentlyOfCatchUp() async throws {
+        let registrarCalls = Mutex(0)
+        let notifications = grantedNotifications(remoteNotificationRegistrar: {
+            registrarCalls.withLock { $0 += 1 }
+        })
+        let catchUp = NotificationCatchUpStub()
+        let seeded = try await readyAppStateWithCreatedIdentities(
+            notifications: notifications,
+            catchUp: catchUp
+        )
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.nativePushEnabled == true
+                && appState.pendingNotificationDefaults.accountRefs.isEmpty
+                && registrarCalls.withLock { $0 } >= 1
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+
+        // 1. Offline APNs failure left no token; reconnect must retry APNs
+        // registration even while an older catch-up is still blocked/failing.
+        notifications.recordRegistrationFailure(URLError(.notConnectedToInternet))
+        registrarCalls.withLock { $0 = 0 }
+
+        let catchUpPaused = TestLatch()
+        let catchUpRelease = TestLatch()
+        defer { catchUpRelease.signal() }
+        let pauseCatchUp = PauseOnce()
+        catchUp.onCatchUp = {
+            if await pauseCatchUp.take() {
+                catchUpPaused.signal()
+                try await catchUpRelease.wait()
+            }
+            throw ForegroundRuntimeMutationError.runtimeUnavailable
+        }
+
+        appState.scheduleConnectivityCatchUp(connectivityRestored: false)
+        try await catchUpPaused.wait()
+        #expect(registrarCalls.withLock { $0 } == 0)
+
+        appState.scheduleConnectivityCatchUp(connectivityRestored: true)
+        try await eventually { registrarCalls.withLock { $0 } == 1 }
+
+        catchUpRelease.signal()
+        try await eventually { !appState.isConnectivityCatchUpInProgress }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+
+        // 2. With a cached APNs token and missing MDK registration (e.g. a
+        // prior offline upsert failure), reconnect must re-sync registration
+        // without re-requesting a fresh APNs token when there is no APNs error.
+        notifications.recordDeviceToken(Data([0xab, 0xcd]))
+        try await eventually {
+            await appState.pushRegistration(for: account.label) != nil
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+
+        let marmot = try #require(appState.client?.marmot)
+        _ = try await marmot.clearPushRegistration(accountRef: account.label)
+        #expect(await appState.pushRegistration(for: account.label) == nil)
+        registrarCalls.withLock { $0 = 0 }
+
+        appState.scheduleConnectivityCatchUp(connectivityRestored: true)
+        try await eventually {
+            await appState.pushRegistration(for: account.label) != nil
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        #expect(registrarCalls.withLock { $0 } == 0)
+
+        // 3. If APNs registration later failed while an earlier token was still
+        // cached, reconnect must still retry APNs registration.
+        notifications.recordRegistrationFailure(URLError(.notConnectedToInternet))
+        registrarCalls.withLock { $0 = 0 }
+
+        appState.scheduleConnectivityCatchUp(connectivityRestored: true)
+        try await eventually { registrarCalls.withLock { $0 } == 1 }
+
+        catchUp.onCatchUp = nil
+        await stopReadyRuntime(appState)
+    }
+
     @Test func staleForegroundActivationDoesNotScheduleCatchUpAfterBackgroundWins() async throws {
         let catchUp = NotificationCatchUpStub()
         let timings = HostPerformanceRecorderStub()
