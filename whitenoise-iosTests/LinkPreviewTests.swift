@@ -102,6 +102,18 @@ struct LinkPreviewTests {
         #expect(LinkPreviewMetadata.previewURL(in: [.paragraph(text)]) == URL(string: "https://secure.example.com/page"))
         #expect(LinkPreviewMetadata.previewURL(in: nil) == nil)
         #expect(LinkPreviewMetadata.previewURL(in: [.codeBlock(AttributedString("https://example.com"))]) == nil)
+
+        var nestedLink = AttributedString("nested")
+        nestedLink.link = URL(string: "https://nested.example.com/item")
+        let nestedBlocks: [MarkdownDisplayBlock] = [
+            .thematicBreak,
+            .blockQuote([
+                .list(items: [
+                    MarkdownDisplayListItem(marker: .bullet, blocks: [.heading(nestedLink)]),
+                ], tight: true),
+            ]),
+        ]
+        #expect(LinkPreviewMetadata.previewURL(in: nestedBlocks) == URL(string: "https://nested.example.com/item"))
     }
 
     @Test func fetchParsesOnlyHTMLResponsesAgainstTheFinalURL() async throws {

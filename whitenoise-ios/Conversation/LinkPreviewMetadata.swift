@@ -18,9 +18,39 @@ nonisolated struct LinkPreviewMetadata: Equatable, Sendable {
     var summary: String? = nil
 
     static func previewURL(in blocks: [MarkdownDisplayBlock]?) -> URL? {
-        MessageLinkTarget.targets(in: blocks, includeImageLinks: false)
-            .first { ContentSanitizer.imageURL($0.url.absoluteString) != nil }?
-            .url
+        guard let blocks else { return nil }
+        return firstPreviewURL(in: blocks)
+    }
+
+    private static func firstPreviewURL(in blocks: [MarkdownDisplayBlock]) -> URL? {
+        for block in blocks {
+            switch block {
+            case .paragraph(let text), .heading(let text):
+                for run in text.runs {
+                    guard let link = run.link,
+                          run[MarkdownImageLinkAttribute.self] != true
+                    else { continue }
+                    if MessageLinkTarget(url: link) != nil,
+                       ContentSanitizer.imageURL(link.absoluteString) != nil
+                    {
+                        return link
+                    }
+                }
+            case .blockQuote(let nested):
+                if let url = firstPreviewURL(in: nested) {
+                    return url
+                }
+            case .list(let items, _):
+                for item in items {
+                    if let url = firstPreviewURL(in: item.blocks) {
+                        return url
+                    }
+                }
+            case .codeBlock, .thematicBreak:
+                break
+            }
+        }
+        return nil
     }
 
     static func parse(html data: Data, baseURL: URL) -> LinkPreviewMetadata? {

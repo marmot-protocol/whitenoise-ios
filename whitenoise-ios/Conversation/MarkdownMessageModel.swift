@@ -330,6 +330,10 @@ enum MarkdownMessageBuilder {
             }
             let run = MarkdownMessageBuilder.boundedTextRun(raw, maxCharacters: remainingCharacters)
             if run.isTruncated { truncated = true }
+            if run.text.utf8.count <= remainingCharacters {
+                remainingCharacters -= run.text.count
+                return run.text
+            }
             return String(take(run.text))
         }
     }
@@ -374,6 +378,14 @@ enum MarkdownMessageBuilder {
         budget: inout Budget,
         mentionDisplayName: MarkdownMentionResolver? = nil
     ) -> AttributedString {
+        if inlines.count == 1, case .text(let raw) = inlines[0] {
+            guard budget.consumeNode() else { return AttributedString() }
+            let piece = budget.takeSanitizedTextRun(raw)
+            guard !piece.isEmpty else { return AttributedString() }
+            var attributes = AttributeContainer()
+            attributes.font = baseFont
+            return AttributedString(piece, attributes: attributes)
+        }
         var out = AttributedString()
         var context = InlineContext(baseFont: baseFont)
         context.mentionDisplayName = mentionDisplayName
@@ -985,6 +997,10 @@ enum MarkdownMessageBuilder {
     }
 
     nonisolated private static func boundedTextRun(_ raw: String, maxCharacters: Int) -> (text: String, isTruncated: Bool) {
+        // Every Unicode scalar occupies at least one UTF-8 byte.
+        if raw.utf8.count <= maxCharacters * 8 {
+            return (ContentSanitizer.textRun(raw), false)
+        }
         let scalars = raw.unicodeScalars
         let prefix = scalars.prefix(maxCharacters * 8)
         return (ContentSanitizer.textRun(String(prefix)), prefix.endIndex != scalars.endIndex)

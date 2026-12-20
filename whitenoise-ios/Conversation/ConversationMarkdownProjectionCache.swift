@@ -91,6 +91,10 @@ final class ConversationMarkdownProjectionCache {
         projectionsByRowId[item.id]?.isTruncated == true
     }
 
+    func containsTimestamps(for item: TimelineItem) -> Bool {
+        projectionsByRowId[item.id]?.timestamps.containsTimestamps == true
+    }
+
     func relativeTimestampSeconds(forRowId rowId: String) -> [Int64] {
         projectionsByRowId[rowId]?.timestamps.relativeUnixSeconds ?? []
     }
@@ -138,10 +142,11 @@ final class ConversationMarkdownProjectionCache {
     @discardableResult
     func rebuild(for items: [TimelineItem], onlyRowsWithMentions: Bool, resolver: @escaping MarkdownMentionResolver) -> Bool {
         var changed = false
+        let shouldPrune = !onlyRowsWithMentions && !projectionKeysByRowId.isEmpty
         var activeMessageRowIds = Set<String>()
         for item in items {
             guard case .message = item.kind else { continue }
-            activeMessageRowIds.insert(item.id)
+            if shouldPrune { activeMessageRowIds.insert(item.id) }
             if onlyRowsWithMentions,
                projectionsByRowId[item.id]?.mentionedAccountIds.isEmpty != false {
                 continue
@@ -152,7 +157,7 @@ final class ConversationMarkdownProjectionCache {
                 resolver: resolver
             ) || changed
         }
-        if !onlyRowsWithMentions {
+        if shouldPrune {
             for rowId in Array(projectionKeysByRowId.keys) where !activeMessageRowIds.contains(rowId) {
                 changed = remove(rowId: rowId) || changed
             }

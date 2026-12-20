@@ -384,6 +384,91 @@ nonisolated enum MessageBodyCollapsePresentation {
     static func shouldCollapse(_ text: String) -> Bool {
         snippet(text) != nil
     }
+
+    /// Count only as far as the collapsed excerpt, without joining the whole message.
+    static func collapsedCharacterBudget(
+        for blocks: [MarkdownDisplayBlock],
+        isExpanded: Bool = false
+    ) -> Int? {
+        guard !isExpanded else { return nil }
+        var offset = 0
+        var remainingLines = maxCollapsedLines
+        var hasEmittedField = false
+        var previousEndedWithCR = false
+        var budget: Int?
+
+        func visitFieldSeparatorIfNeeded() -> Bool {
+            guard hasEmittedField else {
+                hasEmittedField = true
+                return true
+            }
+            if previousEndedWithCR {
+                // In `joined(separator: "\n")`, a trailing `\r` fuses with the separator `\n` into one Character.
+                previousEndedWithCR = false
+                return true
+            }
+            if offset == maxCollapsedCharacters {
+                budget = offset
+                return false
+            }
+            remainingLines -= 1
+            if remainingLines == 0 {
+                budget = offset
+                return false
+            }
+            offset += 1
+            return true
+        }
+
+        func visit(_ blocks: [MarkdownDisplayBlock]) {
+            for block in blocks {
+                guard budget == nil else { return }
+                switch block {
+                case .paragraph(let text), .heading(let text), .codeBlock(let text, _):
+                    guard visitFieldSeparatorIfNeeded() else { return }
+                    var lastCharacter: Character?
+                    // Iterating AttributedString's character view is costly on scrolling rows.
+                    for character in String(text.characters) {
+                        if offset == maxCollapsedCharacters {
+                            budget = offset
+                            return
+                        }
+                        if character.isNewline {
+                            remainingLines -= 1
+                            if remainingLines == 0 {
+                                budget = offset
+                                return
+                            }
+                        }
+                        offset += 1
+                        lastCharacter = character
+                    }
+                    previousEndedWithCR = (lastCharacter == "\r")
+
+                case .blockQuote(let nested):
+                    visit(nested)
+
+                case .list(let items, _):
+                    for item in items {
+                        visit(item.blocks)
+                        if budget != nil { return }
+                    }
+
+                case .thematicBreak:
+                    guard visitFieldSeparatorIfNeeded() else { return }
+                    if offset == maxCollapsedCharacters {
+                        budget = offset
+                        return
+                    }
+                    offset += 1
+                    previousEndedWithCR = false
+                }
+            }
+        }
+
+        visit(blocks)
+        return budget
+    }
 }
 
 /// One chat bubble. Aligned right for our own messages, left for everyone
@@ -420,6 +505,7 @@ extension MessageBubble: Equatable {
             && Self.sameMedia(lhs.mediaItems, rhs.mediaItems)
             && lhs.customEmoji == rhs.customEmoji
             && lhs.markdownBlocks == rhs.markdownBlocks
+            && lhs.markdownContainsTimestamps == rhs.markdownContainsTimestamps
             && lhs.allowsLinkPreviews == rhs.allowsLinkPreviews
             && lhs.poll == rhs.poll
             && lhs.reactions == rhs.reactions
@@ -630,6 +716,7 @@ struct MessageBubble: View {
     /// already excluded from `mediaItems`.
     var customEmoji: CustomEmojiRowResolution = .empty
     var markdownBlocks: [MarkdownDisplayBlock]? = nil
+    var markdownContainsTimestamps = true
     var allowsLinkPreviews = true
     var incompleteMarkdown = false
     var poll: PollProjectionFfi? = nil
@@ -670,7 +757,6 @@ struct MessageBubble: View {
     @State private var mediaGallery: MessageMediaGallery?
     @State private var pendingExternalLink: PendingMessageExternalLink?
     @State private var showsUnsupportedEventData = false
-    @State private var linkPreviewSettings = LinkPreviewSettingsStore.shared
 
     private var isFromMe: Bool {
         !usesReviewLayout && !displaysReader && MessageOwnership.isMine(
@@ -759,6 +845,7 @@ struct MessageBubble: View {
         let standaloneCustomEmoji: CustomEmojiShortcode?
         let hasVisibleBodyText: Bool
         let widensTextForReactions: Bool
+        let offersSourceReader: Bool
         let precomputedSanitizedBody: String?
 
         static func resolve(
@@ -842,6 +929,7 @@ struct MessageBubble: View {
                 standaloneCustomEmoji: standaloneCustomEmoji,
                 hasVisibleBodyText: hasVisibleBodyText,
                 widensTextForReactions: widensTextForReactions,
+                offersSourceReader: offersSourceReader,
                 precomputedSanitizedBody: cachedSanitizedBody
             )
         }
@@ -868,10 +956,11 @@ struct MessageBubble: View {
     }
 
     private var linkPreviewURL: URL? {
-        Self.resolvedLinkPreviewURL(
+        guard markdownBlocks != nil, allowsLinkPreviews, debugStyle == nil else { return nil }
+        return Self.resolvedLinkPreviewURL(
             markdownBlocks: markdownBlocks,
             allowsLinkPreviews: allowsLinkPreviews,
-            showsLinkPreviews: linkPreviewSettings.showsPreview(
+            showsLinkPreviews: LinkPreviewSettingsStore.shared.showsPreview(
                 forSender: record.sender,
                 isFromMe: isFromMe,
                 viewerAccountKey: appState.activeAccountRef,
@@ -982,7 +1071,7 @@ struct MessageBubble: View {
                 .id(Data(record.plaintext.utf8))
         } else {
             ScrollView {
-                messageBodyContent(snippet: nil)
+                messageBodyContent(collapse: .none)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
@@ -1108,6 +1197,60 @@ struct MessageBubble: View {
             .padding(.leading, 12)
     }
 
+    // Keep the hold recognizer and the metadata outside the choice of text renderer.
+    private func plainTranscriptText(
+        _ presentation: BodyPresentation,
+        location: SharedLocation?,
+        preview: URL?,
+        giphy: RemoteGiphyMedia?
+    ) -> String? {
+        guard markdownBlocks == nil, !isDeleted, record.kind == MessageSemantics.kindChat,
+              mediaItems.isEmpty, record.sticker == nil, customEmoji.isEmpty,
+              location == nil, preview == nil, giphy == nil, replyPreview == nil,
+              debugStyle == nil, agentActivity == nil, !isAgentCommentary,
+              presentation.standaloneEmoji == nil, !presentation.offersSourceReader,
+              actionBodySize == nil, readingSpeech == nil, searchQuery == nil,
+              status == .received || status == .sent || status == .sending else { return nil }
+        return presentation.precomputedSanitizedBody ?? sanitizedBodyText
+    }
+
+    private func plainTextSurface(_ text: String) -> some View {
+        let metrics = density.metrics
+        return MessageTextBubbleLayout(fitsQuote: false, widensForReactions: showsReactionStrip) {
+            if let snippet = MessageBodyCollapsePresentation.snippet(text, isExpanded: isBodyExpanded) {
+                messageBodyText(
+                    hasReply: false,
+                    precomputedSanitizedBody: text,
+                    precomputedSnippet: snippet,
+                    offersSourceReader: false
+                )
+            } else {
+                Text(verbatim: text)
+                    .padding(.horizontal, TimelineTextRenderer.mentionHorizontalOutset)
+                    .clipped()
+                    .padding(.horizontal, -TimelineTextRenderer.mentionHorizontalOutset)
+                    .foregroundStyle(isFromMe ? MessageBubblePalette.sentForeground : MessageBubblePalette.receivedForeground)
+                    .padding(.horizontal, metrics.bubbleHorizontalInset)
+                    .padding(.vertical, metrics.bubbleVerticalInset)
+                    .background { bodyMeasurement }
+            }
+        }
+        .font(.body)
+        .background { bubbleBackground }
+        .clipShape(.rect(cornerRadius: ChatBubbleMetrics.cornerRadius, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var bodyMeasurement: some View {
+        if let key = actionRowMeasurementKey {
+            GeometryReader { proxy in
+                Color.clear.preference(key: RowFramesKey.self, value: [
+                    RowFramePreference(part: .body, key: key, frame: CGRect(origin: .zero, size: proxy.size))
+                ])
+            }
+        }
+    }
+
     @ViewBuilder
     private func messageSurface(
         presentation: BodyPresentation,
@@ -1116,7 +1259,10 @@ struct MessageBubble: View {
         sharedUser: SharedUser?,
         linkPreviewURL: URL?
     ) -> some View {
-        if isDeleted {
+        if sharedUser == nil, let text = plainTranscriptText(presentation, location: sharedLocation, preview: linkPreviewURL, giphy: remoteGiphyMedia) {
+            plainTextSurface(text)
+                .opacity(status == .sending ? 0.7 : 1)
+        } else if isDeleted {
             deletedBubble
         } else if let sticker = record.sticker, showsStandardBody {
             stickerMessageContent(
@@ -1389,7 +1535,8 @@ struct MessageBubble: View {
                         }
                         messageBodyText(
                             hasReply: replyPreview != nil,
-                            precomputedSanitizedBody: presentation.precomputedSanitizedBody
+                            precomputedSanitizedBody: presentation.precomputedSanitizedBody,
+                            offersSourceReader: presentation.offersSourceReader
                         )
                     }
                     if let debugStyle, debugStyle.isUserVisibleBubble {
@@ -1516,7 +1663,8 @@ struct MessageBubble: View {
                 messageBodyText(
                     hasReply: false,
                     richWidth: contentWidth,
-                    precomputedSanitizedBody: presentation.precomputedSanitizedBody
+                    precomputedSanitizedBody: presentation.precomputedSanitizedBody,
+                    offersSourceReader: presentation.offersSourceReader
                 )
             }
         }
@@ -1639,19 +1787,61 @@ struct MessageBubble: View {
             && (incompleteMarkdown || TranscriptMessagePreview.requiresReader(record.plaintext))
     }
 
+    private struct ReviewExcerptFade: ViewModifier {
+        let enabled: Bool
+
+        func body(content: Content) -> some View {
+            if enabled {
+                content.mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 0.88),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            } else {
+                content
+            }
+        }
+    }
+
+    private enum BodyCollapse {
+        case none
+        case markdownBudget(Int)
+        case plainSnippet(String)
+
+        var isCollapsed: Bool {
+            if case .none = self { return false }
+            return true
+        }
+    }
+
     private func messageBodyText(
         hasReply: Bool,
         richWidth: CGFloat? = nil,
-        precomputedSanitizedBody: String? = nil
+        precomputedSanitizedBody: String? = nil,
+        precomputedSnippet: String? = nil,
+        offersSourceReader: Bool
     ) -> some View {
+        let isExpanded = isBodyExpanded || searchQuery != nil
         let fallbackBody = markdownBlocks == nil ? (precomputedSanitizedBody ?? sanitizedBodyText) : nil
-        let snippet = MessageBodyCollapsePresentation.snippet(
-            markdownBlocks?.flatMap { $0.textFields(for: .excerpt) }.joined(separator: "\n") ?? fallbackBody ?? "",
-            isExpanded: isBodyExpanded || searchQuery != nil
-        )
-        let fadesReviewExcerpt = usesReviewLayout && snippet != nil
+        let collapse: BodyCollapse
+        if isExpanded {
+            collapse = .none
+        } else if let markdownBlocks {
+            collapse = MessageBodyCollapsePresentation.collapsedCharacterBudget(for: markdownBlocks)
+                .map(BodyCollapse.markdownBudget) ?? .none
+        } else {
+            collapse = (precomputedSnippet ?? MessageBodyCollapsePresentation.snippet(fallbackBody ?? ""))
+                .map(BodyCollapse.plainSnippet) ?? .none
+        }
+        let fadesReviewExcerpt = usesReviewLayout && collapse.isCollapsed
         return VStack(alignment: .leading, spacing: 5) {
-            messageBodyContent(snippet: snippet, fallbackBody: fallbackBody)
+            messageBodyContent(collapse: collapse, fallbackBody: fallbackBody)
                 // The body mask also needs room for mention corners outside the text bounds.
                 .padding(.horizontal, TimelineTextRenderer.mentionHorizontalOutset)
                 .frame(
@@ -1659,24 +1849,10 @@ struct MessageBubble: View {
                     alignment: .topLeading
                 )
                 .clipped()
-                .mask {
-                    if fadesReviewExcerpt {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0),
-                                .init(color: .black, location: 0.88),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    } else {
-                        Rectangle()
-                    }
-                }
+                .modifier(ReviewExcerptFade(enabled: fadesReviewExcerpt))
                 .padding(.horizontal, -TimelineTextRenderer.mentionHorizontalOutset)
 
-            if snippet != nil || offersSourceReader {
+            if collapse.isCollapsed || offersSourceReader {
                 Button {
                     onExpandBody()
                 } label: {
@@ -1724,35 +1900,33 @@ struct MessageBubble: View {
         // Measure a reply body on the same width as its quote so a lifted excerpt keeps both edges.
         .frame(maxWidth: hasReply ? .infinity : nil, alignment: .leading)
         .frame(width: actionBodySize?.width, height: actionBodySize?.height, alignment: .topLeading)
-        .background {
-            if let key = actionRowMeasurementKey {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: RowFramesKey.self, value: [
-                        RowFramePreference(part: .body, key: key, frame: CGRect(origin: .zero, size: proxy.size))
-                    ])
-                }
-            }
-        }
+        .background { bodyMeasurement }
     }
 
     @ViewBuilder
-    private func messageBodyContent(snippet: String?, fallbackBody: String? = nil) -> some View {
+    private func messageBodyContent(collapse: BodyCollapse, fallbackBody: String? = nil) -> some View {
         if customEmoji.isEmpty {
-            messageBodyTextContent(snippet: snippet, fallbackBody: fallbackBody)
+            messageBodyTextContent(collapse: collapse, fallbackBody: fallbackBody)
         } else {
-            messageBodyTextContent(snippet: snippet, fallbackBody: fallbackBody)
+            messageBodyTextContent(collapse: collapse, fallbackBody: fallbackBody)
                 .modifier(CustomEmojiInlineLoader(resolution: customEmoji))
         }
     }
 
     @ViewBuilder
-    private func messageBodyTextContent(snippet: String?, fallbackBody: String? = nil) -> some View {
+    private func messageBodyTextContent(collapse: BodyCollapse, fallbackBody: String? = nil) -> some View {
         if let blocks = markdownBlocks {
             let quoteColor = isFromMe ? MessageBubblePalette.sentForeground.opacity(0.8) : Color.accentColor
-            let visible = snippet.map {
-                MarkdownDisplayBlock.excerpt(blocks, characterBudget: $0.count, emoji: customEmoji.shortcodes,
-                                             countingBlockSeparators: true)
-            } ?? blocks
+            let visible: [MarkdownDisplayBlock] = if case .markdownBudget(let budget) = collapse {
+                MarkdownDisplayBlock.excerpt(
+                    blocks,
+                    characterBudget: budget,
+                    emoji: customEmoji.shortcodes,
+                    countingBlockSeparators: true
+                )
+            } else {
+                blocks
+            }
             Group {
                 if actionBodySize != nil, visible.count == 1, let inline = visible[0].inlineText, customEmoji.isEmpty {
                     liftedInlineText(inline)
@@ -1761,30 +1935,40 @@ struct MessageBubble: View {
                         // The measured body exceeds this frame. Start with a bounded
                         // excerpt and keep whole code or quote lines where possible.
                         ForEach(MarkdownDisplayBlock.menuExcerptBudgets(for: visible), id: \.self) { budget in
-                            MarkdownMessageView(blocks: MarkdownDisplayBlock.excerpt(visible, characterBudget: budget, emoji: customEmoji.shortcodes),
-                                                quoteBar: quoteColor)
+                            MarkdownMessageView(
+                                blocks: MarkdownDisplayBlock.excerpt(visible, characterBudget: budget, emoji: customEmoji.shortcodes),
+                                quoteBar: quoteColor,
+                                containsTimestamps: markdownContainsTimestamps
+                            )
                         }
                         Text(verbatim: "…")
                     }
                 } else {
-                    MarkdownMessageView(blocks: visible, quoteBar: quoteColor)
+                    MarkdownMessageView(
+                        blocks: visible,
+                        quoteBar: quoteColor,
+                        containsTimestamps: markdownContainsTimestamps
+                    )
                 }
             }
             .tint(MessageBubblePalette.foreground(isFromMe: isFromMe))
             .environment(\.messageTextIsOutgoing, isFromMe)
             .environment(\.showsCodeBlockCopyButton, actionBodySize == nil && snippet == nil)
             .environment(\.openURL, OpenURLAction(handler: handleMessageLink))
-            .environment(\.copyMessageLink, MessageLinkCopyAction { [appState] target in
-                MessageLinkCopyAction.copy(target, presenting: appState)
-            })
         } else {
             // Records without parsed tokens (non-chat kinds, optimistic
             // sends, pre-markdown history) keep the plain path.
-            let text = AttributedString(snippet.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) + "…" } ?? fallbackBody ?? sanitizedBodyText)
-            if actionBodySize != nil {
-                liftedInlineText(text)
+            let plainText: String = if case .plainSnippet(let snippet) = collapse {
+                snippet.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
             } else {
-                MarkdownLinkText(text.highlightingTimelineMatches(searchQuery))
+                fallbackBody ?? sanitizedBodyText
+            }
+            if actionBodySize != nil {
+                liftedInlineText(AttributedString(plainText))
+            } else if searchQuery == nil, customEmoji.isEmpty {
+                Text(verbatim: plainText)
+            } else {
+                MarkdownLinkText(AttributedString(plainText).highlightingTimelineMatches(searchQuery))
             }
         }
     }

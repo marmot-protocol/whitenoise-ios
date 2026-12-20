@@ -31,8 +31,12 @@ private enum TimelineMatchAttribute: AttributedStringKey {
 enum TimelineTextMark: TextAttribute {
     case mention, search
 
+    static func containsMarks(_ value: AttributedString) -> Bool {
+        value.runs.contains { $0[TimelineMatchAttribute.self] == true || $0[MarkdownMentionAttribute.self] == true }
+    }
+
     static func text(_ value: AttributedString, emoji: CustomEmojiInlineContext = .none) -> Text {
-        guard value.runs.contains(where: { $0[TimelineMatchAttribute.self] == true || $0[MarkdownMentionAttribute.self] == true }) else {
+        guard containsMarks(value) else {
             return CustomEmojiTextComposer.text(value, context: emoji)
         }
         if !emoji.isEmpty {
@@ -127,13 +131,11 @@ struct TimelineSearchText: View {
 /// `ScrollView`, no `maxWidth: .infinity`) or every markdown bubble balloons
 /// to the timeline's full width.
 struct MarkdownMessageView: View {
-    @Environment(\.timelineSearchQuery) private var searchQuery
-    @Environment(\.messageTextIsOutgoing) private var isOutgoing
-    @Environment(\.customEmojiInline) private var customEmoji
     let blocks: [MarkdownDisplayBlock]
     var quoteBar: Color = .accentColor
     var indentDepth: Int = 0
     var spacing: CGFloat = 8
+    var containsTimestamps: Bool = true
 
     /// Quote-bar chrome stops accumulating past this depth so deeply nested
     /// content doesn't march off the right edge of a narrow bubble; the
@@ -143,32 +145,57 @@ struct MarkdownMessageView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            ForEach(blocks.indices, id: \.self) { index in
-                blockView(blocks[index])
+        if blocks.count == 1, case .paragraph = blocks[0] {
+            blockView(blocks[0])
+        } else {
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(blocks.indices, id: \.self) { index in
+                    blockView(blocks[index])
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder
     private func blockView(_ block: MarkdownDisplayBlock) -> some View {
+        MarkdownBlockView(
+            block: block,
+            quoteBar: quoteBar,
+            indentDepth: indentDepth,
+            spacing: spacing,
+            containsTimestamps: containsTimestamps
+        )
+    }
+}
+
+private struct MarkdownBlockView: View {
+    @Environment(\.timelineSearchQuery) private var searchQuery
+    @Environment(\.messageTextIsOutgoing) private var isOutgoing
+    @Environment(\.customEmojiInline) private var customEmoji
+    let block: MarkdownDisplayBlock
+    let quoteBar: Color
+    let indentDepth: Int
+    let spacing: CGFloat
+    let containsTimestamps: Bool
+
+    var body: some View {
         switch block {
         case .paragraph(let text), .heading(let text):
             MarkdownLinkText(text.highlightingTimelineMatches(searchQuery))
                 .fixedSize(horizontal: false, vertical: true)
-                .modifier(MarkdownTimestampAccessibility(text: text))
+                .modifier(MarkdownTimestampAccessibility(text: text, enabled: containsTimestamps))
 
         case .codeBlock(let code, let language):
             MarkdownCodeBlockView(code: code, language: language)
 
         case .blockQuote(let nested):
-            if Self.isIndentFrozen(at: indentDepth) {
+            if MarkdownMessageView.isIndentFrozen(at: indentDepth) {
                 MarkdownMessageView(
                     blocks: nested,
                     quoteBar: quoteBar,
                     indentDepth: indentDepth + 1,
-                    spacing: spacing
+                    spacing: spacing,
+                    containsTimestamps: containsTimestamps
                 )
             } else {
                 HStack(alignment: .top, spacing: 7) {
@@ -179,7 +206,8 @@ struct MarkdownMessageView: View {
                         blocks: nested,
                         quoteBar: quoteBar,
                         indentDepth: indentDepth + 1,
-                        spacing: spacing
+                        spacing: spacing,
+                        containsTimestamps: containsTimestamps
                     )
                     .layoutPriority(1)
                 }
@@ -212,7 +240,8 @@ struct MarkdownMessageView: View {
                 blocks: item.blocks,
                 quoteBar: quoteBar,
                 indentDepth: indentDepth + 1,
-                spacing: 2
+                spacing: 2,
+                containsTimestamps: containsTimestamps
             )
             .layoutPriority(1)
         }
@@ -292,8 +321,8 @@ private struct MarkdownCodeBlockView: View {
 private struct MarkdownTimestampAccessibility: ViewModifier {
     let descriptions: [String]
 
-    init(text: AttributedString) {
-        descriptions = MarkdownTimestampDescriptionAttribute.descriptions(in: text)
+    init(text: AttributedString, enabled: Bool) {
+        descriptions = enabled ? MarkdownTimestampDescriptionAttribute.descriptions(in: text) : []
     }
 
     @ViewBuilder
