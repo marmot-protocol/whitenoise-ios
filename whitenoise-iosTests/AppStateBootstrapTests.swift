@@ -2306,6 +2306,86 @@ struct AppStateBootstrapTests {
         }
     }
 
+    @Test func createIdentityKeepsNativePushEnabledWhenInitialRegistrationFails() async throws {
+        try await notificationDefaultsTestGate.withLock {
+            let notifications = grantedNotifications()
+            // Oversized APNS token forces real MDK upsertPushRegistration validation to fail.
+            notifications.recordDeviceToken(Data(repeating: 0xab, count: 5_000))
+            let appState = try testAppState(notifications: notifications)
+            await appState.bootstrap()
+
+            let account = try await appState.createIdentity()
+            try await eventually {
+                let settings = await appState.notificationSettings(for: account.label)
+                return settings?.localNotificationsEnabled == true
+                    && settings?.nativePushEnabled == true
+                    && appState.activeToast?.title == L10n.string("Push registration failed")
+            }
+            #expect(await appState.pushRegistration(for: account.label) == nil)
+
+            // Once a valid APNS token arrives, push registration recovers automatically.
+            notifications.recordDeviceToken(Data([0xab, 0xcd]))
+            try await eventually {
+                await appState.pushRegistration(for: account.label) != nil
+            }
+
+            await appState.signOut()
+            await stopReadyRuntime(appState)
+        }
+    }
+
+    @Test func createIdentityResumesDefaultNotificationsAfterBackgroundSuspension() async throws {
+        try await notificationDefaultsTestGate.withLock {
+            let firstPromptEntered = TestLatch()
+            let firstPromptHold = TestLatch()
+            let firstPromptCancelled = TestLatch()
+            let secondPromptEntered = TestLatch()
+            let requestCount = Mutex(0)
+            let notifications = AppNotifications(
+                requestAuthorizationHandler: {
+                    let attempt = requestCount.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if attempt == 1 {
+                        firstPromptEntered.signal()
+                        try await withTaskCancellationHandler {
+                            try await firstPromptHold.wait()
+                        } onCancel: {
+                            firstPromptCancelled.signal()
+                            firstPromptHold.signal()
+                        }
+                        try Task.checkCancellation()
+                    }
+                    secondPromptEntered.signal()
+                    return true
+                },
+                authorizationStatusProvider: { .authorized },
+                remoteNotificationRegistrar: {}
+            )
+            let appState = try testAppState(notifications: notifications)
+            await appState.bootstrap()
+
+            let account = try await appState.createIdentity()
+            try await firstPromptEntered.wait()
+
+            await appState.startRuntimeSuspension().value
+            #expect(firstPromptCancelled.isSignalled)
+
+            await appState.startForegroundActivation().value
+            try await secondPromptEntered.wait()
+            try await eventually {
+                let settings = await appState.notificationSettings(for: account.label)
+                return settings?.localNotificationsEnabled == true
+                    && settings?.nativePushEnabled == true
+            }
+            #expect(appState.pendingNotificationDefaults.accountRefs.isEmpty)
+
+            await appState.signOut()
+            await stopReadyRuntime(appState)
+        }
+    }
+
     @Test func notificationSubscriptionErrorsAreDedupedAndRedacted() async throws {
         let appState = try testAppState()
         let sensitiveError = SensitiveNotificationSubscriptionError()
@@ -4715,6 +4795,7 @@ struct AppStateBootstrapTests {
         #expect(promptCancelled.isSignalled)
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
         #expect(await appState.pushRegistration(for: account.label) == nil)
+        #expect(appState.pendingNotificationDefaults.accountRefs.isEmpty)
 
         await stopReadyRuntime(appState)
     }
