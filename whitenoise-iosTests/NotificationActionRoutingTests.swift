@@ -762,12 +762,32 @@ struct NotificationActionCategoryTests {
             NotificationActionCategory.markReadActionIdentifier,
         ])
 
-        // Once the older notification is dismissed/removed, the evicted category drops on next registration.
+        // Post-erasure registration (`includeLiveNotifications: false`) never resurrects stale
+        // categories even if Notification Center has not finished asynchronously flushing them.
+        notifications.registerNotificationCategories(includeLiveNotifications: false)
+        await notifications.drainNotificationCenterMutations()
+        #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        // Re-enabling live lookup while the notification is still present restores it, and
+        // dismissing the notification drops it cleanly on the next registration.
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+        #expect(latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
         activeCategoryIDs.withLock { $0 = [] }
         notifications.registerNotificationCategories()
         await notifications.drainNotificationCenterMutations()
 
         #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        // Live-notification retention stays strictly capped at `maxLiveNotificationEmojis`.
+        let excessLiveCategoryIDs = (0x1F600..<(0x1F600 + NotificationQuickReactionStore.maxLiveNotificationEmojis + 10))
+            .compactMap { UnicodeScalar($0).map(String.init) }
+            .map(NotificationActionCategory.messageWithReaction(emoji:))
+        let boundedLive = NotificationQuickReactionStore.liveNotificationEmojis(
+            fromCategoryIdentifiers: excessLiveCategoryIDs
+        )
+        #expect(boundedLive.count == NotificationQuickReactionStore.maxLiveNotificationEmojis)
     }
 }
 

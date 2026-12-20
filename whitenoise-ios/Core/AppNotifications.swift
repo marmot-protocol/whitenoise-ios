@@ -155,7 +155,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         lastScheduledQuickReactionEmoji = nil
     }
 
-    func registerNotificationCategories() {
+    func registerNotificationCategories(includeLiveNotifications: Bool = true) {
         let notificationCategoriesSetter = notificationCategoriesSetter
         let activeCategoryIdentifiersProvider = activeNotificationCategoryIdentifiersProvider
         let suiteName = quickReactionDefaultsSuiteName
@@ -174,10 +174,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             let persistedEmojis = isolatedDefaults.map {
                 NotificationQuickReactionStore.registeredEmojis(current: currentEmoji, defaults: $0)
             } ?? NotificationQuickReactionStore.registeredEmojis(current: currentEmoji)
-            let liveEmojis = NotificationQuickReactionStore.liveNotificationEmojis(
-                fromCategoryIdentifiers: activeCategoryIdentifiersProvider(),
-                excluding: persistedEmojis
-            )
+            let liveEmojis = includeLiveNotifications
+                ? NotificationQuickReactionStore.liveNotificationEmojis(
+                    fromCategoryIdentifiers: activeCategoryIdentifiersProvider(),
+                    excluding: persistedEmojis
+                )
+                : []
             let emojis = persistedEmojis + liveEmojis
             var categorySet: Set<UNNotificationCategory> = [
                 Self.makeMessageNotificationCategory(
