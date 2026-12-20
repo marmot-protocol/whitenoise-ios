@@ -4,7 +4,13 @@ import Foundation
 /// The owning cache supplies the complete account, runtime, asset and size key.
 @MainActor
 final class ImageLoadPool<Key: Hashable, Value: Sendable> {
+    // Avoid the isolated-deinit back-deployment path on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     private final class Load {
+        nonisolated deinit {}
+
         var task: Task<Void, Never>?
         var waiters: [UUID: CheckedContinuation<Value?, Error>] = [:]
     }
