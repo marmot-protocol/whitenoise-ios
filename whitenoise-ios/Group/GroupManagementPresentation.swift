@@ -232,6 +232,9 @@ nonisolated enum GroupManagementPresentation {
     /// Returns `true` when an active participant is confirmed to be the sole
     /// remaining member and cannot leave through MLS, so the existing local
     /// Delete action can be offered directly instead of a disabled Leave row.
+    /// Excludes transient `.merging` / `.recovering` states where MLS membership
+    /// is actively in flux, while keeping `.pendingPublish` reachable as an
+    /// escape hatch for a solo group with a stuck unpublished commit.
     static func canDeleteSoloGroup(
         state: GroupManagementStateFfi?,
         fallbackIsLastAdmin: Bool,
@@ -247,6 +250,9 @@ nonisolated enum GroupManagementPresentation {
               state?.disbanding != true,
               state?.lifecycleState != .disbanded,
               state?.lifecycleState != .reinitialized,
+              state?.lifecycleState != .unrecoverable,
+              state?.lifecycleState != .merging,
+              state?.lifecycleState != .recovering,
               !BlockedLeavePresentation.isBlocked(state),
               !canLeave(state: state, fallbackIsLastAdmin: fallbackIsLastAdmin),
               state?.isLastAdmin == true || fallbackIsLastAdmin
@@ -261,8 +267,8 @@ nonisolated enum GroupManagementPresentation {
 
     /// Evaluates an authoritative MDK management-state read before locally
     /// deleting a group that appeared active. Returns `nil` only when local
-    /// deletion is safe (confirmed solo last admin, or membership has already
-    /// ended); otherwise returns the user-facing refusal message.
+    /// deletion is safe (confirmed solo last admin, or membership/lifecycle is
+    /// already terminal); otherwise returns the user-facing refusal message.
     static func activeLocalDeleteRefusalMessage(
         liveState: GroupManagementStateFfi
     ) -> String? {
@@ -275,7 +281,9 @@ nonisolated enum GroupManagementPresentation {
         if case .pending = liveState.disbandRequest {
             return disbandingComposerMessage
         }
-        if liveState.lifecycleState == .disbanded || liveState.lifecycleState == .reinitialized {
+        if liveState.lifecycleState == .disbanded
+            || liveState.lifecycleState == .reinitialized
+            || liveState.lifecycleState == .unrecoverable {
             return nil
         }
         if !liveState.memberActions.isEmpty,

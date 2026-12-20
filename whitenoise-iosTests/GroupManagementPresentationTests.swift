@@ -987,7 +987,6 @@ struct GroupManagementPresentationTests {
         appState.activeAccountRef = selfAccount.label
 
         let record = group(name: "Stale Solo Group", id: hex("cf"), admins: [hex("11")])
-        let conversation = ConversationViewModel(appState: appState, group: record)
         let selfAction = GroupMemberActionStateFfi(
             memberIdHex: hex("11"),
             isSelf: true,
@@ -1011,15 +1010,21 @@ struct GroupManagementPresentationTests {
             requiresSelfDemoteBeforeLeave: true,
             memberActions: [selfAction]
         )
-        conversation.applyGroupMutation(GroupMutationResultFfi(
-            summary: SendSummaryFfi(published: 0, messageIds: []),
-            details: GroupDetailsFfi(
-                group: record,
-                members: [groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true)]
-            ),
-            managementState: soloState
-        ))
+        let makeSoloConversation: () -> ConversationViewModel = {
+            let conversation = ConversationViewModel(appState: appState, group: record)
+            conversation.applyGroupMutation(GroupMutationResultFfi(
+                summary: SendSummaryFfi(published: 0, messageIds: []),
+                details: GroupDetailsFfi(
+                    group: record,
+                    members: [groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true)]
+                ),
+                managementState: soloState
+            ))
+            return conversation
+        }
 
+        // 1. Another member joined before delete ran: refused and cached UI immediately leaves solo state.
+        let joinedConversation = makeSoloConversation()
         let joinedState = managementState(
             isSelfAdmin: true,
             isLastAdmin: true,
@@ -1031,14 +1036,32 @@ struct GroupManagementPresentationTests {
         marmot.groupManagementState = { _, _ in joinedState }
         // deleteGroupLocal remains unset so any call fails the test.
         let model = groupDetailsModel(marmot: marmot)
-        model.conversation = conversation
+        model.conversation = joinedConversation
         var dismissed = false
 
         await model.deleteLocal(using: appState, dismiss: { dismissed = true })
 
         #expect(!dismissed)
         #expect(model.actionError == L10n.string("Leave this group before deleting the local copy."))
+        #expect(joinedConversation.otherActiveMemberCount == 1)
+        #expect(!GroupManagementPresentation.canDeleteSoloGroup(
+            state: joinedConversation.managementState,
+            fallbackIsLastAdmin: joinedConversation.isLastAdmin,
+            isActiveParticipant: joinedConversation.isActiveParticipant,
+            departureStatus: joinedConversation.departureStatus,
+            isDisbanding: joinedConversation.isGroupDisbanding,
+            otherMemberCount: joinedConversation.otherActiveMemberCount
+        ))
+        #expect(
+            GroupManagementPresentation.leaveFooter(
+                state: joinedConversation.managementState,
+                fallbackIsLastAdmin: joinedConversation.isLastAdmin,
+                otherMemberCount: joinedConversation.otherActiveMemberCount
+            ) == "You're the only admin. Make another member an admin before you leave."
+        )
 
+        // 2. Pending leave arrived before delete ran: refused and conversation reflects leaving status.
+        let pendingConversation = makeSoloConversation()
         let pendingLeaveState = managementState(
             isSelfAdmin: true,
             isLastAdmin: true,
@@ -1048,12 +1071,16 @@ struct GroupManagementPresentationTests {
             memberActions: [selfAction]
         )
         marmot.groupManagementState = { _, _ in pendingLeaveState }
+        model.conversation = pendingConversation
 
         await model.deleteLocal(using: appState, dismiss: { dismissed = true })
 
         #expect(!dismissed)
         #expect(model.actionError == GroupManagementPresentation.leavingGroupComposerMessage)
+        #expect(pendingConversation.departureStatus == .leaving)
 
+        // 3. Membership became unknown before delete ran: refused and solo count clears to nil.
+        let unknownConversation = makeSoloConversation()
         let unknownState = managementState(
             isSelfAdmin: true,
             isLastAdmin: true,
@@ -1062,14 +1089,55 @@ struct GroupManagementPresentationTests {
             memberActions: []
         )
         marmot.groupManagementState = { _, _ in unknownState }
+        model.conversation = unknownConversation
 
         await model.deleteLocal(using: appState, dismiss: { dismissed = true })
 
         #expect(!dismissed)
         #expect(model.actionError == L10n.string("Leave this group before deleting the local copy."))
+        #expect(unknownConversation.otherActiveMemberCount == nil)
+
+        // 4. Transitional MLS lifecycle states (.merging, .recovering) block solo delete while .pendingPublish stays reachable.
+        for transientLifecycle in [GroupLifecycleStateFfi.merging, .recovering] {
+            let transientState = managementState(
+                isSelfAdmin: true,
+                isLastAdmin: true,
+                canLeave: false,
+                requiresSelfDemoteBeforeLeave: true,
+                lifecycleState: transientLifecycle,
+                memberActions: [selfAction]
+            )
+            #expect(!GroupManagementPresentation.canDeleteSoloGroup(
+                state: transientState,
+                fallbackIsLastAdmin: false,
+                isActiveParticipant: true,
+                departureStatus: nil,
+                isDisbanding: false
+            ))
+            #expect(
+                GroupManagementPresentation.activeLocalDeleteRefusalMessage(liveState: transientState)
+                    == L10n.string("Leave this group before deleting the local copy.")
+            )
+        }
+        let pendingPublishSolo = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canLeave: false,
+            requiresSelfDemoteBeforeLeave: true,
+            lifecycleState: .pendingPublish,
+            memberActions: [selfAction]
+        )
+        #expect(GroupManagementPresentation.canDeleteSoloGroup(
+            state: pendingPublishSolo,
+            fallbackIsLastAdmin: false,
+            isActiveParticipant: true,
+            departureStatus: nil,
+            isDisbanding: false
+        ))
+        #expect(GroupManagementPresentation.activeLocalDeleteRefusalMessage(liveState: pendingPublishSolo) == nil)
     }
 
-    @Test func groupDetailsDeleteLocalAbortsWithoutMutatingOrDismissingOnAccountOrRuntimeChange() async {
+    @Test func groupDetailsDeleteLocalHandlesAccountChangesMultiMemberAndUnrecoverableGroups() async {
         let appState = AppState.test()
         let firstAccount = accountSummary("account-1", byte: "11")
         let secondAccount = accountSummary("account-2", byte: "22")
@@ -1193,7 +1261,44 @@ struct GroupManagementPresentationTests {
         #expect(!dismissed)
         #expect(multiModel.actionError == L10n.string("Leave this group before deleting the local copy."))
 
-        // Already disbanded/reinitialized/removed live state allows local delete.
+        // Unrecoverable multi-member groups stay locally deletable without a solo check.
+        var unrecoverableRecord = group(name: "Broken Group", id: hex("d2"), admins: [hex("11")])
+        unrecoverableRecord.unrecoverable = true
+        let unrecoverableConversation = ConversationViewModel(appState: appState, group: unrecoverableRecord)
+        let unrecoverableState = managementState(
+            isSelfAdmin: true,
+            isLastAdmin: true,
+            canLeave: false,
+            lifecycleState: .unrecoverable,
+            memberActions: [selfAction, otherAction]
+        )
+        unrecoverableConversation.applyGroupMutation(GroupMutationResultFfi(
+            summary: SendSummaryFfi(published: 0, messageIds: []),
+            details: GroupDetailsFfi(
+                group: unrecoverableRecord,
+                members: [
+                    groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true),
+                    groupMember(memberIdHex: hex("22"), isAdmin: false, isSelf: false),
+                ]
+            ),
+            managementState: unrecoverableState
+        ))
+        let unrecoverableMarmot = GroupDetailsMarmotDouble()
+        var unrecoverableDeleted = false
+        unrecoverableMarmot.deleteGroupLocal = { _, _ in
+            unrecoverableDeleted = true
+            return true
+        }
+        let unrecoverableModel = groupDetailsModel(marmot: unrecoverableMarmot)
+        unrecoverableModel.conversation = unrecoverableConversation
+        var unrecoverableDismissed = false
+        await unrecoverableModel.deleteLocal(using: appState, dismiss: { unrecoverableDismissed = true })
+
+        #expect(unrecoverableDeleted)
+        #expect(unrecoverableDismissed)
+        #expect(unrecoverableModel.actionError == nil)
+
+        // Already disbanded/reinitialized/unrecoverable/removed live state allows local delete.
         let disbanded = managementState(isSelfAdmin: false, isLastAdmin: false, lifecycleState: .disbanded)
         let reinitialized = managementState(isSelfAdmin: false, isLastAdmin: false, lifecycleState: .reinitialized)
         let removed = managementState(
@@ -1204,6 +1309,116 @@ struct GroupManagementPresentationTests {
         )
         #expect(GroupManagementPresentation.activeLocalDeleteRefusalMessage(liveState: disbanded) == nil)
         #expect(GroupManagementPresentation.activeLocalDeleteRefusalMessage(liveState: reinitialized) == nil)
+        #expect(GroupManagementPresentation.activeLocalDeleteRefusalMessage(liveState: unrecoverableState) == nil)
         #expect(GroupManagementPresentation.activeLocalDeleteRefusalMessage(liveState: removed) == nil)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func groupDetailsDeleteLocalHandlesSameAccountRuntimeRestartBeforeAndAfterCommit() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(
+                client: client,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            let primary = accountSummary("account-1", byte: "11")
+            appState.setPhase(.onboarding)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+
+            let record = group(name: "Solo Group", id: hex("d3"), admins: [hex("11")])
+            let selfAction = GroupMemberActionStateFfi(
+                memberIdHex: hex("11"),
+                isSelf: true,
+                isAdmin: true,
+                canRemove: false,
+                canPromote: false,
+                canDemote: false
+            )
+            let soloState = managementState(
+                isSelfAdmin: true,
+                isLastAdmin: true,
+                canLeave: false,
+                requiresSelfDemoteBeforeLeave: true,
+                memberActions: [selfAction]
+            )
+
+            let makeSoloConversation: () -> ConversationViewModel = {
+                let conversation = ConversationViewModel(appState: appState, group: record)
+                conversation.applyGroupMutation(GroupMutationResultFfi(
+                    summary: SendSummaryFfi(published: 0, messageIds: []),
+                    details: GroupDetailsFfi(
+                        group: record,
+                        members: [groupMember(memberIdHex: hex("11"), isAdmin: true, isSelf: true)]
+                    ),
+                    managementState: soloState
+                ))
+                return conversation
+            }
+
+            // 1. Runtime restarts while live verification is in flight: must abort before deleteGroupLocal.
+            let preDeleteGeneration = appState.runtimeGeneration
+            let preDeleteCheckpoint = AsyncTestCheckpoint()
+            let preDeleteMarmot = GroupDetailsMarmotDouble()
+            preDeleteMarmot.groupManagementState = { _, _ in
+                await preDeleteCheckpoint.pause()
+                return soloState
+            }
+            // deleteGroupLocal remains unset so calling it fails the test.
+            let preDeleteModel = groupDetailsModel(marmot: preDeleteMarmot)
+            preDeleteModel.conversation = makeSoloConversation()
+            var preDeleteDismissed = false
+            var preDeletedIds: [String] = []
+            preDeleteModel.onGroupDeleted = { preDeletedIds.append($0) }
+
+            let preDeleteTask = Task {
+                await preDeleteModel.deleteLocal(using: appState, dismiss: { preDeleteDismissed = true })
+            }
+            await preDeleteCheckpoint.waitUntilPaused()
+            await appState.runtimeLifecycle.startRuntimeSuspension().value
+            await appState.runtimeLifecycle.startForegroundActivation().value
+            #expect(appState.runtimeGeneration > preDeleteGeneration)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+            await preDeleteCheckpoint.release()
+            await preDeleteTask.value
+
+            #expect(!preDeleteDismissed)
+            #expect(preDeletedIds.isEmpty)
+            #expect(preDeleteModel.actionError == nil)
+
+            // 2. Runtime restarts while deleteGroupLocal is committing on the same account:
+            // once deleteGroupLocal succeeds, dismiss() and onGroupDeleted must still run.
+            let postDeleteGeneration = appState.runtimeGeneration
+            let postDeleteCheckpoint = AsyncTestCheckpoint()
+            let postDeleteMarmot = GroupDetailsMarmotDouble()
+            postDeleteMarmot.groupManagementState = { _, _ in soloState }
+            postDeleteMarmot.deleteGroupLocal = { _, _ in
+                await postDeleteCheckpoint.pause()
+                return true
+            }
+            let postDeleteModel = groupDetailsModel(marmot: postDeleteMarmot)
+            postDeleteModel.conversation = makeSoloConversation()
+            var postDeleteDismissed = false
+            var postDeletedIds: [String] = []
+            postDeleteModel.onGroupDeleted = { postDeletedIds.append($0) }
+
+            let postDeleteTask = Task {
+                await postDeleteModel.deleteLocal(using: appState, dismiss: { postDeleteDismissed = true })
+            }
+            await postDeleteCheckpoint.waitUntilPaused()
+            await appState.runtimeLifecycle.startRuntimeSuspension().value
+            await appState.runtimeLifecycle.startForegroundActivation().value
+            #expect(appState.runtimeGeneration > postDeleteGeneration)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+            await postDeleteCheckpoint.release()
+            await postDeleteTask.value
+
+            #expect(postDeleteDismissed)
+            #expect(postDeletedIds == [record.groupIdHex])
+            #expect(postDeleteModel.actionError == nil)
+        }
     }
 }

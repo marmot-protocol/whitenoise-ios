@@ -965,35 +965,50 @@ final class GroupDetailsViewModel {
         var preparedForRemoval = false
         defer { membershipActionInFlight = false }
         do {
-            if requiresSoloVerification {
-                let liveState = try await marmotCalls.groupManagementState(appState, accountRef, groupIdHex)
-                guard appState.activeAccountRef == accountRef,
-                      appState.runtimeGeneration == runtimeGeneration
-                else { return }
-                if let refusal = GroupManagementPresentation.activeLocalDeleteRefusalMessage(
-                    liveState: liveState
-                ) {
-                    actionError = refusal
-                    return
-                }
-            }
             await conversation.prepareForLocalGroupRemoval()
             preparedForRemoval = true
             guard appState.activeAccountRef == accountRef,
                   appState.runtimeGeneration == runtimeGeneration
-            else { return }
+            else {
+                if appState.activeAccountRef == accountRef {
+                    await conversation.start()
+                }
+                return
+            }
+            if requiresSoloVerification {
+                // Re-read authoritative membership after draining conversation
+                // subscriptions to narrow the host-side TOCTOU window as far as
+                // possible. MDK's `deleteGroupLocal` currently carries no atomic
+                // solo-membership precondition.
+                let liveState = try await marmotCalls.groupManagementState(appState, accountRef, groupIdHex)
+                guard appState.activeAccountRef == accountRef,
+                      appState.runtimeGeneration == runtimeGeneration
+                else {
+                    if appState.activeAccountRef == accountRef {
+                        await conversation.start()
+                    }
+                    return
+                }
+                if let refusal = GroupManagementPresentation.activeLocalDeleteRefusalMessage(
+                    liveState: liveState
+                ) {
+                    conversation.applyAuthoritativeManagementState(liveState)
+                    await conversation.start()
+                    await refreshAfterFailedMutation(using: appState)
+                    actionError = refusal
+                    return
+                }
+            }
             _ = try await marmotCalls.deleteGroupLocal(appState, accountRef, groupIdHex)
             appState.attachmentPolicyBridge.refreshContactsIfChanged()
-            guard appState.activeAccountRef == accountRef,
-                  appState.runtimeGeneration == runtimeGeneration
-            else { return }
+            // Once deletion has committed, complete UI dismissal for the same
+            // owning account even if a runtime resume advanced runtimeGeneration.
+            guard appState.activeAccountRef == accountRef else { return }
             Haptics.warning()
             dismiss()
             onGroupDeleted(groupIdHex)
         } catch {
-            guard appState.activeAccountRef == accountRef,
-                  appState.runtimeGeneration == runtimeGeneration
-            else { return }
+            guard appState.activeAccountRef == accountRef else { return }
             if preparedForRemoval {
                 await conversation.start()
             }
