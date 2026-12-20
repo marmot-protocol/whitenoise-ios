@@ -618,7 +618,8 @@ struct ChatSurfacePresentationTests {
         }
     }
 
-    @Test func transcriptAlignsAvatarWithSurfaceAndKeepsOutgoingBubblesTrailing() async throws {
+    @Test(arguments: [CGFloat(320), CGFloat(200)])
+    func transcriptAlignsAvatarWithSurfaceAndKeepsOutgoingBubblesTrailing(width: CGFloat) async throws {
         var frames = [String: CGRect]()
         let limit: CGFloat = 160
         let lane: CGFloat = 32
@@ -639,7 +640,6 @@ struct ChatSurfacePresentationTests {
                 header: { block("sender", width: 60, height: 17) }
             ))
         }
-        let width = 2 * limit
         let fixture = VStack {
             row(mine: false)
             row(mine: true)
@@ -658,7 +658,9 @@ struct ChatSurfacePresentationTests {
             #expect(avatar.maxX <= incoming.minX)
             #expect(sender.maxY < incoming.minY)
             #expect(abs(sender.minX - incoming.minX) < 0.5)
-            #expect(abs(incoming.width - limit) < 0.5)
+            let available = width - avatar.width - lane
+            #expect(abs(incoming.width - min(limit, available)) < 0.5)
+            #expect(incoming.maxX <= width - lane + 0.5)
             #expect(abs(outgoing.maxX - width) < 0.5)
         }
     }
