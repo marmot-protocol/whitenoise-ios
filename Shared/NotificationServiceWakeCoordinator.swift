@@ -136,7 +136,6 @@ nonisolated struct NotificationServiceWakeEnvironment: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     var sleep: @MainActor @Sendable (Duration) async throws -> Void
     var submitAdditionalPresentation: @MainActor @Sendable (LocalNotificationPresentation, _ applicationBadgeCount: Int?) -> Void
-    var contentionRetryDelays: [Duration] = NotificationServiceTimeoutPolicy.runtimeOwnershipContentionRetryDelays
     var contentionRetrySleep: @MainActor @Sendable (Duration) async throws -> Void = { duration in
         try await Task.sleep(for: duration)
     }
@@ -813,6 +812,7 @@ private final class NotificationServiceWakeSession {
     }
 
     private func openRuntime() async throws -> (any NotificationServiceWakeRuntime)? {
+        let retryDelays = NotificationServiceTimeoutPolicy.runtimeOwnershipContentionRetryDelays
         var attempt = 0
         while true {
             guard !Task.isCancelled, !expirationInProgress, delivery.isPending else {
@@ -821,10 +821,10 @@ private final class NotificationServiceWakeSession {
             do {
                 return try environment.makeRuntime()
             } catch let error as MarmotKitError where error.isRuntimeOwnershipContention {
-                guard attempt < environment.contentionRetryDelays.count else {
+                guard attempt < retryDelays.count else {
                     throw error
                 }
-                let delay = environment.contentionRetryDelays[attempt]
+                let delay = retryDelays[attempt]
                 attempt += 1
                 let elapsed = wakeStartedAt.duration(to: environment.now())
                 guard NotificationServiceTimeoutPolicy.canRetryRuntimeOwnershipContention(
@@ -838,6 +838,14 @@ private final class NotificationServiceWakeSession {
                     try await environment.contentionRetrySleep(delay)
                 } catch is CancellationError {
                     return nil
+                }
+                let postSleepElapsed = wakeStartedAt.duration(to: environment.now())
+                guard NotificationServiceTimeoutPolicy.canRetryRuntimeOwnershipContention(
+                    delay: .zero,
+                    proactiveBudget: environment.proactiveBudget,
+                    elapsed: postSleepElapsed
+                ) else {
+                    throw error
                 }
             }
         }

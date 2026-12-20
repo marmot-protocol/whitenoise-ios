@@ -195,7 +195,6 @@ struct NotificationServiceWakeCoordinatorTests {
             now: { clock.withLock { $0 } },
             sleep: { _ in try await parkUntilCancelled() },
             submitAdditionalPresentation: { _, _ in },
-            contentionRetryDelays: [.milliseconds(100), .milliseconds(200), .milliseconds(400)],
             contentionRetrySleep: { delay in
                 retrySleeps += 1
                 clock.withLock { $0 += delay }
@@ -216,6 +215,46 @@ struct NotificationServiceWakeCoordinatorTests {
         #expect(retrySleeps == 1)
         #expect(makeAttempts == 2)
         #expect(deliveredContents.count == 1)
+        #expect(deliveredContents.first?.userInfo[LocalNotificationProjection.deliveryDispositionKey] as? String
+            == LocalNotificationProjection.fallbackDisposition)
+    }
+
+    @Test func wakeCoordinatorSkipsRetryWhenContentionSleepOverrunsRemainingBudget() async throws {
+        let delivered = TestLatch()
+        var deliveredContents: [UNNotificationContent] = []
+        var makeAttempts = 0
+        let clock = Mutex(ContinuousClock.now)
+
+        let environment = NotificationServiceWakeEnvironment(
+            makeRuntime: {
+                makeAttempts += 1
+                throw MarmotKitError.RuntimeBusy
+            },
+            auditLogSource: { AuditLogSourceBuildConfig.current() },
+            loadPolicySnapshot: Self.allVisiblePolicySnapshot,
+            maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
+            proactiveBudget: .milliseconds(1_500),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in try await parkUntilCancelled() },
+            submitAdditionalPresentation: { _, _ in },
+            contentionRetrySleep: { _ in
+                // Delayed resumption consumes the reserved 1s budget margin.
+                clock.withLock { $0 += .milliseconds(600) }
+            }
+        )
+
+        let coordinator = NotificationServiceWakeCoordinator(environment: environment)
+        coordinator.didReceive(
+            UNNotificationRequest(identifier: "overrun-wake", content: UNNotificationContent(), trigger: nil),
+            ownerID: UUID()
+        ) { content in
+            deliveredContents.append(content)
+            delivered.signal()
+        }
+
+        try await delivered.wait()
+
+        #expect(makeAttempts == 1)
         #expect(deliveredContents.first?.userInfo[LocalNotificationProjection.deliveryDispositionKey] as? String
             == LocalNotificationProjection.fallbackDisposition)
     }

@@ -65,7 +65,7 @@ nonisolated enum NotificationServiceTimeoutPolicy {
 
     static func canRetryRuntimeOwnershipContention(
         delay: Duration,
-        proactiveBudget: Duration = proactiveExpirationDelay,
+        proactiveBudget: Duration,
         elapsed: Duration
     ) -> Bool {
         proactiveBudget - elapsed > delay + minimumContentionRetryRemainingBudget

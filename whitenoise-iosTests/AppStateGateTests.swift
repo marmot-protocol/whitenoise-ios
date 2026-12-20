@@ -24,45 +24,23 @@ struct AppStateGateTests {
     @Test func notificationPresentationRuntimeGateRequiresLiveRuntime() {
         #expect(NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: false,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: true
+            canUseLiveRuntime: true,
+            isSigningOut: false
         ))
         #expect(!NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: true,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: true
+            canUseLiveRuntime: true,
+            isSigningOut: false
         ))
         #expect(!NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: false,
-            runtimeSuspendedForBackground: true,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: true
+            canUseLiveRuntime: false,
+            isSigningOut: false
         ))
         #expect(!NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: false,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: true,
-            isSigningOut: false,
-            hasRuntimeClient: true
-        ))
-        #expect(!NotificationPresentationRuntimeGate.canPresent(
-            isTaskCancelled: false,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: true,
-            hasRuntimeClient: true
-        ))
-        #expect(!NotificationPresentationRuntimeGate.canPresent(
-            isTaskCancelled: false,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: false
+            canUseLiveRuntime: true,
+            isSigningOut: true
         ))
     }
 
@@ -108,6 +86,9 @@ struct AppStateGateTests {
             }
             try await hold.entered.wait()
             let suspension = appState.startRuntimeSuspension()
+            // Suspension closes `canUseLiveRuntime` synchronously before the
+            // async teardown task starts, so the resumed read sees it right away.
+            #expect(!appState.canUseLiveRuntime)
             hold.release.signal()
             await presenting.value
             await suspension.value
