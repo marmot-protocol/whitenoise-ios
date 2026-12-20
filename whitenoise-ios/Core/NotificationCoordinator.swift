@@ -476,9 +476,10 @@ final class NotificationCoordinator {
     @discardableResult
     func setLocalNotificationsEnabled(
         _ enabled: Bool,
+        accountRef: String? = nil,
         host: NotificationCoordinatorHost
     ) async throws -> NotificationSettingsFfi {
-        guard let accountRef = host.activeAccountRef else {
+        guard let accountRef = accountRef ?? host.activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
         if enabled {
@@ -492,10 +493,11 @@ final class NotificationCoordinator {
     @discardableResult
     func setNativePushEnabled(
         _ enabled: Bool,
+        accountRef: String? = nil,
         host: NotificationCoordinatorHost
     ) async throws -> NotificationSettingsFfi {
         Self.tracePushToggle(enabled ? "enable.begin" : "disable.begin")
-        guard let accountRef = host.activeAccountRef else {
+        guard let accountRef = accountRef ?? host.activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
 
@@ -575,30 +577,38 @@ final class NotificationCoordinator {
         #endif
     }
 
+    /// Applies first-time notification defaults for a newly activated profile.
+    /// Returns `true` once the authorization outcome has been persisted so
+    /// callers clear any pending-defaults retry intent only after completion.
+    /// Does not roll `nativePushEnabled` back on registration sync errors; the
+    /// normal foreground push sync retries and surfaces attention state instead.
+    @discardableResult
     func enableNotificationsByDefault(
         for accountRef: String,
         host: NotificationCoordinatorHost
-    ) async {
+    ) async -> Bool {
         do {
             await cancelNativePushRegistrationTask()
+            try Task.checkCancellation()
             let granted = try await host.notifications.requestAuthorization()
             try Task.checkCancellation()
+            let client = try host.currentMarmotClient()
             guard granted else {
-                _ = try? await host.currentMarmotClient()
-                    .setLocalNotificationsEnabled(accountRef: accountRef, enabled: false)
-                return
+                _ = try await client.setLocalNotificationsEnabled(accountRef: accountRef, enabled: false)
+                return true
             }
 
-            _ = try await host.currentMarmotClient()
-                .setLocalNotificationsEnabled(accountRef: accountRef, enabled: true)
+            _ = try await client.setLocalNotificationsEnabled(accountRef: accountRef, enabled: true)
             try Task.checkCancellation()
 
-            guard NativePushServerConfig.current() != nil else { return }
+            guard NativePushServerConfig.current() != nil else { return true }
             host.notifications.registerForRemoteNotifications()
-            _ = try await enableNativePush(accountRef: accountRef, host: host)
+            _ = try await client.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)
+            return true
         } catch {
             // Notification defaults are best-effort: account activation should
-            // still succeed if iOS permission or push registration is blocked.
+            // still succeed if iOS permission or preference persistence fails.
+            return false
         }
     }
 

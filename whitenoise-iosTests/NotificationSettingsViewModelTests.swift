@@ -250,19 +250,88 @@ struct NotificationSettingsViewModelTests {
         #expect(model.settings == currentAccountSettings)
         #expect(model.registration == currentAccountRegistration)
     }
+
+    @Test func allowNotificationsEnablesLocalAndNativePush() async {
+        let model = NotificationSettingsViewModel(previewDefaults: nil, mutedChatMentionsDefaults: nil)
+        let dataSource = NotificationSettingsViewModelDataSourceStub(activeAccountRef: "account-a")
+        dataSource.authorizationStatus = .authorized
+        dataSource.immediateLocalNotificationsResult = notificationSettings(
+            accountRef: "account-a",
+            localNotificationsEnabled: true,
+            nativePushEnabled: false
+        )
+        dataSource.registrationsByAccount["account-a"] = pushRegistration(accountRef: "account-a")
+
+        await model.allowNotifications(using: dataSource)
+
+        #expect(model.settings?.localNotificationsEnabled == true)
+        #expect(model.settings?.nativePushEnabled == true)
+        #expect(model.registration?.accountRef == "account-a")
+        #expect(model.actionErrors.isEmpty)
+        #expect(dataSource.nativePushEnableCalls == [true])
+    }
+
+    @Test func allowNotificationsKeepsLocalEnabledWhenNativePushFails() async {
+        let model = NotificationSettingsViewModel(previewDefaults: nil, mutedChatMentionsDefaults: nil)
+        let dataSource = NotificationSettingsViewModelDataSourceStub(activeAccountRef: "account-a")
+        dataSource.authorizationStatus = .authorized
+        dataSource.immediateLocalNotificationsResult = notificationSettings(
+            accountRef: "account-a",
+            localNotificationsEnabled: true,
+            nativePushEnabled: false
+        )
+        dataSource.nativePushError = NotificationSettingsActionError.apnsTokenRefreshTimedOut
+
+        await model.allowNotifications(using: dataSource)
+
+        #expect(model.settings?.localNotificationsEnabled == true)
+        #expect(model.settings?.nativePushEnabled == false)
+        #expect(model.actionErrors[.localNotifications] == nil)
+        #expect(model.actionErrors[.nativePush] != nil)
+    }
+
+    @Test func allowNotificationsSkipsNativePushWhenDeniedOrUnconfigured() async {
+        let deniedModel = NotificationSettingsViewModel(previewDefaults: nil, mutedChatMentionsDefaults: nil)
+        let deniedSource = NotificationSettingsViewModelDataSourceStub(activeAccountRef: "account-a")
+        deniedSource.authorizationStatus = .denied
+        deniedSource.localNotificationsError = NotificationSettingsActionError.permissionDenied
+
+        await deniedModel.allowNotifications(using: deniedSource)
+
+        #expect(deniedSource.nativePushEnableCalls.isEmpty)
+        #expect(deniedModel.actionErrors[.localNotifications]?.isPermissionDenied == true)
+
+        let unconfiguredModel = NotificationSettingsViewModel(previewDefaults: nil, mutedChatMentionsDefaults: nil)
+        let unconfiguredSource = NotificationSettingsViewModelDataSourceStub(activeAccountRef: "account-a")
+        unconfiguredSource.isNativePushConfigured = false
+        unconfiguredSource.immediateLocalNotificationsResult = notificationSettings(
+            accountRef: "account-a",
+            localNotificationsEnabled: true,
+            nativePushEnabled: false
+        )
+
+        await unconfiguredModel.allowNotifications(using: unconfiguredSource)
+
+        #expect(unconfiguredModel.settings?.localNotificationsEnabled == true)
+        #expect(unconfiguredSource.nativePushEnableCalls.isEmpty)
+        #expect(unconfiguredModel.actionErrors.isEmpty)
+    }
 }
 
 @MainActor
 private final class NotificationSettingsViewModelDataSourceStub: NotificationSettingsViewModelDataSource {
     var activeAccountRef: String?
+    var isNativePushConfigured = true
     var authorizationStatus: UNAuthorizationStatus = .authorized
     let authorizationStarted = TestLatch()
     var authorizationRelease: TestLatch?
     let settingsStarted = TestLatch()
     var settingsRelease: TestLatch?
     var localNotificationsError: Error?
+    var immediateLocalNotificationsResult: NotificationSettingsFfi?
     var nativePushError: Error?
     var registrationError: Error?
+    var nativePushEnableCalls: [Bool] = []
     var settingsByAccount: [String: NotificationSettingsFfi] = [:]
     var registrationsByAccount: [String: PushRegistrationFfi] = [:]
 
@@ -299,6 +368,7 @@ private final class NotificationSettingsViewModelDataSourceStub: NotificationSet
 
     func setLocalNotificationsEnabled(_ _: Bool) async throws -> NotificationSettingsFfi {
         if let localNotificationsError { throw localNotificationsError }
+        if let immediateLocalNotificationsResult { return immediateLocalNotificationsResult }
         setLocalNotificationsStarted.signal()
         return try await withCheckedThrowingContinuation { continuation in
             setLocalNotificationsContinuation = continuation
@@ -306,6 +376,7 @@ private final class NotificationSettingsViewModelDataSourceStub: NotificationSet
     }
 
     func setNativePushEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi {
+        nativePushEnableCalls.append(enabled)
         if let nativePushError { throw nativePushError }
         guard let activeAccountRef else { throw NotificationSettingsActionError.noActiveAccount }
         return whitenoise_iosTests.notificationSettings(accountRef: activeAccountRef, nativePushEnabled: enabled)

@@ -1352,6 +1352,7 @@ final class RuntimeLifecycle {
         // drains this task before releasing the client, while a stale/inactive
         // activation is rejected by the coordinator's foreground gate.
         appState?.scheduleConnectivityCatchUp()
+        appState?.resumePendingNotificationDefaultsIfNeeded()
         appState?.scheduleNativePushRegistrationIfEnabled()
         appState?.resumeProfileFetchQueueIfNeeded()
         appState?.scheduleAccountUnreadSummaryRefresh()
