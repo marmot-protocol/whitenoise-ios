@@ -6,6 +6,7 @@ import MarmotKit
 struct NativePushDisableCoordinator {
     let setNativePushEnabled: (Bool) async throws -> NotificationSettingsFfi
     let clearPushRegistration: () async throws -> Void
+    let restorePushRegistration: () async throws -> Void
 
     func disable() async throws -> NotificationSettingsFfi {
         let disabledSettings = try await setNativePushEnabled(false)
@@ -13,7 +14,9 @@ struct NativePushDisableCoordinator {
             try await clearPushRegistration()
             return disabledSettings
         } catch {
-            _ = try? await setNativePushEnabled(true)
+            if (try? await setNativePushEnabled(true)) != nil {
+                try? await restorePushRegistration()
+            }
             throw error
         }
     }
@@ -550,6 +553,17 @@ final class NotificationCoordinator {
                 Self.tracePushToggle("disable.registration.clear.begin")
                 _ = try await marmot.clearPushRegistration(accountRef: accountRef)
                 Self.tracePushToggle("disable.registration.clear.end")
+            },
+            // Awaited locally during rollback; keep coordinator and host alive
+            // across the preference write and registration restore.
+            restorePushRegistration: { [self, host] in
+                Self.tracePushToggle("disable.rollback.registration.begin")
+                do {
+                    _ = try await self.syncNativePushRegistration(accountRef: accountRef, host: host)
+                } catch NotificationSettingsActionError.missingApnsToken {
+                    self.scheduleNativePushRegistrationIfEnabled(host: host)
+                }
+                Self.tracePushToggle("disable.rollback.registration.end")
             }
         )
         return try await coordinator.disable()
