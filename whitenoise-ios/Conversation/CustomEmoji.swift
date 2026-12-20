@@ -21,6 +21,10 @@ nonisolated struct CustomEmojiShortcode: Hashable, Comparable, Sendable {
         name = raw
     }
 
+    fileprivate init(validatedName: String) {
+        name = validatedName
+    }
+
     /// Reaction content that is exactly `:shortcode:`.
     init?(reactionContent content: String) {
         guard content.utf8.count >= 3, content.utf8.count <= Self.maxLength + 2,
@@ -108,7 +112,6 @@ nonisolated enum CustomEmojiText {
         resolvable: Set<CustomEmojiShortcode>
     ) -> [(range: Range<Int>, shortcode: CustomEmojiShortcode)] {
         guard !resolvable.isEmpty else { return [] }
-        let names = Dictionary(uniqueKeysWithValues: resolvable.map { ($0.name, $0) })
         var result: [(range: Range<Int>, shortcode: CustomEmojiShortcode)] = []
         var index = 0
         while index < characters.count {
@@ -121,36 +124,113 @@ nonisolated enum CustomEmojiText {
                   CustomEmojiShortcode.isShortcodeCharacter(characters[end]) {
                 end += 1
             }
-            if end < characters.count, characters[end] == ":", end > index + 1,
-               let shortcode = names[String(characters[(index + 1)..<end])] {
-                result.append((index..<(end + 1), shortcode))
-                index = end + 1
+            guard end < characters.count else { break }
+            if characters[end] == ":" {
+                let length = end - index - 1
+                if length > 0, length <= CustomEmojiShortcode.maxLength {
+                    let candidate = CustomEmojiShortcode(validatedName: String(characters[(index + 1)..<end]))
+                    if resolvable.contains(candidate) {
+                        result.append((index..<(end + 1), candidate))
+                        index = end + 1
+                        continue
+                    }
+                }
+                index = end
             } else {
-                index += 1
+                index = end + 1
             }
         }
         return result
     }
 
+    /// Scans `text` directly over UTF-8 bytes without materializing `[Character]`
+    /// or building lookup dictionaries. Returns `String.Index` ranges of resolvable
+    /// `:shortcode:` tokens.
+    static func matches(
+        in text: String,
+        resolvable: Set<CustomEmojiShortcode>
+    ) -> [(range: Range<String.Index>, shortcode: CustomEmojiShortcode)] {
+        guard !resolvable.isEmpty, text.utf8.contains(0x3A) else { return [] }
+        var result: [(range: Range<String.Index>, shortcode: CustomEmojiShortcode)] = []
+        forEachMatch(in: text, resolvable: resolvable) { range, shortcode in
+            result.append((range, shortcode))
+            return true
+        }
+        return result
+    }
+
+    private static func forEachMatch(
+        in text: String,
+        resolvable: Set<CustomEmojiShortcode>,
+        _ body: (Range<String.Index>, CustomEmojiShortcode) -> Bool
+    ) {
+        let utf8 = text.utf8
+        let endOfUTF8 = utf8.endIndex
+        var index = utf8.startIndex
+        while index < endOfUTF8 {
+            guard utf8[index] == 0x3A, index.samePosition(in: text) != nil else {
+                index = utf8.index(after: index)
+                continue
+            }
+            let nameStart = utf8.index(after: index)
+            var end = nameStart
+            var length = 0
+            while end < endOfUTF8, length <= CustomEmojiShortcode.maxLength,
+                  CustomEmojiShortcode.isShortcodeByte(utf8[end]) {
+                end = utf8.index(after: end)
+                length += 1
+            }
+            guard end < endOfUTF8 else { break }
+            if utf8[end] == 0x3A {
+                if length > 0, length <= CustomEmojiShortcode.maxLength {
+                    let afterClose = utf8.index(after: end)
+                    // An ASCII byte or end-of-string after `:` cannot form a combining
+                    // cluster with `:`; check Swift grapheme boundaries only for non-ASCII.
+                    let isStandaloneClose = afterClose == endOfUTF8
+                        || utf8[afterClose] < 0x80
+                        || text.index(after: end) == afterClose
+                    if isStandaloneClose {
+                        let candidate = CustomEmojiShortcode(validatedName: String(text[nameStart..<end]))
+                        if resolvable.contains(candidate) {
+                            guard body(index..<afterClose, candidate) else { return }
+                            index = afterClose
+                            continue
+                        }
+                    }
+                }
+                index = end
+            } else {
+                index = utf8.index(after: end)
+            }
+        }
+    }
+
     /// Distinct resolvable shortcodes that occur in `text`.
     static func shortcodes(in text: String, among candidates: Set<CustomEmojiShortcode>) -> Set<CustomEmojiShortcode> {
-        guard !candidates.isEmpty, text.contains(":") else { return [] }
-        return Set(matches(in: Array(text), resolvable: candidates).map(\.shortcode))
+        guard !candidates.isEmpty, text.utf8.contains(0x3A) else { return [] }
+        var found = Set<CustomEmojiShortcode>()
+        forEachMatch(in: text, resolvable: candidates) { _, shortcode in
+            found.insert(shortcode)
+            return found.count < candidates.count
+        }
+        return found
     }
 
     static func tokens(in text: String, resolvable: Set<CustomEmojiShortcode>) -> [Token] {
-        let characters = Array(text)
+        guard !text.isEmpty else { return [] }
+        guard !resolvable.isEmpty, text.utf8.contains(0x3A) else { return [.text(text)] }
         var tokens: [Token] = []
-        var cursor = 0
-        for match in matches(in: characters, resolvable: resolvable) {
-            if match.range.lowerBound > cursor {
-                tokens.append(.text(String(characters[cursor..<match.range.lowerBound])))
+        var cursor = text.startIndex
+        forEachMatch(in: text, resolvable: resolvable) { range, shortcode in
+            if range.lowerBound > cursor {
+                tokens.append(.text(String(text[cursor..<range.lowerBound])))
             }
-            tokens.append(.emoji(match.shortcode))
-            cursor = match.range.upperBound
+            tokens.append(.emoji(shortcode))
+            cursor = range.upperBound
+            return true
         }
-        if cursor < characters.count {
-            tokens.append(.text(String(characters[cursor...])))
+        if cursor < text.endIndex {
+            tokens.append(.text(String(text[cursor...])))
         }
         return tokens
     }
@@ -158,7 +238,7 @@ nonisolated enum CustomEmojiText {
     /// Splits a display run around resolvable shortcodes, preserving the
     /// attributes (links, emphasis, code) of every surrounding slice.
     static func segments(of attributed: AttributedString, resolvable: Set<CustomEmojiShortcode>) -> [AttributedSegment] {
-        guard !resolvable.isEmpty else { return [.text(attributed)] }
+        guard !resolvable.isEmpty, attributed.characters.contains(":") else { return [.text(attributed)] }
         let characters = Array(attributed.characters)
         let found = matches(in: characters, resolvable: resolvable)
         guard !found.isEmpty else { return [.text(attributed)] }
@@ -274,6 +354,22 @@ nonisolated enum CustomEmojiResolver {
 /// The text runs a message bubble renders from prepared markdown blocks, the
 /// same leaves `CustomEmojiTextComposer` replaces shortcodes in.
 enum CustomEmojiDisplayText {
+    static func containsColon(in blocks: [MarkdownDisplayBlock]) -> Bool {
+        for block in blocks {
+            switch block {
+            case .paragraph(let text), .heading(let text), .codeBlock(let text, _):
+                if text.characters.contains(":") { return true }
+            case .blockQuote(let nested):
+                if containsColon(in: nested) { return true }
+            case .list(let items, _):
+                if items.contains(where: { containsColon(in: $0.blocks) }) { return true }
+            case .thematicBreak:
+                break
+            }
+        }
+        return false
+    }
+
     static func runs(in blocks: [MarkdownDisplayBlock]) -> [String] {
         var runs: [String] = []
         func walk(_ blocks: [MarkdownDisplayBlock]) {

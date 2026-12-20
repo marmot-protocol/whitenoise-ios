@@ -622,6 +622,84 @@ struct NotificationActionCategoryTests {
         #expect(summaryPlan.presentation.categoryIdentifier == NotificationActionCategory.message)
         #expect(LocalNotificationProjection.quickReactionEmoji(from: summaryPlan.presentation.userInfo) == nil)
     }
+
+    @Test func rapidABATogglePreservesFinalEmojiAndRetainsIntermediateCategory() async throws {
+        let suiteName = "NotificationQuickReactionABA.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let enteredSecond = DispatchSemaphore(value: 0)
+        let releaseSecond = DispatchSemaphore(value: 0)
+        defer { releaseSecond.signal() }
+        let thumbsUpCategoryID = NotificationActionCategory.messageWithReaction(emoji: "👍")
+        let pauseOnThumbsUp = Mutex(false)
+        let registrationCount = Mutex(0)
+        let registeredCategoryIDs = Mutex<[Set<String>]>([])
+
+        let notifications = AppNotifications(
+            notificationCategoriesSetter: { categories in
+                let ids = Set(categories.map(\.identifier))
+                let shouldPause = pauseOnThumbsUp.withLock { armed -> Bool in
+                    guard armed, ids.contains(thumbsUpCategoryID) else { return false }
+                    armed = false
+                    return true
+                }
+                registrationCount.withLock { $0 += 1 }
+                registeredCategoryIDs.withLock { $0.append(ids) }
+                if shouldPause {
+                    enteredSecond.signal()
+                    _ = releaseSecond.wait(timeout: .now() + .seconds(5))
+                }
+            },
+            quickReactionDefaultsSuiteName: suiteName
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        await notifications.drainNotificationCenterMutations()
+        registrationCount.withLock { $0 = 0 }
+        registeredCategoryIDs.withLock { $0.removeAll() }
+
+        appState.setQuickReactions(["🔥", "👍"])
+        await notifications.drainNotificationCenterMutations()
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == "🔥")
+
+        // Toggle 🔥 -> 👍, wait until 👍 is mid-flight on centerMutationQueue, then toggle back to 🔥
+        // before 👍 has written to defaults. The third update must NOT short-circuit.
+        pauseOnThumbsUp.withLock { $0 = true }
+        appState.setQuickReactions(["👍", "🔥"])
+        #expect(enteredSecond.wait(timeout: .now() + .seconds(5)) == .success)
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == "🔥")
+
+        appState.setQuickReactions(["🔥", "👍"])
+        releaseSecond.signal()
+        await notifications.drainNotificationCenterMutations()
+
+        #expect(registrationCount.withLock { $0 } == 3)
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == "🔥")
+        let finalCategories = try #require(registeredCategoryIDs.withLock { $0.last })
+        #expect(finalCategories.contains(NotificationActionCategory.messageWithReaction(emoji: "🔥")))
+        #expect(finalCategories.contains(NotificationActionCategory.messageWithReaction(emoji: "👍")))
+
+        // Saving the already-current emoji once settled short-circuits cleanly.
+        appState.setQuickReactions(["🔥", "👍"])
+        await notifications.drainNotificationCenterMutations()
+        #expect(registrationCount.withLock { $0 } == 3)
+
+        // Draining before domain wipe prevents a pre-wipe resetQuickReactions() block from
+        // resurrecting old registered emojis after removePersistentDomain.
+        appState.resetQuickReactions()
+        await notifications.drainNotificationCenterMutations()
+        notifications.resetScheduledQuickReactionState()
+        defaults.removePersistentDomain(forName: suiteName)
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == NotificationQuickReactionStore.defaultEmoji)
+        #expect(
+            NotificationQuickReactionStore.registeredEmojis(defaults: defaults)
+                == [NotificationQuickReactionStore.defaultEmoji]
+        )
+    }
 }
 
 private func actionTestUpdate(

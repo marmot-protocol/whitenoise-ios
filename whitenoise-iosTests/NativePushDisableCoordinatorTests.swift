@@ -19,6 +19,9 @@ struct NativePushDisableCoordinatorTests {
             },
             clearPushRegistration: {
                 operations.append("clear")
+            },
+            restorePushRegistration: {
+                operations.append("restore")
             }
         )
 
@@ -37,6 +40,9 @@ struct NativePushDisableCoordinatorTests {
             },
             clearPushRegistration: {
                 operations.append("clear")
+            },
+            restorePushRegistration: {
+                operations.append("restore")
             }
         )
 
@@ -50,7 +56,7 @@ struct NativePushDisableCoordinatorTests {
         #expect(operations == ["set:false"])
     }
 
-    @Test func disableRollsPreferenceBackWhenRegistrationClearFails() async {
+    @Test func disableRollsPreferenceBackAndRestoresRegistrationWhenRegistrationClearFails() async {
         var operations: [String] = []
         let coordinator = NativePushDisableCoordinator(
             setNativePushEnabled: { enabled in
@@ -60,6 +66,38 @@ struct NativePushDisableCoordinatorTests {
             clearPushRegistration: {
                 operations.append("clear")
                 throw NativePushDisableTestError.clearFailed
+            },
+            restorePushRegistration: {
+                operations.append("restore")
+            }
+        )
+
+        do {
+            _ = try await coordinator.disable()
+            Issue.record("Expected registration clear failure")
+        } catch {
+            #expect(error as? NativePushDisableTestError == .clearFailed)
+        }
+
+        #expect(operations == ["set:false", "clear", "set:true", "restore"])
+    }
+
+    @Test func disableSkipsRegistrationRestoreWhenPreferenceRollbackFails() async {
+        var operations: [String] = []
+        let coordinator = NativePushDisableCoordinator(
+            setNativePushEnabled: { enabled in
+                operations.append("set:\(enabled)")
+                if enabled {
+                    throw NativePushDisableTestError.writeFailed
+                }
+                return Self.settings(nativePushEnabled: enabled)
+            },
+            clearPushRegistration: {
+                operations.append("clear")
+                throw NativePushDisableTestError.clearFailed
+            },
+            restorePushRegistration: {
+                operations.append("restore")
             }
         )
 

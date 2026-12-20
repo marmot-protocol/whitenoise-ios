@@ -508,7 +508,7 @@ Rules for notification work:
 - Native push relay hints from configuration must be validated with the shared `RelayURL` normalizer; malformed hints should behave like an omitted hint.
 - Production and staging use different native-push server pubkeys (`WHITENOISE_PUSH_SERVER_PUBKEY_HEX`). The relay hint (`WHITENOISE_PUSH_RELAY_HINT`) is currently shared because both flavors use the same relays. See `Config/AGENTS.md`.
 - Sign-out must cancel and await any in-flight native-push registration sync before clearing the removed account's push registration.
-- Disabling native push must flip the local preference off before clearing the server registration, and roll the preference back on if registration cleanup fails.
+- Disabling native push must flip the local preference off before clearing the server registration; if registration cleanup fails, roll the preference back on and, when that succeeds, restore push registration through the tracked foreground registration task so sign-out and suspension can still drain it.
 - Foreground resume must schedule native-push registration independently from relay catch-up success; catch-up failures are best-effort and must not skip push reconciliation.
 - Main-app and NSE local notification presentation must fail open if a settings read throws; only an explicit disabled setting should suppress.
 - The main-app notification subscription must resolve `localNotificationsEnabled` off the MainActor before running foreground suppression.

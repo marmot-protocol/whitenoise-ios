@@ -274,20 +274,6 @@ struct NewMessageScreen: View {
         }
     }
 
-    private var browseResults: [RecipientCandidate] {
-        let known = RecipientSearch.browse(
-            model.directory.candidates,
-            query: model.messageQuery.text,
-            excludedAccountIds: model.excludedAccountIds(using: appState),
-            fields: { model.directory.matchFields(for: $0) }
-        )
-        return RecipientSearch.merge(
-            known: known,
-            discovered: model.messageUserSearch.candidates,
-            excludedAccountIds: model.excludedAccountIds(using: appState)
-        )
-    }
-
     private func updateUserSearch() {
         model.messageUserSearch.update(
             query: model.messageQuery.text,
@@ -316,7 +302,8 @@ struct NewMessageScreen: View {
     }
 
     private var peopleSection: some View {
-        let candidates = browseResults
+        let candidates = model.messageBrowseResults(using: appState)
+        let hasSearchQuery = RecipientSearch.hasQuery(model.messageQuery.text)
         return RecipientPeopleSection(
             state: .resolve(
                 candidateCount: candidates.count,
@@ -331,11 +318,11 @@ struct NewMessageScreen: View {
             onRetryLoad: {
                 Task { await model.directory.load(using: appState, force: true) }
             },
-            row: personRow
+            row: { personRow($0, hasSearchQuery: hasSearchQuery) }
         )
     }
 
-    private func personRow(_ candidate: RecipientCandidate) -> some View {
+    private func personRow(_ candidate: RecipientCandidate, hasSearchQuery: Bool) -> some View {
         Button {
             profilePreview = ProfilePreview(
                 accountIdHex: candidate.accountIdHex,
@@ -349,7 +336,7 @@ struct NewMessageScreen: View {
                 profileOverride: candidate.searchProfile,
                 searchContext: RecipientSearch.resultContext(
                     for: candidate,
-                    query: model.messageQuery.text
+                    hasQuery: hasSearchQuery
                 )
             ) {
                 if model.choosingAccountIdHex == candidate.accountIdHex

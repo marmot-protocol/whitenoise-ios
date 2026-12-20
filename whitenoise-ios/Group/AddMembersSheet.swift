@@ -132,7 +132,7 @@ struct AddMembersSheet: View {
     }
 
     private var selectedAccountIds: Set<String> {
-        Set(model.selection.members.map { $0.accountIdHex.lowercased() })
+        model.selection.selectedAccountIds
     }
 
     private var reviewView: some View {
@@ -227,7 +227,8 @@ struct AddMembersSheet: View {
     }
 
     private var peopleSection: some View {
-        let candidates = browseResults
+        let candidates = model.browseResults(excludedAccountIds: excludedAccountIds)
+        let hasSearchQuery = RecipientSearch.hasQuery(model.query.text)
         return RecipientPeopleSection(
             state: .resolve(
                 candidateCount: candidates.count,
@@ -242,25 +243,11 @@ struct AddMembersSheet: View {
             onRetryLoad: {
                 Task { await model.directory.load(using: appState, force: true) }
             },
-            row: memberRow
+            row: { memberRow($0, hasSearchQuery: hasSearchQuery) }
         )
     }
 
-    private var browseResults: [RecipientCandidate] {
-        let known = RecipientSearch.browse(
-            model.directory.candidates,
-            query: model.query.text,
-            excludedAccountIds: excludedAccountIds,
-            fields: { model.directory.matchFields(for: $0) }
-        )
-        return RecipientSearch.merge(
-            known: known,
-            discovered: model.userSearch.candidates,
-            excludedAccountIds: excludedAccountIds
-        )
-    }
-
-    private func memberRow(_ candidate: RecipientCandidate) -> some View {
+    private func memberRow(_ candidate: RecipientCandidate, hasSearchQuery: Bool) -> some View {
         let isSelected = model.selection.isSelected(accountIdHex: candidate.accountIdHex)
         return Button {
             if model.toggle(candidate, excludedAccountIds: excludedAccountIds) {
@@ -272,7 +259,7 @@ struct AddMembersSheet: View {
                 profileOverride: candidate.searchProfile,
                 searchContext: RecipientSearch.resultContext(
                     for: candidate,
-                    query: model.query.text
+                    hasQuery: hasSearchQuery
                 )
             ) {
                 RecipientSelectionIndicator(isSelected: isSelected)

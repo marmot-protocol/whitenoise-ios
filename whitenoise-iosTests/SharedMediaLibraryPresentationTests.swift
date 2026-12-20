@@ -139,6 +139,30 @@ struct SharedMediaLibraryPresentationTests {
         #expect(sections[2].items.map(\.attachment.fileName) == ["d.jpg"])
     }
 
+    @Test func monthTitleTracksLocaleAndTimeZoneAtMonthBoundary() throws {
+        // July 1 at midnight UTC is still June on the US west coast.
+        let items = GroupSharedMediaPresentation.items(from: [
+            libraryMediaRecord("a", mediaType: "image/jpeg", fileName: "a.jpg", timestamp: 1782864000)
+        ])
+        func title(_ language: String, hoursFromUTC: Int) throws -> String {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try #require(TimeZone(secondsFromGMT: hoursFromUTC * 3600))
+            let sections = SharedMediaLibraryPresentation.monthSections(
+                items, calendar: calendar, locale: Locale(identifier: language)
+            )
+            return try #require(sections.first?.title)
+        }
+
+        let july = try title("en_US", hoursFromUTC: 0)
+        #expect(july == "July 2026")
+        let june = try title("en_US", hoursFromUTC: -7)
+        #expect(june == "June 2026")
+        let french = try title("fr_FR", hoursFromUTC: 0)
+        #expect(french != july)
+        let restored = try title("en_US", hoursFromUTC: 0)
+        #expect(restored == july)
+    }
+
     private func record(
         _ messageIdHex: String,
         kind: UInt64,

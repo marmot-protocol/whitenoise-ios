@@ -7,6 +7,7 @@ import MarmotKit
 @MainActor
 protocol NotificationSettingsViewModelDataSource: AnyObject {
     var activeAccountRef: String? { get }
+    var isNativePushConfigured: Bool { get }
 
     func notificationAuthorizationStatus() async -> UNAuthorizationStatus
     func requestNotificationAuthorizationAndRegister() async throws -> Bool
@@ -16,6 +17,10 @@ protocol NotificationSettingsViewModelDataSource: AnyObject {
     func setLocalNotificationsEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi
     func setNativePushEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi
     func syncNativePushRegistration(accountRef: String) async throws -> PushRegistrationFfi
+}
+
+extension NotificationSettingsViewModelDataSource {
+    var isNativePushConfigured: Bool { NativePushServerConfig.current() != nil }
 }
 
 extension AppState: NotificationSettingsViewModelDataSource {
@@ -283,60 +288,108 @@ final class NotificationSettingsViewModel {
         hasFinishedLoading = true
     }
 
+    func allowNotifications(using appState: any NotificationSettingsViewModelDataSource) async {
+        await runSaving(.localNotifications, using: appState) {
+            guard let localSettings = await applyLocalNotifications(
+                true,
+                using: appState,
+                playSuccessHaptic: false
+            ) else { return }
+            guard appState.isNativePushConfigured, !localSettings.nativePushEnabled else {
+                Haptics.success()
+                return
+            }
+            await applyNativePush(true, using: appState)
+        }
+    }
+
     func setLocalNotifications(_ enabled: Bool, using appState: any NotificationSettingsViewModelDataSource) async {
         await runSaving(.localNotifications, using: appState) {
-            let accountRef = appState.activeAccountRef
-            do {
-                let updatedSettings = try await appState.setLocalNotificationsEnabled(enabled)
-                let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
-                guard canApplyActionResult(startedFor: accountRef, using: appState) else { return }
-                settings = updatedSettings
-                applyAuthorizationStatus(updatedAuthorizationStatus)
-                Haptics.success()
-            } catch {
-                let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
-                guard canApplyActionResult(startedFor: accountRef, using: appState) else { return }
-                applyAuthorizationStatus(updatedAuthorizationStatus)
-                Haptics.error()
-                actionErrors[.localNotifications] = ActionFailure(error)
-            }
+            _ = await applyLocalNotifications(enabled, using: appState)
         }
     }
 
     func setNativePush(_ enabled: Bool, using appState: any NotificationSettingsViewModelDataSource) async {
         await runSaving(.nativePush, using: appState) {
-            let accountRef = appState.activeAccountRef
-            do {
-                let updatedSettings = try await appState.setNativePushEnabled(enabled)
-                let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
-                let updatedRegistration: PushRegistrationFfi?
-                if enabled, let accountRef {
-                    updatedRegistration = await appState.pushRegistration(for: accountRef)
-                } else {
-                    updatedRegistration = nil
-                }
-                guard canApplyActionResult(startedFor: accountRef, using: appState) else { return }
-                settings = updatedSettings
-                applyAuthorizationStatus(updatedAuthorizationStatus)
-                if enabled {
-                    if let updatedRegistration {
-                        registration = updatedRegistration
-                    } else if registration?.accountRef != accountRef {
-                        registration = nil
-                    }
-                } else {
+            await applyNativePush(enabled, using: appState)
+        }
+    }
+
+    private func applyLocalNotifications(
+        _ enabled: Bool,
+        using appState: any NotificationSettingsViewModelDataSource,
+        playSuccessHaptic: Bool = true
+    ) async -> NotificationSettingsFfi? {
+        let accountRef = appState.activeAccountRef
+        do {
+            let updatedSettings = try await appState.setLocalNotificationsEnabled(enabled)
+            let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
+            guard canApplyActionResult(startedFor: accountRef, using: appState) else { return nil }
+            settings = updatedSettings
+            applyAuthorizationStatus(updatedAuthorizationStatus)
+            if playSuccessHaptic {
+                Haptics.success()
+            }
+            return updatedSettings
+        } catch {
+            let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
+            guard canApplyActionResult(startedFor: accountRef, using: appState) else { return nil }
+            applyAuthorizationStatus(updatedAuthorizationStatus)
+            Haptics.error()
+            actionErrors[.localNotifications] = ActionFailure(error)
+            return nil
+        }
+    }
+
+    private func applyNativePush(
+        _ enabled: Bool,
+        using appState: any NotificationSettingsViewModelDataSource
+    ) async {
+        let accountRef = appState.activeAccountRef
+        do {
+            let updatedSettings = try await appState.setNativePushEnabled(enabled)
+            let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
+            let updatedRegistration: PushRegistrationFfi?
+            if enabled, let accountRef {
+                updatedRegistration = await appState.pushRegistration(for: accountRef)
+            } else {
+                updatedRegistration = nil
+            }
+            guard canApplyActionResult(startedFor: accountRef, using: appState) else { return }
+            settings = updatedSettings
+            applyAuthorizationStatus(updatedAuthorizationStatus)
+            if enabled {
+                if let updatedRegistration {
+                    registration = updatedRegistration
+                } else if registration?.accountRef != accountRef {
                     registration = nil
                 }
-                // Enabling completes registration; disabling makes setup unnecessary.
-                actionErrors[.setup] = nil
-                Haptics.success()
-            } catch {
-                let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
-                guard canApplyActionResult(startedFor: accountRef, using: appState) else { return }
-                applyAuthorizationStatus(updatedAuthorizationStatus)
-                Haptics.error()
-                actionErrors[.nativePush] = ActionFailure(error)
+            } else {
+                registration = nil
             }
+            // Enabling completes registration; disabling makes setup unnecessary.
+            actionErrors[.nativePush] = nil
+            actionErrors[.setup] = nil
+            Haptics.success()
+        } catch {
+            let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
+            let updatedSettings: NotificationSettingsFfi?
+            let updatedRegistration: PushRegistrationFfi?
+            if !enabled, let accountRef {
+                updatedSettings = await appState.notificationSettings(for: accountRef)
+                updatedRegistration = await appState.pushRegistration(for: accountRef)
+            } else {
+                updatedSettings = nil
+                updatedRegistration = nil
+            }
+            guard canApplyActionResult(startedFor: accountRef, using: appState) else { return }
+            applyAuthorizationStatus(updatedAuthorizationStatus)
+            if !enabled, let updatedSettings {
+                settings = updatedSettings
+                registration = updatedRegistration
+            }
+            Haptics.error()
+            actionErrors[.nativePush] = ActionFailure(error)
         }
     }
 

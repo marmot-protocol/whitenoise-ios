@@ -1,11 +1,8 @@
 import Foundation
 import MarmotKit
 
-// Profile projection state + queues live in `ProfileStore` (owned by AppState).
-// These are thin forwarders so existing `appState.profile(...)` call sites are
-// unchanged; `npub`/`shortNpub` stay here because they read the binding, not the
-// projection cache. `profileRefreshGeneration` remains on AppState so SwiftUI
-// observation of these reads is unchanged.
+// ProfileStore tracks individual profiles. Bulk consumers observe the shared
+// generation on AppState. Key encoding reads the binding directly.
 extension AppState {
     /// Full Nostr profile for an account id from the app-owned projection
     /// cache. A miss schedules off-main Marmot hydration and one relay refresh
@@ -72,11 +69,38 @@ extension AppState {
         localAccountIdsHex: [String],
         contactAccountIdHex: String
     ) -> String? {
+        contactNicknameOwner(
+            activeAccountIdHex: activeAccountIdHex,
+            contactAccountIdHex: contactAccountIdHex,
+            isLocalAccount: { contact in
+                localAccountIdsHex.contains { $0.lowercased() == contact }
+            }
+        )
+    }
+
+    static func contactNicknameOwner(
+        activeAccountIdHex: String?,
+        localAccounts: [AccountSummaryFfi],
+        contactAccountIdHex: String
+    ) -> String? {
+        contactNicknameOwner(
+            activeAccountIdHex: activeAccountIdHex,
+            contactAccountIdHex: contactAccountIdHex,
+            isLocalAccount: { contact in
+                localAccounts.contains { $0.accountIdHex.lowercased() == contact }
+            }
+        )
+    }
+
+    private static func contactNicknameOwner(
+        activeAccountIdHex: String?,
+        contactAccountIdHex: String,
+        isLocalAccount: (String) -> Bool
+    ) -> String? {
         guard let activeAccountIdHex, !activeAccountIdHex.isEmpty else { return nil }
         let contact = contactAccountIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !contact.isEmpty else { return nil }
-        let contactIsLocalAccount = localAccountIdsHex.contains { $0.lowercased() == contact }
-        return contactIsLocalAccount ? nil : activeAccountIdHex
+        return isLocalAccount(contact) ? nil : activeAccountIdHex
     }
 
     /// Best-effort display name. Prefers the known name, then canonical npub.

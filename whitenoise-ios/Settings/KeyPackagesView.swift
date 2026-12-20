@@ -163,7 +163,7 @@ struct KeyPackagesView: View {
     private func keyKindBadge(_ kind: KeyPackagesPresentation.KeyPackageKind) -> some View {
         switch kind {
         case .postQuantum:
-            Label("Quantum-Safe", systemImage: "checkmark.shield.fill")
+            Label("Quantum-Safe", systemImage: "lock.circle.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(QuantumSafePalette.accent)
                 .padding(.horizontal, 8)

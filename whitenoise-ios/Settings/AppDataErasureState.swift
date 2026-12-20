@@ -36,12 +36,13 @@ final class AppDataErasureState {
     }
 
     func shouldPresentRecovery(
-        runtimeReady: Bool,
+        runtimeReady: @autoclosure () -> Bool,
         phaseOwnsLiveRuntime: Bool = true
     ) -> Bool {
         guard phaseOwnsLiveRuntime else { return false }
         if recoveryInProgress { return true }
-        return needsRecovery && (runtimeReady || recoveryPresented)
+        guard needsRecovery else { return false }
+        return recoveryPresented || runtimeReady()
     }
 
     func noteRecoveryPresented() {

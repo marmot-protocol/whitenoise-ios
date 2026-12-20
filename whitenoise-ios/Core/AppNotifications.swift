@@ -1,10 +1,12 @@
 import Foundation
+import Observation
 import UIKit
 import UserNotifications
 import MarmotKit
 import Synchronization
 
 @MainActor
+@Observable
 final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
     // https://github.com/swiftlang/swift/issues/88036
@@ -28,6 +30,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let localNotificationsEnabledProvider: ((String) async -> Bool)?
     private let pendingNotificationRequestsRemover: @Sendable ([String]) -> Void
     private let deliveredNotificationIdentifiersRemover: @Sendable ([String]) -> Void
+    private let notificationCategoriesSetter: @Sendable (Set<UNNotificationCategory>) -> Void
+    private let quickReactionDefaultsSuiteName: String?
     /// Notification Center mutations make a synchronous XPC round trip, so they
     /// run on this serial queue instead of the main thread, in call order.
     /// Requests are added through it too, so a removal can't land after a
@@ -36,23 +40,28 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         label: "dev.ipf.whitenoise.ios.notification-center",
         qos: .userInitiated
     )
-    private weak var appState: AppState?
-    private var foregroundBatches = ForegroundNotificationBatch()
-    private var pendingRoutes: [LocalNotificationRoute] = []
-    private var pendingActionOperations: [NotificationActionOperation] = []
-    private var actionOperationTask: Task<Void, Never>?
-    private var queuedActionOperationsCount = 0
+    @ObservationIgnored private weak var appState: AppState?
+    @ObservationIgnored private var foregroundBatches = ForegroundNotificationBatch()
+    @ObservationIgnored private var pendingRoutes: [LocalNotificationRoute] = []
+    @ObservationIgnored private var pendingActionOperations: [NotificationActionOperation] = []
+    @ObservationIgnored private var actionOperationTask: Task<Void, Never>?
+    @ObservationIgnored private var queuedActionOperationsCount = 0
     /// Shared absolute fallback cutoff for responses queued together while no
     /// foreground scene is active (`!appState.hasReportedActiveScene`), covering
     /// both cold UI-less launches and background wakes where UIKit returns an
     /// unbounded `backgroundTimeRemaining`. Captured when the first response
     /// enters an empty queue and retired once the queue drains.
-    private var activeBackgroundActionBatchCutoff: ContinuousClock.Instant?
-    private var applicationBadgeUpdateTask: Task<Void, Never>?
-    private var languageChangeObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var activeBackgroundActionBatchCutoff: ContinuousClock.Instant?
+    @ObservationIgnored private var applicationBadgeUpdateTask: Task<Void, Never>?
+    @ObservationIgnored private var languageChangeObserver: (any NSObjectProtocol)?
 
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
+    @ObservationIgnored private(set) var lastScheduledQuickReactionEmoji: String?
+
+    var hasIsolatedQuickReactionStore: Bool {
+        quickReactionDefaultsSuiteName != nil
+    }
 
     init(
         center: UNUserNotificationCenter = .current(),
@@ -67,6 +76,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         localNotificationsEnabledProvider: ((String) async -> Bool)? = nil,
         pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
+        notificationCategoriesSetter: (@Sendable (Set<UNNotificationCategory>) -> Void)? = nil,
+        quickReactionDefaultsSuiteName: String? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
         notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
@@ -89,6 +100,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.deliveredNotificationIdentifiersRemover = deliveredNotificationIdentifiersRemover ?? { identifiers in
             centerReference.value.removeDeliveredNotifications(withIdentifiers: identifiers)
         }
+        self.notificationCategoriesSetter = notificationCategoriesSetter ?? { categories in
+            centerReference.value.setNotificationCategories(categories)
+        }
+        self.quickReactionDefaultsSuiteName = quickReactionDefaultsSuiteName
         super.init()
     }
 
@@ -116,22 +131,79 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         flushPendingActionOperations()
     }
 
-    func registerNotificationCategories() {
-        let centerReference = centerReference
-        let currentEmoji = appState?.notificationQuickReactionEmoji
-        let publishQuickReaction = appState?.publishesNotificationQuickReaction == true ? currentEmoji : nil
-        let emojis = NotificationQuickReactionStore.registeredEmojis(
-            current: currentEmoji
-        )
-        var categorySet: Set<UNNotificationCategory> = [Self.messageNotificationCategory()]
-        for emoji in emojis {
-            categorySet.insert(Self.messageWithReactionNotificationCategory(emoji: emoji))
+    func storedQuickReactionEmoji() -> String? {
+        if let suiteName = quickReactionDefaultsSuiteName {
+            return UserDefaults(suiteName: suiteName).flatMap {
+                NotificationQuickReactionStore.storedEmoji(defaults: $0)
+            }
         }
-        let categories = Mutex<Set<UNNotificationCategory>>(categorySet)
+        return NotificationQuickReactionStore.storedEmoji()
+    }
+
+    func resetScheduledQuickReactionState() {
+        lastScheduledQuickReactionEmoji = nil
+    }
+
+    func registerNotificationCategories() {
+        let notificationCategoriesSetter = notificationCategoriesSetter
+        let suiteName = quickReactionDefaultsSuiteName
+        let currentEmoji = appState?.notificationQuickReactionEmoji
+        let shouldPublish = appState?.publishesNotificationQuickReaction == true || suiteName != nil
+        let publishQuickReaction = shouldPublish ? currentEmoji : nil
+        lastScheduledQuickReactionEmoji = currentEmoji
+        let replyTitle = L10n.string("Reply")
+        let sendTitle = L10n.string("Send")
+        let messagePlaceholder = L10n.string("Message")
+        let markReadTitle = L10n.string("Mark as read")
+        let locale = AppLanguage.current.locale ?? .autoupdatingCurrent
+        let baseBundle = Bundle.main
         centerMutationQueue.async {
-            categories.withLock { centerReference.value.setNotificationCategories($0) }
+            let isolatedDefaults = suiteName.flatMap { UserDefaults(suiteName: $0) }
+            let emojis = isolatedDefaults.map {
+                NotificationQuickReactionStore.registeredEmojis(current: currentEmoji, defaults: $0)
+            } ?? NotificationQuickReactionStore.registeredEmojis(current: currentEmoji)
+            var categorySet: Set<UNNotificationCategory> = [
+                Self.makeMessageNotificationCategory(
+                    identifier: NotificationActionCategory.message,
+                    quickReactionEmoji: nil,
+                    replyTitle: replyTitle,
+                    sendTitle: sendTitle,
+                    messagePlaceholder: messagePlaceholder,
+                    markReadTitle: markReadTitle,
+                    reactTitle: nil
+                ),
+            ]
+            for emoji in emojis {
+                let safeEmoji = NotificationQuickReactionStore.validatedEmoji(emoji)
+                    ?? NotificationQuickReactionStore.defaultEmoji
+                let reactTitle = L10n.formatted(
+                    "React %@",
+                    arguments: [safeEmoji],
+                    locale: locale,
+                    baseBundle: baseBundle
+                )
+                categorySet.insert(
+                    Self.makeMessageNotificationCategory(
+                        identifier: NotificationActionCategory.messageWithReaction(emoji: safeEmoji),
+                        quickReactionEmoji: safeEmoji,
+                        replyTitle: replyTitle,
+                        sendTitle: sendTitle,
+                        messagePlaceholder: messagePlaceholder,
+                        markReadTitle: markReadTitle,
+                        reactTitle: reactTitle
+                    )
+                )
+            }
+            notificationCategoriesSetter(categorySet)
             if let publishQuickReaction {
-                _ = NotificationQuickReactionStore.setEmoji(from: [publishQuickReaction])
+                if let isolatedDefaults {
+                    _ = NotificationQuickReactionStore.setEmoji(
+                        from: [publishQuickReaction],
+                        defaults: isolatedDefaults
+                    )
+                } else {
+                    _ = NotificationQuickReactionStore.setEmoji(from: [publishQuickReaction])
+                }
             }
         }
     }
@@ -154,27 +226,32 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
     }
 
-    private static func makeMessageNotificationCategory(
+    private nonisolated static func makeMessageNotificationCategory(
         identifier: String,
-        quickReactionEmoji: String?
+        quickReactionEmoji: String?,
+        replyTitle: String? = nil,
+        sendTitle: String? = nil,
+        messagePlaceholder: String? = nil,
+        markReadTitle: String? = nil,
+        reactTitle: String? = nil
     ) -> UNNotificationCategory {
         let reply = UNTextInputNotificationAction(
             identifier: NotificationActionCategory.replyActionIdentifier,
-            title: L10n.string("Reply"),
+            title: replyTitle ?? L10n.string("Reply"),
             options: [],
-            textInputButtonTitle: L10n.string("Send"),
-            textInputPlaceholder: L10n.string("Message")
+            textInputButtonTitle: sendTitle ?? L10n.string("Send"),
+            textInputPlaceholder: messagePlaceholder ?? L10n.string("Message")
         )
         let markRead = UNNotificationAction(
             identifier: NotificationActionCategory.markReadActionIdentifier,
-            title: L10n.string("Mark as read"),
+            title: markReadTitle ?? L10n.string("Mark as read"),
             options: []
         )
         var actions: [UNNotificationAction] = [reply]
         if let quickReactionEmoji {
             let react = UNNotificationAction(
                 identifier: NotificationActionCategory.reactActionIdentifier,
-                title: L10n.formatted("React %@", quickReactionEmoji),
+                title: reactTitle ?? L10n.formatted("React %@", quickReactionEmoji),
                 options: [.authenticationRequired]
             )
             actions.append(react)
@@ -334,12 +411,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         let previewMode = NotificationPreviewStore.mode()
         let quickReactionEmoji = appState?.notificationQuickReactionEmoji
             ?? NotificationQuickReactionStore.emoji()
+        let contactNicknames = ContactNicknameStore.nicknamesByKey()
         guard var presentation = LocalNotificationProjection.makePresentation(
             for: update,
             nickname: { ownerAccountIdHex, contactAccountIdHex in
                 ContactNicknameStore.nickname(
                     ownerAccountIdHex: ownerAccountIdHex,
-                    contactAccountIdHex: contactAccountIdHex
+                    contactAccountIdHex: contactAccountIdHex,
+                    in: contactNicknames
                 )
             },
             knownName: { knownNames[$0] },

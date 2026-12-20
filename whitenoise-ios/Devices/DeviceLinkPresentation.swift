@@ -529,10 +529,9 @@ nonisolated enum DeviceTimePresentation {
     }
 
     static func relative(unixSeconds: UInt64, now: Date = .now) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = AppLanguage.currentLocale
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: date(unixSeconds: unixSeconds), relativeTo: now)
+        let locale = AppLanguage.currentLocale
+        let target = date(unixSeconds: unixSeconds)
+        return RelativeDateLabel.text(for: target, relativeTo: now, locale: locale)
     }
 }
 

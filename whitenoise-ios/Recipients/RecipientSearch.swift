@@ -14,11 +14,23 @@ nonisolated enum RecipientSearch {
         let displayName: String?
         let nickname: String?
         let nip05: String?
+        let foldedDisplayName: String?
+        let foldedNickname: String?
+        let foldedNip05: String?
 
         init(displayName: String? = nil, nickname: String? = nil, nip05: String? = nil) {
             self.displayName = displayName
             self.nickname = nickname
             self.nip05 = nip05
+            self.foldedDisplayName = displayName.map(RecipientSearch.folded)
+            self.foldedNickname = nickname.map(RecipientSearch.folded)
+            self.foldedNip05 = nip05.map(RecipientSearch.folded)
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.displayName == rhs.displayName
+                && lhs.nickname == rhs.nickname
+                && lhs.nip05 == rhs.nip05
         }
     }
 
@@ -40,19 +52,21 @@ nonisolated enum RecipientSearch {
         let needle = folded(query)
         guard !needle.isEmpty else { return eligible }
 
+        let trimmedNeedle = needle.trimmingCharacters(in: .whitespaces)
+        let bareNeedle = trimmedNeedle.count >= 4 ? trimmedNeedle : nil
+
         var namePrefix: [RecipientCandidate] = []
         var nameContained: [RecipientCandidate] = []
         var identity: [RecipientCandidate] = []
         for candidate in eligible {
             let matchFields = fields(candidate)
-            let names = [matchFields.displayName, matchFields.nickname]
-                .compactMap { $0 }
-                .map { folded($0) }
-            if names.contains(where: { $0.hasPrefix(needle) }) {
+            if matchFields.foldedDisplayName?.hasPrefix(needle) == true
+                || matchFields.foldedNickname?.hasPrefix(needle) == true {
                 namePrefix.append(candidate)
-            } else if names.contains(where: { $0.contains(needle) }) {
+            } else if matchFields.foldedDisplayName?.contains(needle) == true
+                || matchFields.foldedNickname?.contains(needle) == true {
                 nameContained.append(candidate)
-            } else if matchesIdentity(candidate, fields: matchFields, needle: needle) {
+            } else if matchesIdentity(candidate, fields: matchFields, needle: needle, bareNeedle: bareNeedle) {
                 identity.append(candidate)
             }
         }
@@ -100,26 +114,37 @@ nonisolated enum RecipientSearch {
         }.map(\.element)
     }
 
+    static func hasQuery(_ query: String) -> Bool {
+        !folded(query).isEmpty
+    }
+
+    static func resultContext(
+        for candidate: RecipientCandidate,
+        hasQuery: Bool
+    ) -> ResultContext? {
+        guard hasQuery else { return nil }
+        return candidate.isFollowedBySearcher ? .youFollow : .searchResult
+    }
+
     static func resultContext(
         for candidate: RecipientCandidate,
         query: String
     ) -> ResultContext? {
-        guard !folded(query).isEmpty else { return nil }
-        return candidate.isFollowedBySearcher ? .youFollow : .searchResult
+        resultContext(for: candidate, hasQuery: hasQuery(query))
     }
 
     private static func matchesIdentity(
         _ candidate: RecipientCandidate,
         fields: MatchFields,
-        needle: String
+        needle: String,
+        bareNeedle: String?
     ) -> Bool {
-        if let nip05 = fields.nip05, folded(nip05).contains(needle) {
+        if let foldedNip05 = fields.foldedNip05, foldedNip05.contains(needle) {
             return true
         }
-        let bare = needle.trimmingCharacters(in: .whitespaces)
-        guard bare.count >= 4 else { return false }
-        return candidate.npub.lowercased().hasPrefix(bare)
-            || candidate.accountIdHex.lowercased().hasPrefix(bare)
+        guard let bareNeedle else { return false }
+        return candidate.npub.lowercased().hasPrefix(bareNeedle)
+            || candidate.accountIdHex.lowercased().hasPrefix(bareNeedle)
     }
 
     private static func normalized(_ value: String) -> String {
@@ -130,5 +155,60 @@ nonisolated enum RecipientSearch {
         value
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+}
+
+/// Caches the merged browse/search list for one recipient picker so unrelated
+/// UI updates (such as toggling selection checkboxes) reuse the last result
+/// without re-running `RecipientSearch.browse` and `RecipientSearch.merge`.
+/// Owned `@ObservationIgnored` by screen view models so cache updates never
+/// mutate observable state during SwiftUI `body` evaluation.
+@MainActor
+final class RecipientBrowseCache {
+    // Avoid the isolated-deinit task-local crash on older Swift runtimes (including iOS 26.2).
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
+    private struct Key: Equatable {
+        let candidatesVersion: Int
+        let searchFieldsVersion: Int
+        let query: String
+        let excludedAccountIds: Set<String>
+        let discoveredVersion: Int
+    }
+
+    private var cachedKey: Key?
+    private var cachedResults: [RecipientCandidate] = []
+
+    func results(
+        directory: RecipientDirectory,
+        query: String,
+        excludedAccountIds: Set<String>,
+        userSearch: RecipientUserSearch
+    ) -> [RecipientCandidate] {
+        let key = Key(
+            candidatesVersion: directory.candidatesVersion,
+            searchFieldsVersion: directory.searchFieldsVersion,
+            query: query,
+            excludedAccountIds: excludedAccountIds,
+            discoveredVersion: userSearch.candidatesVersion
+        )
+        if cachedKey == key {
+            return cachedResults
+        }
+        let known = RecipientSearch.browse(
+            directory.candidates,
+            query: query,
+            excludedAccountIds: excludedAccountIds,
+            fields: { directory.matchFields(for: $0) }
+        )
+        let merged = RecipientSearch.merge(
+            known: known,
+            discovered: userSearch.candidates,
+            excludedAccountIds: excludedAccountIds
+        )
+        cachedKey = key
+        cachedResults = merged
+        return merged
     }
 }

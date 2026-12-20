@@ -1,6 +1,19 @@
 import Foundation
 import MarmotKit
 
+nonisolated enum ComposerText {
+    private static let whitespacesAndNewlines = CharacterSet.whitespacesAndNewlines
+
+    static func hasNonWhitespaceScalar(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            if scalar.value < 0x80 {
+                return !(scalar.value == 0x20 || (0x09...0x0D).contains(scalar.value))
+            }
+            return !whitespacesAndNewlines.contains(scalar)
+        }
+    }
+}
+
 struct ComposerMentionCandidate: Identifiable, Equatable {
     let id: String
     let memberIdHex: String
@@ -205,12 +218,13 @@ nonisolated enum ComposerMentionSelectionTracker {
         from oldText: String,
         to newText: String
     ) -> [ComposerMentionSelection] {
+        guard !selections.isEmpty else { return [] }
+        let newUnits = Array(newText.utf16)
         guard oldText != newText else {
-            return selections.filter { selectionIsPresent($0, in: newText) }
+            return selections.filter { selectionIsPresent($0, in: newUnits) }
         }
 
         let oldUnits = Array(oldText.utf16)
-        let newUnits = Array(newText.utf16)
         var commonPrefix = 0
         while commonPrefix < oldUnits.count,
               commonPrefix < newUnits.count,
@@ -251,14 +265,13 @@ nonisolated enum ComposerMentionSelectionTracker {
             } else {
                 return nil
             }
-            return selectionIsPresent(adjusted, in: newText) ? adjusted : nil
+            return selectionIsPresent(adjusted, in: newUnits) ? adjusted : nil
         }
     }
 
-    private static func selectionIsPresent(_ selection: ComposerMentionSelection, in text: String) -> Bool {
-        let units = Array(text.utf16)
+    private static func selectionIsPresent(_ selection: ComposerMentionSelection, in units: [UInt16]) -> Bool {
         let end = selection.utf16Location + selection.utf16Length
-        guard selection.utf16Location >= 0, end <= units.count else { return false }
+        guard selection.utf16Location >= 0, selection.utf16Length >= 0, end <= units.count else { return false }
         let token = String(decoding: units[selection.utf16Location..<end], as: UTF16.self)
         return token == "@\(selection.displayName)"
     }
@@ -279,6 +292,70 @@ nonisolated enum ComposerMentionSelectionTracker {
 }
 
 nonisolated enum ComposerMentionCanonicalizer {
+    struct PreparedCandidates {
+        struct Entry {
+            let displayName: String
+            let displayNameCount: Int
+            /// Non-nil when every valid candidate sharing `displayName` has the
+            /// same npub; nil marks an ambiguous name that must fail closed.
+            let uniqueNpub: String?
+        }
+
+        private enum NameResolution {
+            case unique(String)
+            case ambiguous
+        }
+
+        let entries: [Entry]
+        let validNpubs: Set<String>
+
+        static let empty = PreparedCandidates(entries: [], validNpubs: [])
+
+        init(candidates: [ComposerMentionCandidate]) {
+            var resolutions: [String: NameResolution] = [:]
+            var orderedNames: [String] = []
+            var validNpubs: Set<String> = []
+
+            for candidate in candidates {
+                guard !candidate.npub.isEmpty,
+                      ComposerText.hasNonWhitespaceScalar(candidate.displayName)
+                else { continue }
+                validNpubs.insert(candidate.npub)
+                switch resolutions[candidate.displayName] {
+                case nil:
+                    resolutions[candidate.displayName] = .unique(candidate.npub)
+                    orderedNames.append(candidate.displayName)
+                case .unique(let existing) where existing == candidate.npub:
+                    break
+                case .unique, .ambiguous:
+                    resolutions[candidate.displayName] = .ambiguous
+                }
+            }
+
+            self.validNpubs = validNpubs
+            self.entries = orderedNames
+                .map { name in
+                    let uniqueNpub: String? = switch resolutions[name] {
+                    case .unique(let npub): npub
+                    case .ambiguous, nil: nil
+                    }
+                    return Entry(
+                        displayName: name,
+                        displayNameCount: name.count,
+                        uniqueNpub: uniqueNpub
+                    )
+                }
+                .sorted { lhs, rhs in
+                    lhs.displayNameCount > rhs.displayNameCount
+                }
+        }
+
+        private init(entries: [Entry], validNpubs: Set<String>) {
+            self.entries = entries
+            self.validNpubs = validNpubs
+        }
+    }
+
     static func canonicalize(
         _ text: String,
         candidates: [ComposerMentionCandidate],
@@ -286,14 +363,21 @@ nonisolated enum ComposerMentionCanonicalizer {
         rosterResolution: ComposerMentionRosterResolution = .resolved
     ) -> String {
         guard text.contains("@") else { return text }
-        let replacements = candidates
-            .filter { candidate in
-                !candidate.npub.isEmpty
-                    && !candidate.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            .sorted { lhs, rhs in
-                lhs.displayName.count > rhs.displayName.count
-            }
+        return canonicalize(
+            text,
+            prepared: PreparedCandidates(candidates: candidates),
+            selectedMentions: selectedMentions,
+            rosterResolution: rosterResolution
+        )
+    }
+
+    static func canonicalize(
+        _ text: String,
+        prepared: PreparedCandidates,
+        selectedMentions: [ComposerMentionSelection] = [],
+        rosterResolution: ComposerMentionRosterResolution = .resolved
+    ) -> String {
+        guard text.contains("@") else { return text }
 
         var canonical = ""
         var index = text.startIndex
@@ -307,7 +391,7 @@ nonisolated enum ComposerMentionCanonicalizer {
                 } else if let match = matchCandidate(
                     in: text,
                     at: index,
-                    candidates: replacements,
+                    prepared: prepared,
                     selectedMentions: selectedMentions,
                     rosterResolution: rosterResolution
                 ) {
@@ -332,14 +416,14 @@ nonisolated enum ComposerMentionCanonicalizer {
     private static func matchCandidate(
         in text: String,
         at atIndex: String.Index,
-        candidates: [ComposerMentionCandidate],
+        prepared: PreparedCandidates,
         selectedMentions: [ComposerMentionSelection],
         rosterResolution: ComposerMentionRosterResolution
     ) -> (npub: String, endIndex: String.Index)? {
         switch selectedMention(
             in: text,
             at: atIndex,
-            candidates: candidates,
+            validNpubs: prepared.validNpubs,
             selectedMentions: selectedMentions,
             rosterResolution: rosterResolution
         ) {
@@ -352,16 +436,12 @@ nonisolated enum ComposerMentionCanonicalizer {
         }
 
         let nameStart = text.index(after: atIndex)
-        for candidate in candidates {
-            guard text[nameStart...].hasPrefix(candidate.displayName) else { continue }
-            let nameEnd = text.index(nameStart, offsetBy: candidate.displayName.count)
+        for entry in prepared.entries {
+            guard text[nameStart...].hasPrefix(entry.displayName) else { continue }
+            let nameEnd = text.index(nameStart, offsetBy: entry.displayNameCount)
             guard rightBoundaryAllowsMention(at: nameEnd, in: text) else { continue }
-            let sharingName = candidates.filter { $0.displayName == candidate.displayName }
-            let distinctNpubs = Set(sharingName.map(\.npub))
-            if distinctNpubs.count == 1 {
-                return (candidate.npub, nameEnd)
-            }
-            return nil
+            guard let npub = entry.uniqueNpub else { return nil }
+            return (npub, nameEnd)
         }
         return nil
     }
@@ -375,7 +455,7 @@ nonisolated enum ComposerMentionCanonicalizer {
     private static func selectedMention(
         in text: String,
         at atIndex: String.Index,
-        candidates: [ComposerMentionCandidate],
+        validNpubs: Set<String>,
         selectedMentions: [ComposerMentionSelection],
         rosterResolution: ComposerMentionRosterResolution
     ) -> SelectedMentionResolution {
@@ -407,7 +487,7 @@ nonisolated enum ComposerMentionCanonicalizer {
         case .resolved:
             // Match by stable identity rather than the member's current
             // display name so a profile rename cannot detach a saved draft.
-            guard candidates.contains(where: { $0.npub == selected.npub }) else {
+            guard validNpubs.contains(selected.npub) else {
                 return .rejected
             }
             return .resolved(npub: selected.npub, endIndex: endIndex)
@@ -439,6 +519,7 @@ nonisolated struct MentionCandidateCacheKey: Equatable {
 @MainActor
 final class ComposerMentionController {
     private var cachedCandidates: [ComposerMentionCandidate]?
+    private var cachedPreparedCandidates: ComposerMentionCanonicalizer.PreparedCandidates?
     private var cachedKey: MentionCandidateCacheKey?
     private(set) var selectedMentions: [ComposerMentionSelection] = []
     private var observedDraft: String?
@@ -600,22 +681,23 @@ final class ComposerMentionController {
         synchronizeSelections(with: text)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        guard trimmed.contains("@") else { return trimmed }
         let normalizedSelections = ComposerMentionSelectionTracker.reconcile(
             selectedMentions,
             from: text,
             to: trimmed
         )
-        let candidates = appState.map {
-            allCandidates(
+        let prepared = appState.map {
+            preparedCandidates(
                 appState: $0,
                 members: members,
                 groupMemberDetails: groupMemberDetails,
                 rosterGeneration: rosterGeneration
             )
-        } ?? []
+        } ?? .empty
         return ComposerMentionCanonicalizer.canonicalize(
             trimmed,
-            candidates: candidates,
+            prepared: prepared,
             selectedMentions: normalizedSelections,
             rosterResolution: rosterResolution
         )
@@ -632,6 +714,26 @@ final class ComposerMentionController {
             to: draft
         )
         self.observedDraft = draft
+    }
+
+    private func preparedCandidates(
+        appState: AppState,
+        members: [AppGroupMemberRecordFfi],
+        groupMemberDetails: [GroupMemberDetailsFfi],
+        rosterGeneration: UInt64
+    ) -> ComposerMentionCanonicalizer.PreparedCandidates {
+        let candidates = allCandidates(
+            appState: appState,
+            members: members,
+            groupMemberDetails: groupMemberDetails,
+            rosterGeneration: rosterGeneration
+        )
+        if let cachedPreparedCandidates {
+            return cachedPreparedCandidates
+        }
+        let prepared = ComposerMentionCanonicalizer.PreparedCandidates(candidates: candidates)
+        cachedPreparedCandidates = prepared
+        return prepared
     }
 
     private func allCandidates(
@@ -656,6 +758,7 @@ final class ComposerMentionController {
             candidates = members.compactMap { ComposerMentionCandidate(member: $0, appState: appState) }
         }
         cachedCandidates = candidates
+        cachedPreparedCandidates = nil
         cachedKey = key
         return candidates
     }

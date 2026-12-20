@@ -46,7 +46,15 @@ manifest['apple_sdks']={sdk:subprocess.check_output(['xcrun','--sdk',sdk,'--show
 manifest['installed_swift_sha256']=hashlib.sha256((package/'Sources/MarmotKit/MarmotKit.swift').read_bytes()).hexdigest()
 (package/'LOCAL_BUILD.json').write_text(json.dumps(manifest,indent=2)+'\n')
 built=datetime.datetime.now(datetime.timezone.utc).isoformat()
-uniffi=re.search(r'uniffi = \{ version = "([^"]+)"', (mdk/'crates/marmot-uniffi/Cargo.toml').read_text()).group(1)
+crate_toml=(mdk/'crates/marmot-uniffi/Cargo.toml').read_text()
+m=re.search(r'^uniffi = (?:\{ version = )?"([^"]+)"', crate_toml, re.M)
+if not m and re.search(r'^uniffi(?:\.workspace\s*=\s*true|\s*=\s*\{[^}]*workspace\s*=\s*true)', crate_toml, re.M):
+    ws_toml=(mdk/'Cargo.toml').read_text()
+    ws_deps=re.search(r'^\[workspace\.dependencies\]\s*\n(.*?)(?=^\[|\Z)', ws_toml, re.M | re.S)
+    m=re.search(r'^uniffi = (?:\{ version = )?"([^"]+)"', ws_deps.group(1), re.M) if ws_deps else None
+if not m:
+    raise SystemExit('error: could not determine UniFFI version from local MDK checkout')
+uniffi=m.group(1)
 (package/'MARMOT_VERSION').write_text(f'mdk-sha: {sha}\nmdk-branch: master\nmdk-tag: local-{sha}\nchannel: local\nbuilt-at: {built}\nfeatures: otlp-export,product-analytics-export\nSee LOCAL_BUILD.json for exact artifact checksums and toolchain.\n')
 (package/'Sources/MarmotKit/MarmotKitVersion.swift').write_text(f'''import Foundation
 

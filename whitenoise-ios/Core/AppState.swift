@@ -202,6 +202,7 @@ final class AppState {
     let erasureState: AppDataErasureState
     let signInAttempts: SignInAttemptStore
     let nativePushRestoreIntents: NativePushRestoreIntents
+    let pendingNotificationDefaults: PendingNotificationDefaults
     @ObservationIgnored private let nativePushRestoreOperations: NativePushRestoreOperations
     var productContextRevision = UUID()
     var productConsentMutationInProgress = false
@@ -402,8 +403,10 @@ final class AppState {
     }
 
     private func syncNotificationQuickReaction() {
-        if publishesNotificationQuickReaction,
-           NotificationQuickReactionStore.storedEmoji() == notificationQuickReactionEmoji {
+        let targetEmoji = notificationQuickReactionEmoji
+        if publishesNotificationQuickReaction || notifications.hasIsolatedQuickReactionStore,
+           notifications.lastScheduledQuickReactionEmoji == targetEmoji,
+           notifications.storedQuickReactionEmoji() == targetEmoji {
             return
         }
         notifications.registerNotificationCategories()
@@ -467,9 +470,7 @@ final class AppState {
     /// Optional local-auth gate and app-switcher privacy shield. UI-only:
     /// runtime suspend/resume stays independent of the lock state.
     let appLock = AppLockController()
-    /// Profile projection cache + hydration/refresh queues. `profileRefreshGeneration`
-    /// stays on AppState (below) as the observed token; the store reads/bumps it
-    /// through its back-reference so SwiftUI observation is unchanged.
+    /// Tracks profile reads by account and publishes a generation for bulk consumers.
     @ObservationIgnored let profileStore = ProfileStore()
     @ObservationIgnored private var recentDirectChatPeers = RecentDirectChatPeerStore()
     @ObservationIgnored private var recentCreatedChatRows = RecentCreatedChatRowStore()
@@ -835,6 +836,7 @@ final class AppState {
             legacyDefaults: accountDefaults)
         self.signInAttempts = SignInAttemptStore(defaults: accountDefaults)
         self.nativePushRestoreIntents = NativePushRestoreIntents(defaults: accountDefaults)
+        self.pendingNotificationDefaults = PendingNotificationDefaults(defaults: accountDefaults)
         self.diagnosticsConsent = DeviceDiagnosticsConsent()
         let preferenceDefaults = preferenceDefaults ?? .standard
         self.preferenceDefaults = preferenceDefaults
@@ -956,6 +958,7 @@ final class AppState {
             host: self,
             scheduleNativePushRegistration: scheduleNativePushRegistration
         )
+        resumePendingNotificationDefaultsIfNeeded()
         startRetentionSweeps()
     }
 
@@ -1034,20 +1037,49 @@ final class AppState {
 
     @discardableResult
     func setLocalNotificationsEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi {
-        try await notificationCoordinator.setLocalNotificationsEnabled(enabled, host: self)
+        guard let accountRef = activeAccountRef else {
+            throw NotificationSettingsActionError.noActiveAccount
+        }
+        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
+            await cancelDefaultNotificationFollowup(for: accountRef)
+            guard activeAccountRef == accountRef else { throw CancellationError() }
+            let settings = try await notificationCoordinator.setLocalNotificationsEnabled(
+                enabled,
+                accountRef: accountRef,
+                host: self
+            )
+            pendingNotificationDefaults.clear(accountRef)
+            return settings
+        }
     }
 
     @discardableResult
     func setNativePushEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi {
-        let accountRef = activeAccountRef
-        // A disable supersedes a pending restore before it writes; an enable clears it once it succeeds.
-        if !enabled, let accountRef { nativePushRestoreIntents.clear(accountRef) }
-        let settings = try await notificationCoordinator.setNativePushEnabled(enabled, host: self)
-        if enabled, let accountRef { nativePushRestoreIntents.clear(accountRef) }
-        return settings
+        guard let accountRef = activeAccountRef else {
+            throw NotificationSettingsActionError.noActiveAccount
+        }
+        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
+            await cancelDefaultNotificationFollowup(for: accountRef)
+            guard activeAccountRef == accountRef else { throw CancellationError() }
+            // A disable supersedes a pending restore/default before it writes; an enable clears it once it succeeds.
+            if !enabled {
+                nativePushRestoreIntents.clear(accountRef)
+                pendingNotificationDefaults.clear(accountRef)
+            }
+            let settings = try await notificationCoordinator.setNativePushEnabled(
+                enabled,
+                accountRef: accountRef,
+                host: self
+            )
+            if enabled {
+                nativePushRestoreIntents.clear(accountRef)
+                pendingNotificationDefaults.clear(accountRef)
+            }
+            return settings
+        }
     }
 
-    private func enableNotificationsByDefault(for accountRef: String) async {
+    private func enableNotificationsByDefault(for accountRef: String) async -> Bool {
         await notificationCoordinator.enableNotificationsByDefault(for: accountRef, host: self)
     }
 
@@ -1192,7 +1224,9 @@ final class AppState {
             return false
         }
 
-        nativePushRestoreIntents.clear(signingOut)
+        pendingNotificationDefaults.clear(signingOut)
+        // Keep any pending restore intent across a reversible sign-out so
+        // signing back in restores the pre-sign-out Native Push preference.
         let failures = await completeSignOut(
             removedRef: signingOut,
             removedAccountIdHex: signingOutAccountIdHex,
@@ -1459,6 +1493,7 @@ final class AppState {
         }
 
         nativePushRestoreIntents.clear(wipingRef)
+        pendingNotificationDefaults.clear(wipingRef)
         // MDK removed the account: the ref is invalid now. Do the same local
         // removal (and, for the active profile, routing) the normal sign-out
         // does — regardless of per-stage best-effort failures — then surface a
@@ -1589,6 +1624,8 @@ final class AppState {
             RemoteGIFLoadingStore.shared.resetToDefault()
             LinkPreviewSettingsStore.shared.resetToDefault()
             LinkPreviewLoader.clearCaches()
+            await notifications.drainNotificationCenterMutations()
+            notifications.resetScheduledQuickReactionState()
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)
             }
@@ -1598,6 +1635,7 @@ final class AppState {
             try DonationKeychainAccessStore.eraseAllAppData()
             signInAttempts.reset()
             nativePushRestoreIntents.reset()
+            pendingNotificationDefaults.reset()
             diagnosticsConsent.reset()
             resetInMemoryStateForErasure()
             erasureState.complete()
@@ -1655,9 +1693,9 @@ final class AppState {
         scheduleNativePushRegistrationIfEnabled()
     }
 
-    /// Turns native push back on for profiles an interrupted account exit
-    /// left with it off. Runs before each foreground push sync, on a live
-    /// runtime and never during an exit.
+    /// Turns native push back on for profiles an interrupted account exit or
+    /// reversible sign-out left with it off. Runs before each foreground push
+    /// sync, on a live runtime and never during an exit.
     func restorePendingNativePush() async {
         guard !nativePushRestoreIntents.accountRefs.isEmpty, !isSigningOut,
               let restoringClient = client else { return }
@@ -2061,12 +2099,18 @@ final class AppState {
         guard pendingAccountSetup === setupAtReadStart, signInAttempts.revision == attemptRevision else { return }
         // Stage the usable accounts; neither guess readiness nor synthesize missing checkpoints.
         readyAccounts.removeAll { isUnfinishedSignUpAccount($0.accountIdHex) }
-        accountStore.accounts = readyAccounts
+        if accountStore.accounts != readyAccounts {
+            accountStore.accounts = readyAccounts
+        }
         if let activeAccountRef, !readyAccounts.contains(where: { $0.label == activeAccountRef }) {
             self.activeAccountRef = nil
         }
-        accountSetupSnapshots = unfinished
-        onboardingRecoveryAccounts = recoveryAccounts
+        if accountSetupSnapshots != unfinished {
+            accountSetupSnapshots = unfinished
+        }
+        if onboardingRecoveryAccounts != recoveryAccounts {
+            onboardingRecoveryAccounts = recoveryAccounts
+        }
         sweepUnlinkedNotifications(in: localAccounts)
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
@@ -2670,6 +2714,8 @@ final class AppState {
     }
 
     @ObservationIgnored private var foregroundMutationFollowupTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var defaultNotificationFollowupIDs: [String: UUID] = [:]
+    @ObservationIgnored private var explicitNotificationMutationCounts: [String: Int] = [:]
 
     private func scheduleNewIdentityMaintenance(_ summary: AccountSummaryFfi) {
         scheduleForegroundMutationFollowup { [weak self] _ in
@@ -2678,12 +2724,60 @@ final class AppState {
             guard !Task.isCancelled else { return }
             self.scheduleAccountUnreadSummaryRefresh()
         }
-        scheduleForegroundMutationFollowup { [weak self] _ in
+        pendingNotificationDefaults.mark(summary.label)
+        scheduleDefaultNotificationsIfNeeded(for: summary.label)
+    }
+
+    func resumePendingNotificationDefaultsIfNeeded() {
+        guard !blocksAccountWork, !isSigningOut, phase == .ready else { return }
+        for accountRef in pendingNotificationDefaults.accountRefs.sorted() {
+            guard let account = accounts.first(where: { $0.label == accountRef }) else { continue }
+            if account.signedOut {
+                pendingNotificationDefaults.clear(accountRef)
+                continue
+            }
+            scheduleDefaultNotificationsIfNeeded(for: accountRef)
+        }
+    }
+
+    private func scheduleDefaultNotificationsIfNeeded(for accountRef: String) {
+        guard explicitNotificationMutationCounts[accountRef, default: 0] == 0,
+              defaultNotificationFollowupIDs[accountRef] == nil
+        else { return }
+        guard let id = scheduleForegroundMutationFollowup(operation: { [weak self] _ in
             guard let self else { return }
-            await self.enableNotificationsByDefault(for: summary.label)
+            let completed = await self.enableNotificationsByDefault(for: accountRef)
+            if completed {
+                self.pendingNotificationDefaults.clear(accountRef)
+            }
             guard !Task.isCancelled else { return }
             self.scheduleNativePushRegistrationIfEnabled()
+        }) else { return }
+        defaultNotificationFollowupIDs[accountRef] = id
+    }
+
+    private func cancelDefaultNotificationFollowup(for accountRef: String) async {
+        guard let id = defaultNotificationFollowupIDs[accountRef],
+              let task = foregroundMutationFollowupTasks[id]
+        else { return }
+        task.cancel()
+        await task.value
+    }
+
+    private func withDefaultNotificationSchedulingSuspended<T>(
+        for accountRef: String,
+        operation: () async throws -> T
+    ) async rethrows -> T {
+        explicitNotificationMutationCounts[accountRef, default: 0] += 1
+        defer {
+            let remaining = (explicitNotificationMutationCounts[accountRef] ?? 1) - 1
+            if remaining > 0 {
+                explicitNotificationMutationCounts[accountRef] = remaining
+            } else {
+                explicitNotificationMutationCounts.removeValue(forKey: accountRef)
+            }
         }
+        return try await operation()
     }
 
     func prewarmGroupMemberKeyPackages(
@@ -2700,10 +2794,11 @@ final class AppState {
         )
     }
 
+    @discardableResult
     private func scheduleForegroundMutationFollowup(
         operation: @escaping @MainActor (MarmotClient) async -> Void
-    ) {
-        guard let lease = try? runtimeLifecycle.beginForegroundRuntimeMutation() else { return }
+    ) -> UUID? {
+        guard let lease = try? runtimeLifecycle.beginForegroundRuntimeMutation() else { return nil }
         let id = UUID()
         let task = Task { @MainActor [self] in
             if !Task.isCancelled {
@@ -2712,6 +2807,7 @@ final class AppState {
             finishForegroundMutationFollowup(id: id, lease: lease)
         }
         foregroundMutationFollowupTasks[id] = task
+        return id
     }
 
     private func finishForegroundMutationFollowup(
@@ -2719,6 +2815,9 @@ final class AppState {
         lease: ForegroundRuntimeMutationLease
     ) {
         foregroundMutationFollowupTasks.removeValue(forKey: id)
+        for (accountRef, followupID) in defaultNotificationFollowupIDs where followupID == id {
+            defaultNotificationFollowupIDs.removeValue(forKey: accountRef)
+        }
         runtimeLifecycle.endForegroundRuntimeMutation(lease)
     }
 

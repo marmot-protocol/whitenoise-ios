@@ -270,7 +270,10 @@ final class CustomEmojiUploadCache {
 
     struct Uploaded {
         let reference: MediaAttachmentReferenceFfi
-        let plaintext: Data
+        /// Local bytes matching `reference.plaintextSha256`, or `nil` when MDK
+        /// rewrote the outbound image (such as stripping metadata) so callers
+        /// do not cache unstripped bytes under the rewritten digest.
+        let plaintext: Data?
     }
 
     private struct Key: Hashable {
@@ -356,11 +359,15 @@ final class CustomEmojiUploadCache {
             } catch {
                 throw CustomEmojiSendError.uploadFailed
             }
-            guard reference.plaintextSha256.lowercased() == key.plaintextSha256,
+            guard !reference.plaintextSha256.isEmpty,
                   reference.locators.first.map({ !$0.value.isEmpty }) == true else {
                 throw CustomEmojiSendError.uploadFailed
             }
-            return Uploaded(reference: reference, plaintext: data)
+            let cacheablePlaintext = await MediaPlaintextHash.matches(
+                data,
+                expectedSha256: reference.plaintextSha256
+            ) ? data : nil
+            return Uploaded(reference: reference, plaintext: cacheablePlaintext)
         }
         inFlight[key] = (id, task)
         defer {

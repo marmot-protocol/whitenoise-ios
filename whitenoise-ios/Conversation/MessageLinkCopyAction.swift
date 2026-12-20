@@ -1,7 +1,30 @@
 import SwiftUI
 
-nonisolated struct MessageLinkCopyAction: Sendable {
+nonisolated struct MessageLinkCopyAction: Sendable, Equatable {
+    private enum Identity: Equatable, Sendable {
+        case app(ObjectIdentifier)
+        case custom(UUID)
+    }
+
+    private let identity: Identity
     let perform: @MainActor @Sendable (MessageLinkTarget) -> Void
+
+    init(perform: @escaping @MainActor @Sendable (MessageLinkTarget) -> Void) {
+        self.identity = .custom(UUID())
+        self.perform = perform
+    }
+
+    @MainActor
+    init(presenting appState: AppState) {
+        self.identity = .app(ObjectIdentifier(appState))
+        self.perform = { target in
+            Self.copy(target, presenting: appState)
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
 
     @MainActor
     func callAsFunction(_ target: MessageLinkTarget) {

@@ -172,6 +172,15 @@ struct MessageMediaGalleryTests {
         #expect(await gallery.confirmedSelection(for: .init(id: "draft", slot: slot, data: Data("edited".utf8))) == nil)
         #expect(await gallery.confirmedSelection(for: .init(id: "draft", slot: .init(rowID: "my-send", index: 0),
             data: draft.data)) == nil)
+
+        var rewrittenReference = reference
+        rewrittenReference.plaintextSha256 = String(repeating: "9", count: 64)
+        let overlaid = MessageMediaAttachment(id: "row:\(rewrittenReference.plaintextSha256):0:0",
+            reference: rewrittenReference, fileName: "photo.jpg", mediaType: "image/jpeg", dim: nil, localData: draft.data)
+        let rewrittenGallery = try #require(MessageMediaGallery(transcriptItems: [overlaid], openingID: draft.id,
+            initialData: nil, messages: [:], captions: [overlaid.id: .init(sender: "You", date: .now, outgoingSlot: slot)]))
+        #expect(await rewrittenGallery.confirmedSelection(for: draft)?.id == overlaid.id)
+        #expect(await rewrittenGallery.confirmedSelection(for: .init(id: "draft", slot: slot, data: Data("edited".utf8))) == nil)
     }
 
     @Test func replacingASourceDuringDraftVerificationInvalidatesTheCandidateEvenWithTheSameDisplayID() throws {

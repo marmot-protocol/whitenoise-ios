@@ -9,7 +9,8 @@ struct LinkPreviewCard: View {
     let isFromMe: Bool
     let onOpen: () -> Void
 
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @Environment(\.timelinePreviewSearch) private var previewSearch
     @Environment(\.displayScale) private var displayScale
     @State private var metadata: LinkPreviewMetadata?

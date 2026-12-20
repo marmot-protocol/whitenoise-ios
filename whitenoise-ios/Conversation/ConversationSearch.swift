@@ -139,7 +139,12 @@ final class ConversationSearchModel {
 
     private(set) var isActive = false
     private(set) var matches: [ConversationSearchMatch] = [] {
-        didSet { matchingItemIDs = Set(matches.map(\.itemId)) }
+        didSet {
+            let nextIDs = Set(matches.map(\.itemId))
+            if matchingItemIDs != nextIDs {
+                matchingItemIDs = nextIDs
+            }
+        }
     }
     private(set) var matchingItemIDs: Set<String> = []
     private(set) var currentIndex: Int?
@@ -213,20 +218,25 @@ final class ConversationSearchModel {
         let observation = analytics?.record(.search(outcome), ticket: analyticsTicket)
         analyticsTicket = nil
         isActive = false
-        nextPollDeadline = nil
-        query = ""
-        matches = []
-        currentIndex = nil
-        scrollRequest = nil
-        olderPageRequest = nil
+        if nextPollDeadline != nil { nextPollDeadline = nil }
+        if !query.isEmpty { query = "" }
+        if !matches.isEmpty { matches = [] }
+        if currentIndex != nil { currentIndex = nil }
+        if scrollRequest != nil { scrollRequest = nil }
+        if olderPageRequest != nil { olderPageRequest = nil }
         return observation
     }
 
-    // Keep a loaded card's name for as long as its source is in this window, including
-    // when SwiftUI recycles the row. Memory pressure must not change the search results.
-    private struct ContactLabel {
+    // Keep a loaded card's display labels for as long as its source is in this window,
+    // including when SwiftUI recycles the row. Memory pressure must not change search results.
+    private struct ContactLabel: Equatable {
         let messageID: String
-        let name: String
+        let name: String?
+        let summaryLines: [String]
+
+        var searchableLabels: [String] {
+            (name.map { [$0] } ?? []) + summaryLines
+        }
     }
     @ObservationIgnored private var displayedContactNames: [String: ContactLabel] = [:]
     @ObservationIgnored private var contactRevision: Int?
@@ -242,14 +252,34 @@ final class ConversationSearchModel {
 
     func registerContactName(_ name: String, for attachmentID: String, in messageID: String) {
         updateContactRevision()
-        guard containsContact?(messageID, attachmentID) == true, displayedContactNames[attachmentID]?.name != name else { return }
-        displayedContactNames[attachmentID] = ContactLabel(messageID: messageID, name: name)
+        let updated = ContactLabel(
+            messageID: messageID,
+            name: name,
+            summaryLines: displayedContactNames[attachmentID]?.summaryLines ?? []
+        )
+        guard containsContact?(messageID, attachmentID) == true, displayedContactNames[attachmentID] != updated else { return }
+        displayedContactNames[attachmentID] = updated
+        refreshAfterSearchableContentChange()
+    }
+
+    func registerContactPreview(_ contact: SharedContactPreview, for attachmentID: String, in messageID: String) {
+        updateContactRevision()
+        let updated = ContactLabel(messageID: messageID, name: contact.name, summaryLines: contact.summaryLines)
+        guard containsContact?(messageID, attachmentID) == true,
+              !updated.searchableLabels.isEmpty,
+              displayedContactNames[attachmentID] != updated else { return }
+        displayedContactNames[attachmentID] = updated
         refreshAfterSearchableContentChange()
     }
 
     func displayedContactName(for attachmentID: String) -> String? {
         updateContactRevision()
         return displayedContactNames[attachmentID]?.name
+    }
+
+    func displayedContactLabels(for attachmentID: String) -> [String] {
+        updateContactRevision()
+        return displayedContactNames[attachmentID]?.searchableLabels ?? []
     }
 
     func refreshAfterTimelineChange() {
@@ -263,10 +293,16 @@ final class ConversationSearchModel {
     private func refreshMatches() {
         guard isActive, hasQuery else { return }
         let anchorId = currentMatch?.itemId
-        matches = currentMatches()
+        let nextMatches = currentMatches()
+        if matches != nextMatches {
+            matches = nextMatches
+        }
         observedMatch = observedMatch || !matches.isEmpty
-        currentIndex = ConversationSearchEngine.reanchoredIndex(of: anchorId, in: matches)
+        let nextIndex = ConversationSearchEngine.reanchoredIndex(of: anchorId, in: matches)
             ?? ConversationSearchEngine.initialIndex(matchCount: matches.count)
+        if currentIndex != nextIndex {
+            currentIndex = nextIndex
+        }
     }
 
     func refreshAfterSearchableContentChange(allowScrollTo: (String) -> Bool = { _ in true }) {
@@ -314,22 +350,31 @@ final class ConversationSearchModel {
 
     private func currentMatches() -> [ConversationSearchMatch] {
         guard hasQuery else {
-            nextPollDeadline = nil
+            if nextPollDeadline != nil { nextPollDeadline = nil }
             return []
         }
         let entries = entriesProvider()
         let now = Date.now
-        nextPollDeadline = entries.lazy.compactMap(\.poll).compactMap {
+        let nextDeadline = entries.lazy.compactMap(\.poll).compactMap {
             PollPresentation.deadlineRefresh(for: $0, now: now)
         }.min()
+        if nextPollDeadline != nextDeadline {
+            nextPollDeadline = nextDeadline
+        }
         return ConversationSearchEngine.matches(for: query, in: entries, now: now)
     }
 
     private func recomputeForQueryChange() {
         observedQuery = observedQuery || hasQuery
-        matches = currentMatches()
+        let nextMatches = currentMatches()
+        if matches != nextMatches {
+            matches = nextMatches
+        }
         observedMatch = observedMatch || !matches.isEmpty
-        currentIndex = ConversationSearchEngine.initialIndex(matchCount: matches.count)
+        let nextIndex = ConversationSearchEngine.initialIndex(matchCount: matches.count)
+        if currentIndex != nextIndex {
+            currentIndex = nextIndex
+        }
         requestScrollToCurrentMatch()
     }
 
