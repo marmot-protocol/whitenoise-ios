@@ -628,6 +628,14 @@ final class ConversationViewModel {
     }
 
     var isOfficialDirectChat: Bool {
+        if let header = windowHeader {
+            let isPeerTitledDirectChat = header.memberCount == 2
+                && SelectedChatPresentation.usesPeerTitle(header.selected)
+            return OfficialAccount.isOfficialDirectChat(
+                isDirectMessage: isPeerTitledDirectChat,
+                peerPublicKeyOrReference: header.selected.peerId
+            )
+        }
         let display = groupDisplay
         return OfficialAccount.isOfficialDirectChat(
             isDirectMessage: display.isDirectMessage,

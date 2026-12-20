@@ -361,6 +361,70 @@ struct OfficialAccountSurfaceTests {
         #expect(secondAccountSupportVM.isOfficialDirectChat)
         #expect(!impersonatorVM.isOfficialDirectChat)
     }
+
+    @Test func windowHeaderUpdateKeepsBadgeAndTitleConsistentBeforeGroupRecordCatchesUp() {
+        let appState = AppState.test()
+        let account = accountSummary("account-1", byte: "11")
+        appState.accountStore.accounts = [account]
+        appState.activeAccountRef = account.label
+
+        let dmGroupID = hex("b5")
+        let unnamedDmRecord = group(name: "", id: dmGroupID, admins: [account.accountIdHex])
+        let viewModel = ConversationViewModel(
+            appState: appState,
+            group: unnamedDmRecord,
+            initialOtherMember: OfficialAccount.whiteNoiseHex,
+            initialMemberCount: 2
+        )
+        #expect(viewModel.isOfficialDirectChat)
+
+        // Peer-titled 2-member window snapshot (profile or fallback) keeps the Official badge.
+        for source in [PresentationSourceFfi.peerProfile, .peerFallback] {
+            var peerSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "White Noise")
+            peerSnapshot.header.memberCount = 2
+            peerSnapshot.header.selected.titleSource = source
+            peerSnapshot.header.selected.peerId = OfficialAccount.whiteNoiseHex
+            viewModel.installConversationWindow(peerSnapshot)
+            #expect(viewModel.displayTitle == "White Noise")
+            #expect(viewModel.isOfficialDirectChat)
+        }
+
+        // If the 2-member chat is renamed and the window snapshot lands before `group` catches up
+        // (`viewModel.group.name` is still empty), the title and badge stay consistent: no badge.
+        var renamedSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "Team Sync")
+        renamedSnapshot.header.memberCount = 2
+        renamedSnapshot.header.selected.titleSource = .group
+        renamedSnapshot.header.selected.peerId = OfficialAccount.whiteNoiseHex
+        viewModel.installConversationWindow(renamedSnapshot)
+        #expect(viewModel.group.name.isEmpty)
+        #expect(viewModel.displayTitle == "Team Sync")
+        #expect(!viewModel.isOfficialDirectChat)
+
+        // Expanding beyond 2 members clears the badge immediately from the window snapshot.
+        var expandedSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "White Noise")
+        expandedSnapshot.header.memberCount = 3
+        expandedSnapshot.header.selected.titleSource = .peerProfile
+        expandedSnapshot.header.selected.peerId = OfficialAccount.whiteNoiseHex
+        viewModel.installConversationWindow(expandedSnapshot)
+        #expect(!viewModel.isOfficialDirectChat)
+
+        // Unavailable conversation snapshots never carry the Official badge.
+        var unavailableSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "White Noise")
+        unavailableSnapshot.header.memberCount = 2
+        unavailableSnapshot.header.selected.title = .unavailableConversation
+        unavailableSnapshot.header.selected.titleSource = .peerProfile
+        unavailableSnapshot.header.selected.peerId = OfficialAccount.whiteNoiseHex
+        viewModel.installConversationWindow(unavailableSnapshot)
+        #expect(!viewModel.isOfficialDirectChat)
+
+        // Impersonator peer IDs never match even with a peer-titled 2-member window snapshot.
+        var impersonatorSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "White Noise")
+        impersonatorSnapshot.header.memberCount = 2
+        impersonatorSnapshot.header.selected.titleSource = .peerProfile
+        impersonatorSnapshot.header.selected.peerId = hex("ee")
+        viewModel.installConversationWindow(impersonatorSnapshot)
+        #expect(!viewModel.isOfficialDirectChat)
+    }
 }
 
 @MainActor
