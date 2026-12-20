@@ -111,33 +111,6 @@ struct NativePushDisableCoordinatorTests {
         #expect(operations == ["set:false", "clear", "set:true"])
     }
 
-    @Test func disableStillThrowsClearErrorWhenRegistrationRestoreFails() async {
-        var operations: [String] = []
-        let coordinator = NativePushDisableCoordinator(
-            setNativePushEnabled: { enabled in
-                operations.append("set:\(enabled)")
-                return Self.settings(nativePushEnabled: enabled)
-            },
-            clearPushRegistration: {
-                operations.append("clear")
-                throw NativePushDisableTestError.clearFailed
-            },
-            restorePushRegistration: {
-                operations.append("restore")
-                throw NativePushDisableTestError.restoreFailed
-            }
-        )
-
-        do {
-            _ = try await coordinator.disable()
-            Issue.record("Expected registration clear failure")
-        } catch {
-            #expect(error as? NativePushDisableTestError == .clearFailed)
-        }
-
-        #expect(operations == ["set:false", "clear", "set:true", "restore"])
-    }
-
     private static func settings(nativePushEnabled: Bool) -> NotificationSettingsFfi {
         NotificationSettingsFfi(
             accountRef: "account-a",
@@ -151,5 +124,4 @@ struct NativePushDisableCoordinatorTests {
 private enum NativePushDisableTestError: Error, Equatable {
     case writeFailed
     case clearFailed
-    case restoreFailed
 }

@@ -161,6 +161,32 @@ struct NotificationSettingsViewModelTests {
         #expect(model.actionErrors[.nativePush] != nil)
     }
 
+    @Test func failedNativePushDisableRefreshesSettingsAndClearsStaleRegistration() async throws {
+        let model = NotificationSettingsViewModel(previewDefaults: nil, mutedChatMentionsDefaults: nil)
+        let dataSource = NotificationSettingsViewModelDataSourceStub(activeAccountRef: "account-a")
+        let enabledSettings = notificationSettings(
+            accountRef: "account-a",
+            localNotificationsEnabled: true,
+            nativePushEnabled: true
+        )
+        dataSource.authorizationStatus = .authorized
+        dataSource.settingsByAccount["account-a"] = enabledSettings
+        dataSource.registrationsByAccount["account-a"] = pushRegistration(accountRef: "account-a")
+        await model.reload(using: dataSource)
+        #expect(model.settings?.nativePushEnabled == true)
+        #expect(model.registration != nil)
+
+        // Disable fails after MDK cleared the registration row; rollback keeps
+        // nativePushEnabled true while restoration fails and leaves registration nil.
+        dataSource.nativePushError = NotificationSettingsActionError.apnsTokenRefreshTimedOut
+        dataSource.registrationsByAccount["account-a"] = nil
+        await model.setNativePush(false, using: dataSource)
+
+        #expect(model.actionErrors[.nativePush] != nil)
+        #expect(model.settings?.nativePushEnabled == true)
+        #expect(model.registration == nil)
+    }
+
     @Test func developerFailureUsesItsOwnFeedbackAndClearsOnRetry() async throws {
         let model = NotificationSettingsViewModel(previewDefaults: nil, mutedChatMentionsDefaults: nil)
         let dataSource = NotificationSettingsViewModelDataSourceStub(activeAccountRef: "account-a")

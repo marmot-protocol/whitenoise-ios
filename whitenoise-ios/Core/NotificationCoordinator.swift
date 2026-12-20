@@ -6,7 +6,7 @@ import MarmotKit
 struct NativePushDisableCoordinator {
     let setNativePushEnabled: (Bool) async throws -> NotificationSettingsFfi
     let clearPushRegistration: () async throws -> Void
-    let restorePushRegistration: () async throws -> Void
+    let restorePushRegistration: () async -> Void
 
     func disable() async throws -> NotificationSettingsFfi {
         let disabledSettings = try await setNativePushEnabled(false)
@@ -15,7 +15,7 @@ struct NativePushDisableCoordinator {
             return disabledSettings
         } catch {
             if (try? await setNativePushEnabled(true)) != nil {
-                try? await restorePushRegistration()
+                await restorePushRegistration()
             }
             throw error
         }
@@ -554,19 +554,19 @@ final class NotificationCoordinator {
                 _ = try await marmot.clearPushRegistration(accountRef: accountRef)
                 Self.tracePushToggle("disable.registration.clear.end")
             },
-            // Awaited locally during rollback; keep coordinator and host alive
-            // across the preference write and registration restore.
+            // Awaited locally via the tracked foreground registration task so
+            // sign-out and suspension can still cancel and drain the restore.
             restorePushRegistration: { [self, host] in
-                Self.tracePushToggle("disable.rollback.registration.begin")
-                do {
-                    _ = try await self.syncNativePushRegistration(accountRef: accountRef, host: host)
-                } catch NotificationSettingsActionError.missingApnsToken {
-                    self.scheduleNativePushRegistrationIfEnabled(host: host)
-                }
-                Self.tracePushToggle("disable.rollback.registration.end")
+                await self.restoreNativePushRegistration(host: host)
             }
         )
         return try await coordinator.disable()
+    }
+
+    func restoreNativePushRegistration(host: NotificationCoordinatorHost) async {
+        Self.tracePushToggle("disable.rollback.registration.begin")
+        await scheduleNativePushRegistrationIfEnabled(host: host)?.value
+        Self.tracePushToggle("disable.rollback.registration.end")
     }
 
     private static func tracePushToggle(_ stage: String) {
@@ -643,8 +643,10 @@ final class NotificationCoordinator {
         // An account exit interrupted by suspension leaves push off for a
         // profile that stayed; turn it back on before choosing accounts.
         await host.restorePendingNativePush()
+        guard !Task.isCancelled else { return }
         let accountRefs = await nativePushEnabledAccountRefs(host: host)
-        guard !accountRefs.isEmpty,
+        guard !Task.isCancelled,
+              !accountRefs.isEmpty,
               NativePushServerConfig.current() != nil
         else { return }
 
@@ -693,16 +695,17 @@ final class NotificationCoordinator {
         }
     }
 
-    func scheduleNativePushRegistrationIfEnabled(host: NotificationCoordinatorHost) {
+    @discardableResult
+    func scheduleNativePushRegistrationIfEnabled(host: NotificationCoordinatorHost) -> Task<Void, Never>? {
         guard NativePushRegistrationScheduleGate.canSchedule(
             isAppSceneActive: host.isAppSceneActive,
             runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
             isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator,
             isSigningOut: host.isSigningOutForNotificationCoordinator
-        ) else { return }
+        ) else { return nil }
         let previousTask = nativePushRegistrationTask
         previousTask?.cancel()
-        nativePushRegistrationTask = Task { [weak self, weak host] in
+        let task = Task { [weak self, weak host] in
             // Drain the prior (now-cancelled) registration task before starting
             // a fresh sync so overlapping per-account upsertPushRegistration FFI
             // writes cannot run concurrently. The per-account loop only checks
@@ -713,6 +716,8 @@ final class NotificationCoordinator {
             guard let self, let host else { return }
             await self.syncNativePushRegistrationIfEnabled(host: host)
         }
+        nativePushRegistrationTask = task
+        return task
     }
 
     func cancelNativePushRegistrationTaskWithoutAwaiting() {
