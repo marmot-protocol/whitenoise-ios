@@ -1170,7 +1170,8 @@ final class AppState {
             return false
         }
 
-        nativePushRestoreIntents.clear(signingOut)
+        // Keep any pending restore intent across a reversible sign-out so
+        // signing back in restores the pre-sign-out Native Push preference.
         let failures = await completeSignOut(
             removedRef: signingOut,
             removedAccountIdHex: signingOutAccountIdHex,
@@ -1632,9 +1633,9 @@ final class AppState {
         scheduleNativePushRegistrationIfEnabled()
     }
 
-    /// Turns native push back on for profiles an interrupted account exit
-    /// left with it off. Runs before each foreground push sync, on a live
-    /// runtime and never during an exit.
+    /// Turns native push back on for profiles an interrupted account exit or
+    /// reversible sign-out left with it off. Runs before each foreground push
+    /// sync, on a live runtime and never during an exit.
     func restorePendingNativePush() async {
         guard !nativePushRestoreIntents.accountRefs.isEmpty, !isSigningOut,
               let restoringClient = client else { return }

@@ -131,9 +131,9 @@ struct SignOutAndWipeTests {
 
     // MARK: - Native push after an interrupted exit
 
-    @Test func pushIsRestoredOnlyForAProfileThatIsStillSignedIn() {
+    @Test func pushRestoreWaitsWhileSignedOutAndDiscardsOnlyWhenRemoved() {
         #expect(NativePushRestoreIntents.action(for: .signedIn) == .restore)
-        #expect(NativePushRestoreIntents.action(for: .signedOut) == .discard)
+        #expect(NativePushRestoreIntents.action(for: .signedOut) == .wait)
         #expect(NativePushRestoreIntents.action(for: .removed) == .discard)
         #expect(NativePushRestoreIntents.action(for: .unknown) == .wait)
     }
