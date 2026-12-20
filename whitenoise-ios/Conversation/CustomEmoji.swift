@@ -143,22 +143,6 @@ nonisolated enum CustomEmojiText {
         return result
     }
 
-    /// Scans `text` directly over UTF-8 bytes without materializing `[Character]`
-    /// or building lookup dictionaries. Returns `String.Index` ranges of resolvable
-    /// `:shortcode:` tokens.
-    static func matches(
-        in text: String,
-        resolvable: Set<CustomEmojiShortcode>
-    ) -> [(range: Range<String.Index>, shortcode: CustomEmojiShortcode)] {
-        guard !resolvable.isEmpty, text.utf8.contains(0x3A) else { return [] }
-        var result: [(range: Range<String.Index>, shortcode: CustomEmojiShortcode)] = []
-        forEachMatch(in: text, resolvable: resolvable) { range, shortcode in
-            result.append((range, shortcode))
-            return true
-        }
-        return result
-    }
-
     private static func forEachMatch(
         in text: String,
         resolvable: Set<CustomEmojiShortcode>,

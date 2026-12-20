@@ -507,10 +507,6 @@ final class TimelineStore {
         timelineIndexByMessageId[messageIdHex]
     }
 
-    func timelineIndex(forRowFrameKey rowFrameKey: String) -> Int? {
-        rowIndexByRowFrameKey[rowFrameKey]
-    }
-
     func visibleIndexRange(forRowFrameKeys visibleRowKeys: Set<String>) -> ClosedRange<Int>? {
         guard !visibleRowKeys.isEmpty else { return nil }
         var lower: Int?
