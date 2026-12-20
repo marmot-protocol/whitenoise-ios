@@ -1,6 +1,8 @@
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
+import UIKit
 @testable import whitenoise_ios
 @testable import MarmotKit
 
@@ -145,12 +147,82 @@ struct LinkPreviewTests {
     }
 
     @MainActor
-    @Test func imageCacheKeySeparatesSizesAndScales() {
-        let url = URL(string: "https://cdn.example.com/a.png")!
-        let base = LinkPreviewLoader.imageCacheKey(for: url, maxPixelSize: 768, scale: 3)
-        #expect(base == LinkPreviewLoader.imageCacheKey(for: url, maxPixelSize: 768, scale: 3))
-        #expect(base != LinkPreviewLoader.imageCacheKey(for: url, maxPixelSize: 512, scale: 3))
-        #expect(base != LinkPreviewLoader.imageCacheKey(for: url, maxPixelSize: 768, scale: 2))
+    @Test(.sharedAvatarCacheAccess) func reopeningAfterMemoryEvictionReusesTheCardOffline() async throws {
+        let url = base.appendingPathComponent(UUID().uuidString)
+        let key = LinkPreviewLoader.Key(accountID: "alice", url: url)
+        let imageKey = key.image(url.appendingPathComponent("cover.png"))
+        let html = Data("<head><title>Article</title><meta property='og:image' content='\(imageKey.url)'></head>".utf8)
+        let response = URLResponse(url: url, mimeType: "text/html", expectedContentLength: html.count, textEncodingName: nil)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { context in
+            UIColor.green.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let first = try await LinkPreviewLoader.metadata(for: key) { _ in (html, response) }
+        let thumbnail = try await LinkPreviewLoader.image(for: imageKey) { _ in png }
+        #expect(LinkPreviewLoader.cachedMetadata(for: key)?.title == "Article")
+        // ImageRenderer never starts the view's task. A green image here proves
+        // a newly created card paints the cached thumbnail on its first frame.
+        for scheme in [ColorScheme.light, .dark] {
+            let card = LinkPreviewCard(key: key, isFromMe: false) {}
+                .frame(width: 256)
+                .environment(\.colorScheme, scheme)
+            let rendered = try #require(ImageRenderer(content: card).cgImage)
+            let context = try #require(CGContext(
+                data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(rendered, in: CGRect(x: -1, y: -2, width: 3, height: 4))
+            let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            #expect(pixel[1] > 192 && pixel[0] < 64)
+        }
+        LinkPreviewLoader.clearMemory()
+
+        let reopened = try await LinkPreviewLoader.image(for: imageKey) { _ in throw URLError(.notConnectedToInternet) }
+        #expect(reopened.size == thumbnail.size)
+        let metadata = try await LinkPreviewLoader.metadata(for: key) { _ in throw URLError(.notConnectedToInternet) }
+        #expect(metadata == first)
+        #expect(metadata?.imageURL == imageKey.url)
+
+        let other = LinkPreviewLoader.Key(accountID: "bob", url: url)
+        #expect(LinkPreviewLoader.cachedMetadata(for: other) == nil)
+        #expect(LinkPreviewLoader.cachedImage(for: other.image(imageKey.url)) == nil)
+        let otherMetadata = try await LinkPreviewLoader.metadata(for: other) { _ in (Data(), response) }
+        #expect(otherMetadata == nil)
+        await #expect(throws: URLError(.notConnectedToInternet)) {
+            _ = try await LinkPreviewLoader.image(for: other.image(imageKey.url)) { _ in throw URLError(.notConnectedToInternet) }
+        }
+    }
+
+    @MainActor
+    @Test(.sharedAvatarCacheAccess) func unsuccessfulPreviewsRetryAfterFifteenMinutesAndReadsNeverExtendFreshness() async throws {
+        let url = base.appendingPathComponent(UUID().uuidString)
+        let key = LinkPreviewLoader.Key(accountID: "alice", url: url)
+        let response = URLResponse(url: url, mimeType: "text/html", expectedContentLength: 0, textEncodingName: nil)
+        let start = Date()
+        await #expect(throws: URLError(.notConnectedToInternet)) {
+            _ = try await LinkPreviewLoader.metadata(for: key, now: start) { _ in throw URLError(.notConnectedToInternet) }
+        }
+        let empty = try await LinkPreviewLoader.metadata(for: key, now: start) { _ in (Data(), response) }
+        #expect(empty == nil)
+        let retry = start.addingTimeInterval(900)
+        let skipped = try await LinkPreviewLoader.metadata(for: key, now: retry.addingTimeInterval(-1)) { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        #expect(skipped == nil)
+        let fresh = try await LinkPreviewLoader.metadata(for: key, now: retry) { _ in
+            (Data("<title>Fresh</title>".utf8), response)
+        }
+        #expect(fresh?.title == "Fresh")
+        LinkPreviewLoader.clearMemory()
+        let expiry = retry.addingTimeInterval(7 * 24 * 60 * 60)
+        let lastHit = try await LinkPreviewLoader.metadata(for: key, now: expiry.addingTimeInterval(-1)) { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        #expect(lastHit == fresh)
+        let updated = try await LinkPreviewLoader.metadata(for: key, now: expiry) { _ in
+            (Data("<title>Updated</title>".utf8), response)
+        }
+        #expect(updated?.title == "Updated")
     }
 
     @Test func cardHostDropsTheWWWPrefix() {
@@ -260,7 +332,7 @@ struct LinkPreviewTests {
     }
 
     @MainActor
-    @Test func loaderBoundsConcurrentFetchesToMaximumConcurrentLoads() async throws {
+    @Test(.sharedAvatarCacheAccess) func loaderBoundsConcurrentFetchesToMaximumConcurrentLoads() async throws {
         let limit = LinkPreviewLoader.maximumConcurrentLoads
         let limiter = CancellableLoadLimiter(maximumConcurrentLoads: limit)
         let entered = (0..<(limit + 1)).map { _ in TestLatch() }
@@ -275,7 +347,7 @@ struct LinkPreviewTests {
         let tasks = urls.enumerated().map { index, url in
             Task { @MainActor in
                 try await LinkPreviewLoader.metadata(
-                    for: url,
+                    for: .init(accountID: "alice", url: url),
                     fetch: { request in
                         let slot = counts.withLock { state -> Int in
                             state.active += 1
@@ -324,7 +396,7 @@ struct LinkPreviewTests {
     }
 
     @MainActor
-    @Test func cancellingQueuedCallerPreventsOffscreenPreviewFetchFromStarting() async throws {
+    @Test(.sharedAvatarCacheAccess) func cancellingQueuedCallerPreventsOffscreenPreviewFetchFromStarting() async throws {
         let limiter = CancellableLoadLimiter(maximumConcurrentLoads: 1)
         let activeEntered = TestLatch()
         let activeRelease = TestLatch()
@@ -335,7 +407,7 @@ struct LinkPreviewTests {
 
         let visibleTask = Task { @MainActor in
             try await LinkPreviewLoader.metadata(
-                for: visibleURL,
+                for: .init(accountID: "alice", url: visibleURL),
                 fetch: { request in
                     activeEntered.signal()
                     try await activeRelease.wait()
@@ -356,7 +428,7 @@ struct LinkPreviewTests {
         // (simulating a row scrolling off screen) before the first finishes.
         let scrolledOffTask = Task { @MainActor in
             try await LinkPreviewLoader.metadata(
-                for: scrolledOffURL,
+                for: .init(accountID: "alice", url: scrolledOffURL),
                 fetch: { request in
                     queuedFetched.withLock { $0 = true }
                     let response = HTTPURLResponse(
@@ -391,14 +463,14 @@ struct LinkPreviewTests {
     }
 
     @MainActor
-    @Test func clearCachesPreventsInFlightMetadataFromPopulatingCache() async throws {
+    @Test(.sharedAvatarCacheAccess) func clearCachesPreventsInFlightMetadataFromPopulatingCache() async throws {
         let url = URL(string: "https://clear-race-\(UUID().uuidString).example/article")!
         let fetchEntered = TestLatch()
         let fetchRelease = TestLatch()
         let html = Data("<html><head><title>Stale</title></head></html>".utf8)
 
         let task = Task { @MainActor in
-            try? await LinkPreviewLoader.metadata(for: url) { request in
+            try? await LinkPreviewLoader.metadata(for: .init(accountID: "alice", url: url)) { request in
                 fetchEntered.signal()
                 try? await fetchRelease.wait()
                 let response = HTTPURLResponse(
@@ -412,10 +484,14 @@ struct LinkPreviewTests {
         }
 
         try await fetchEntered.wait()
-        LinkPreviewLoader.clearCaches()
+        #expect(await LinkPreviewLoader.eraseCaches())
         fetchRelease.signal()
         _ = await task.value
 
-        #expect(LinkPreviewLoader.cachedMetadata(for: url) == nil)
+        let key = LinkPreviewLoader.Key(accountID: "alice", url: url)
+        #expect(LinkPreviewLoader.cachedMetadata(for: key) == nil)
+        await #expect(throws: URLError(.notConnectedToInternet)) {
+            _ = try await LinkPreviewLoader.metadata(for: key) { _ in throw URLError(.notConnectedToInternet) }
+        }
     }
 }

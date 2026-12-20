@@ -439,6 +439,24 @@ struct RemoteImageLoaderTests {
         #expect(cachedFileCount(in: root) == 0)
     }
 
+    @Test func diskCacheEvictsLeastRecentlyReadEntriesAtCountAndByteLimits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = RemoteAvatarDiskCache(directoryURL: root, maximumBytes: 4, maximumEntries: 2)
+        let start = Date()
+        await cache.store(Data([1]), forKey: "first", now: start)
+        await cache.store(Data([2]), forKey: "second", now: start.addingTimeInterval(1))
+        #expect(await cache.data(forKey: "first", now: start.addingTimeInterval(2)) == Data([1]))
+        await cache.store(Data([3]), forKey: "third", now: start.addingTimeInterval(3))
+        #expect(await cache.data(forKey: "second") == nil)
+        #expect(await cache.data(forKey: "first", now: start.addingTimeInterval(4)) == Data([1]))
+
+        let full = Data([4, 4, 4, 4])
+        await cache.store(full, forKey: "full", now: start.addingTimeInterval(5))
+        #expect(cachedFileCount(in: root) == 1)
+        #expect(await cache.data(forKey: "full") == full)
+    }
+
     @Test func avatarDiskCacheRejectsOversizedEntries() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("RemoteAvatarDiskCacheTests-\(UUID().uuidString)", isDirectory: true)

@@ -12,21 +12,25 @@ enum LinkPreviewLoader {
     nonisolated static let htmlMIMETypes: Set<String> = ["text/html", "application/xhtml+xml"]
     nonisolated private static let acceptHeader = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"
 
-    private final class CachedMetadata: NSObject {
-        let metadata: LinkPreviewMetadata?
+    struct Key: Hashable, Sendable {
+        let accountID: String
+        let url: URL
 
-        init(_ metadata: LinkPreviewMetadata?) {
-            self.metadata = metadata
+        var cacheKey: String { "\(accountID)|\(url.absoluteString)" }
+
+        func image(_ url: URL) -> Key {
+            Key(accountID: accountID, url: url)
         }
     }
 
-    private final class CachedImage: NSObject {
-        let image: UIImage
-
-        init(_ image: UIImage) {
-            self.image = image
-        }
-    }
+    nonisolated private static let lifetime: TimeInterval = 7 * 24 * 60 * 60
+    nonisolated private static let retryInterval: TimeInterval = 15 * 60
+    nonisolated private static let disk = RemoteAvatarDiskCache(
+        directoryName: "LinkPreviews",
+        maximumBytes: 25 * 1024 * 1024,
+        maximumEntryBytes: 3 * 1024 * 1024,
+        maximumEntries: 1_000
+    )
 
     /// Thread-safe waiter set so `withTaskCancellationHandler.onCancel` removes
     /// a cancelled waiter and cancels the underlying task synchronously without
@@ -80,175 +84,172 @@ enum LinkPreviewLoader {
         let waiters: WaiterState
     }
 
-    private static let loadLimiter = CancellableLoadLimiter(
+    nonisolated private static let loadLimiter = CancellableLoadLimiter(
         maximumConcurrentLoads: maximumConcurrentLoads
     )
 
-    private static let metadataCache: NSCache<NSString, CachedMetadata> = {
-        let cache = NSCache<NSString, CachedMetadata>()
-        cache.countLimit = 300
-        return cache
-    }()
+    /// Metadata and thumbnails share cancellation and eviction rules. A failed
+    /// request is remembered only in memory, and never after cancellation.
+    @MainActor
+    private final class Cache<Value: Sendable> {
+        private final class Cached: NSObject {
+            let result: Result<Value, Error>
+            let expires: Date
 
-    private static let imageCache: NSCache<NSString, CachedImage> = {
-        let cache = NSCache<NSString, CachedImage>()
-        cache.totalCostLimit = 20 * 1024 * 1024
-        return cache
-    }()
+            init(_ result: Result<Value, Error>, expires: Date) {
+                self.result = result
+                self.expires = expires
+            }
+        }
 
-    private static var inFlightMetadata: [String: InFlightLoad<LinkPreviewMetadata?>] = [:]
-    private static var inFlightImages: [String: InFlightLoad<UIImage>] = [:]
-    private static var cacheGeneration: UInt64 = 0
+        private let memory = NSCache<NSString, Cached>()
+        private var flights: [String: InFlightLoad<Value>] = [:]
 
-    static func cachedMetadata(for url: URL) -> LinkPreviewMetadata?? {
-        metadataCache.object(forKey: url.absoluteString as NSString).map(\.metadata)
+        init(costLimit: Int = 0) {
+            memory.countLimit = 300
+            memory.totalCostLimit = costLimit
+        }
+
+        func cached(_ key: String, now: Date) -> Result<Value, Error>? {
+            guard !AvatarCacheErasure.isInProgress,
+                  let hit = memory.object(forKey: key as NSString), hit.expires > now else { return nil }
+            return hit.result
+        }
+
+        func load(
+            _ key: String,
+            now: Date,
+            cost: @escaping (Value) -> Int = { _ in 0 },
+            work: @escaping @Sendable () async throws -> PreviewRecord<Value>
+        ) async throws -> Value {
+            try checkLoadAllowed()
+            if let hit = cached(key, now: now) { return try hit.get() }
+            let waiterID = UUID()
+            let load: InFlightLoad<Value>
+            if let existing = flights[key], existing.waiters.addWaiter(waiterID) {
+                load = existing
+            } else {
+                let id = UUID()
+                let waiters = WaiterState(initialWaiter: waiterID)
+                let task = Task {
+                    do {
+                        guard waiters.hasActiveWaiters else { throw CancellationError() }
+                        let record = try await work()
+                        try checkLoadAllowed()
+                        guard flights[key]?.id == id else { throw CancellationError() }
+                        let hit = Cached(.success(record.value), expires: record.expires)
+                        memory.setObject(hit, forKey: key as NSString, cost: cost(record.value))
+                        return record.value
+                    } catch {
+                        // Going offline says nothing about whether a page offers a preview.
+                        let code = (error as? URLError)?.code
+                        if !Task.isCancelled, !(error is CancellationError), code != .cancelled,
+                           code != .notConnectedToInternet, code != .networkConnectionLost,
+                           !AvatarCacheErasure.isInProgress, flights[key]?.id == id {
+                            let failure = Cached(.failure(error), expires: now.addingTimeInterval(retryInterval))
+                            memory.setObject(failure, forKey: key as NSString)
+                        }
+                        throw error
+                    }
+                }
+                load = InFlightLoad(id: id, task: task, waiters: waiters)
+                flights[key] = load
+            }
+
+            defer {
+                if load.waiters.removeWaiter(waiterID) { load.task.cancel() }
+                if !load.waiters.hasActiveWaiters, flights[key]?.id == load.id {
+                    flights.removeValue(forKey: key)
+                }
+            }
+            return try await withTaskCancellationHandler {
+                let value = try await load.task.value
+                try checkLoadAllowed()
+                return value
+            } onCancel: {
+                if load.waiters.removeWaiter(waiterID) { load.task.cancel() }
+            }
+        }
+
+        func clear() {
+            memory.removeAllObjects()
+            for load in flights.values {
+                load.waiters.cancelAll()
+                load.task.cancel()
+            }
+            flights.removeAll()
+        }
+    }
+
+    private static let metadataCache = Cache<LinkPreviewMetadata?>()
+    private static let imageCache = Cache<UIImage>(costLimit: 20 * 1024 * 1024)
+
+    static func cachedMetadata(for key: Key) -> LinkPreviewMetadata? {
+        try? metadataCache.cached(key.cacheKey, now: Date())?.get()
+    }
+
+    static func cachedImage(for key: Key) -> UIImage? {
+        try? imageCache.cached(key.cacheKey, now: Date())?.get()
     }
 
     static func metadata(
-        for url: URL,
+        for key: Key,
+        now: Date = Date(),
         fetch: @escaping PageFetch = fetchHTML(for:),
         limiter: CancellableLoadLimiter? = nil
     ) async throws -> LinkPreviewMetadata? {
-        try checkLoadAllowed()
-        let key = url.absoluteString
-        if let cached = metadataCache.object(forKey: key as NSString) { return cached.metadata }
-
-        let waiterID = UUID()
-        let load: InFlightLoad<LinkPreviewMetadata?>
-        if let existing = inFlightMetadata[key], existing.waiters.addWaiter(waiterID) {
-            load = existing
-        } else {
-            let activeLimiter = limiter ?? loadLimiter
-            let loadID = UUID()
-            let startedGeneration = cacheGeneration
-            let waiters = WaiterState(initialWaiter: waiterID)
-            let created = Task {
-                let metadata = try await withLimiter(activeLimiter) {
-                    try Task.checkCancellation()
-                    guard waiters.hasActiveWaiters else { throw CancellationError() }
-                    return try await fetchMetadata(for: url, fetch: fetch)
-                }
-                if !AvatarCacheErasure.isInProgress,
-                   cacheGeneration == startedGeneration,
-                   inFlightMetadata[key]?.id == loadID {
-                    metadataCache.setObject(CachedMetadata(metadata), forKey: key as NSString)
-                }
-                return metadata
+        let name = "page|" + key.cacheKey
+        return try await metadataCache.load(key.cacheKey, now: now) {
+            if let record = await disk.preview(LinkPreviewMetadata.self, key: name, now: now) {
+                return PreviewRecord(value: record.value, expires: record.expires)
             }
-            let newLoad = InFlightLoad(id: loadID, task: created, waiters: waiters)
-            inFlightMetadata[key] = newLoad
-            load = newLoad
+            let fetched = try await withLimiter(limiter ?? loadLimiter) {
+                try await fetchMetadata(for: key.url, fetch: fetch)
+            }
+            guard let metadata = fetched else {
+                return PreviewRecord(value: nil, expires: now.addingTimeInterval(retryInterval))
+            }
+            let expires = now.addingTimeInterval(lifetime)
+            await disk.storePreview(PreviewRecord(value: metadata, expires: expires), key: name, now: now)
+            return PreviewRecord(value: metadata, expires: expires)
         }
-
-        defer {
-            if load.waiters.removeWaiter(waiterID) {
-                load.task.cancel()
-            }
-            if !load.waiters.hasActiveWaiters, inFlightMetadata[key]?.id == load.id {
-                inFlightMetadata.removeValue(forKey: key)
-            }
-        }
-        return try await withTaskCancellationHandler {
-            try await load.task.value
-        } onCancel: {
-            if load.waiters.removeWaiter(waiterID) {
-                load.task.cancel()
-            }
-            Task { @MainActor in
-                if !load.waiters.hasActiveWaiters, inFlightMetadata[key]?.id == load.id {
-                    inFlightMetadata.removeValue(forKey: key)
-                }
-            }
-        }
-    }
-
-    static func imageCacheKey(for url: URL, maxPixelSize: Int, scale: CGFloat) -> String {
-        "\(url.absoluteString)|\(maxPixelSize)|\(scale)"
     }
 
     static func image(
-        for url: URL,
-        maxPixelSize: Int,
-        scale: CGFloat,
-        fetch: @escaping ImageFetch = RemoteImageFetch.imageData(for:),
-        limiter: CancellableLoadLimiter? = nil
+        for key: Key,
+        now: Date = Date(),
+        fetch: @escaping ImageFetch = RemoteImageFetch.imageData(for:)
     ) async throws -> UIImage {
-        try checkLoadAllowed()
-        let key = imageCacheKey(for: url, maxPixelSize: maxPixelSize, scale: scale)
-        if let cached = imageCache.object(forKey: key as NSString) { return cached.image }
-
-        let waiterID = UUID()
-        let load: InFlightLoad<UIImage>
-        if let existing = inFlightImages[key], existing.waiters.addWaiter(waiterID) {
-            load = existing
-        } else {
-            let activeLimiter = limiter ?? loadLimiter
-            let loadID = UUID()
-            let startedGeneration = cacheGeneration
-            let waiters = WaiterState(initialWaiter: waiterID)
-            let created = Task {
-                let image = try await withLimiter(activeLimiter) {
-                    try Task.checkCancellation()
-                    guard waiters.hasActiveWaiters else { throw CancellationError() }
-                    return try await fetchImage(
-                        for: url,
-                        maxPixelSize: maxPixelSize,
-                        scale: scale,
-                        fetch: fetch
-                    )
-                }
-                if !AvatarCacheErasure.isInProgress,
-                   cacheGeneration == startedGeneration,
-                   inFlightImages[key]?.id == loadID {
-                    imageCache.setObject(
-                        CachedImage(image),
-                        forKey: key as NSString,
-                        cost: DecodedImageCost.decodedBitmapByteCost(for: image)
-                    )
-                }
+        let name = "image|" + key.cacheKey
+        return try await imageCache.load(
+            key.cacheKey, now: now, cost: DecodedImageCost.decodedBitmapByteCost
+        ) {
+            // One thumbnail covers the 256 pt card at 3x, independent of layout.
+            if let record = await disk.preview(Data.self, key: name, now: now),
+               let image = await RemoteImageDecoder.downsampledImage(from: record.value, maxPixelSize: 768, scale: 1) {
+                return PreviewRecord(value: image, expires: record.expires)
+            }
+            let image = try await withLimiter(loadLimiter) {
+                let bytes = try await fetch(key.url)
+                try Task.checkCancellation()
+                guard let image = await RemoteImageDecoder.downsampledImage(from: bytes, maxPixelSize: 768, scale: 1)
+                else { throw URLError(.cannotDecodeContentData) }
                 return image
             }
-            let newLoad = InFlightLoad(id: loadID, task: created, waiters: waiters)
-            inFlightImages[key] = newLoad
-            load = newLoad
-        }
-
-        defer {
-            if load.waiters.removeWaiter(waiterID) {
-                load.task.cancel()
-            }
-            if !load.waiters.hasActiveWaiters, inFlightImages[key]?.id == load.id {
-                inFlightImages.removeValue(forKey: key)
-            }
-        }
-        return try await withTaskCancellationHandler {
-            try await load.task.value
-        } onCancel: {
-            if load.waiters.removeWaiter(waiterID) {
-                load.task.cancel()
-            }
-            Task { @MainActor in
-                if !load.waiters.hasActiveWaiters, inFlightImages[key]?.id == load.id {
-                    inFlightImages.removeValue(forKey: key)
-                }
-            }
+            let expires = now.addingTimeInterval(lifetime)
+            await disk.storeThumbnail(image, key: name, expires: expires, now: now)
+            return PreviewRecord(value: image, expires: expires)
         }
     }
 
-    static func clearCaches() {
-        cacheGeneration &+= 1
-        metadataCache.removeAllObjects()
-        imageCache.removeAllObjects()
-        for load in inFlightMetadata.values {
-            load.waiters.cancelAll()
-            load.task.cancel()
-        }
-        inFlightMetadata.removeAll()
-        for load in inFlightImages.values {
-            load.waiters.cancelAll()
-            load.task.cancel()
-        }
-        inFlightImages.removeAll()
+    static func clearMemory() {
+        metadataCache.clear()
+        imageCache.clear()
+    }
+
+    static func eraseCaches() async -> Bool {
+        clearMemory()
+        return await disk.removeAll()
     }
 
     nonisolated static func fetchHTML(for request: URLRequest) async throws -> (Data, URLResponse) {
@@ -265,23 +266,6 @@ enum LinkPreviewLoader {
         let (data, response) = try await fetch(request)
         guard let mimeType = response.mimeType?.lowercased(), htmlMIMETypes.contains(mimeType) else { return nil }
         return LinkPreviewMetadata.parse(html: data, baseURL: response.url ?? validated)
-    }
-
-    @concurrent
-    nonisolated private static func fetchImage(
-        for url: URL,
-        maxPixelSize: Int,
-        scale: CGFloat,
-        fetch: ImageFetch
-    ) async throws -> UIImage {
-        let data = try await fetch(url)
-        try Task.checkCancellation()
-        guard let image = await RemoteImageDecoder.downsampledImage(
-            from: data,
-            maxPixelSize: maxPixelSize,
-            scale: scale
-        ) else { throw URLError(.cannotDecodeContentData) }
-        return image
     }
 
     nonisolated private static func withLimiter<Value: Sendable>(
@@ -305,5 +289,37 @@ enum LinkPreviewLoader {
     private static func checkLoadAllowed() throws {
         try Task.checkCancellation()
         guard !AvatarCacheErasure.isInProgress else { throw CancellationError() }
+    }
+}
+
+// Reads touch the file's modification date for LRU. The original expiry must
+// survive both those touches and promotion back into memory.
+nonisolated private struct PreviewRecord<Value: Sendable>: Sendable {
+    let value: Value
+    let expires: Date
+}
+
+extension PreviewRecord: Codable where Value: Codable {}
+
+private extension RemoteAvatarDiskCache {
+    func preview<Value: Codable & Sendable>(_ type: Value.Type, key: String, now: Date) -> PreviewRecord<Value>? {
+        guard !Task.isCancelled, let bytes = data(forKey: key, now: now),
+              let record = try? PropertyListDecoder().decode(PreviewRecord<Value>.self, from: bytes),
+              record.expires > now else { return nil }
+        return record
+    }
+
+    func storeThumbnail(_ image: UIImage, key: String, expires: Date, now: Date) {
+        guard !Task.isCancelled, let cgImage = image.cgImage else { return }
+        let opaque = [CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(cgImage.alphaInfo)
+        guard let bytes = opaque ? image.jpegData(compressionQuality: 0.82) : image.pngData() else { return }
+        storePreview(PreviewRecord(value: bytes, expires: expires), key: key, now: now)
+    }
+
+    func storePreview<Value: Codable & Sendable>(_ record: PreviewRecord<Value>, key: String, now: Date) {
+        // Check cancellation on the disk actor so a write cannot race past
+        // removeAll() even if a network request ignored cancellation.
+        guard !Task.isCancelled, let bytes = try? PropertyListEncoder().encode(record) else { return }
+        store(bytes, forKey: key, now: now)
     }
 }
