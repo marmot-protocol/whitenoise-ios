@@ -1953,7 +1953,7 @@ struct MessageBubble: View {
             }
             .tint(MessageBubblePalette.foreground(isFromMe: isFromMe))
             .environment(\.messageTextIsOutgoing, isFromMe)
-            .environment(\.showsCodeBlockCopyButton, actionBodySize == nil && snippet == nil)
+            .environment(\.showsCodeBlockCopyButton, actionBodySize == nil && !collapse.isCollapsed)
             .environment(\.openURL, OpenURLAction(handler: handleMessageLink))
         } else {
             // Records without parsed tokens (non-chat kinds, optimistic
