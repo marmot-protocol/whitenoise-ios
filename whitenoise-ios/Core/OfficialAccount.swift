@@ -21,8 +21,9 @@ nonisolated enum OfficialAccount: Equatable, Hashable, Sendable {
         whiteNoiseSupportHex: .whiteNoiseSupport,
     ]
 
-    /// Resolves an official account strictly from a 64-character hex public key
-    /// or checksum-validated Bech32 `npub` / `nprofile` (with optional `nostr:` prefix).
+    /// Resolves an official account strictly from a canonical 64-character hex
+    /// public key or checksum-validated Bech32 `npub` / `nprofile` / `nostr:` /
+    /// profile deep-link reference.
     static func match(_ publicKeyOrReference: String?) -> OfficialAccount? {
         guard let hex = canonicalPublicKeyHex(publicKeyOrReference) else { return nil }
         return accountsByCanonicalHex[hex]
@@ -42,26 +43,10 @@ nonisolated enum OfficialAccount: Equatable, Hashable, Sendable {
         return isOfficial(peerPublicKeyOrReference)
     }
 
-    /// Canonical lowercase 64-character hex public key from a 32-byte hex string
-    /// or checksum-validated Bech32 `npub` / `nprofile` (with optional `nostr:` prefix).
+    /// Delegates parsing, normalization, and the 4096-byte reference limit to
+    /// `ProfileReferenceResolution.accountIdHex`.
     static func canonicalPublicKeyHex(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if Hex.is32Bytes(trimmed) {
-            return trimmed.lowercased()
-        }
-
-        let candidate: String
-        if trimmed.count >= 6,
-           trimmed.prefix(6).caseInsensitiveCompare("nostr:") == .orderedSame {
-            candidate = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            candidate = trimmed
-        }
-        guard !candidate.isEmpty else { return nil }
-
-        return NostrProfileReference.pubkeyHex(fromBech32: candidate)?.lowercased()
+        return ProfileReferenceResolution.accountIdHex(raw)?.lowercased()
     }
 }

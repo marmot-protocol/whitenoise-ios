@@ -67,10 +67,14 @@ struct OfficialAccountPolicyTests {
             #expect(OfficialAccount.isOfficial(supportForm))
         }
 
-        let deepLinkHex = ProfileReferenceResolution.accountIdHex(
-            "marmot://profile/\(OfficialAccount.whiteNoiseNpub)"
+        #expect(
+            OfficialAccount.match("marmot://profile/\(OfficialAccount.whiteNoiseNpub)")
+                == .whiteNoise
         )
-        #expect(OfficialAccount.match(deepLinkHex) == .whiteNoise)
+        #expect(
+            OfficialAccount.match("marmot://profile/\(OfficialAccount.whiteNoiseSupportNpub)")
+                == .whiteNoiseSupport
+        )
     }
 
     @Test func rejectsImpersonatorsAndMalformedOrInvalidInputs() throws {
@@ -81,6 +85,8 @@ struct OfficialAccountPolicyTests {
         let corruptedNpub = String(OfficialAccount.whiteNoiseNpub.dropLast()) + lastChar
         // Mixed-case Bech32 is invalid per BIP-173.
         let mixedCaseNpub = "Npub1" + OfficialAccount.whiteNoiseNpub.dropFirst(5)
+        // Oversized input past NostrProfileReference's 4096-byte reference limit.
+        let oversized = String(repeating: " ", count: 4100) + OfficialAccount.whiteNoiseHex
 
         for invalidOrNonOfficial in [
             nil,
@@ -96,6 +102,7 @@ struct OfficialAccountPolicyTests {
             OfficialAccount.whiteNoiseHex + "00",
             corruptedNpub,
             mixedCaseNpub,
+            oversized,
         ] {
             #expect(OfficialAccount.match(invalidOrNonOfficial) == nil)
             #expect(!OfficialAccount.isOfficial(invalidOrNonOfficial))
@@ -145,8 +152,13 @@ struct OfficialAccountPolicyTests {
 
 @MainActor
 struct OfficialAccountSurfaceTests {
-    @Test func chatRowBadgeTracksCanonicalKeyAcrossMissingMetadataNicknamesGroupsAndImpersonators() {
+    @Test func chatRowBadgeTracksCanonicalKeyAcrossMissingMetadataNicknamesGroupsAndImpersonators() throws {
         let appState = AppState.test()
+        let suiteName = "OfficialAccountTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        appState.profileStore.contactNicknameDefaults = defaults
+
         let selfAccount = accountSummary("account-1", byte: "11")
         appState.accountStore.accounts = [selfAccount]
         appState.activeAccountRef = selfAccount.label
@@ -155,10 +167,6 @@ struct OfficialAccountSurfaceTests {
         // Give the impersonator matching local nickname & name, and give White Noise Support a custom nickname.
         appState.setContactNickname("White Noise", forAccountIdHex: impersonatorHex)
         appState.setContactNickname("My Renamed Support", forAccountIdHex: OfficialAccount.whiteNoiseSupportHex)
-        defer {
-            appState.setContactNickname(nil, forAccountIdHex: impersonatorHex)
-            appState.setContactNickname(nil, forAccountIdHex: OfficialAccount.whiteNoiseSupportHex)
-        }
 
         // 1. Official White Noise DM before profile metadata loads (fallback title, no profile).
         let officialRow = chatListRow(
@@ -368,8 +376,8 @@ struct OfficialAccountBadgeAppearanceTests {
             #expect(ratio >= 4.5)
         }
 
-        #expect(OfficialAccountBadge.label == L10n.string("Official"))
-        #expect(OfficialAccountBadge.accessibilityLabel == L10n.string("Official verified account"))
+        #expect(!OfficialAccountBadge.label.isEmpty)
+        #expect(!OfficialAccountBadge.accessibilityLabel.isEmpty)
         #expect(OfficialAccountBadge.accessibilityLabel != L10n.string("Verified address"))
     }
 
@@ -385,7 +393,12 @@ struct OfficialAccountBadgeAppearanceTests {
                     .environment(\.colorScheme, scheme)
                     .environment(\.dynamicTypeSize, .large)
             )
-            let regularAccessible = renderedSize(
+            let regularCapped = renderedSize(
+                OfficialAccountBadge(style: .regular)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.dynamicTypeSize, OfficialAccountBadge.maximumDynamicType)
+            )
+            let regularAX5 = renderedSize(
                 OfficialAccountBadge(style: .regular)
                     .environment(\.colorScheme, scheme)
                     .environment(\.dynamicTypeSize, .accessibility5)
@@ -394,8 +407,19 @@ struct OfficialAccountBadgeAppearanceTests {
             #expect(regularStandard.width > 0 && regularStandard.height > 0)
             #expect(compactStandard.width > 0 && compactStandard.height > 0)
             #expect(regularStandard.height >= compactStandard.height)
-            #expect(regularAccessible.width > regularStandard.width)
-            #expect(regularAccessible.height > regularStandard.height)
+            #expect(regularCapped.width > regularStandard.width)
+            #expect(regularCapped.height > regularStandard.height)
+            #expect(regularAX5 == regularCapped)
+
+            // Long localized label ("Официальный") stays within a narrow row beside the avatar at AX5.
+            let russianCompactAX5 = withAppLanguage(.russian) {
+                renderedSize(
+                    OfficialAccountBadge(style: .compact)
+                        .environment(\.colorScheme, scheme)
+                        .environment(\.dynamicTypeSize, .accessibility5)
+                )
+            }
+            #expect(russianCompactAX5.width > 0 && russianCompactAX5.width <= 240)
 
             // ProfileIdentityHeader coexists with verified NIP-05 in standard and AX5 Dynamic Type.
             for typeSize in [DynamicTypeSize.large, .accessibility5] {

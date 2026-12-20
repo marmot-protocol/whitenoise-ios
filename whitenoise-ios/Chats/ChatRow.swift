@@ -77,17 +77,13 @@ struct ChatRow: View {
 
     @ViewBuilder
     private var titleCluster: some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize.isAccessibilitySize, item.isOfficialAccount {
             VStack(alignment: .leading, spacing: 4) {
-                titleText
-                if item.isOfficialAccount || hasTitleStatusIcons {
-                    HStack(spacing: 5) {
-                        if item.isOfficialAccount {
-                            OfficialAccountBadge(style: .compact)
-                        }
-                        titleStatusIcons
-                    }
+                HStack(spacing: 5) {
+                    titleText
+                    titleStatusIcons
                 }
+                OfficialAccountBadge(style: .compact)
             }
         } else {
             HStack(spacing: 5) {
@@ -106,14 +102,6 @@ struct ChatRow: View {
             .redacted(reason: item.isTitlePending ? .placeholder : [])
             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
             .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var hasTitleStatusIcons: Bool {
-        if item.isMuted || item.isDisbanding || item.isDisbanded { return true }
-        switch item.departureStatus {
-        case .leaving, .membershipEnded: return true
-        case .pendingInvite, nil: return false
-        }
     }
 
     @ViewBuilder

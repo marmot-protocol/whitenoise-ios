@@ -46,6 +46,9 @@ struct OfficialAccountBadge: View {
     }
 
     nonisolated static let systemImageName = "checkmark.seal.fill"
+    /// Caps pill growth so longer localized labels (e.g. `Официальный`, `Offiziell`)
+    /// stay readable without overflowing narrow rows alongside avatars at AX5.
+    nonisolated static let maximumDynamicType: DynamicTypeSize = .accessibility2
 
     nonisolated static var label: String {
         L10n.string("Official")
@@ -75,6 +78,7 @@ struct OfficialAccountBadge: View {
         .padding(.horizontal, style.horizontalPadding)
         .padding(.vertical, style.verticalPadding)
         .background(Capsule().fill(Self.background(for: colorScheme)))
+        .dynamicTypeSize(...Self.maximumDynamicType)
         .fixedSize(horizontal: true, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.accessibilityLabel)
