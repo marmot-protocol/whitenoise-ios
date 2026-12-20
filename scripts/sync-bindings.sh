@@ -157,6 +157,13 @@ curl --fail --location --retry 3 --silent --show-error \
     "https://raw.githubusercontent.com/marmot-protocol/mdk/$SOURCE_SHA/crates/marmot-uniffi/Cargo.toml" \
     --output "$CARGO_TOML"
 UNIFFI_VERSION="$(sed -nE 's/^uniffi = (\{ version = )?"([^"]+)".*/\2/p' "$CARGO_TOML" | head -1)"
+if [[ -z "$UNIFFI_VERSION" ]] && grep -qE '^uniffi(\.workspace[[:space:]]*=[[:space:]]*true|[[:space:]]*=[[:space:]]*\{[^}]*workspace[[:space:]]*=[[:space:]]*true)' "$CARGO_TOML"; then
+    WORKSPACE_CARGO_TOML="$TEMP_DIR/workspace-Cargo.toml"
+    curl --fail --location --retry 3 --silent --show-error \
+        "https://raw.githubusercontent.com/marmot-protocol/mdk/$SOURCE_SHA/Cargo.toml" \
+        --output "$WORKSPACE_CARGO_TOML"
+    UNIFFI_VERSION="$(sed -nE '/^\[workspace\.dependencies\]/,/^\[/s/^uniffi = (\{ version = )?"([^"]+)".*/\2/p' "$WORKSPACE_CARGO_TOML" | head -1)"
+fi
 if [[ -z "$UNIFFI_VERSION" ]]; then
     echo "error: could not determine UniFFI version for $SOURCE_SHA" >&2
     exit 1

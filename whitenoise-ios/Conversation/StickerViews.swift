@@ -12,6 +12,23 @@ nonisolated enum StickerMetrics {
     static let packTabSide: CGFloat = 36
 }
 
+/// Only the task started by this tap may retry a gated download.
+struct StickerLoadRequest {
+    private(set) var sequence = 0
+    private var pending: (StickerKey, StickerScope)?
+
+    mutating func request(_ sticker: StickerKey, scope: StickerScope) {
+        sequence &+= 1
+        pending = (sticker, scope)
+    }
+
+    mutating func consume(_ sticker: StickerKey, scope: StickerScope?, sequence: Int) -> Bool {
+        guard sequence == self.sequence, let pending else { return false }
+        self.pending = nil
+        return pending.0 == sticker && pending.1 == scope
+    }
+}
+
 /// One sticker image. Loads by itself only when `loadsAutomatically`;
 /// otherwise a tap loads it, since loading contacts the pack's server.
 struct StickerImage: View {
@@ -22,9 +39,11 @@ struct StickerImage: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.stickerAssets) private var store
-    @State private var loaded: StickerAssetStore.Loaded?
+    // Visible artwork survives a runtime restart for the same account and sticker.
+    // New reads and explicit retries still belong to one runtime generation.
+    @State private var loaded: (sticker: StickerKey, accountRef: String, value: StickerAssetStore.Loaded)?
     @State private var phase = Phase.idle
-    @State private var explicitRequests = 0
+    @State private var request = StickerLoadRequest()
 
     private enum Phase { case idle, loading, waitingForTap, failed }
 
@@ -32,12 +51,17 @@ struct StickerImage: View {
         let sticker: StickerKey
         let automatic: Bool
         let explicitRequests: Int
+        let accountRef: String?
     }
 
     var body: some View {
+        let accountRef = store?.currentScope?.accountRef
+        let explicitRequests = request.sequence
+        let retained = loaded?.sticker == sticker && loaded?.accountRef == accountRef ? loaded?.value : nil
+        let display = retained ?? store?.cachedIfSynced(sticker)
         Group {
-            if let loaded {
-                Image(uiImage: loaded.image)
+            if let display {
+                Image(uiImage: display.image)
                     .resizable()
                     .scaledToFit()
             } else {
@@ -46,9 +70,14 @@ struct StickerImage: View {
         }
         // `.combine` keeps the Load/Retry button's action; `.ignore` would drop it.
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(StickerLoadPolicy.accessibilityLabel(alt: loaded?.sticker.alt, emoji: loaded?.sticker.emoji))
-        .task(id: TaskID(sticker: sticker, automatic: loadsAutomatically, explicitRequests: explicitRequests)) {
-            await load()
+        .accessibilityLabel(StickerLoadPolicy.accessibilityLabel(alt: display?.sticker.alt, emoji: display?.sticker.emoji))
+        .task(id: TaskID(
+            sticker: sticker,
+            automatic: loadsAutomatically,
+            explicitRequests: explicitRequests,
+            accountRef: accountRef
+        )) {
+            await load(accountRef: accountRef, sequence: explicitRequests)
         }
     }
 
@@ -58,7 +87,8 @@ struct StickerImage: View {
         switch phase {
         case .waitingForTap, .failed:
             Button {
-                explicitRequests += 1
+                guard let scope = store?.currentScope else { return }
+                request.request(sticker, scope: scope)
             } label: {
                 placeholderSurface {
                     VStack(spacing: 6) {
@@ -112,27 +142,38 @@ struct StickerImage: View {
         }
     }
 
-    private func load() async {
-        guard let store else { return }
-        if let cached = store.cached(sticker) {
-            loaded = cached
+    private func load(accountRef: String?, sequence: Int) async {
+        guard !Task.isCancelled, let store, let requestScope = store.currentScope,
+              requestScope.accountRef == accountRef, sequence == request.sequence else { return }
+        let explicit = request.consume(sticker, scope: requestScope, sequence: sequence)
+        if loaded?.sticker == sticker && loaded?.accountRef == accountRef {
+            if phase != .idle { phase = .idle }
             return
         }
-        loaded = nil
-        let explicit = explicitRequests > 0
+        if let cached = store.cached(sticker) {
+            loaded = (sticker, requestScope.accountRef, cached)
+            if phase != .idle { phase = .idle }
+            return
+        }
+        if loaded != nil { loaded = nil }
         guard loadsAutomatically || explicit else {
-            phase = .waitingForTap
+            if phase != .waitingForTap { phase = .waitingForTap }
             return
         }
         if store.hasFailed(sticker), !explicit {
-            phase = .failed
+            if phase != .failed { phase = .failed }
             return
         }
-        phase = .loading
+        if phase != .loading { phase = .loading }
         let result = explicit ? await store.retry(sticker) : await store.image(for: sticker)
-        guard !Task.isCancelled else { return }
-        loaded = result
-        phase = result == nil ? .failed : .idle
+        guard !Task.isCancelled, sequence == request.sequence, store.currentScope?.accountRef == accountRef else { return }
+        guard store.currentScope == requestScope else {
+            phase = loadsAutomatically ? .failed : .waitingForTap
+            return
+        }
+        loaded = result.map { (sticker, requestScope.accountRef, $0) }
+        let nextPhase: Phase = result == nil ? .failed : .idle
+        if phase != nextPhase { phase = nextPhase }
     }
 }
 
@@ -248,10 +289,11 @@ struct StickerPickerSheet: View {
     }
 
     private var packTabs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+        let selectedCoordinate = currentPack?.coordinate
+        return ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 8) {
                 ForEach(library.installed, id: \.coordinate) { pack in
-                    let isSelected = pack.coordinate == currentPack?.coordinate
+                    let isSelected = pack.coordinate == selectedCoordinate
                     Button {
                         selectedPack = pack.coordinate
                     } label: {
@@ -278,16 +320,19 @@ struct StickerPickerSheet: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .overlay(alignment: .bottom) { Divider() }
     }
 }
 
 private struct StickerGrid: View {
+    private static let columns = [GridItem(.adaptive(minimum: StickerMetrics.gridMinimum), spacing: 12)]
+
     let stickers: [StickerFfi]
     var onSelect: ((StickerFfi) -> Void)?
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: StickerMetrics.gridMinimum), spacing: 12)], spacing: 12) {
+        LazyVGrid(columns: Self.columns, spacing: 12) {
             ForEach(stickers, id: \.shortcode) { sticker in
                 let image = StickerImage(sticker: StickerKey(sticker), loadsAutomatically: true)
                     .frame(height: StickerMetrics.gridMinimum)

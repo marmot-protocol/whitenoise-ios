@@ -72,7 +72,8 @@ enum CustomEmojiTextComposer {
 struct CustomEmojiInlineLoader: ViewModifier {
     @Environment(\.customEmojiStore) private var store
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
-    @Environment(\.timelineRowIsVisible) private var isVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isVisible: Bool { rowVisibility?.isVisible ?? true }
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiInlineMetrics.bodyPointSize
     @ScaledMetric(relativeTo: .body) private var baselineOffset = CustomEmojiInlineMetrics.bodyBaselineOffset
@@ -110,9 +111,11 @@ struct CustomEmojiInlineLoader: ViewModifier {
                 let revision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)
                 let unique = Dictionary(resolution.inline.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 for (_, item) in unique.sorted(by: { $0.key < $1.key }) {
-                    guard let loaded = await store.inlineImage(for: item, pixelSize: size,
-                        scale: displayScale, policyRevision: revision),
-                          !Task.isCancelled, loaded.key.scope == store.currentScope else { continue }
+                    guard !Task.isCancelled else { return }
+                    let loaded = await store.inlineImage(for: item, pixelSize: size,
+                        scale: displayScale, policyRevision: revision)
+                    guard !Task.isCancelled else { return }
+                    guard let loaded, loaded.key.scope == store.currentScope else { continue }
                     images[loaded.key] = loaded.image
                 }
             }
@@ -170,18 +173,52 @@ struct StandaloneCustomEmoji<Fallback: View>: View {
 /// reaction event's own attachment loads, and its sanitized text until then
 /// or if it can't. VoiceOver reads the shortcode name either way.
 struct CustomEmojiReactionLabel: View {
-    @Environment(\.customEmojiStore) private var store
-    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
-    @Environment(\.displayScale) private var displayScale
-    @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiReactionLabel.defaultPointSize
-
     static let defaultPointSize: CGFloat = 18
-    private let maximumPointSize: CGFloat
 
     let emoji: String
     /// The reaction event whose image to show. Nil (an optimistic reaction
     /// with no event yet) has no image of its own.
     var reactionMessageIdHex: String?
+    private let pointSize: CGFloat
+    private let maximumPointSize: CGFloat
+
+    init(emoji: String, reactionMessageIdHex: String? = nil, pointSize: CGFloat = Self.defaultPointSize,
+         maximumPointSize: CGFloat = .infinity) {
+        self.emoji = emoji
+        self.reactionMessageIdHex = reactionMessageIdHex
+        self.pointSize = pointSize
+        self.maximumPointSize = maximumPointSize
+    }
+
+    var body: some View {
+        if let shortcode = CustomEmojiShortcode(reactionContent: emoji) {
+            CustomEmojiShortcodeReactionLabel(
+                emoji: emoji,
+                shortcode: shortcode,
+                reactionMessageIdHex: reactionMessageIdHex,
+                pointSize: pointSize,
+                maximumPointSize: maximumPointSize
+            )
+        } else {
+            let sanitized = ContentSanitizer.reactionEmoji(emoji)
+            Text(sanitized)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: sanitized))
+        }
+    }
+}
+
+private struct CustomEmojiShortcodeReactionLabel: View {
+    @Environment(\.customEmojiStore) private var store
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiReactionLabel.defaultPointSize
+
+    private let maximumPointSize: CGFloat
+
+    let emoji: String
+    let shortcode: CustomEmojiShortcode
+    let reactionMessageIdHex: String?
 
     @State private var loaded: (id: ArtworkID, image: UIImage)?
     /// The load that found no image of the reaction's own; only then may a
@@ -200,11 +237,17 @@ struct CustomEmojiReactionLabel: View {
         let policyRevision: String
     }
 
-    init(emoji: String, reactionMessageIdHex: String? = nil, pointSize: CGFloat = Self.defaultPointSize,
-         maximumPointSize: CGFloat = .infinity) {
+    init(
+        emoji: String,
+        shortcode: CustomEmojiShortcode,
+        reactionMessageIdHex: String?,
+        pointSize: CGFloat,
+        maximumPointSize: CGFloat
+    ) {
         self.maximumPointSize = maximumPointSize
         _pointSize = ScaledMetric(wrappedValue: pointSize, relativeTo: .body)
         self.emoji = emoji
+        self.shortcode = shortcode
         self.reactionMessageIdHex = reactionMessageIdHex
     }
 
@@ -221,7 +264,6 @@ struct CustomEmojiReactionLabel: View {
                     .scaledToFit()
                     .frame(width: artworkSize, height: artworkSize)
             } else if scope == nil || noArtwork == artworkID,
-                      let shortcode = CustomEmojiShortcode(reactionContent: emoji),
                       let builtin = CustomEmojiBuiltinImages.image(for: shortcode, pixelSize: size, scale: displayScale) {
                 Image(uiImage: builtin)
                     .resizable()
@@ -232,9 +274,9 @@ struct CustomEmojiReactionLabel: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: CustomEmojiShortcode.spokenReaction(emoji)))
+        .accessibilityLabel(Text(verbatim: CustomEmojiBuiltins.spokenName(shortcode)))
         .task(id: loadID) {
-            guard let store, scope != nil, CustomEmojiShortcode(reactionContent: emoji) != nil else { return }
+            guard let store, scope != nil else { return }
             let result = await store.reactionImage(
                 emoji: emoji,
                 reactionMessageIdHex: reactionMessageIdHex,

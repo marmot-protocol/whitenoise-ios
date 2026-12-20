@@ -108,7 +108,7 @@ nonisolated enum MediaAttachmentPolicy {
         "zip",
     ]
 
-    static var fileImporterAllowedTypes: [UTType] {
+    static let fileImporterAllowedTypes: [UTType] = {
         var types: [UTType] = [.image, .movie, .audio, .pdf, .plainText, .rtf, .commaSeparatedText, .json]
         for ext in supportedDocumentExtensions.sorted() {
             if let type = UTType(filenameExtension: ext), !types.contains(type) {
@@ -116,7 +116,7 @@ nonisolated enum MediaAttachmentPolicy {
             }
         }
         return types
-    }
+    }()
 
     static func canonicalMediaType(_ mediaType: String) -> String {
         let base = mediaType

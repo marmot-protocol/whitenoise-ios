@@ -241,7 +241,7 @@ struct NotificationSettingsView: View {
             Section {
                 Label("Allow notifications to use these options.", systemImage: "bell.badge")
                 WNGrayButton(title: L10n.string("Allow Notifications")) {
-                    Task { await model.setLocalNotifications(true, using: appState) }
+                    Task { await model.allowNotifications(using: appState) }
                 }
                 .disabled(model.isSaving)
             }

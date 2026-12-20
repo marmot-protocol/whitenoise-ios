@@ -33,12 +33,14 @@ enum TimelineBottom {
     /// justify it while the viewport is not already sitting at the tail. A
     /// forward edge left open by a bounded refresh must not strand the button
     /// on a bottomed-out timeline.
+    /// Read tail state only when it affects visibility, so leaving the
+    /// bottom of a fully loaded window doesn't invalidate the timeline.
     static func shouldShowScrollToBottomControl(
         userMovedAwayFromBottom: Bool,
         hasMoreAfter: Bool,
-        isAtBottom: Bool
+        isAtBottom: @autoclosure () -> Bool
     ) -> Bool {
-        userMovedAwayFromBottom || (hasMoreAfter && !isAtBottom)
+        userMovedAwayFromBottom || (hasMoreAfter && !isAtBottom())
     }
 
     /// Sending is an unambiguous intent to be at the tail, so it clears a
@@ -724,6 +726,7 @@ final class ConversationComposerState {
     var showGiphySearch = false
     var showStickerPicker = false
     var customEmojiPicker: CustomEmojiPicker?
+    var showDraftConflictAlert = false
 
     // Imperative / non-body state: observed by `ConversationComposerInputView`
     // (for `voiceRecorder`) or read only in callbacks, never invalidating the
@@ -733,6 +736,7 @@ final class ConversationComposerState {
     @ObservationIgnored var voicePreparationGeneration: UInt64 = 0
     @ObservationIgnored var voicePreparationTask: Task<Void, Never>?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
+    @ObservationIgnored var pasteFileTasks: [UUID: Task<Void, Never>] = [:]
 
     func retireVoicePreparation() {
         voicePreparationGeneration &+= 1
@@ -755,6 +759,8 @@ private struct ConversationComposerInputView: View {
     let makeDictationBinding: () -> ComposerDictationBinding?
     let isEditSubmissionEnabled: () -> Bool
     let hasSavedDraft: () -> Bool
+    let isDraftConflicted: Bool
+    let onReviewDraftConflict: () -> Void
     let onCancelEdit: () -> Void
     let onCreatePoll: () -> Void
     let onCustomEmoji: () -> Void
@@ -767,6 +773,7 @@ private struct ConversationComposerInputView: View {
     let onShareUser: () -> Void
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
+    let onPasteFiles: ([ComposerPastedFileItem]) -> Void
     let onRemoveMediaDraft: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
     let onCancelVoiceRecording: () -> Void
@@ -776,6 +783,7 @@ private struct ConversationComposerInputView: View {
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
     let onSend: () -> Void
+    var agentFilesInCapability: AgentItemBody.FilesInCapability? = nil
     var topAccessory: AnyView? = nil
 
     var body: some View {
@@ -804,10 +812,48 @@ private struct ConversationComposerInputView: View {
                 )
             }()
             let stripAttachments = ComposerMediaDraftPresentation.stripAttachments(from: composer.mediaDrafts)
+            let resolvedTopAccessory: AnyView? = topAccessory.map { accessory in
+                let hasNonImageAttachment = composer.mediaDrafts.contains { draft in
+                    !MediaAttachmentPolicy.canonicalMediaType(draft.mediaType).hasPrefix("image/")
+                }
+                let attachmentWarning = AgentActivityBarPresentation.attachmentWarning(
+                    filesIn: agentFilesInCapability,
+                    hasAnyAttachment: !composer.mediaDrafts.isEmpty,
+                    hasNonImageAttachment: hasNonImageAttachment
+                )
+                return AnyView(
+                    VStack(spacing: 0) {
+                        if let attachmentWarning {
+                            AgentAttachmentWarningBanner(message: attachmentWarning)
+                        }
+                        accessory
+                    }
+                )
+            }
             if composer.editSession == nil, let message = viewModel?.customEmojiSendErrorMessage {
                 CustomEmojiSendNotice(message: message) {
                     viewModel?.dismissCustomEmojiSendError()
                 }
+            }
+            if composer.editSession == nil, isDraftConflicted, !composer.showDraftConflictAlert {
+                HStack(alignment: .center, spacing: 8) {
+                    Label {
+                        Text("Draft changed")
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+
+                    Button("Review", action: onReviewDraftConflict)
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .padding(.leading, 20)
+                .padding(.trailing, 16)
             }
             ComposerBar(
                 draft: $composer.draft,
@@ -853,7 +899,7 @@ private struct ConversationComposerInputView: View {
                         composer.setCaretLocation(nextCaret)
                     }
                 },
-                topAccessory: topAccessory,
+                topAccessory: resolvedTopAccessory,
                 submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
                 // An edit saves without the preparing attachments, so it isn't held back by them.
                 attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
@@ -878,6 +924,7 @@ private struct ConversationComposerInputView: View {
                 onShareUser: onShareUser,
                 onSearchGIFs: onSearchGIFs,
                 onPasteImage: onPasteImage,
+                onPasteFiles: onPasteFiles,
                 onRemoveAudioDraft: onRemoveMediaDraft,
                 onRemovePreparedAttachment: onRemoveMediaDraft,
                 onPreviewPreparedMedia: onPreviewPreparedMedia,
@@ -995,16 +1042,31 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
     let onFileImporterResult: (Result<[URL], Error>) -> Void
     let onResolveDraftConflict: (Bool) -> Void
 
+    private var isDraftConflicted: Bool {
+        draftAccountRef.map {
+            appState.conversationDraftStore.conflictedKeys.contains(
+                ConversationDraftKey(accountRef: $0, groupIdHex: groupIdHex)
+            )
+        } ?? false
+    }
+
     func body(content: Content) -> some View {
         content
-            .alert("Draft changed", isPresented: Binding(
-                get: { draftAccountRef.map { appState.conversationDraftStore.conflictedKeys.contains(ConversationDraftKey(accountRef: $0, groupIdHex: groupIdHex)) } ?? false },
-                set: { _ in }
-            )) {
+            .alert("Draft changed", isPresented: $composer.showDraftConflictAlert) {
                 Button("Keep my draft") { onResolveDraftConflict(true) }
                 Button("Use saved draft", role: .destructive) { onResolveDraftConflict(false) }
+                Button("Cancel", role: .cancel) {}
             } message: {
                 Text("The saved draft changed while you were editing. Your text is preserved. Choose which version to keep.")
+            }
+            .onChange(of: isDraftConflicted, initial: true) { _, conflicted in
+                composer.showDraftConflictAlert = conflicted
+            }
+            .onChange(of: draftAccountRef) { _, _ in
+                composer.showDraftConflictAlert = isDraftConflicted
+            }
+            .onChange(of: groupIdHex) { _, _ in
+                composer.showDraftConflictAlert = isDraftConflicted
             }
             .sheet(isPresented: $composer.showCameraCapture) {
                 CameraCaptureView(
@@ -1136,6 +1198,7 @@ struct ConversationView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceTranscriptMotion
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.locale) private var locale
     @Environment(\.appDensity) private var density
     let chat: AppGroupRecordFfi
     let draftAccountRef: String?
@@ -1200,6 +1263,7 @@ struct ConversationView: View {
     @State private var actionsCrossfadeExcerpt = false
     @State private var actionsReturnGeometry: (row: CGRect, body: CGSize?, documents: [String: LiftedDocumentDetails])?
     @State private var mediaOpenIntent = MediaOpenIntent()
+    @State private var voicePlayback = ConversationVoicePlaybackCoordinator()
     @State private var transcriptMedia: TranscriptMediaSession?
     @State private var selectedMessageIds = Set<String>()
     @State private var showBatchDeleteConfirmation = false
@@ -1237,7 +1301,7 @@ struct ConversationView: View {
     @State private var pendingInitialPositionTarget: TimelineInitialPositionTarget?
     @State private var timelineTargetVisibility = TimelineTargetVisibilityStore()
     @State private var timelineOverscroll = TimelineOverscrollStore()
-    @State private var initialTimelinePositionRequestGeneration = 0
+    @State private var initialPositionRequest = TimelinePositionRequest()
     @State private var appliedInitialPositionGeneration: Int?
     @State private var pendingBottomScrollRequest: TimelineBottomScrollRequest?
     @State private var pendingBottomScrollTask: Task<Void, Never>?
@@ -1444,13 +1508,17 @@ struct ConversationView: View {
     }
 
     private var conversationChromeView: some View {
-        timeline
+        ConversationTimelineContent(viewModel: viewModel, content: { timeline }, onProjectionChange: { model in
+            pruneSpeech(in: model)
+            reconcileVoicePlayback(in: model)
+            model.search.refreshAfterTimelineChange()
+        })
             .bottomInputChromeAccessory {
                 // `onGeometryChange`'s transform is nonisolated and @Sendable, so
                 // the observable reads happen here in `body` — which also makes
                 // them tracked dependencies rather than untracked layout-time reads.
-                let windowEpoch = viewModel?.conversationWindow?.header.epoch
-                let windowCanSend = viewModel?.conversationWindow?.header.capabilities.canSend
+                let windowEpoch = viewModel?.windowHeader?.epoch
+                let windowCanSend = viewModel?.windowHeader?.capabilities.canSend
                 let peerBlocked = blockedPeerNpub != nil
                 let searching = viewModel?.search.isActive == true
                 let sendEnabled = viewModel?.canSendMessages == true
@@ -1572,25 +1640,26 @@ struct ConversationView: View {
 
     private var conversationMessageSheets: some View {
         conversationChromeView
-            .onChange(of: viewModel?.timelineProjectionGeneration) { _, _ in
-                guard let viewModel else { return }
-                pruneSpeech(in: viewModel)
-                viewModel.search.refreshAfterTimelineChange()
-            }
             .onChange(of: viewModel?.searchRowContext) { _, _ in
                 viewModel?.search.refreshAfterTimelineChange()
             }
             .onChange(of: AttachmentPresentationState.shared.revision) { _, _ in
                 viewModel?.search.refreshAfterTimelineChange()
+                Task { await revalidateActiveVoiceAttachment() }
             }
             .onChange(of: speechScope.route) {
                 longMessageTarget = nil
                 speech.reset()
+                configureVoicePlayback()
+            }
+            .onChange(of: currentVoicePlaybackScope, initial: true) { _, _ in
+                configureVoicePlayback()
             }
             .task(id: speech.retentionCheck(in: speechScope)) { await revalidateSpeech(in: speechScope) }
             .sheet(item: $longMessageTarget) { target in
                 NavigationStack {
                     longMessageReader(target)
+                        .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 Button("Done") { longMessageTarget = nil }
@@ -1600,7 +1669,14 @@ struct ConversationView: View {
                 .appAppearance()
             }
             .environment(\.mediaOpenIntent, mediaOpenIntent)
-            .onDisappear { mediaOpenIntent.invalidate() }
+            .environment(\.voicePlaybackCoordinator, voicePlayback)
+            .onAppear {
+                configureVoicePlayback()
+            }
+            .onDisappear {
+                mediaOpenIntent.invalidate()
+                voicePlayback.teardown()
+            }
             .sheet(item: $transcriptMedia, onDismiss: { mediaOpenIntent.invalidate() }) { session in
                 if let viewModel {
                     TranscriptMediaSessionView(session: session, conversation: viewModel,
@@ -1978,7 +2054,7 @@ struct ConversationView: View {
                 refreshComposerTextOverage()
             }
             .onChange(of: timestampRenderKey, initial: true) { _, key in
-                viewModel?.applyTimestampRenderGeneration(key.generation)
+                viewModel?.applyTimestampRenderGeneration(key.generation, formatGeneration: key.formatGeneration)
             }
             .onChange(of: relativeTimestampRefreshActive, initial: true) { _, active in
                 viewModel?.setRelativeTimestampRefreshActive(active)
@@ -2046,6 +2122,10 @@ struct ConversationView: View {
                 composer.dictation.cancel()
                 composer.dictationInstallWatch?.cancel()
                 composer.dictationInstallWatch = nil
+                for task in composer.pasteFileTasks.values {
+                    task.cancel()
+                }
+                composer.pasteFileTasks.removeAll()
                 viewModel?.search.end()
                 cancelPendingTimelineFollowUpWork()
                 actionsTarget = nil
@@ -2069,6 +2149,7 @@ struct ConversationView: View {
 
     private struct TimestampRenderKey: Equatable {
         let generation: Int
+        let formatGeneration: Int
         let hasViewModel: Bool
     }
 
@@ -2077,6 +2158,7 @@ struct ConversationView: View {
     private var timestampRenderKey: TimestampRenderKey {
         TimestampRenderKey(
             generation: appState.markdownTimestampClock.generation,
+            formatGeneration: appState.markdownTimestampClock.formatGeneration,
             hasViewModel: viewModel != nil
         )
     }
@@ -2129,54 +2211,42 @@ struct ConversationView: View {
                 onUnblock: unblockConversationPeer
             )
         } else {
+            let primaryAgentParticipant = viewModel?.primaryAgentParticipant
             let agentAccessory: AnyView? = {
-                guard let viewModel, let participant = viewModel.primaryAgentParticipant else { return nil }
-                let hasNonImageAttachment = composer.mediaDrafts.contains { draft in
-                    !MediaAttachmentPolicy.canonicalMediaType(draft.mediaType).hasPrefix("image/")
-                }
-                let attachmentWarning = AgentActivityBarPresentation.attachmentWarning(
-                    filesIn: participant.filesInCapability,
-                    hasAnyAttachment: !composer.mediaDrafts.isEmpty,
-                    hasNonImageAttachment: hasNonImageAttachment
-                )
+                guard let viewModel, let participant = primaryAgentParticipant else { return nil }
                 return AnyView(
-                    VStack(spacing: 0) {
-                        if let attachmentWarning {
-                            AgentAttachmentWarningBanner(message: attachmentWarning)
-                        }
-                        AgentBottomActivityBar(
-                            participant: participant,
-                            activeSubagents: viewModel.activeRunningAgentSubagents,
-                            waitingInteractions: viewModel.allWaitingAgentInteractions,
-                            canSendMessages: viewModel.canSendMessages,
-                            showsAgentName: !viewModel.groupDisplay.isDirectMessage,
-                            agentDisplayName: { viewModel.windowDisplayName(for: $0) },
-                            onStopRunningTurn: { turn in
-                                Task {
-                                    await viewModel.sendAgentInterrupt(
-                                        agentPubkeyHex: turn.sender,
-                                        targetEventIdHex: turn.messageIdHex
-                                    )
-                                }
-                            },
-                            onTapWaiting: { waiting in
-                                if let task = waiting.parentSubagentTask {
-                                    dismissKeyboard()
-                                    agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
-                                } else {
-                                    navigateToTimelineMessage(waiting.item.messageIdHex, viewModel: viewModel)
-                                }
-                            },
-                            onOpenSubagentThread: { task in
+                    AgentBottomActivityBar(
+                        participant: participant,
+                        activeSubagents: viewModel.activeRunningAgentSubagents,
+                        waitingInteractions: viewModel.allWaitingAgentInteractions,
+                        canSendMessages: viewModel.canSendMessages,
+                        showsAgentName: !viewModel.groupDisplay.isDirectMessage,
+                        agentDisplayName: { viewModel.windowDisplayName(for: $0) },
+                        onStopRunningTurn: { turn in
+                            Task {
+                                await viewModel.sendAgentInterrupt(
+                                    agentPubkeyHex: turn.sender,
+                                    targetEventIdHex: turn.messageIdHex
+                                )
+                            }
+                        },
+                        onTapWaiting: { waiting in
+                            if let task = waiting.parentSubagentTask {
                                 dismissKeyboard()
                                 agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
-                            },
-                            onOpenSessionControls: { agentHex in
-                                dismissKeyboard()
-                                agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: agentHex)
+                            } else {
+                                navigateToTimelineMessage(waiting.item.messageIdHex, viewModel: viewModel)
                             }
-                        )
-                    }
+                        },
+                        onOpenSubagentThread: { task in
+                            dismissKeyboard()
+                            agentSubagentThreadTarget = AgentSubagentThreadTarget(taskMessageIdHex: task.messageIdHex)
+                        },
+                        onOpenSessionControls: { agentHex in
+                            dismissKeyboard()
+                            agentSessionControlsTarget = AgentSessionControlsTarget(agentPubkeyHex: agentHex)
+                        }
+                    )
                 )
             }()
             ConversationComposerInputView(
@@ -2190,6 +2260,12 @@ struct ConversationView: View {
                 makeDictationBinding: { composerDictationBinding },
                 isEditSubmissionEnabled: { editSubmissionEnabled },
                 hasSavedDraft: { composerHasSavedDraft },
+                isDraftConflicted: draftAccountRef.map {
+                    appState.conversationDraftStore.conflictedKeys.contains(
+                        ConversationDraftKey(accountRef: $0, groupIdHex: chat.groupIdHex)
+                    )
+                } ?? false,
+                onReviewDraftConflict: { composer.showDraftConflictAlert = true },
                 onCancelEdit: cancelEdit,
                 onCreatePoll: openPollComposer,
                 onCustomEmoji: openComposerCustomEmojiPicker,
@@ -2202,6 +2278,7 @@ struct ConversationView: View {
                 onShareUser: openUserPicker,
                 onSearchGIFs: openGiphySearch,
                 onPasteImage: pasteImage,
+                onPasteFiles: pasteFiles,
                 onRemoveMediaDraft: removeMediaDraft,
                 onPreviewPreparedMedia: previewPreparedMedia,
                 onCancelVoiceRecording: cancelVoiceRecording,
@@ -2211,6 +2288,7 @@ struct ConversationView: View {
                 onVoiceDragChanged: updateVoiceDrag,
                 onVoicePressEnded: endVoicePress,
                 onSend: send,
+                agentFilesInCapability: primaryAgentParticipant?.filesInCapability,
                 topAccessory: agentAccessory
             )
         }
@@ -2402,15 +2480,15 @@ struct ConversationView: View {
         GroupAvatarBubble(
             groupIdHex: viewModel.group.groupIdHex,
             imageHashHex: viewModel.selectedImageHash,
-            seed: viewModel.conversationWindow != nil ? viewModel.selectedAvatarSeed
+            seed: viewModel.windowHeader != nil ? viewModel.selectedAvatarSeed
                 : initialAvatarSeed ?? viewModel.selectedAvatarSeed,
             title: title,
             pictureURL: viewModel.selectedAvatarURL,
             profileAccountIdHex: viewModel.headerAvatarOwnerAccountIdHex,
             nativeAsset: !viewModel.showsAvatars ? nil
-                : (viewModel.conversationWindow != nil
-                    ? viewModel.conversationWindow?.header.avatarAsset : initialAvatarAsset),
-            usesNativeAsset: viewModel.conversationWindow != nil || initialAvatarSeed != nil
+                : (viewModel.windowHeader != nil
+                    ? viewModel.windowHeader?.avatarAsset : initialAvatarAsset),
+            usesNativeAsset: viewModel.windowHeader != nil || initialAvatarSeed != nil
         )
         .environment(\.requestsAvatars, !viewModel.avatarsHeld)
         .frame(width: 40, height: 40)
@@ -2540,7 +2618,7 @@ struct ConversationView: View {
                     .contentShape(.rect)
                     .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             } else if viewModel.timeline.isEmpty {
-                let hasWindow = viewModel.conversationWindow != nil
+                let hasWindow = viewModel.windowHeader != nil
                 let loading = viewModel.isLoading
                 emptyTimeline(viewModel: viewModel)
                     .onGeometryChange(for: Bool.self) { geometry in
@@ -2554,11 +2632,17 @@ struct ConversationView: View {
                 let concealInitialTimeline = shouldConcealInitialTimelineContent(viewModel: viewModel)
                 let showsSenderIdentity = !viewModel.groupDisplay.isDirectMessage
                 let searchResultID = viewModel.search.isActive ? viewModel.search.currentMatch?.itemId : nil
-                let dayProjection = viewModel.timelineDayHeadings()
+                let normalizedSearchQuery = viewModel.search.isActive
+                    ? ConversationSearchEngine.normalizedQuery(viewModel.search.query)
+                    : nil
+                let mediaScope = MessageBubble.MediaOpenScope(viewModel, appState: appState)
+                let mediaForwardingContext = forwardingContext(for: viewModel)
+                let dayProjection = viewModel.timelineDayHeadings(locale: locale)
                 let dateHeadings = dayProjection.headings
                 let dayHeaders = dayProjection.headersByID
+                let sequence = viewModel.conversationWindow?.revision.sequence ?? 0
                 let renderedTailID = viewModel.timeline.last?.id
-                let hasWindow = viewModel.conversationWindow != nil
+                let hasWindow = viewModel.windowHeader != nil
                 let loading = viewModel.isLoading
                 ScrollViewReader { proxy in
                     GeometryReader { outer in
@@ -2573,27 +2657,39 @@ struct ConversationView: View {
                                             before: item,
                                             firstUnreadMessageIdHex: viewModel.visibleUnreadDividerID
                                         )
-                                        VStack(alignment: .leading, spacing: density.metrics.timelineHeadingSpacing) {
-                                            if let heading = dayHeaders[item.id] {
-                                                TimelineInlineDateHeader(
-                                                    heading: heading,
-                                                    isFirst: heading.id == dateHeadings.first?.id,
-                                                    viewport: timelineDateViewport
-                                                )
-                                                .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
-                                            }
-                                            if showsUnreadDivider {
-                                                UnreadMessagesDivider()
-                                                    .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
-                                                    .id(unreadDividerID(for: viewModel.initialWindowUnreadMessageId ?? ""))
-                                            }
-                                            if let origin = viewModel.historyImportBoundary(before: item) {
-                                                HistoryImportDivider(origin: origin)
+                                        let cluster = viewModel.clusterAtUnreadBoundary(for: item)
+                                        let heading = dayHeaders[item.id]
+                                        let origin = viewModel.historyImportBoundary(before: item)
+                                        let spacing = density.metrics.timelineHeadingSpacing
+                                        VStack(alignment: .leading, spacing: spacing) {
+                                            if heading != nil || showsUnreadDivider || origin != nil {
+                                                VStack(alignment: .leading, spacing: spacing) {
+                                                    if let heading {
+                                                        TimelineInlineDateHeader(
+                                                            heading: heading,
+                                                            isFirst: heading.id == dateHeadings.first?.id,
+                                                            viewport: timelineDateViewport
+                                                        )
+                                                        .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
+                                                    }
+                                                    if showsUnreadDivider {
+                                                        UnreadMessagesDivider()
+                                                            .opacity(searchResultID == nil ? 1 : ChatBubbleMetrics.dimmedSearchOpacity)
+                                                            .id(unreadDividerID(for: viewModel.initialWindowUnreadMessageId ?? ""))
+                                                    }
+                                                    if let origin {
+                                                        HistoryImportDivider(origin: origin)
+                                                    }
+                                                }
                                             }
                                             row(
                                                 for: item,
                                                 viewModel: viewModel,
-                                                showsSenderIdentity: showsSenderIdentity
+                                                showsSenderIdentity: showsSenderIdentity,
+                                                cluster: cluster,
+                                                mediaScope: mediaScope,
+                                                mediaForwardingContext: mediaForwardingContext,
+                                                normalizedSearchQuery: normalizedSearchQuery
                                             )
                                                 .background {
                                                     if highlightedMentionRowID == item.id {
@@ -2620,7 +2716,7 @@ struct ConversationView: View {
                                                 }
                                                 .background {
                                                     ChatListRowAnchor(groupId: item.id,
-                                                        sequence: viewModel.conversationWindow?.revision.sequence ?? 0,
+                                                        sequence: sequence,
                                                         viewport: conversationViewport)
                                                 }
                                                 .modifier(TimelineRowVisibilityModifier(
@@ -2644,7 +2740,7 @@ struct ConversationView: View {
                                                 .onAppear { finishTimelineJump(reaching: item.id) }
                                         }
                                         .modifier(MessageActionRowStacking())
-                                        .padding(.top, dayHeaders[item.id] == nil && viewModel.clusterAtUnreadBoundary(for: item).startsCluster
+                                        .padding(.top, heading == nil && cluster.startsCluster
                                             ? density.metrics.timelineClusterSpacing - density.metrics.timelineRowSpacing : 0)
                                     }
                                     newerTimelineTrigger(viewModel: viewModel)
@@ -2655,6 +2751,7 @@ struct ConversationView: View {
                                     }
                                 }
                                 .scrollTargetLayout()
+                                .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
                             }
                             .padding(.top, 8)
                             // Keep short conversations bottom-aligned by making
@@ -2668,8 +2765,13 @@ struct ConversationView: View {
                         }
                         .environment(\.timelinePreviewSearch, viewModel.search)
                         .onChange(of: dateHeadings) { noteTopVisibleRowDay(viewModel: viewModel) }
-                        .modifier(TimelinePinnedDateModifier(orderedHeaderIDs: dayProjection.orderedHeaderIDs, headingsByID: dayHeaders,
-                                                             dimsForSearch: searchResultID != nil, viewport: timelineDateViewport))
+                        .modifier(TimelinePinnedDateModifier(
+                            orderedHeaderIDs: dayProjection.orderedHeaderIDs,
+                            headingsByID: dayHeaders,
+                            indexByHeaderID: dayProjection.indexByHeaderID,
+                            dimsForSearch: searchResultID != nil,
+                            viewport: timelineDateViewport
+                        ))
                         .overlay(alignment: .bottomTrailing) {
                             floatingTimelineControls(proxy: proxy, viewModel: viewModel)
                         }
@@ -2693,13 +2795,13 @@ struct ConversationView: View {
                             hasMoreAfter: viewModel.hasMoreAfter,
                             isPaging: viewModel.isAwaitingPageCompletion
                         ), for: .sizeChanges)
-                        .task(id: initialTimelinePositionRequestGeneration) {
+                        .modifier(TimelinePositionTask(request: initialPositionRequest) {
                             await Task.yield()
                             guard !Task.isCancelled,
                                   let target = pendingInitialPositionTarget
                             else { return }
                             scrollToInitialTimelineTarget(target, proxy: proxy)
-                            appliedInitialPositionGeneration = initialTimelinePositionRequestGeneration
+                            appliedInitialPositionGeneration = initialPositionRequest.generation
                             settleInitialTimelinePositionIfTargetVisible(viewModel: viewModel)
                             // A re-aim cancels this. If no callback re-aims or
                             // settles, never leave the timeline hidden behind a spinner.
@@ -2709,7 +2811,7 @@ struct ConversationView: View {
                             else { return }
                             scrollToInitialTimelineTarget(target, proxy: proxy)
                             settleInitialTimelinePosition(viewModel: viewModel)
-                        }
+                        })
                         .onChange(of: isInitialTimelinePositionSettled) { _, settled in
                             guard settled, TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
                                 overscrollPastBottom: timelineOverscroll.pastBottom,
@@ -2971,7 +3073,11 @@ struct ConversationView: View {
     private func row(
         for item: TimelineItem,
         viewModel: ConversationViewModel,
-        showsSenderIdentity: Bool
+        showsSenderIdentity: Bool,
+        cluster: MessageClusterPresentation,
+        mediaScope: MessageBubble.MediaOpenScope,
+        mediaForwardingContext: MediaForwardingContext,
+        normalizedSearchQuery: String?
     ) -> some View {
         switch item.kind {
         case .message(let record, let status):
@@ -2984,7 +3090,11 @@ struct ConversationView: View {
                     status: status,
                     viewModel: viewModel,
                     showsSenderIdentity: showsSenderIdentity,
-                    usesSelectionLayout: isSelectingMessages
+                    usesSelectionLayout: isSelectingMessages,
+                    cluster: cluster,
+                    mediaScope: mediaScope,
+                    mediaForwardingContext: mediaForwardingContext,
+                    normalizedSearchQuery: normalizedSearchQuery
                 )
             } else if let agentProjection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
                 let jumpToStartedBy: (() -> Void)? = {
@@ -3010,9 +3120,13 @@ struct ConversationView: View {
                         return nil
                     }
                 }()
+                let subagentSummary = agentProjection.isSubagentTask
+                    ? viewModel.subagentThreadSummary(forTaskMessageId: agentProjection.messageIdHex)
+                    : nil
                 AgentItemRow(
                     projection: agentProjection,
                     timestamp: item.timestamp,
+                    formatGeneration: appState.markdownTimestampClock.formatGeneration,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: showsSenderIdentity,
                     isTwoPersonChat: viewModel.isTwoPersonChat,
@@ -3025,12 +3139,8 @@ struct ConversationView: View {
                         )
                     ),
                     answeredByName: viewModel.answeredByDisplayName(for: agentProjection),
-                    subagentSummary: agentProjection.isSubagentTask
-                        ? viewModel.subagentThreadSummary(forTaskMessageId: agentProjection.messageIdHex)
-                        : nil,
-                    pendingForSubagentItem: { id in
-                        viewModel.agentInteractions.pendingRequest(forItemEventId: id)
-                    },
+                    subagentSummary: subagentSummary,
+                    pendingSubagentRequests: viewModel.agentInteractions.pendingRequests(for: subagentSummary),
                     onApproveChoice: { choice, target in
                         Task { await viewModel.sendAgentApprovalChoice(choice, for: target) }
                     },
@@ -3072,11 +3182,13 @@ struct ConversationView: View {
                     waitingForText: waitingText,
                     debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
                 )
+                .equatable()
             } else if let agentDisplay = viewModel.agentEventDisplay(for: item) {
                 if agentDisplay.kind == .activity {
                     messageBubble(for: item, record: record, status: status, viewModel: viewModel,
                                   showsSenderIdentity: showsSenderIdentity, usesSelectionLayout: isSelectingMessages,
-                                  agentActivity: agentDisplay)
+                                  agentActivity: agentDisplay, cluster: cluster, mediaScope: mediaScope,
+                                  mediaForwardingContext: mediaForwardingContext, normalizedSearchQuery: normalizedSearchQuery)
                 } else {
                     AgentEventRow(
                         senderName: viewModel.windowDisplayName(for: record.sender),
@@ -3096,7 +3208,11 @@ struct ConversationView: View {
                     record: record,
                     status: status,
                     viewModel: viewModel,
-                    showsSenderIdentity: showsSenderIdentity
+                    showsSenderIdentity: showsSenderIdentity,
+                    cluster: cluster,
+                    mediaScope: mediaScope,
+                    mediaForwardingContext: mediaForwardingContext,
+                    normalizedSearchQuery: normalizedSearchQuery
                 )
             }
         case .systemEvent(let event):
@@ -3121,7 +3237,11 @@ struct ConversationView: View {
         record: AppMessageRecordFfi,
         status: MessageStatus,
         viewModel: ConversationViewModel,
-        showsSenderIdentity: Bool
+        showsSenderIdentity: Bool,
+        cluster: MessageClusterPresentation,
+        mediaScope: MessageBubble.MediaOpenScope,
+        mediaForwardingContext: MediaForwardingContext,
+        normalizedSearchQuery: String?
     ) -> some View {
         let debugStyle = appState.streamingDebugEnabled
             ? MessageSemantics.debugStyle(for: record)
@@ -3151,6 +3271,10 @@ struct ConversationView: View {
             viewModel: viewModel,
             showsSenderIdentity: showsSenderIdentity,
             usesSelectionLayout: isSelectingMessages,
+            cluster: cluster,
+            mediaScope: mediaScope,
+            mediaForwardingContext: mediaForwardingContext,
+            normalizedSearchQuery: normalizedSearchQuery,
             showMessageActions: allowsActions && !isDeleted && (!record.messageIdHex.isEmpty || status == .failed) ? { surface in
                 Haptics.tap()
                 beginActionsPresentation(for: record, status: status, rowId: item.id, rowFrameKey: item.rowFrameKey, pressedSurface: surface)
@@ -3340,21 +3464,26 @@ struct ConversationView: View {
         usesSelectionLayout: Bool,
         agentActivity: AgentEventPresentation.Display? = nil,
         displaysReader: Bool = false,
+        cluster: MessageClusterPresentation? = nil,
+        mediaScope: MessageBubble.MediaOpenScope? = nil,
+        mediaForwardingContext: MediaForwardingContext? = nil,
+        normalizedSearchQuery: String? = nil,
         showMessageActions: ((MessageActionSurface) -> Void)? = nil,
         onDoubleTapReact: (() -> Void)? = nil
     ) -> some View {
         let debugStyle = appState.streamingDebugEnabled
             ? MessageSemantics.debugStyle(for: record)
             : nil
-        var cluster = viewModel.clusterAtUnreadBoundary(for: item)
+        var cluster = cluster ?? viewModel.clusterAtUnreadBoundary(for: item)
         if usesSelectionLayout {
             cluster.reservesIdentityLane = false
             cluster.showsAvatar = false
         }
         let selectionInset = viewModel.isMessageMine(record) ? Self.selectionIndicatorSize : Self.receivedSelectionInset
         let incompleteMarkdown = viewModel.timelineStore.markdownProjections.isTruncated(for: item)
-        let mediaScope = MessageBubble.MediaOpenScope(viewModel, appState: appState)
-        let mediaItems = viewModel.mediaItems(for: item)
+        let mediaScope = mediaScope ?? MessageBubble.MediaOpenScope(viewModel, appState: appState)
+        let customEmoji = viewModel.customEmoji(for: item)
+        let mediaItems = viewModel.mediaItems(for: item, customEmoji: customEmoji)
         let canReact = viewModel.canSendMessages && !isSelectingMessages && !viewModel.search.isActive && !record.messageIdHex.isEmpty
         return MessageBubble(
             record: record,
@@ -3374,8 +3503,9 @@ struct ConversationView: View {
             mediaItems: mediaItems,
             voiceTranscript: voiceTranscriptDisplay(for: record, in: viewModel),
             readingSpeech: speech.readingID == record.messageIdHex ? speech : nil,
-            customEmoji: viewModel.customEmoji(for: item),
+            customEmoji: customEmoji,
             markdownBlocks: viewModel.markdownDisplayBlocks(for: item),
+            markdownContainsTimestamps: viewModel.timelineStore.markdownProjections.containsTimestamps(for: item),
             allowsLinkPreviews: !viewModel.hasPendingInvite,
             incompleteMarkdown: incompleteMarkdown,
             poll: viewModel.poll(for: record.messageIdHex),
@@ -3418,7 +3548,7 @@ struct ConversationView: View {
                 let target = TranscriptMediaTarget(item: media, scope: mediaScope, initialData: data, row: item, media: mediaItems)
                 openTranscriptMedia(target, rowID: item.id, in: viewModel)
             },
-            mediaForwardingContext: forwardingContext(for: viewModel),
+            mediaForwardingContext: mediaForwardingContext ?? forwardingContext(for: viewModel),
             onGoToMessage: { messageIdHex in
                 navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
             },
@@ -3449,7 +3579,7 @@ struct ConversationView: View {
         .refreshingAttachments(on: AttachmentPresentationState.shared.revision)
         .padding(.leading, usesSelectionLayout ? selectionInset : 0)
         .environment(\.timelineSearchQuery, viewModel.search.isActive && viewModel.search.matchingItemIDs.contains(item.id)
-            ? ConversationSearchEngine.normalizedQuery(viewModel.search.query) : nil)
+            ? (normalizedSearchQuery ?? ConversationSearchEngine.normalizedQuery(viewModel.search.query)) : nil)
         .environment(\.customEmojiStore, viewModel.customEmojiStore)
         .environment(\.stickerAssets, viewModel.stickerAssets)
         .environment(\.stickerLibrary, viewModel.stickerLibrary)
@@ -3767,21 +3897,13 @@ struct ConversationView: View {
         if let unreadId, let key = viewModel.historyOrderKey(for: unreadId) {
             firstUnreadOrderKey = key
         }
-        let visible = TimelineDownArrowPolicy.visibleIndices(
-            rowKeys: viewModel.timeline.lazy.map(\.rowFrameKey),
-            visibleRowKeys: timelineVisibility.visibleRowKeys
-        )
+        let visible = viewModel.timelineStore.visibleIndexRange(forRowFrameKeys: timelineVisibility.visibleRowKeys)
         // The window page alone: local sends kept beside it sit at the
         // optimistic head and would stretch the range over a dropped newer row.
-        let loadedOrderKeys = TimelineDownArrowPolicy.orderKeyRange(
-            viewModel.conversationWindow?.messages.map { TimelineHistoryOrderKey($0.timeline) } ?? []
-        )
+        let loadedOrderKeys = viewModel.loadedOrderKeys
         func stop(_ messageIdHex: String?, orderKey: TimelineHistoryOrderKey?) -> TimelineDownArrowPolicy.Stop? {
             guard let messageIdHex else { return nil }
-            let index = viewModel.timeline.firstIndex { item in
-                guard case .message(let record, _) = item.kind else { return false }
-                return record.messageIdHex == messageIdHex
-            }
+            let index = viewModel.timelineStore.timelineIndex(forMessageIdHex: messageIdHex)
             return TimelineDownArrowPolicy.Stop(
                 messageIdHex: messageIdHex,
                 placement: TimelineDownArrowStopPlacement.of(
@@ -3871,7 +3993,7 @@ struct ConversationView: View {
         isInitialTimelinePositionSettled = false
         appliedInitialPositionGeneration = nil
         pendingInitialPositionTarget = target
-        initialTimelinePositionRequestGeneration &+= 1
+        initialPositionRequest.generation &+= 1
     }
 
     private func maintainInitialTimelinePosition(viewModel: ConversationViewModel) {
@@ -3890,7 +4012,7 @@ struct ConversationView: View {
         ) {
             settleInitialTimelinePosition(viewModel: viewModel)
         } else {
-            initialTimelinePositionRequestGeneration &+= 1
+            initialPositionRequest.generation &+= 1
         }
     }
 
@@ -3916,7 +4038,7 @@ struct ConversationView: View {
     }
 
     private var didApplyRequestedInitialPosition: Bool {
-        appliedInitialPositionGeneration == initialTimelinePositionRequestGeneration
+        appliedInitialPositionGeneration == initialPositionRequest.generation
     }
 
     private var isInitialTimelinePositioning: Bool {
@@ -4025,12 +4147,11 @@ struct ConversationView: View {
 
     /// Tells the pinned date which day the topmost visible row belongs to.
     private func noteTopVisibleRowDay(viewModel: ConversationViewModel) {
-        let visible = timelineVisibility.visibleRowKeys
-        guard let top = viewModel.timeline.first(where: { visible.contains($0.rowFrameKey) }) else {
-            timelineDateViewport.headerID = nil
+        guard let top = viewModel.timelineStore.topmostVisibleRow(forRowFrameKeys: timelineVisibility.visibleRowKeys) else {
+            if timelineDateViewport.headerID != nil { timelineDateViewport.headerID = nil }
             return
         }
-        let headerID = viewModel.timelineDayHeadings().headerIDByItemID[top.id]
+        let headerID = viewModel.timelineDayHeadings(locale: locale).headerIDByItemID[top.id]
         if timelineDateViewport.headerID != headerID { timelineDateViewport.headerID = headerID }
     }
 
@@ -4149,7 +4270,24 @@ struct ConversationView: View {
     }
 
     private func refreshComposerTextOverage() {
-        composer.textOverage = OutgoingSendSizePolicy.textOverage(viewModel?.preparedComposerText(composer.draft))
+        let draft = composer.draft
+        let utf8Count = draft.utf8.count
+        if utf8Count <= ContentSanitizer.maxMessageLength {
+            var atCount = 0
+            for byte in draft.utf8 where byte == 0x40 {
+                atCount += 1
+            }
+            if atCount <= (ContentSanitizer.maxMessageLength - utf8Count) / 63 {
+                if composer.textOverage != nil {
+                    composer.textOverage = nil
+                }
+                return
+            }
+        }
+        let nextOverage = OutgoingSendSizePolicy.textOverage(viewModel?.preparedComposerText(draft))
+        if composer.textOverage != nextOverage {
+            composer.textOverage = nextOverage
+        }
     }
 
     private var editSubmissionEnabled: Bool {
@@ -4238,6 +4376,12 @@ struct ConversationView: View {
             return
         }
         guard let viewModel, let accountRef = draftAccountRef, viewModel.canSendMessages else { return }
+        if appState.conversationDraftStore.conflictedKeys.contains(
+            ConversationDraftKey(accountRef: accountRef, groupIdHex: chat.groupIdHex)
+        ) {
+            composer.showDraftConflictAlert = true
+            return
+        }
         if let rejection = ConversationSendPreparation.removeOversizedAttachments(from: &composer.mediaDrafts) {
             persistCurrentDraft()
             presentComposerSizeRejection(rejection)
@@ -4531,11 +4675,25 @@ struct ConversationView: View {
 
     private func resolveDraftConflict(keepLocal: Bool) {
         guard let accountRef = draftAccountRef else { return }
+        let targetGroupIdHex = chat.groupIdHex
         Task {
             do {
-                try await appState.conversationDraftStore.resolveConflict(accountRef: accountRef, groupIdHex: chat.groupIdHex, keepLocal: keepLocal)
-                if !keepLocal { await restorePersistedDraft() }
+                try await appState.conversationDraftStore.resolveConflict(
+                    accountRef: accountRef,
+                    groupIdHex: targetGroupIdHex,
+                    keepLocal: keepLocal
+                )
+                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
+                if !keepLocal {
+                    await restorePersistedDraft()
+                } else if composer.editSession == nil,
+                          !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || !composer.mediaDrafts.isEmpty
+                            || viewModel?.replyTargetMessageIdHex != nil {
+                    persistCurrentDraft()
+                }
             } catch {
+                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
                 appState.present(UserFacingError.toast(title: L10n.string("Draft changed"), error: error))
             }
         }
@@ -4679,6 +4837,55 @@ struct ConversationView: View {
         guard composer.editSession == nil else { return }
         guard canBeginMediaSelection() else { return }
         addCameraImage(image)
+    }
+
+    private func pasteFiles(_ items: [ComposerPastedFileItem]) {
+        guard !items.isEmpty, composer.editSession == nil else { return }
+        guard canBeginMediaSelection() else { return }
+        let maxSlots = remainingMediaDraftSlots
+        let taskID = UUID()
+        let finishPreparing = beginAttachmentPreparation()
+        let task = Task { @MainActor in
+            defer {
+                finishPreparing()
+                composer.pasteFileTasks.removeValue(forKey: taskID)
+            }
+            let staging = await ComposerPasteFileImporter.stageFiles(items, maxFiles: maxSlots)
+            defer {
+                if let stagingDirectory = staging.stagingDirectory {
+                    ComposerPasteFileImporter.removeStagingDirectory(stagingDirectory)
+                }
+            }
+            guard !Task.isCancelled, composerTakesIncomingFiles else { return }
+            if let firstFailure = staging.firstFailure {
+                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: firstFailure))
+            }
+            if staging.hadOverflow, remainingMediaDraftSlots >= staging.stagedURLs.count {
+                presentMaxAttachmentWarning()
+            }
+            guard !staging.stagedURLs.isEmpty else { return }
+            var addedCount = 0
+            let adding = addFileAttachments(
+                staging.stagedURLs,
+                onlyWhileTakingIncomingFiles: true,
+                onCommitted: { addedCount += 1 }
+            )
+            if let adding {
+                _ = await withTaskCancellationHandler {
+                    await adding.value
+                } onCancel: {
+                    adding.cancel()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if addedCount > 0 {
+                UIAccessibility.post(
+                    notification: .announcement,
+                    argument: L10n.plural("%lld attachments added", Int64(addedCount))
+                )
+            }
+        }
+        composer.pasteFileTasks[taskID] = task
     }
 
     private func sendSharedLocation(latitude: Double, longitude: Double) {
@@ -4839,7 +5046,11 @@ struct ConversationView: View {
     }
 
     @discardableResult
-    private func addFileAttachments(_ urls: [URL], onlyWhileTakingIncomingFiles: Bool = false) -> Task<[URL], Never>? {
+    private func addFileAttachments(
+        _ urls: [URL],
+        onlyWhileTakingIncomingFiles: Bool = false,
+        onCommitted: (@MainActor () -> Void)? = nil
+    ) -> Task<[URL], Never>? {
         guard let viewModel, viewModel.canAddMediaAttachments else {
             appState.present(.warning(L10n.string("Media is not available in this group")))
             return nil
@@ -4865,6 +5076,7 @@ struct ConversationView: View {
                 }
             }
             for (index, url) in selected.enumerated() {
+                if Task.isCancelled { return Array(selected[index...]) }
                 let isSecurityScoped = url.startAccessingSecurityScopedResource()
                 defer {
                     if isSecurityScoped {
@@ -4890,8 +5102,15 @@ struct ConversationView: View {
                 }
                 do {
                     let attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
+                    if Task.isCancelled { return Array(selected[index...]) }
                     if onlyWhileTakingIncomingFiles, !composerTakesIncomingFiles { return Array(selected[index...]) }
-                    try appendMediaDraft(attachment)
+                    if attachment.kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
+                        skippedAudio = true
+                        continue
+                    }
+                    if try appendMediaDraft(attachment) {
+                        onCommitted?()
+                    }
                 } catch is CancellationError {
                     return Array(selected[index...])
                 } catch {
@@ -4951,6 +5170,7 @@ struct ConversationView: View {
         // A second hold during locked dictation must not move the running
         // session's baseline.
         guard !composer.voiceRecorder.isActive, !composer.dictation.isActive else { return }
+        voicePlayback.stop()
         let languages = DictationLocalePolicy.candidateIdentifiers(
             lastKeyboardLanguage: keyboardLanguage,
             activeKeyboardLanguages: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage),
@@ -5037,6 +5257,7 @@ struct ConversationView: View {
     private func beginVoicePress() {
         guard !composer.dictation.isActive else { return }
         guard canBeginMediaSelection() else { return }
+        voicePlayback.stop()
         composer.retireVoicePreparation()
         composer.voiceBaseline = composerHoldSnapshot
         composer.voiceRecorder.beginPress { error in
@@ -5759,6 +5980,7 @@ struct ConversationView: View {
                         showsSenderIdentity: !viewModel.groupDisplay.isDirectMessage,
                         usesSelectionLayout: actionsPhase == .returning && isSelectingMessages
                     )
+                    .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
                     .environment(\.liftedDocuments, actionsReturnGeometry?.documents ?? [:])
                     .environment(\.messageActionBodySize, layout.excerptBodyHeight.flatMap { height in
                         bodySize.map { CGSize(width: $0.width, height: height) }
@@ -6074,7 +6296,117 @@ struct ConversationView: View {
         }
     }
 
+    private var currentVoicePlaybackScope: VoicePlaybackScope {
+        VoicePlaybackScope(
+            accountRef: appState.activeAccountRef,
+            groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
+            runtimeGeneration: appState.runtimeGeneration
+        )
+    }
+
+    private func configureVoicePlayback() {
+        let activeScope = currentVoicePlaybackScope
+        voicePlayback.configure(
+            scope: activeScope,
+            currentScope: { currentVoicePlaybackScope },
+            nextTarget: { completedKey in
+                nextVoiceAutoplayTarget(after: completedKey)
+            }
+        )
+    }
+
+    private func reconcileVoicePlayback(in model: ConversationViewModel) {
+        let present = Set(model.timeline.compactMap { row -> String? in
+            guard case .message(let record, _) = row.kind,
+                  !model.isDeleted(record.messageIdHex),
+                  !model.timelineStore.isHidden(record.messageIdHex),
+                  !model.timelineStore.isBlockedAuthor(record.sender)
+            else { return nil }
+            return record.messageIdHex
+        })
+        voicePlayback.reconcilePresentMessages(present)
+    }
+
+    private func revalidateActiveVoiceAttachment() async {
+        let groupID = viewModel?.group.groupIdHex ?? chat.groupIdHex
+        await voicePlayback.reconcileActiveAttachmentAvailability { [weak appState] attachment in
+            guard let appState,
+                  let account = appState.activeAccountRef,
+                  let client = try? appState.currentMarmotClient() else {
+                return false
+            }
+            let target: AttachmentLocalTargetFfi
+            if let direct = attachment.localTarget {
+                target = direct
+            } else if let hint = attachment.sourceHint,
+                      let resolved = try? await client.findAttachmentTarget(
+                          accountRef: account,
+                          groupID: groupID,
+                          hint: hint
+                      ) {
+                target = resolved
+            } else {
+                return false
+            }
+            let assets = try? await client.marmot.attachmentLocalAssets(
+                accountRef: account,
+                groupIdHex: groupID,
+                targets: [target]
+            )
+            return assets?.first?.reference != nil
+        }
+    }
+
+    private func nextVoiceAutoplayTarget(after completed: VoicePlaybackItemKey) -> VoicePlaybackAutoplayTarget? {
+        guard LockdownModeStore.shared.attachmentScope != .off, let model = viewModel else { return nil }
+        var attachmentLookup: [VoicePlaybackItemKey: (item: MessageMediaAttachment, sender: String)] = [:]
+        let rows: [VoiceAutoplayRow] = model.timeline.map { row in
+            switch row.kind {
+            case .systemEvent:
+                return VoiceAutoplayRow(messageIdHex: row.id, kind: .skippable)
+            case .message(let record, let status):
+                let projected = VoiceNoteAutoplayPolicy.row(
+                    for: record,
+                    status: status,
+                    isDeleted: model.isDeleted(record.messageIdHex),
+                    isHidden: model.timelineStore.isHidden(record.messageIdHex),
+                    isBlockedAuthor: model.timelineStore.isBlockedAuthor(record.sender),
+                    mediaItems: model.mediaItems(for: row)
+                )
+                for audioItem in projected.eligibleAudio {
+                    attachmentLookup[VoicePlaybackItemKey(messageIdHex: record.messageIdHex, attachmentID: audioItem.id)] =
+                        (item: audioItem, sender: record.sender)
+                }
+                return projected.row
+            }
+        }
+        guard let nextKey = VoiceNoteAutoplayPolicy.nextTarget(after: completed, in: rows),
+              let nextEntry = attachmentLookup[nextKey]
+        else { return nil }
+        let viewerAccountIdHex = appState.activeAccount?.accountIdHex
+        let isFromMe = viewerAccountIdHex.map {
+            nextEntry.sender.caseInsensitiveCompare($0) == .orderedSame
+        } ?? false
+        let allowsAttachmentScope = LockdownModeStore.shared.allowsSender(
+            scope: LockdownModeStore.shared.attachmentScope,
+            senderAccountIdHex: nextEntry.sender,
+            isFromMe: isFromMe,
+            viewerAccountKey: viewerAccountIdHex
+        )
+        guard VoiceNoteAutoplayPolicy.allowsAutoplay(
+            allowsAutomaticMediaLoads: model.allowsAutomaticMediaLoads,
+            hasLocalData: nextEntry.item.localData != nil,
+            allowsAttachmentScope: allowsAttachmentScope
+        ) else { return nil }
+        return VoicePlaybackAutoplayTarget(
+            key: nextKey,
+            item: nextEntry.item,
+            loader: mediaLoader(for: model)
+        )
+    }
+
     private func openTranscriptMedia(_ target: TranscriptMediaTarget, rowID: String, in model: ConversationViewModel) {
+        voicePlayback.stop()
         func currentRow() -> (row: TimelineItem, slots: [MessageMediaAttachment])? {
             guard target.scope.isCurrent(viewModel, appState: appState),
                   let row = model.timeline.first(where: { $0.id == rowID }), case .message(let record, _) = row.kind,
@@ -6279,6 +6611,22 @@ final class TimelineVisibilityStore {
     }
 }
 
+// Only the positioning task needs to restart when the target is re-aimed.
+@Observable
+@MainActor
+private final class TimelinePositionRequest {
+    var generation = 0
+}
+
+private struct TimelinePositionTask: ViewModifier {
+    let request: TimelinePositionRequest
+    let action: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        content.task(id: request.generation) { await action() }
+    }
+}
+
 private struct TimelineRowVisibilityModifier: ViewModifier {
     let rowKey: String
     let store: TimelineVisibilityStore
@@ -6288,16 +6636,17 @@ private struct TimelineRowVisibilityModifier: ViewModifier {
     /// doesn't report (relative timestamps track their own rows).
     var onVisibilityChange: (Bool) -> Void = { _ in }
 
-    @State private var isVisible = false
+    // Only media views that read this object need a new body when visibility changes.
+    @State private var visibility = TimelineRowVisibility()
 
     func body(content: Content) -> some View {
         content
-            .environment(\.timelineRowIsVisible, isVisible)
+            .environment(\.timelineRowVisibility, visibility)
             .onScrollVisibilityChange(
                 threshold: TimelineViewportVisibility.minimumVisibleFraction
             ) { nextIsVisible in
-                guard nextIsVisible != isVisible else { return }
-                isVisible = nextIsVisible
+                guard nextIsVisible != visibility.isVisible else { return }
+                visibility.isVisible = nextIsVisible
                 onVisibilityChange(nextIsVisible)
                 guard store.set(rowKey, isVisible: nextIsVisible) else { return }
                 if nextIsVisible {
@@ -6308,8 +6657,8 @@ private struct TimelineRowVisibilityModifier: ViewModifier {
             }
             // A lazy timeline can drop a row in a jump, before it is seen leaving.
             .onDisappear {
-                guard isVisible else { return }
-                isVisible = false
+                guard visibility.isVisible else { return }
+                visibility.isVisible = false
                 onVisibilityChange(false)
                 if store.set(rowKey, isVisible: false) { onBecameHidden() }
             }
@@ -6504,5 +6853,18 @@ final class TimelineKeyboardDismissAttachmentView: UIView {
             candidate = view.superview
         }
         return nil
+    }
+}
+
+private struct ConversationTimelineContent<Content: View>: View {
+    let viewModel: ConversationViewModel?
+    let content: () -> Content
+    let onProjectionChange: (ConversationViewModel) -> Void
+
+    var body: some View {
+        content()
+            .onChange(of: viewModel?.timelineProjectionGeneration) {
+                if let viewModel { onProjectionChange(viewModel) }
+            }
     }
 }

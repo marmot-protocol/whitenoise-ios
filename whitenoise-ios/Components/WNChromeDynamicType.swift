@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 import UIKit
 
 /// Bar and composer controls stop growing at `maximum`, the way system bars
@@ -6,6 +7,15 @@ import UIKit
 /// Past it, a long press shows the control in the Large Content Viewer.
 nonisolated enum WNChromeDynamicType {
     static let maximum: DynamicTypeSize = .xxxLarge
+
+    private struct CacheKey: Hashable, Sendable {
+        let valueBitPattern: UInt64
+        let textStyleRawValue: String
+        let cappedSize: DynamicTypeSize
+    }
+
+    private static let maxCacheEntries = 256
+    private static let scaledValueCache = Mutex<[CacheKey: CGFloat]>([:])
 
     static func capped(_ size: DynamicTypeSize) -> DynamicTypeSize {
         min(size, maximum)
@@ -18,8 +28,23 @@ nonisolated enum WNChromeDynamicType {
         relativeTo textStyle: UIFont.TextStyle = .body,
         at size: DynamicTypeSize
     ) -> CGFloat {
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(capped(size)))
-        return UIFontMetrics(forTextStyle: textStyle).scaledValue(for: value, compatibleWith: traits)
+        let cappedSize = capped(size)
+        let key = CacheKey(
+            valueBitPattern: Double(value).bitPattern,
+            textStyleRawValue: textStyle.rawValue,
+            cappedSize: cappedSize
+        )
+        if let cached = scaledValueCache.withLock({ $0[key] }) {
+            return cached
+        }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(cappedSize))
+        let scaled = UIFontMetrics(forTextStyle: textStyle).scaledValue(for: value, compatibleWith: traits)
+        scaledValueCache.withLock { cache in
+            if cache.count < maxCacheEntries {
+                cache[key] = scaled
+            }
+        }
+        return scaled
     }
 }
 

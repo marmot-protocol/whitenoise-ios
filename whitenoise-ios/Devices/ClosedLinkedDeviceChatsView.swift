@@ -28,7 +28,8 @@ struct ClosedLinkedDeviceChatsView: View {
     }
 
     var body: some View {
-        Group {
+        let sections = self.sections
+        return Group {
             if sections.isEmpty {
                 ContentUnavailableView(
                     "All Chats Ready",

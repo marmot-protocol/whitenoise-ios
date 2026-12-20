@@ -43,6 +43,7 @@ final class MessageVisibilityPerformance {
     }
 
     func takeVisible(_ rowIDs: Set<String>) -> [Sample] {
+        guard !pending.isEmpty else { return [] }
         let end = now()
         pruneExpired(at: end)
         return rowIDs.compactMap { rowID in

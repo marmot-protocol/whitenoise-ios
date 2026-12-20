@@ -450,6 +450,7 @@ struct GroupModerationView: View {
                 }
             }
         }
+        .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
         .navigationTitle("Moderation")
         .onAppear {
             guard let accountID = appState.activeAccount?.accountIdHex else { return }

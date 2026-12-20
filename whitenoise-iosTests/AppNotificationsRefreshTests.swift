@@ -1,5 +1,6 @@
 import Foundation
 import MarmotKit
+import Observation
 import Synchronization
 import Testing
 @testable import whitenoise_ios
@@ -259,6 +260,58 @@ struct AppNotificationsRefreshTests {
         } catch {
             Issue.record("unexpected error: \(error)")
         }
+        #expect(notifications.apnsTokenHex == nil)
+    }
+
+    @Test func apnsTokenAndRegistrationErrorChangesNotifyObservers() async {
+        let notifications = AppNotifications(
+            authorizationStatusProvider: { .authorized },
+            remoteNotificationRegistrar: {}
+        )
+
+        var tokenChanged = false
+        withObservationTracking {
+            _ = notifications.apnsTokenHex
+        } onChange: {
+            tokenChanged = true
+        }
+        notifications.recordDeviceToken(Data([0xab, 0xcd]))
+        #expect(tokenChanged)
+        #expect(notifications.apnsTokenHex == "abcd")
+
+        var errorSet = false
+        withObservationTracking {
+            _ = notifications.lastRegistrationError
+        } onChange: {
+            errorSet = true
+        }
+        notifications.recordRegistrationFailure(
+            NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "offline"])
+        )
+        #expect(errorSet)
+        #expect(notifications.lastRegistrationError == "Offline")
+
+        var errorCleared = false
+        withObservationTracking {
+            _ = notifications.lastRegistrationError
+        } onChange: {
+            errorCleared = true
+        }
+        notifications.recordDeviceToken(Data([0xef]))
+        #expect(errorCleared)
+        #expect(notifications.lastRegistrationError == nil)
+
+        var tokenCleared = false
+        withObservationTracking {
+            _ = notifications.apnsTokenHex
+        } onChange: {
+            tokenCleared = true
+        }
+        _ = try? await notifications.refreshApnsToken(
+            timeoutNanoseconds: 0,
+            pollIntervalNanoseconds: 0
+        )
+        #expect(tokenCleared)
         #expect(notifications.apnsTokenHex == nil)
     }
 

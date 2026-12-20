@@ -66,7 +66,8 @@ struct ChatsListView: View {
     @State private var selectionRestored = false
     @State private var storedSelectionLoadingGroupIdHex: String?
     /// The reader's place in the open chat. Held here, outside the layout that a width change replaces.
-    @State private var readerPlace: ReaderPlace?
+    /// Kept in a non-observable reference box so scrolling the open conversation does not invalidate the list.
+    @State private var readerPlaceBox = ReaderPlaceBox()
     @State private var splitVisibility: NavigationSplitViewVisibility = .automatic
     /// The selection is the navigation path: the detail column (regular width) or the pushed chat (compact).
     @State private var path: [ChatNavigationTarget] = []
@@ -149,6 +150,10 @@ struct ChatsListView: View {
         let layout: ChatSplitLayout
     }
 
+    private final class ReaderPlaceBox {
+        var current: ReaderPlace?
+    }
+
     struct ChatNavigationTarget: Hashable {
         /// Identifies one selected navigation, so a fresh open never inherits a reader place.
         let navigationId = UUID()
@@ -197,7 +202,7 @@ struct ChatsListView: View {
 
     @ViewBuilder private var liveList: some View {
         let visibleRows = viewModel.map(currentRows) ?? []
-        let visibleRowIds = Set(visibleRows.map(\.id))
+        let visibleRowIds = selectionMode ? Set(visibleRows.map(\.id)) : []
         let visibleRowsKey = VisibleRowsKey(
             scope: scope,
             searchText: search.query,
@@ -249,7 +254,7 @@ struct ChatsListView: View {
             endSelectionMode()
             // A conversation from the previous account must not stay in the detail column.
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
-            readerPlace = nil
+            readerPlaceBox.current = nil
         }
         .onChange(of: sizeClass) { _, _ in
             // Width changes can make the stored chat restorable (e.g. after a compact start).
@@ -394,6 +399,7 @@ struct ChatsListView: View {
                 )
             )
             .task(id: visibleRowsKey) {
+                guard selectionMode else { return }
                 selectedChatIds = ChatListSelection.reconcile(selectedChatIds, visibleIds: visibleRowIds)
             }
             // The bulk-leave sheet stays up while it waits, so it shows the prompt itself.
@@ -447,51 +453,12 @@ struct ChatsListView: View {
                 }
             }
             .compatibleTopSafeAreaBar(belowNavigationBar: true) {
-                VStack(spacing: 0) {
-                    if appState.isConnectivityCatchUpInProgress {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Syncing…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    // Account-wide notices; group-scoped ones show in their conversation.
-                    ForEach(appState.historyNotices.accountNotices, id: \.noticeId) { notice in
-                        HistoryNoticeBanner(
-                            message: HistoryNoticePresentation.message(for: notice.cause),
-                            isDismissing: appState.historyNotices.dismissing.contains(notice.noticeId)
-                        ) {
-                            Task { _ = await appState.historyNotices.dismiss([notice.noticeId], using: appState) }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 6)
-                    }
-
-                    let deviceBanner = appState.deviceLinks.attentionBanner(
-                        using: appState,
-                        hasVisibleChats: !visibleRows.isEmpty
-                    )
-                    if let banner = deviceBanner {
-                        DeviceAttentionBannerView(
-                            banner: banner,
-                            onOpenDevices: { showDevices = true },
-                            onShowChatSyncInfo: { showChatSyncInfo = true }
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.top, 6)
-                    }
-
-                    if !appState.historyNotices.accountNotices.isEmpty || deviceBanner != nil {
-                        Color.clear
-                            .frame(height: 6)
-                    }
-                }
+                ChatsListTopBannersView(
+                    isConnectivityCatchUpInProgress: appState.isConnectivityCatchUpInProgress,
+                    hasVisibleChats: !visibleRows.isEmpty,
+                    onOpenDevices: { showDevices = true },
+                    onShowChatSyncInfo: { showChatSyncInfo = true }
+                )
             }
             .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
                 await appState.historyNotices.refresh(using: appState)
@@ -632,8 +599,8 @@ struct ChatsListView: View {
                 storedSelectedGroupIdHex = newPath.last?.groupIdHex
                 storedSelectedAccountRef = newPath.isEmpty ? nil : appState.activeAccountRef
                 // A layout change keeps the same path entry, so only a closed or replaced navigation clears it.
-                if newPath.last?.navigationId != readerPlace?.navigationId {
-                    readerPlace = nil
+                if newPath.last?.navigationId != readerPlaceBox.current?.navigationId {
+                    readerPlaceBox.current = nil
                 }
             }
             .onDisappear {
@@ -1430,13 +1397,19 @@ struct ChatsListView: View {
         case .left:
             base = (viewModel.items + viewModel.archivedItems).filter(\.belongsToLeft)
         }
-        let baseIDs = Set(base.map(\.id))
-        let retained = selectionMode ? (viewModel.items + viewModel.archivedItems).filter {
-            bulkLeave.retainedIDs.contains($0.id) && !baseIDs.contains($0.id)
-        } : []
-        return (base + retained).filter {
-            ChatListSearch.matches(query: search.query, in: $0.searchHaystack)
+        let rows: [ChatsListViewModel.Item]
+        if selectionMode && !bulkLeave.retainedIDs.isEmpty {
+            let baseIDs = Set(base.map(\.id))
+            let retained = (viewModel.items + viewModel.archivedItems).filter {
+                bulkLeave.retainedIDs.contains($0.id) && !baseIDs.contains($0.id)
+            }
+            rows = retained.isEmpty ? base : base + retained
+        } else {
+            rows = base
         }
+        let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return rows }
+        return rows.filter { ChatListSearch.matches(query: query, in: $0.searchHaystack) }
     }
 
     @MainActor
@@ -1511,7 +1484,7 @@ struct ChatsListView: View {
                     path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
                 },
                 onReaderPlaceChanged: { messageIdHex in
-                    readerPlace = ReaderPlace(
+                    readerPlaceBox.current = ReaderPlace(
                         navigationId: target.navigationId,
                         groupIdHex: target.groupIdHex,
                         messageIdHex: messageIdHex,
@@ -1526,7 +1499,7 @@ struct ChatsListView: View {
     /// reader's place recorded in the other layout, so the switch keeps their position.
     /// Only the same selected navigation qualifies; a fresh open keeps its explicit target.
     private func readerRestoredTarget(for target: ChatNavigationTarget, layout: ChatSplitLayout) -> ChatNavigationTarget {
-        guard let readerPlace, readerPlace.navigationId == target.navigationId,
+        guard let readerPlace = readerPlaceBox.current, readerPlace.navigationId == target.navigationId,
               readerPlace.groupIdHex == target.groupIdHex, readerPlace.layout != layout,
               readerPlace.messageIdHex != target.messageIdHex else { return target }
         return ChatNavigationTarget(
@@ -1761,23 +1734,7 @@ struct ChatsListView: View {
     }
 
     private var settingsButton: some View {
-        Button {
-            openSettings()
-        } label: {
-            if let active = appState.activeAccount {
-                AvatarBubble(
-                    seed: active.accountIdHex,
-                    title: appState.displayName(forAccountIdHex: active.accountIdHex),
-                    pictureURL: appState.avatarURL(forAccountIdHex: active.accountIdHex)
-                )
-                // Same 34 pt box as the filter and search icons at regular width.
-                .frame(width: avatarSize, height: avatarSize)
-            } else {
-                Image(systemName: "person.crop.circle")
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Settings")
+        ChatsSettingsToolbarButton(avatarSize: avatarSize, action: openSettings)
     }
 
     @MainActor
@@ -2506,5 +2463,86 @@ nonisolated enum ChatListSearch {
             options: [.caseInsensitive, .diacriticInsensitive],
             locale: locale
         ) != nil
+    }
+}
+
+private struct ChatsSettingsToolbarButton: View {
+    @Environment(AppState.self) private var appState
+    let avatarSize: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if let active = appState.activeAccount {
+                AvatarBubble(
+                    seed: active.accountIdHex,
+                    title: appState.displayName(forAccountIdHex: active.accountIdHex),
+                    pictureURL: appState.avatarURL(forAccountIdHex: active.accountIdHex)
+                )
+                // Same 34 pt box as the filter and search icons at regular width.
+                .frame(width: avatarSize, height: avatarSize)
+            } else {
+                Image(systemName: "person.crop.circle")
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Settings")
+    }
+}
+
+private struct ChatsListTopBannersView: View {
+    @Environment(AppState.self) private var appState
+    let isConnectivityCatchUpInProgress: Bool
+    let hasVisibleChats: Bool
+    let onOpenDevices: () -> Void
+    let onShowChatSyncInfo: () -> Void
+
+    var body: some View {
+        let notices = appState.historyNotices.accountNotices
+        let deviceBanner = appState.deviceLinks.attentionBanner(
+            using: appState,
+            hasVisibleChats: hasVisibleChats
+        )
+        VStack(spacing: 0) {
+            if isConnectivityCatchUpInProgress {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Syncing…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            // Account-wide notices; group-scoped ones show in their conversation.
+            ForEach(notices, id: \.noticeId) { notice in
+                HistoryNoticeBanner(
+                    message: HistoryNoticePresentation.message(for: notice.cause),
+                    isDismissing: appState.historyNotices.dismissing.contains(notice.noticeId)
+                ) {
+                    Task { _ = await appState.historyNotices.dismiss([notice.noticeId], using: appState) }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+            }
+
+            if let banner = deviceBanner {
+                DeviceAttentionBannerView(
+                    banner: banner,
+                    onOpenDevices: onOpenDevices,
+                    onShowChatSyncInfo: onShowChatSyncInfo
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+            }
+
+            if !notices.isEmpty || deviceBanner != nil {
+                Color.clear
+                    .frame(height: 6)
+            }
+        }
     }
 }

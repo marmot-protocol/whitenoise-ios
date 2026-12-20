@@ -152,10 +152,24 @@ nonisolated struct MarkdownDocumentPreview: Equatable, Sendable {
     }
 }
 
-nonisolated struct SharedContactPreview: Equatable {
+nonisolated struct SharedContactPreview: Equatable, Sendable {
     let name: String?
     let emails: [String]
     let phones: [String]
+
+    var primaryPhone: String? { phones.first }
+    var primaryEmail: String? { emails.first }
+
+    /// Concise contact lines shown inside the inline bubble row (first phone, then first email).
+    var summaryLines: [String] {
+        [primaryPhone, primaryEmail].compactMap { $0 }
+    }
+
+    init(name: String?, emails: [String], phones: [String]) {
+        self.name = name
+        self.emails = emails
+        self.phones = phones
+    }
 
     init?(data: Data) {
         guard data.count <= DocumentPreviewFormat.contact.byteLimit,
@@ -166,6 +180,97 @@ nonisolated struct SharedContactPreview: Equatable {
         emails = contact.emailAddresses.compactMap { ContentSanitizer.compactSingleLine($0.value as String, maxLength: 320) }
         phones = contact.phoneNumbers.compactMap { ContentSanitizer.compactSingleLine($0.value.stringValue, maxLength: 64) }
         guard name != nil || !emails.isEmpty || !phones.isEmpty else { return nil }
+    }
+
+    /// Fallback parser matching Android's `parseSharedContactFromText` heuristic for
+    /// contact-share captions when vCard bytes are unavailable or malformed.
+    /// Requires at least one phone or email so an external `.vcf` with an ordinary
+    /// text caption keeps its plain file-row rendering.
+    init?(caption: String) {
+        guard let parsed = Self.parseCaption(caption) else { return nil }
+        self = parsed.preview
+    }
+
+    /// Returns true when `caption` consists solely of parsed contact-share lines
+    /// (at most one name line plus phone/email lines) so Android contact shares do
+    /// not render the same fields both inside the contact card and again underneath.
+    static func isPureContactShareCaption(_ caption: String) -> Bool {
+        parseCaption(caption)?.isPureContactCaption == true
+    }
+
+    private static func parseCaption(_ caption: String) -> (preview: SharedContactPreview, isPureContactCaption: Bool)? {
+        guard caption.count <= 4_096 else { return nil }
+        let sanitizedLines = caption
+            .split(whereSeparator: \.isNewline)
+            .compactMap { ContentSanitizer.compactSingleLine(String($0), maxLength: 320) }
+        guard !sanitizedLines.isEmpty, sanitizedLines.count <= 12 else { return nil }
+
+        var parsedName: String?
+        var parsedPhones: [String] = []
+        var parsedEmails: [String] = []
+        var hasExtraLines = false
+
+        for line in sanitizedLines {
+            if looksLikeEmail(line) {
+                if parsedEmails.count < 5 {
+                    parsedEmails.append(line)
+                } else {
+                    hasExtraLines = true
+                }
+            } else if looksLikePhoneNumber(line) {
+                if parsedPhones.count < 5,
+                   let clean = ContentSanitizer.compactSingleLine(line, maxLength: 64) {
+                    parsedPhones.append(clean)
+                } else {
+                    hasExtraLines = true
+                }
+            } else if parsedName == nil {
+                parsedName = ContentSanitizer.compactSingleLine(line, maxLength: 128)
+            } else {
+                hasExtraLines = true
+            }
+        }
+
+        guard !parsedPhones.isEmpty || !parsedEmails.isEmpty else { return nil }
+        let preview = SharedContactPreview(name: parsedName, emails: parsedEmails, phones: parsedPhones)
+        return (preview, !hasExtraLines)
+    }
+
+    private static func looksLikeEmail(_ line: String) -> Bool {
+        guard !line.isEmpty,
+              !line.contains(where: \.isWhitespace),
+              !line.contains("://"),
+              !line.contains("/")
+        else { return false }
+        let parts = line.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let local = parts[0]
+        let domain = parts[1]
+        guard !local.isEmpty,
+              !domain.isEmpty,
+              domain.contains("."),
+              !domain.hasPrefix("."),
+              !domain.hasSuffix(".")
+        else { return false }
+        return true
+    }
+
+    private static func looksLikePhoneNumber(_ line: String) -> Bool {
+        guard !line.isEmpty, line.count <= 64 else { return false }
+        var digits = 0
+        for scalar in line.unicodeScalars {
+            if scalar.value >= 0x30 && scalar.value <= 0x39 {
+                digits += 1
+            } else if scalar == "+" || scalar == "-" || scalar == " " || scalar == "(" || scalar == ")" || scalar == "." {
+                continue
+            } else {
+                return false
+            }
+        }
+        if line.hasPrefix("+") {
+            return digits >= 3
+        }
+        return digits >= 6
     }
 }
 
@@ -635,11 +740,11 @@ struct MessageDocumentPreviewSheet: View {
                 case .contact(let contact):
                     List {
                         if let name = contact.name { Text(verbatim: name).font(.headline) }
-                        ForEach(Array(contact.emails.enumerated()), id: \.offset) { _, value in
-                            Label { Text(verbatim: value) } icon: { Image(systemName: "envelope") }
-                        }
                         ForEach(Array(contact.phones.enumerated()), id: \.offset) { _, value in
                             Label { Text(verbatim: value) } icon: { Image(systemName: "phone") }
+                        }
+                        ForEach(Array(contact.emails.enumerated()), id: \.offset) { _, value in
+                            Label { Text(verbatim: value) } icon: { Image(systemName: "envelope") }
                         }
                     }
                 }

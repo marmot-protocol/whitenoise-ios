@@ -13,13 +13,14 @@ final class RecipientSelection {
     nonisolated deinit {}
 
     private(set) var members: [MemberRefFfi] = []
+    private var selectedNormalizedAccountIds: Set<String> = []
+    var selectedAccountIds: Set<String> { selectedNormalizedAccountIds }
     var count: Int { members.count }
     var isEmpty: Bool { members.isEmpty }
     var memberRefs: [String] { members.map(\.memberRef) }
 
     func isSelected(accountIdHex: String) -> Bool {
-        let normalized = Self.normalized(accountIdHex)
-        return members.contains { Self.normalized($0.accountIdHex) == normalized }
+        selectedNormalizedAccountIds.contains(Self.normalized(accountIdHex))
     }
 
     /// Adds or removes a person. Returns `false` when the person is excluded
@@ -40,8 +41,9 @@ final class RecipientSelection {
             existingMembers: members,
             excludedAccountIds: excludedAccountIds
         ) {
-        case .added(let updated, _):
+        case .added(let updated, let staged):
             members = updated
+            selectedNormalizedAccountIds.insert(Self.normalized(staged.accountIdHex))
             return true
         case .duplicate:
             return true
@@ -52,11 +54,14 @@ final class RecipientSelection {
 
     func remove(accountIdHex: String) {
         let normalized = Self.normalized(accountIdHex)
+        guard selectedNormalizedAccountIds.remove(normalized) != nil else { return }
         members.removeAll { Self.normalized($0.accountIdHex) == normalized }
     }
 
     func removeAll() {
+        guard !members.isEmpty || !selectedNormalizedAccountIds.isEmpty else { return }
         members = []
+        selectedNormalizedAccountIds = []
     }
 
     static func member(for candidate: RecipientCandidate) -> MemberRefFfi {

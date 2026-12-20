@@ -169,7 +169,7 @@ struct MessageBubbleChromeLayout: Layout {
             metadataWidth: metadataIdealSize.width
         )
         let resolvedProposal = ProposedViewSize(width: width, height: nil)
-        let resolvedBubbleSize = subviews[0].sizeThatFits(resolvedProposal)
+        let resolvedBubbleSize = proposal.width == width ? bubbleSize : subviews[0].sizeThatFits(resolvedProposal)
         let resolvedMetadataSize = subviews.dropFirst().first?.sizeThatFits(resolvedProposal) ?? .zero
         cache.resolvedWidth = width
         cache.bubbleSize = resolvedBubbleSize
@@ -297,11 +297,7 @@ nonisolated enum MessageExpirationPresentation {
         case .expired:
             return L10n.formatted("Expired", arguments: [], locale: locale)
         case .relative(let expirationDate):
-            let formatter = RelativeDateTimeFormatter()
-            formatter.locale = locale
-            formatter.dateTimeStyle = .numeric
-            formatter.unitsStyle = .full
-            return formatter.localizedString(for: expirationDate, relativeTo: now)
+            return RelativeDateLabel.text(for: expirationDate, relativeTo: now, locale: locale)
         case .absolute(let expirationDate):
             let style = Date.FormatStyle(date: .long, time: .standard).locale(locale)
             return expirationDate.formatted(style)
@@ -545,15 +541,9 @@ struct MessageMetadataFooter: View {
     var hasReports: Bool = false
     var onViewEditHistory: (() -> Void)?
 
-    private var presentation: MessageFooterPresentation {
-        .value(for: status, isFromMe: isFromMe)
-    }
-
-    private var resolvedForeground: Color {
-        presentation.isFailure ? .red : .secondary
-    }
-
     var body: some View {
+        let presentation = MessageFooterPresentation.value(for: status, isFromMe: isFromMe)
+        let resolvedForeground: Color = presentation.isFailure ? .red : .secondary
         HStack(spacing: 3) {
             if showsDeliveryStatus, let symbol = presentation.systemImage {
                 Image(systemName: symbol)

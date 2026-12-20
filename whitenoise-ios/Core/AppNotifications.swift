@@ -1,10 +1,12 @@
 import Foundation
+import Observation
 import UIKit
 import UserNotifications
 import MarmotKit
 import Synchronization
 
 @MainActor
+@Observable
 final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
     // https://github.com/swiftlang/swift/issues/88036
@@ -36,20 +38,20 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         label: "dev.ipf.whitenoise.ios.notification-center",
         qos: .userInitiated
     )
-    private weak var appState: AppState?
-    private var foregroundBatches = ForegroundNotificationBatch()
-    private var pendingRoutes: [LocalNotificationRoute] = []
-    private var pendingActionOperations: [NotificationActionOperation] = []
-    private var actionOperationTask: Task<Void, Never>?
-    private var queuedActionOperationsCount = 0
+    @ObservationIgnored private weak var appState: AppState?
+    @ObservationIgnored private var foregroundBatches = ForegroundNotificationBatch()
+    @ObservationIgnored private var pendingRoutes: [LocalNotificationRoute] = []
+    @ObservationIgnored private var pendingActionOperations: [NotificationActionOperation] = []
+    @ObservationIgnored private var actionOperationTask: Task<Void, Never>?
+    @ObservationIgnored private var queuedActionOperationsCount = 0
     /// Shared absolute fallback cutoff for responses queued together while no
     /// foreground scene is active (`!appState.hasReportedActiveScene`), covering
     /// both cold UI-less launches and background wakes where UIKit returns an
     /// unbounded `backgroundTimeRemaining`. Captured when the first response
     /// enters an empty queue and retired once the queue drains.
-    private var activeBackgroundActionBatchCutoff: ContinuousClock.Instant?
-    private var applicationBadgeUpdateTask: Task<Void, Never>?
-    private var languageChangeObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var activeBackgroundActionBatchCutoff: ContinuousClock.Instant?
+    @ObservationIgnored private var applicationBadgeUpdateTask: Task<Void, Never>?
+    @ObservationIgnored private var languageChangeObserver: (any NSObjectProtocol)?
 
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
@@ -289,12 +291,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
         let previewMode = NotificationPreviewStore.mode()
+        let contactNicknames = ContactNicknameStore.nicknamesByKey()
         guard var presentation = LocalNotificationProjection.makePresentation(
             for: update,
             nickname: { ownerAccountIdHex, contactAccountIdHex in
                 ContactNicknameStore.nickname(
                     ownerAccountIdHex: ownerAccountIdHex,
-                    contactAccountIdHex: contactAccountIdHex
+                    contactAccountIdHex: contactAccountIdHex,
+                    in: contactNicknames
                 )
             },
             knownName: { knownNames[$0] },

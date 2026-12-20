@@ -42,6 +42,16 @@ final class AddMembersSheetViewModel {
     var isInviting = false
     var error: String?
     @ObservationIgnored private let keyPackagePrewarmer = MemberKeyPackagePrewarmer()
+    @ObservationIgnored private let browseCache = RecipientBrowseCache()
+
+    func browseResults(excludedAccountIds: Set<String>) -> [RecipientCandidate] {
+        browseCache.results(
+            directory: directory,
+            query: query.text,
+            excludedAccountIds: excludedAccountIds,
+            userSearch: userSearch
+        )
+    }
 
     func role(for accountIdHex: String) -> GroupInviteRole {
         rolesByAccountId[accountIdHex.lowercased()] ?? .member

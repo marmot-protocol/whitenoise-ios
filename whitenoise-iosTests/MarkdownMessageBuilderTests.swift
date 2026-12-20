@@ -13,6 +13,13 @@ struct MarkdownMessageBuilderTests {
         MarkdownDocumentFfi(blocks: blocks, truncated: false)
     }
 
+    @Test func plainTextKeepsTheSameStyleAndSanitizationAcrossTokenBoundaries() throws {
+        let single = try firstParagraph(doc([para([.text(content: "Café\u{202E} 👋")])]))
+        let split = try firstParagraph(doc([para([.text(content: "Café"), .text(content: "\u{202E} 👋")])]))
+        #expect(String(single.characters) == "Café 👋")
+        #expect(single == split)
+    }
+
     @Test func detailsDisplaySummaryAndBodyWithoutDroppingCollapsedContent() throws {
         let document = doc([.details(
             summary: [.text(content: "Summary")], open: false,

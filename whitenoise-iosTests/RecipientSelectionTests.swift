@@ -46,6 +46,45 @@ struct RecipientSelectionTests {
         selection.remove(accountIdHex: alice.uppercased())
 
         #expect(selection.isEmpty)
+        #expect(selection.selectedAccountIds.isEmpty)
+        #expect(!selection.isSelected(accountIdHex: alice))
+    }
+
+    @Test func selectedAccountIdsStaySyncedAcrossAddToggleRemoveAndClear() {
+        let selection = RecipientSelection()
+
+        #expect(selection.selectedAccountIds.isEmpty)
+
+        // Blocked add must not populate the selected set.
+        #expect(!selection.add(member(alice), excludedAccountIds: [alice]))
+        #expect(selection.selectedAccountIds.isEmpty)
+        #expect(!selection.isSelected(accountIdHex: alice))
+
+        // Mixed-case / whitespace add normalizes into the set; duplicate is a no-op.
+        #expect(selection.add(member(" \(alice.uppercased()) ")))
+        #expect(selection.add(member(alice)))
+        #expect(selection.selectedAccountIds == [alice])
+        #expect(selection.isSelected(accountIdHex: alice))
+        #expect(selection.isSelected(accountIdHex: alice.uppercased()))
+
+        // Toggle adds bob and removes alice while keeping the set aligned with members.
+        #expect(selection.toggle(member(bob)))
+        #expect(selection.selectedAccountIds == [alice, bob])
+        #expect(selection.toggle(member(alice.uppercased())))
+        #expect(selection.selectedAccountIds == [bob])
+        #expect(!selection.isSelected(accountIdHex: alice))
+        #expect(selection.isSelected(accountIdHex: bob))
+
+        // Removing an unselected account leaves the selection intact.
+        selection.remove(accountIdHex: alice)
+        #expect(selection.selectedAccountIds == [bob])
+        #expect(selection.members.map(\.accountIdHex) == [bob])
+
+        // Clearing empties both members and the cached set.
+        selection.removeAll()
+        #expect(selection.isEmpty)
+        #expect(selection.selectedAccountIds.isEmpty)
+        #expect(!selection.isSelected(accountIdHex: bob))
     }
 
     @Test func memberRefsSubmitTheStagedReferenceForms() {

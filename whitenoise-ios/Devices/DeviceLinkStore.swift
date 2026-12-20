@@ -72,7 +72,7 @@ final class DeviceLinkStore {
     private(set) var otherProfilePrompts: [String: [DeviceLinkPromptFfi]] = [:]
     private var dismissedOtherProfilePromptIDs: Set<String> = []
     /// A request to present once its profile becomes active.
-    private var promptAfterSwitch: OtherProfileLinkRequest?
+    @ObservationIgnored private var promptAfterSwitch: OtherProfileLinkRequest?
 
     /// The device sheet MainView presents.
     private(set) var sheet: Sheet?
@@ -87,30 +87,30 @@ final class DeviceLinkStore {
     private var stoppedPromptIDs: Set<String> = []
     private(set) var unlinkedNotice: UnlinkedNotice?
     /// Further unlinked profiles, raised one at a time after the visible notice.
-    private var queuedUnlinkedAccountIDs: [String] = []
+    @ObservationIgnored private var queuedUnlinkedAccountIDs: [String] = []
     /// Unlinked profiles already raised in this launch.
-    private var remindedUnlinkedAccountIDs: Set<String> = []
+    @ObservationIgnored private var remindedUnlinkedAccountIDs: Set<String> = []
     /// The account that finished setup on this device in this launch, which
     /// makes it the new device of a link.
     private(set) var setupFinishedAccountIdHex: String?
     private var newDeviceOfferDismissed = false
     /// Set when the user chose to link from the offer; the flow starts at once.
-    private var startsLinkOnPresent = false
+    @ObservationIgnored private var startsLinkOnPresent = false
     /// The name the user gave this device while approving its first link,
     /// applied once its device group exists (there is no roster to rename in
     /// before the link commits).
-    private var pendingOwnLabel: String?
-    private var applyingOwnLabel = false
+    @ObservationIgnored private var pendingOwnLabel: String?
+    @ObservationIgnored private var applyingOwnLabel = false
 
     /// Per-account rolling repeated-request trackers keyed by `accountIdHex`
     /// so switching profiles neither leaks nor wipes another account's window.
     private var repeatedRequestsByAccount: [String: DeviceLinkRepeatedRequestTracker] = [:]
     private var scope: Scope?
-    private var tickets: [Part: UUID] = [:]
+    @ObservationIgnored private var tickets: [Part: UUID] = [:]
     private var postLinkNoticeDismissalRevision = 0
     /// The latest read of each other profile's requests; an older read that
     /// finishes later is dropped.
-    private var otherProfileTickets: [String: UUID] = [:]
+    @ObservationIgnored private var otherProfileTickets: [String: UUID] = [:]
     @ObservationIgnored private let calls: DeviceLinkCalls
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readDeviceLinkSnapshot: DeviceLinkSnapshotReader
@@ -352,7 +352,10 @@ final class DeviceLinkStore {
                 && (accountIdHex == nil || $0.accountIdHex == accountIdHex)
         }
         if accountIdHex == nil {
-            otherProfilePrompts = otherProfilePrompts.filter { id, _ in others.contains { $0.accountIdHex == id } }
+            let filtered = otherProfilePrompts.filter { id, _ in others.contains { $0.accountIdHex == id } }
+            if otherProfilePrompts != filtered {
+                otherProfilePrompts = filtered
+            }
         }
         let tickets = Dictionary(uniqueKeysWithValues: others.map { ($0.accountIdHex, UUID()) })
         otherProfileTickets.merge(tickets) { _, new in new }
@@ -362,7 +365,9 @@ final class DeviceLinkStore {
             guard self.scope == scope, matches(appState) else { return }
             // A newer read of this profile owns its requests.
             guard otherProfileTickets[account.accountIdHex] == tickets[account.accountIdHex] else { continue }
-            otherProfilePrompts[account.accountIdHex] = snapshot.prompts
+            if otherProfilePrompts[account.accountIdHex] != snapshot.prompts {
+                otherProfilePrompts[account.accountIdHex] = snapshot.prompts
+            }
             recordPrompts(snapshot.prompts, for: account.accountIdHex)
         }
     }
@@ -421,7 +426,9 @@ final class DeviceLinkStore {
             clear(keepingPresentation: scope?.accountRef == accountRef)
             scope = next
         }
-        isAvailable = true
+        if !isAvailable {
+            isAvailable = true
+        }
         return isAvailable
     }
 
@@ -445,38 +452,44 @@ final class DeviceLinkStore {
                 async let fresh = calls.startedFresh(marmot, account)
                 let counts = (try? await closed, try? await leftover, try? await fresh)
                 guard current() else { return }
-                devices = next
-                devicesLoadError = nil
-                closedLinkedDeviceChats = counts.0 ?? []
-                leftoverChats = counts.1 ?? 0
-                startedFresh = counts.2 ?? false
+                if devices != next { devices = next }
+                if devicesLoadError != nil { devicesLoadError = nil }
+                let nextClosed = counts.0 ?? []
+                if closedLinkedDeviceChats != nextClosed { closedLinkedDeviceChats = nextClosed }
+                let nextLeftover = counts.1 ?? 0
+                if leftoverChats != nextLeftover { leftoverChats = nextLeftover }
+                let nextStartedFresh = counts.2 ?? false
+                if startedFresh != nextStartedFresh { startedFresh = nextStartedFresh }
                 await applyPendingOwnLabel(using: appState)
             case .signIns:
                 let next = try await calls.signIns(marmot, account)
                 guard current() else { return }
-                signIns = next
-                signInsLoadError = nil
+                if signIns != next { signIns = next }
+                if signInsLoadError != nil { signInsLoadError = nil }
             case .compromise:
                 let next = try await calls.compromiseWarning(marmot, account)
                 guard current() else { return }
-                compromiseWarning = next
+                if compromiseWarning != next { compromiseWarning = next }
             case .keyPackage:
                 let next = try await calls.keyPackageOverdue(marmot, account)
                 guard current() else { return }
-                keyPackageRefreshOverdue = next
+                if keyPackageRefreshOverdue != next { keyPackageRefreshOverdue = next }
             case .historyImports:
                 let next = try await calls.historyImports(marmot, account)
                 guard current() else { return }
-                historyImports = Dictionary(next.map { ($0.groupIdHex, $0.state) }, uniquingKeysWith: { _, last in last })
+                let nextImports = Dictionary(next.map { ($0.groupIdHex, $0.state) }, uniquingKeysWith: { _, last in last })
+                if historyImports != nextImports { historyImports = nextImports }
             }
         } catch {
             guard current() else { return }
             if DeviceGroupRefusal(error: error)?.isUnsupported == true {
-                isAvailable = false
+                if isAvailable { isAvailable = false }
             } else if part == .devices {
-                devicesLoadError = UserFacingError.message(for: error)
+                let message = UserFacingError.message(for: error)
+                if devicesLoadError != message { devicesLoadError = message }
             } else if part == .signIns {
-                signInsLoadError = UserFacingError.message(for: error)
+                let message = UserFacingError.message(for: error)
+                if signInsLoadError != message { signInsLoadError = message }
             }
         }
     }
@@ -519,7 +532,9 @@ final class DeviceLinkStore {
     }
 
     private func apply(_ next: DeviceLinkSnapshotFfi) {
-        snapshot = next
+        if snapshot != next {
+            snapshot = next
+        }
         if !stoppedPromptIDs.isEmpty {
             let pendingIDs = Set(DeviceLinkPromptPolicy.pending(next.prompts).map(\.promptId))
             stoppedPromptIDs.formIntersection(pendingIDs)
@@ -538,7 +553,7 @@ final class DeviceLinkStore {
 
     func clear(keepingPresentation: Bool = false) {
         if !keepingPresentation {
-            sheet = nil
+            if sheet != nil { sheet = nil }
             pendingLinkStoppedAlert = false
             showsLinkStoppedAlert = false
             refusingPromptIDs.removeAll()
@@ -547,20 +562,20 @@ final class DeviceLinkStore {
             pendingOwnLabel = nil
             // A new runtime for the same account keeps the roster until it's
             // read again, so an open device doesn't look removed.
-            devices = []
+            if !devices.isEmpty { devices = [] }
         }
-        snapshot = nil
-        devicesLoadError = nil
-        closedLinkedDeviceChats = []
-        leftoverChats = 0
-        signIns = []
-        signInsLoadError = nil
-        compromiseWarning = []
-        startedFresh = false
-        keyPackageRefreshOverdue = false
-        historyImports = [:]
-        isAvailable = false
-        scope = nil
+        if snapshot != nil { snapshot = nil }
+        if devicesLoadError != nil { devicesLoadError = nil }
+        if !closedLinkedDeviceChats.isEmpty { closedLinkedDeviceChats = [] }
+        if leftoverChats != 0 { leftoverChats = 0 }
+        if !signIns.isEmpty { signIns = [] }
+        if signInsLoadError != nil { signInsLoadError = nil }
+        if !compromiseWarning.isEmpty { compromiseWarning = [] }
+        if startedFresh { startedFresh = false }
+        if keyPackageRefreshOverdue { keyPackageRefreshOverdue = false }
+        if !historyImports.isEmpty { historyImports = [:] }
+        if isAvailable { isAvailable = false }
+        if scope != nil { scope = nil }
         tickets = [:]
         otherProfileTickets = [:]
     }

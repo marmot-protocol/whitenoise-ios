@@ -1,6 +1,7 @@
 import Foundation
-import Testing
 import MarmotKit
+import Synchronization
+import Testing
 @testable import whitenoise_ios
 
 @MainActor
@@ -208,6 +209,166 @@ struct ConversationWindowBindingTests {
         }
     }
 
+    @Test func largeAttachmentCopyConflictPreservesBaselineAgainstCompetingEdit() async throws {
+        let copyEntered = TestLatch(), releaseCopy = TestLatch(), copyFinished = TestLatch()
+        let stageCalls = Mutex(0)
+        try await withLargeAttachmentDraft(staged: false, stageIntoDraft: { client, ref, revision, attachment, path, control in
+            stageCalls.withLock { $0 += 1 }
+            copyEntered.signal()
+            try await releaseCopy.wait()
+            do {
+                let staged = try await client.stageMessageDraftAttachment(
+                    accountRef: ref,
+                    revision: revision,
+                    attachment: attachment,
+                    sourcePath: path,
+                    control: control
+                )
+                copyFinished.signal()
+                return staged
+            } catch {
+                copyFinished.signal()
+                throw error
+            }
+        }) { client, store, ref, chat, video in
+            let secondVideo = MediaDraftAttachment(
+                fileName: "clip-2.mov",
+                mediaType: "video/quicktime",
+                data: Data(count: MediaDraftProcessor.maxDraftAttachmentBytes + 1),
+                dim: nil
+            )
+            let key = ConversationDraftKey(accountRef: ref, groupIdHex: chat)
+            store.setDraft(
+                ConversationDraftSnapshot(canonicalText: "base draft", replyToMessageIdHex: nil, mediaAttachments: []),
+                accountRef: ref,
+                groupIdHex: chat
+            )
+            await store.flush()
+            let base = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat)
+
+            store.setDraft(
+                ConversationDraftSnapshot(
+                    canonicalText: "local caption",
+                    replyToMessageIdHex: nil,
+                    mediaAttachments: [video, secondVideo]
+                ),
+                accountRef: ref,
+                groupIdHex: chat
+            )
+            try await copyEntered.wait()
+
+            let competing = try await client.saveMessageDraftIfRevision(
+                accountRef: ref,
+                revision: base.revision,
+                snapshot: ConversationDraftSnapshot(
+                    canonicalText: "competing edit",
+                    replyToMessageIdHex: nil,
+                    mediaAttachments: []
+                )
+            )
+            releaseCopy.signal()
+            try await copyFinished.wait()
+
+            // A live selection push must not bypass the deferred pre-conflict baseline.
+            store.receiveSelection(competing, accountRef: ref, groupIdHex: chat)
+
+            await store.flush()
+            #expect(stageCalls.withLock { $0 } == 1)
+            #expect(store.conflictedKeys.contains(key))
+            let savedAfterFlush = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft
+            #expect(savedAfterFlush?.content == "competing edit")
+            #expect(savedAfterFlush?.mediaAttachments.isEmpty == true)
+        }
+    }
+
+    @Test func suspensionFlushDoesNotRestartLargeAttachmentStaging() async throws {
+        let sourceStarted = TestLatch(), releaseSource = TestLatch()
+        let stageSourceCalls = Mutex(0)
+        try await withLargeAttachmentDraft(staged: false, prepareStagingSource: { attachment in
+            let count = stageSourceCalls.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            if count == 1 {
+                sourceStarted.signal()
+                try await releaseSource.wait()
+            }
+            return try await MediaUploadSourceFiles.stage([attachment])
+        }) { client, store, ref, chat, video in
+            store.setDraft(
+                ConversationDraftSnapshot(canonicalText: "caption", replyToMessageIdHex: nil, mediaAttachments: [video]),
+                accountRef: ref,
+                groupIdHex: chat
+            )
+            try await sourceStarted.wait()
+
+            await store.flush(using: client)
+            releaseSource.signal()
+            await Task.yield()
+
+            #expect(stageSourceCalls.withLock { $0 } == 1)
+            #expect(try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft?.content == "caption")
+        }
+    }
+
+    @Test func useSavedDraftCancelsInFlightLargeAttachmentStaging() async throws {
+        let sourceStarted = TestLatch(), releaseSource = TestLatch(), sourceDone = TestLatch()
+        var stageIntoDraftCalls = 0
+        try await withLargeAttachmentDraft(staged: false, prepareStagingSource: { attachment in
+            sourceStarted.signal()
+            try await releaseSource.wait()
+            defer { sourceDone.signal() }
+            return try await MediaUploadSourceFiles.stage([attachment])
+        }, stageIntoDraft: { client, ref, revision, attachment, path, control in
+            stageIntoDraftCalls += 1
+            return try await client.stageMessageDraftAttachment(
+                accountRef: ref,
+                revision: revision,
+                attachment: attachment,
+                sourcePath: path,
+                control: control
+            )
+        }) { client, store, ref, chat, video in
+            let key = ConversationDraftKey(accountRef: ref, groupIdHex: chat)
+            store.setDraft(
+                ConversationDraftSnapshot(canonicalText: "base", replyToMessageIdHex: nil, mediaAttachments: []),
+                accountRef: ref,
+                groupIdHex: chat
+            )
+            await store.flush()
+            let base = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat)
+            _ = try await client.saveMessageDraftIfRevision(
+                accountRef: ref,
+                revision: base.revision,
+                snapshot: ConversationDraftSnapshot(
+                    canonicalText: "saved version",
+                    replyToMessageIdHex: nil,
+                    mediaAttachments: []
+                )
+            )
+
+            store.setDraft(
+                ConversationDraftSnapshot(canonicalText: "discarded local", replyToMessageIdHex: nil, mediaAttachments: [video]),
+                accountRef: ref,
+                groupIdHex: chat
+            )
+            try await sourceStarted.wait()
+            await store.flush()
+            #expect(store.conflictedKeys.contains(key))
+
+            try await store.resolveConflict(accountRef: ref, groupIdHex: chat, keepLocal: false)
+            #expect(!store.conflictedKeys.contains(key))
+            releaseSource.signal()
+            try await sourceDone.wait()
+            await Task.yield()
+
+            #expect(stageIntoDraftCalls == 0)
+            let saved = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat).draft
+            #expect(saved?.content == "saved version")
+            #expect(saved?.mediaAttachments.isEmpty == true)
+        }
+    }
+
     /// A chat reopened while its draft is being sent reads the draft only once
     /// the send settles, so the composer can't restore the message MDK is
     /// sending (and send it again).
@@ -397,6 +558,63 @@ struct ConversationWindowBindingTests {
             #expect((timeline.failedTransientRecord(rowId: row.id) == nil) == accepted)
             let recovered = await drafts.snapshot(accountRef: account.label, groupIdHex: group.groupIdHex)
             #expect(recovered?.canonicalText == (accepted ? nil : "send once"))
+        }
+    }
+
+    @Test func preparedWindowConfirmsReactionAndRemovalOnSentMessage() async throws {
+        try await withTestClient { client in
+            let defaults = try #require(UserDefaults(suiteName: "PreparedReactionTests.\(UUID())"))
+            let state = AppState.test(client: client, accountDefaults: defaults, erasureDefaults: defaults)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Prepared reaction test did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.accountStore.accounts = [account]
+            state.activeAccountRef = account.label
+            let created = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Reactions",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated()
+            _ = try await client.sendText(accountRef: account.label, groupIdHex: created.groupIdHex, text: "hello")
+
+            let model = ConversationViewModel(appState: state, group: group(name: "Reactions", id: created.groupIdHex))
+            do {
+                await model.start()
+                @MainActor func sentMessage() -> AppMessageRecordFfi? {
+                    for item in model.timeline {
+                        if case .message(let record, _) = item.kind,
+                           record.direction == "sent", record.plaintext == "hello",
+                           !record.messageIdHex.isEmpty, model.windowReactions[record.messageIdHex] != nil {
+                            return record
+                        }
+                    }
+                    return nil
+                }
+                try await eventually { model.canSendMessages && sentMessage() != nil }
+                let message = try #require(sentMessage())
+                let id = message.messageIdHex
+                #expect(model.projectedReactionDetails(for: id)?.groups.isEmpty == true)
+
+                await model.toggleReaction("👍", on: message)
+                try await eventually {
+                    model.windowReactions[id]?.items.contains { $0.emoji == "👍" && $0.viewerReacted } == true
+                        && model.projectedReactionDetails(for: id)?.groups.contains { $0.emoji == "👍" && $0.mine } == true
+                }
+                await model.removeOwnReactions(from: message)
+                try await eventually {
+                    model.windowReactions[id]?.items.isEmpty == true
+                        && model.projectedReactionDetails(for: id)?.groups.isEmpty == true
+                }
+                await model.prepareForLocalGroupRemoval()
+            } catch {
+                await model.prepareForLocalGroupRemoval()
+                throw error
+            }
         }
     }
 

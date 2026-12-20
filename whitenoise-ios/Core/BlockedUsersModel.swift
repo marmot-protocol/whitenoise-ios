@@ -11,6 +11,10 @@ import MarmotKit
 @Observable
 final class BlockedUsersModel {
     private(set) var users: [BlockedUserFfi] = []
+    /// Lowercased account ids in the current snapshot. Block state is compared
+    /// case-insensitively so a differently-cased hex from the reference
+    /// resolver can never read as "not blocked".
+    private(set) var blockedAccountIds: Set<String> = []
     private(set) var isLoaded = false
     /// The mutation currently publishing, so a surface can name which way it
     /// is going instead of only reporting that something is busy.
@@ -28,13 +32,6 @@ final class BlockedUsersModel {
     /// same account and the same person keeps the snapshot on screen; anything
     /// else has a different subject and must reload before it claims one.
     @ObservationIgnored private var resolvedTargetReference: String?
-
-    /// Lowercased account ids in the current snapshot. Block state is compared
-    /// case-insensitively so a differently-cased hex from the reference
-    /// resolver can never read as "not blocked".
-    var blockedAccountIds: Set<String> {
-        Set(users.map { $0.publicKey.lowercased() })
-    }
 
     /// `accountRef`'s blocked ids from its latest snapshot, or nil before one
     /// arrives, so a caller that must not touch a blocked person can wait
@@ -87,7 +84,7 @@ final class BlockedUsersModel {
             resolvedTargetReference = nil
         }
         if ownerAccount != account {
-            users = []
+            setUsers([])
             snapshotAccount = nil
             uncertainIntent = nil
             error = nil
@@ -123,16 +120,29 @@ final class BlockedUsersModel {
         }
     }
 
+    private func setUsers(_ next: [BlockedUserFfi]) {
+        guard users != next else { return }
+        users = next
+        let nextBlockedIds = Set(next.map { $0.publicKey.lowercased() })
+        if blockedAccountIds != nextBlockedIds {
+            blockedAccountIds = nextBlockedIds
+        }
+    }
+
     private func install(_ snapshot: BlockListSnapshotFfi) {
         guard revision == nil || snapshot.revision > revision! else { return }
         revision = snapshot.revision
-        users = snapshot.users
-        snapshotAccount = ownerAccount
+        setUsers(snapshot.users)
+        if snapshotAccount != ownerAccount {
+            snapshotAccount = ownerAccount
+        }
         if let ownerAccount {
             RemoteAvatarImageLoader.updateBlockedAccounts(blockedAccountIds, forAccount: ownerAccount)
         }
-        isLoaded = true
-        if uncertainIntent == nil { error = nil }
+        if !isLoaded {
+            isLoaded = true
+        }
+        if uncertainIntent == nil, error != nil { error = nil }
     }
 
     func setBlocked(_ blocked: Bool, userId: String, using appState: AppState) async {
@@ -152,7 +162,7 @@ final class BlockedUsersModel {
             }.value
             guard lifetime == owner, appState.activeAccountRef == account else { return }
             if revision == beforeRead {
-                users = confirmed
+                setUsers(confirmed)
                 RemoteAvatarImageLoader.updateBlockedAccounts(blockedAccountIds, forAccount: account)
             }
             uncertainIntent = nil

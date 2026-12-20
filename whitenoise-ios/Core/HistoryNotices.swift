@@ -42,9 +42,9 @@ final class HistoryNoticeStore {
 
     private(set) var notices: [HistoryNoticeFfi] = []
     private(set) var dismissing: Set<String> = []
-    private var accountRef: String?
-    private var runtimeGeneration: Int?
-    private var readTicket = UUID()
+    @ObservationIgnored private var accountRef: String?
+    @ObservationIgnored private var runtimeGeneration: Int?
+    @ObservationIgnored private var readTicket = UUID()
 
     var accountNotices: [HistoryNoticeFfi] { notices.filter { $0.groupIdHex == nil } }
 
@@ -63,7 +63,9 @@ final class HistoryNoticeStore {
         readTicket = ticket
         guard let next = try? await client.historyNotices(accountRef: account),
               readTicket == ticket, matches(appState) else { return }
-        notices = next
+        if notices != next {
+            notices = next
+        }
     }
 
     /// Dismisses each occurrence. A stale id means the list moved on, so it re-reads.
@@ -89,7 +91,9 @@ final class HistoryNoticeStore {
     }
 
     func clear() {
-        notices = []
+        if !notices.isEmpty {
+            notices = []
+        }
         accountRef = nil
         runtimeGeneration = nil
         readTicket = UUID()
