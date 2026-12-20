@@ -1,0 +1,90 @@
+name: Bug report
+description: Report reproducible incorrect behavior in White Noise iOS
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues in this repository are public.** If you are reporting a suspected security vulnerability, use [GitHub private vulnerability reporting](https://github.com/marmot-protocol/whitenoise-ios/security/advisories/new) instead. Keep personal diagnostic exports, private keys (`nsec`), and private conversation data out of public issues; ordinary privacy bugs are welcome below.
+  - type: markdown
+    attributes:
+      value: |
+        <details>
+        <summary>Agent filing guidance</summary>
+
+        Before filing an agent-researched issue, read [AGENTS.md](https://github.com/marmot-protocol/whitenoise-ios/blob/develop/AGENTS.md) and [the MDK app-core boundary](https://github.com/marmot-protocol/mdk/blob/master/docs/marmot-architecture/overview/app-core-boundary.md). Put a concise investigation in **Evidence** below; this guidance is not included in the submitted issue body.
+
+        - [ ] Check current `develop` source. Separate reported observations, reproduced behavior, source findings, and hypotheses; never invent reproductions or test results.
+        - [ ] Search open and closed issues and PRs by symptom and root cause. Link canonical issues instead of opening duplicates.
+        - [ ] Establish iOS vs. MDK ownership: iOS owns SwiftUI presentation and Apple platform integration; MDK (`MarmotKit`) owns shared product rules, protocol state, persistence, queries, and recovery.
+        - [ ] Propose the smallest sufficient regression test or invariant check. Separate checks actually run from checks proposed.
+        - [ ] Never claim or overwrite an issue already assigned to a teammate or linked to an open PR. Sanitize all keys, pubkeys, group ids, and message contents before submitting.
+
+        Ordinary reporters can submit their observations without completing this investigation.
+
+        </details>
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What happened, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction
+      description: Give the smallest reliable sequence, including account/group state where relevant.
+      placeholder: |
+        1. Open …
+        2. Tap …
+        3. Observe …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version, TestFlight build, or commit
+      placeholder: e.g. 2026.12.1 (build 412) or develop @ abc1234
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: iOS device and OS version
+      placeholder: e.g. iPhone 16 Pro, iOS 18.4
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Product area
+      options:
+        - Conversations
+        - Media
+        - Notifications (NSE / push)
+        - Groups
+        - Profiles & identity
+        - Search
+        - Accessibility
+        - Performance & reliability
+        - Security & privacy
+        - Settings
+        - Release & tooling
+        - Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Attach sanitized screenshots, crash logs, or console output. Never include private keys or private message contents.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched open and closed issues for this problem.
+          required: true
+        - label: I removed secrets, private keys, and private conversation data from the report.
+          required: true
