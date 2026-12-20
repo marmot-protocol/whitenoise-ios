@@ -631,6 +631,7 @@ struct NotificationActionCategoryTests {
         let enteredSecond = DispatchSemaphore(value: 0)
         let releaseSecond = DispatchSemaphore(value: 0)
         defer { releaseSecond.signal() }
+        let releaseResult = Mutex<DispatchTimeoutResult?>(nil)
         let thumbsUpCategoryID = NotificationActionCategory.messageWithReaction(emoji: "👍")
         let pauseOnThumbsUp = Mutex(false)
         let registrationCount = Mutex(0)
@@ -648,7 +649,8 @@ struct NotificationActionCategoryTests {
                 registeredCategoryIDs.withLock { $0.append(ids) }
                 if shouldPause {
                     enteredSecond.signal()
-                    _ = releaseSecond.wait(timeout: .now() + .seconds(5))
+                    let waitResult = releaseSecond.wait(timeout: .now() + .seconds(5))
+                    releaseResult.withLock { $0 = waitResult }
                 }
             },
             quickReactionDefaultsSuiteName: suiteName
@@ -673,6 +675,8 @@ struct NotificationActionCategoryTests {
         appState.setQuickReactions(["🔥", "👍"])
         releaseSecond.signal()
         await notifications.drainNotificationCenterMutations()
+
+        #expect(releaseResult.withLock { $0 } == .success)
 
         #expect(registrationCount.withLock { $0 } == 3)
         #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == "🔥")
