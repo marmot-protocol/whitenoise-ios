@@ -21,67 +21,31 @@ struct AppStateGateTests {
         #expect(ToastState.sleepNanoseconds(forDuration: .greatestFiniteMagnitude) == UInt64.max)
     }
 
-    @Test func notificationPresentationRuntimeGateRequiresForegroundRuntime() {
+    @Test func notificationPresentationRuntimeGateRequiresLiveRuntime() {
         #expect(NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: false,
-            isAppSceneActive: true,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: true
+            canUseLiveRuntime: true,
+            isSigningOut: false
         ))
         #expect(!NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: true,
-            isAppSceneActive: true,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: true
+            canUseLiveRuntime: true,
+            isSigningOut: false
         ))
         #expect(!NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: false,
-            isAppSceneActive: false,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: true
+            canUseLiveRuntime: false,
+            isSigningOut: false
         ))
         #expect(!NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: false,
-            isAppSceneActive: true,
-            runtimeSuspendedForBackground: true,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: true
-        ))
-        #expect(!NotificationPresentationRuntimeGate.canPresent(
-            isTaskCancelled: false,
-            isAppSceneActive: true,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: true,
-            isSigningOut: false,
-            hasRuntimeClient: true
-        ))
-        #expect(!NotificationPresentationRuntimeGate.canPresent(
-            isTaskCancelled: false,
-            isAppSceneActive: true,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: true,
-            hasRuntimeClient: true
-        ))
-        #expect(!NotificationPresentationRuntimeGate.canPresent(
-            isTaskCancelled: false,
-            isAppSceneActive: true,
-            runtimeSuspendedForBackground: false,
-            isRuntimeSuspending: false,
-            isSigningOut: false,
-            hasRuntimeClient: false
+            canUseLiveRuntime: true,
+            isSigningOut: true
         ))
     }
 
     /// The mention-name read awaits before presenting; the eligibility check
-    /// must run after it, so leaving the app during the read presents nothing.
+    /// must run after it, so background suspension during the read presents nothing.
     @Test(.marmotRuntimeConcurrencyLimit)
     func foregroundNotificationIsRecheckedAfterTheMentionNameRead() async throws {
         try await withTestClient { client in
@@ -89,7 +53,12 @@ struct AppStateGateTests {
             let heldRead = Mutex<(entered: TestLatch, release: TestLatch)?>(nil)
             let appState = AppState.test(
                 client: client,
-                notifications: AppNotifications(notificationRequestScheduler: { scheduled.append($0) }),
+                notifications: AppNotifications(
+                    requestAuthorizationHandler: { false },
+                    authorizationStatusProvider: { .denied },
+                    remoteNotificationRegistrar: {},
+                    notificationRequestScheduler: { scheduled.append($0) }
+                ),
                 notificationMentionNameRead: NotificationMentionNameRead { _, _ in
                     if let hold = heldRead.withLock({ $0 }) {
                         hold.entered.signal()
@@ -98,6 +67,7 @@ struct AppStateGateTests {
                     return [:]
                 }
             )
+            await appState.bootstrap()
             let coordinator = appState.notificationCoordinator
 
             await coordinator.presentRuntimeNotificationUpdate(
@@ -115,11 +85,75 @@ struct AppStateGateTests {
                 )
             }
             try await hold.entered.wait()
-            appState.setAppSceneActive(false)
+            let suspension = appState.startRuntimeSuspension()
+            // Suspension closes `canUseLiveRuntime` synchronously before the
+            // async teardown task starts, so the resumed read sees it right away.
+            #expect(!appState.canUseLiveRuntime)
             hold.release.signal()
             await presenting.value
+            await suspension.value
 
             #expect(scheduled.count == 1)
+        }
+    }
+
+    /// Regression for #1607: while `scenePhase == .inactive` (App Switcher,
+    /// Notification/Control Center, Face ID sheet, incoming call), the main
+    /// app still owns the runtime lock so the NSE cannot enrich pushes. The
+    /// live foreground presenter must still deliver alerts — even for the
+    /// previously open chat — while still honoring `localNotificationsEnabled`.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func inactiveSceneWithLiveRuntimeStillPresentsAndHonorsSettings() async throws {
+        try await withTestClient { client in
+            var scheduled: [UNNotificationRequest] = []
+            let mentionReadCount = Mutex(0)
+            let appState = AppState.test(
+                client: client,
+                notifications: AppNotifications(
+                    requestAuthorizationHandler: { false },
+                    authorizationStatusProvider: { .denied },
+                    remoteNotificationRegistrar: {},
+                    notificationRequestScheduler: { scheduled.append($0) }
+                ),
+                notificationMentionNameRead: NotificationMentionNameRead { _, _ in
+                    mentionReadCount.withLock { $0 += 1 }
+                    return [:]
+                }
+            )
+            await appState.bootstrap()
+            let account = try await appState.createIdentity()
+            try await eventually {
+                await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
+            }
+            _ = try await client.setLocalNotificationsEnabled(accountRef: account.label, enabled: true)
+            let update = notificationUpdate(
+                notificationKey: "inactive-visible-chat",
+                accountRef: account.label,
+                accountIdHex: account.accountIdHex,
+                groupIdHex: hex("44")
+            )
+            _ = appState.beginViewingChat(groupIdHex: update.groupIdHex)
+            appState.setAppSceneActive(false)
+
+            await appState.notificationCoordinator.presentRuntimeNotificationUpdate(update, host: appState)
+            #expect(scheduled.count == 1)
+            #expect(mentionReadCount.withLock { $0 } == 1)
+
+            // Presentation reads must still run while inactive so disabled
+            // local notifications stay suppressed.
+            _ = try await client.setLocalNotificationsEnabled(accountRef: account.label, enabled: false)
+            await appState.notificationCoordinator.presentRuntimeNotificationUpdate(
+                notificationUpdate(
+                    notificationKey: "inactive-disabled",
+                    accountRef: account.label,
+                    accountIdHex: account.accountIdHex,
+                    groupIdHex: hex("44")
+                ),
+                host: appState
+            )
+            #expect(scheduled.count == 1)
+
+            await appState.startRuntimeSuspension().value
         }
     }
 

@@ -71,18 +71,10 @@ nonisolated enum NativePushRelayHintPolicy {
 nonisolated enum NotificationPresentationRuntimeGate {
     static func canPresent(
         isTaskCancelled: Bool,
-        isAppSceneActive: Bool,
-        runtimeSuspendedForBackground: Bool,
-        isRuntimeSuspending: Bool,
-        isSigningOut: Bool,
-        hasRuntimeClient: Bool
+        canUseLiveRuntime: Bool,
+        isSigningOut: Bool
     ) -> Bool {
-        !isTaskCancelled
-            && isAppSceneActive
-            && !runtimeSuspendedForBackground
-            && !isRuntimeSuspending
-            && !isSigningOut
-            && hasRuntimeClient
+        !isTaskCancelled && canUseLiveRuntime && !isSigningOut
     }
 }
 
@@ -161,6 +153,7 @@ protocol NotificationCoordinatorHost: AnyObject {
     var client: MarmotClient? { get }
     var notifications: AppNotifications { get }
     var isAppSceneActive: Bool { get }
+    var canUseLiveRuntime: Bool { get }
     var runtimeSuspendedForBackground: Bool { get }
     var isRuntimeSuspendingForNotificationCoordinator: Bool { get }
     var isSigningOutForNotificationCoordinator: Bool { get }
@@ -358,11 +351,8 @@ final class NotificationCoordinator {
     private func canPresentRuntimeNotificationUpdate(host: NotificationCoordinatorHost) -> Bool {
         NotificationPresentationRuntimeGate.canPresent(
             isTaskCancelled: Task.isCancelled,
-            isAppSceneActive: host.isAppSceneActive,
-            runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
-            isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator,
-            isSigningOut: host.isSigningOutForNotificationCoordinator,
-            hasRuntimeClient: host.client != nil
+            canUseLiveRuntime: host.canUseLiveRuntime,
+            isSigningOut: host.isSigningOutForNotificationCoordinator
         )
     }
 
@@ -386,9 +376,7 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> Bool {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
-              !host.runtimeSuspendedForBackground,
-              !host.isRuntimeSuspendingForNotificationCoordinator,
+              host.canUseLiveRuntime,
               let client = host.client
         else { return false }
         let now = ContinuousClock.now
@@ -418,9 +406,7 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> Bool {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
-              !host.runtimeSuspendedForBackground,
-              !host.isRuntimeSuspendingForNotificationCoordinator,
+              host.canUseLiveRuntime,
               let client = host.client
         else { return true }
         return await client.localNotificationsEnabledForPresentation(accountRef: accountRef)
@@ -431,9 +417,7 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async -> [String: String] {
         guard !Task.isCancelled,
-              host.isAppSceneActive,
-              !host.runtimeSuspendedForBackground,
-              !host.isRuntimeSuspendingForNotificationCoordinator,
+              host.canUseLiveRuntime,
               let client = host.client
         else { return [:] }
         return await mentionNameRead.read(client, update)
