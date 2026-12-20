@@ -116,6 +116,131 @@ struct ConversationMediaLoadPolicyTests {
         #expect(removed.selectedImageHash == nil)
     }
 
+    /// When MDK holds an uncached remote avatar under `AutomaticFetchPolicy`
+    /// (`.heldForPolicy`, e.g. an untrusted third-party host in default
+    /// `.acceptedChats` mode), the chat offers tap-to-load reveal until the
+    /// user taps — never for cached bytes, blocked peers, or ended chats.
+    @Test func policyHeldAvatarsOfferTapToLoadRevealUntilRevealed() {
+        let appState = AppState.test()
+        appState.activeAccountRef = "acct-1"
+        let peer = hex("aa")
+        let member = hex("bb")
+        let blockedMember = hex("cc")
+        let heldMissing = AvatarAssetFfi(
+            target: "profile:\(peer)", reference: nil, availability: .missing,
+            acquisition: .heldForPolicy, contentRevision: 0, byteCount: 0
+        )
+        let heldReady = AvatarAssetFfi(
+            target: "profile:\(peer)", reference: "ref", availability: .ready,
+            acquisition: .heldForPolicy, contentRevision: 1, byteCount: 128
+        )
+        let idleMissing = AvatarAssetFfi(
+            target: "profile:\(peer)", reference: nil, availability: .missing,
+            acquisition: .idle, contentRevision: 0, byteCount: 0
+        )
+
+        var dmWindow = conversationWindowSnapshot(groupIdHex: hex("11"))
+        dmWindow.header.selected = ConversationPresentationFfi(
+            title: .literal(text: "Agent"),
+            avatar: .remoteImage(url: "https://blossom.primal.net/avatar.jpg", cacheKey: "k1"),
+            titleSource: .peerProfile, avatarSource: .peerProfile, peerId: peer, resolution: .lastKnown
+        )
+        dmWindow.header.avatarAsset = heldMissing
+
+        let direct = ConversationViewModel(appState: appState, group: group(name: "direct", id: hex("11")))
+        direct.installConversationWindow(dmWindow)
+        // Before the block list loads, `avatarsHeld` stays true and never offers reveal.
+        #expect(direct.avatarsHeld && !direct.offersAvatarReveal)
+
+        direct.applyBlockedAuthors([])
+        #expect(!direct.avatarsHeld && direct.offersAvatarReveal)
+
+        // Tapping reveal clears the badge and enables manual fallback for this account only.
+        direct.revealAvatars()
+        #expect(direct.isHeaderAvatarManuallyRevealed)
+        #expect(!direct.offersAvatarReveal)
+        appState.activeAccountRef = "acct-2"
+        #expect(direct.offersAvatarReveal)
+        appState.activeAccountRef = "acct-1"
+        #expect(!direct.offersAvatarReveal)
+
+        // Cached bytes, automatic MDK fetch, blocked peer, or removed chat never offer reveal.
+        let cachedDirect = ConversationViewModel(appState: appState, group: group(name: "cached", id: hex("12")))
+        var cachedWindow = dmWindow
+        cachedWindow.header.avatarAsset = heldReady
+        cachedDirect.installConversationWindow(cachedWindow)
+        cachedDirect.applyBlockedAuthors([])
+        #expect(!cachedDirect.offersAvatarReveal)
+
+        let autoFetchDirect = ConversationViewModel(appState: appState, group: group(name: "auto", id: hex("13")))
+        var autoWindow = dmWindow
+        autoWindow.header.avatarAsset = idleMissing
+        autoFetchDirect.installConversationWindow(autoWindow)
+        autoFetchDirect.applyBlockedAuthors([])
+        #expect(!autoFetchDirect.offersAvatarReveal)
+
+        let blockedDirect = ConversationViewModel(appState: appState, group: group(name: "blocked", id: hex("14")))
+        blockedDirect.installConversationWindow(dmWindow)
+        blockedDirect.applyBlockedAuthors([peer])
+        #expect(blockedDirect.avatarsHeld && !blockedDirect.offersAvatarReveal)
+
+        let removedDirect = ConversationViewModel(
+            appState: appState,
+            group: group(name: "removed", id: hex("15"), selfMembership: .removed)
+        )
+        removedDirect.installConversationWindow(dmWindow)
+        removedDirect.applyBlockedAuthors([])
+        #expect(removedDirect.avatarsHeld && !removedDirect.offersAvatarReveal)
+
+        // A peer already revealed on their profile screen does not re-prompt in a new DM.
+        appState.activeAccountRef = "acct-3"
+        appState.avatarManualReveals.revealProfile(account: "acct-3", profileAccountIdHex: peer)
+        let profileRevealedDirect = ConversationViewModel(appState: appState, group: group(name: "known", id: hex("16")))
+        profileRevealedDirect.installConversationWindow(dmWindow)
+        profileRevealedDirect.applyBlockedAuthors([])
+        #expect(profileRevealedDirect.isHeaderAvatarManuallyRevealed)
+        #expect(!profileRevealedDirect.offersAvatarReveal)
+
+        // Group chat: a non-blocked member with a `.heldForPolicy` remote avatar offers reveal;
+        // a blocked member with `.heldForPolicy` does not.
+        appState.activeAccountRef = "acct-1"
+        let heldMemberIdentity = ConversationIdentityFfi(
+            accountIdHex: member,
+            displayName: "Member",
+            avatar: .remoteImage(url: "https://nostr.build/m.png", cacheKey: "km"),
+            hasCachedProfile: true,
+            avatarAsset: AvatarAssetFfi(
+                target: "profile:\(member)", reference: nil, availability: .missing,
+                acquisition: .heldForPolicy, contentRevision: 0, byteCount: 0
+            )
+        )
+        let heldBlockedIdentity = ConversationIdentityFfi(
+            accountIdHex: blockedMember,
+            displayName: "Blocked",
+            avatar: .remoteImage(url: "https://nostr.build/b.png", cacheKey: "kb"),
+            hasCachedProfile: true,
+            avatarAsset: AvatarAssetFfi(
+                target: "profile:\(blockedMember)", reference: nil, availability: .missing,
+                acquisition: .heldForPolicy, contentRevision: 0, byteCount: 0
+            )
+        )
+        let groupWithMember = ConversationViewModel(appState: appState, group: group(name: "team", id: hex("17")))
+        groupWithMember.installConversationWindow(
+            conversationWindowSnapshot(groupIdHex: hex("17"), identities: [heldMemberIdentity, heldBlockedIdentity])
+        )
+        groupWithMember.applyBlockedAuthors([blockedMember])
+        #expect(groupWithMember.offersAvatarReveal)
+        groupWithMember.revealAvatars()
+        #expect(!groupWithMember.offersAvatarReveal)
+
+        let groupWithOnlyBlocked = ConversationViewModel(appState: appState, group: group(name: "only-blocked", id: hex("18")))
+        groupWithOnlyBlocked.installConversationWindow(
+            conversationWindowSnapshot(groupIdHex: hex("18"), identities: [heldBlockedIdentity])
+        )
+        groupWithOnlyBlocked.applyBlockedAuthors([blockedMember])
+        #expect(!groupWithOnlyBlocked.offersAvatarReveal)
+    }
+
     private func photo(demand: AttachmentDemand, localData: Data? = nil) -> MessageMediaAttachment {
         var media = MessageMediaAttachment(
             id: "photo", reference: encryptedMediaReference(sourceEpoch: 1), fileName: "a.jpg",

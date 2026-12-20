@@ -11,7 +11,11 @@ struct MarkdownLinkText: View {
 
     init(_ text: AttributedString) {
         self.text = text
-        segments = MessageLinkSegment.segments(of: text)
+        if text.runs[\.link].contains(where: { link, _ in link != nil }) {
+            segments = MessageLinkSegment.segments(of: text)
+        } else {
+            segments = []
+        }
     }
 
     private var hasCopyableLinks: Bool {
@@ -30,9 +34,11 @@ struct MarkdownLinkText: View {
                         }
                     }
                 }
-        } else {
+        } else if TimelineTextMark.containsMarks(text) {
             TimelineTextMark.text(text, emoji: customEmoji)
                 .textRenderer(renderer)
+        } else {
+            CustomEmojiTextComposer.text(text, context: customEmoji)
         }
     }
 

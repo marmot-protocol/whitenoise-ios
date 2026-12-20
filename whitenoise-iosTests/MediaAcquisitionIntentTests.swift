@@ -766,7 +766,6 @@ struct MediaAcquisitionIntentTests {
                 .frame(width: 120, height: 120)
             }
             .environment(\.allowsAutomaticMediaLoads, true)
-            .environment(\.timelineRowIsVisible, true)
             .environment(state)
         )
 

@@ -110,6 +110,38 @@ struct CustomEmojiResolverTests {
         #expect(CustomEmojiText.shortcodes(in: "🎉:party:🎉 :party:", among: [party, cat]) == [party])
     }
 
+    @Test func utf8TokenizerHandlesURLsTimestampsCombiningMarksAndMaxLength() throws {
+        let party = try #require(CustomEmojiShortcode("party"))
+        let cat = try #require(CustomEmojiShortcode("cat"))
+        let maxLen = try #require(CustomEmojiShortcode(String(repeating: "a", count: CustomEmojiShortcode.maxLength)))
+        let resolvable: Set<CustomEmojiShortcode> = [party, cat, maxLen]
+
+        #expect(CustomEmojiText.shortcodes(in: "https://example.com/a:b 12:30 foo: bar", among: resolvable).isEmpty)
+        #expect(CustomEmojiText.tokens(in: "https://example.com 12:30", resolvable: resolvable) == [.text("https://example.com 12:30")])
+        #expect(CustomEmojiText.tokens(in: "::cat:", resolvable: resolvable) == [.text(":"), .emoji(cat)])
+        #expect(CustomEmojiText.tokens(in: ":unknown::cat:", resolvable: resolvable) == [.text(":unknown:"), .emoji(cat)])
+        #expect(CustomEmojiText.tokens(in: ":::", resolvable: resolvable) == [.text(":::")])
+        // Combining acute accent after the closing colon changes the grapheme cluster, so it must not match.
+        #expect(CustomEmojiText.shortcodes(in: ":party:\u{0301}", among: resolvable).isEmpty)
+        let joined = "\u{0600}:cat:"
+        #expect(CustomEmojiText.tokens(in: joined, resolvable: resolvable) == [.text(joined)])
+        #expect(CustomEmojiText.segments(of: AttributedString(joined), resolvable: resolvable) == [
+            .text(AttributedString(joined)),
+        ])
+        // Exact max-length shortcode matches; overlong does not consume a following valid token.
+        #expect(CustomEmojiText.shortcodes(in: ":\(maxLen.name):", among: resolvable) == [maxLen])
+        let overlong = String(repeating: "b", count: CustomEmojiShortcode.maxLength + 1)
+        #expect(CustomEmojiText.tokens(in: ":\(overlong):cat:", resolvable: resolvable) == [.text(":\(overlong)"), .emoji(cat)])
+        #expect(CustomEmojiText.segments(of: AttributedString("::cat:"), resolvable: resolvable) == [
+            .text(AttributedString(":")),
+            .emoji(cat, original: AttributedString(":cat:")),
+        ])
+        #expect(CustomEmojiText.segments(of: AttributedString(":\(overlong):cat:"), resolvable: resolvable) == [
+            .text(AttributedString(":\(overlong)")),
+            .emoji(cat, original: AttributedString(":cat:")),
+        ])
+    }
+
     @Test func attributedSegmentsKeepSurroundingStyling() {
         let party = CustomEmojiShortcode("party")!
         var bold = AttributedString("Bold :party:")

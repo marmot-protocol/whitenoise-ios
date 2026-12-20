@@ -110,16 +110,37 @@ nonisolated enum GroupRetentionPresentation {
         return (String(seconds), .seconds)
     }
 
+    private struct CompactWeekFormatterKey: Hashable, Sendable {
+        let locale: Locale
+        let calendarIdentifier: Calendar.Identifier
+    }
+
+    private static let compactWeekFormatters = BoundedFormatterCache<
+        CompactWeekFormatterKey,
+        DateComponentsFormatter
+    >()
+
     static func compactLabel(seconds: UInt64, locale: Locale = AppLanguage.currentLocale) -> String {
         let week = CustomUnit.weeks.secondsPerUnit
         if seconds > 0, seconds.isMultiple(of: week) {
-            var calendar = Calendar.autoupdatingCurrent
-            calendar.locale = locale
-            let formatter = DateComponentsFormatter()
-            formatter.calendar = calendar
-            formatter.unitsStyle = .abbreviated
-            formatter.allowedUnits = [.weekOfMonth]
-            if let label = formatter.string(from: DateComponents(weekOfMonth: Int(seconds / week))) {
+            let calendar = Calendar.autoupdatingCurrent
+            let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+            let key = CompactWeekFormatterKey(
+                locale: locale,
+                calendarIdentifier: calendar.identifier
+            )
+            let components = DateComponents(weekOfMonth: Int(seconds / week))
+            if let label = compactWeekFormatters.withFormatter(for: key, make: {
+                var localizedCalendar = calendar
+                localizedCalendar.locale = locale
+                let formatter = DateComponentsFormatter()
+                formatter.calendar = localizedCalendar
+                formatter.unitsStyle = .abbreviated
+                formatter.allowedUnits = [.weekOfMonth]
+                return formatter
+            }, use: { formatter in
+                formatter.string(from: components)
+            }) {
                 return label
             }
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 import UIKit
 
 nonisolated enum WNIdentityPalette {
@@ -17,16 +18,52 @@ nonisolated enum WNIdentityPalette {
         nameColors[paletteIndex(for: publicKey)]
     }
 
+    private struct ResolvedColorKey: Hashable, Sendable {
+        let index: Int
+        let userInterfaceStyle: Int
+        let accessibilityContrast: Int
+        let userInterfaceLevel: Int
+
+        init(index: Int, traits: UITraitCollection) {
+            self.index = index
+            self.userInterfaceStyle = traits.userInterfaceStyle.rawValue
+            self.accessibilityContrast = traits.accessibilityContrast.rawValue
+            self.userInterfaceLevel = traits.userInterfaceLevel.rawValue
+        }
+    }
+
+    private static let maxCachedResolvedColors = 256
+    private static let resolvedColorCache = Mutex<[ResolvedColorKey: UIColor]>([:])
+
     // Resolve only nine dynamic colors; rows share them across profile updates.
     private static let nameColors: [Color] = (0..<paletteCount).map { index in
         Color(
             uiColor: UIColor { traits in
-                let base = baseColor(at: index).resolvedColor(with: traits)
-                let label = UIColor.label.resolvedColor(with: traits)
-                let background = UIColor.systemBackground.resolvedColor(with: traits)
-                return accessibleColor(base: base, toward: label, over: background)
+                resolvedNameColor(at: index, traits: traits)
             }
         )
+    }
+
+    static func resolvedNameColor(at index: Int, traits: UITraitCollection) -> UIColor {
+        let key = ResolvedColorKey(index: index, traits: traits)
+        if let cached = resolvedColorCache.withLock({ $0[key] }) {
+            return cached
+        }
+        let resolved = computeAccessibleNameColor(at: index, traits: traits)
+        resolvedColorCache.withLock { cache in
+            if cache.count >= maxCachedResolvedColors {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[key] = resolved
+        }
+        return resolved
+    }
+
+    static func computeAccessibleNameColor(at index: Int, traits: UITraitCollection) -> UIColor {
+        let base = baseColor(at: index).resolvedColor(with: traits)
+        let label = UIColor.label.resolvedColor(with: traits)
+        let background = UIColor.systemBackground.resolvedColor(with: traits)
+        return accessibleColor(base: base, toward: label, over: background)
     }
 
     static func avatarBackground(for publicKey: String) -> Color {

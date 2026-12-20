@@ -128,7 +128,7 @@ struct RecipientDirectoryTests {
     }
 
     /// Search reads only these precomputed fields per keystroke.
-    @Test func searchFieldsComeFromCachedProfilesOfLoadedPeople() async {
+    @Test func searchFieldsComeFromCachedProfilesOfLoadedPeople() async throws {
         let reads = RecipientReadsStub(rows: ["account": [chatListRow(groupIdHex: "chat", title: "Chat")]],
                                        members: ["chat": [alice, bob]])
         let directory = RecipientDirectory(reads: { _ in reads.reads })
@@ -146,6 +146,22 @@ struct RecipientDirectoryTests {
         })
         #expect(fields[alice] == .init(displayName: "Alice Liddell", nip05: "alice@example.com"))
         #expect(fields[bob] == .init())
+
+        // Refreshing when nothing in the directory changed must be a no-op.
+        let versionAfterLoad = directory.searchFieldsVersion
+        directory.refreshSearchFields(using: appState)
+        #expect(directory.searchFieldsVersion == versionAfterLoad)
+
+        // Updating a directory member's cached profile advances search fields.
+        appState.profileStore.profileProjectionCache[bob] = ProfileDisplayProjection(
+            profile: UserProfileMetadataFfi(name: nil, displayName: "Bob Builder", about: nil, picture: nil,
+                                            nip05: nil, lud16: nil),
+            projectedName: nil, localAccountLabel: nil
+        )
+        directory.refreshSearchFields(using: appState)
+        #expect(directory.searchFieldsVersion != versionAfterLoad)
+        let bobCandidate = try #require(directory.candidates.first { $0.accountIdHex == bob })
+        #expect(directory.matchFields(for: bobCandidate) == .init(displayName: "Bob Builder"))
     }
 
     private static func appState(account: String) -> AppState {

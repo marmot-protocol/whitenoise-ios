@@ -28,18 +28,10 @@ nonisolated struct MessageLinkTarget: Equatable, Hashable {
         in blocks: [MarkdownDisplayBlock]?,
         includeImageLinks: Bool = true
     ) -> [MessageLinkTarget] {
+        guard let blocks else { return [] }
         var seen = Set<String>()
         var targets: [MessageLinkTarget] = []
-        for text in paragraphs(in: blocks ?? []) {
-            for run in text.runs {
-                guard let link = run.link else { continue }
-                if !includeImageLinks, run[MarkdownImageLinkAttribute.self] == true { continue }
-                guard let target = MessageLinkTarget(url: link),
-                      seen.insert(target.copyText).inserted
-                else { continue }
-                targets.append(target)
-            }
-        }
+        collectTargets(in: blocks, includeImageLinks: includeImageLinks, seen: &seen, into: &targets)
         return targets
     }
 
@@ -74,17 +66,31 @@ nonisolated struct MessageLinkTarget: Equatable, Hashable {
         return source
     }
 
-    private static func paragraphs(in blocks: [MarkdownDisplayBlock]) -> [AttributedString] {
-        blocks.flatMap { block -> [AttributedString] in
+    private static func collectTargets(
+        in blocks: [MarkdownDisplayBlock],
+        includeImageLinks: Bool,
+        seen: inout Set<String>,
+        into targets: inout [MessageLinkTarget]
+    ) {
+        for block in blocks {
             switch block {
             case .paragraph(let text), .heading(let text):
-                return [text]
+                for run in text.runs {
+                    guard let link = run.link else { continue }
+                    if !includeImageLinks, run[MarkdownImageLinkAttribute.self] == true { continue }
+                    guard let target = MessageLinkTarget(url: link),
+                          seen.insert(target.copyText).inserted
+                    else { continue }
+                    targets.append(target)
+                }
             case .blockQuote(let nested):
-                return paragraphs(in: nested)
+                collectTargets(in: nested, includeImageLinks: includeImageLinks, seen: &seen, into: &targets)
             case .list(let items, _):
-                return items.flatMap { paragraphs(in: $0.blocks) }
+                for item in items {
+                    collectTargets(in: item.blocks, includeImageLinks: includeImageLinks, seen: &seen, into: &targets)
+                }
             case .codeBlock, .thematicBreak:
-                return []
+                break
             }
         }
     }

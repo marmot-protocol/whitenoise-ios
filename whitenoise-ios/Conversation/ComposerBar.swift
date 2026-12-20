@@ -332,6 +332,7 @@ struct ComposerBar: View {
     var onShareUser: () -> Void = {}
     let onSearchGIFs: () -> Void
     let onPasteImage: (UIImage) -> Void
+    var onPasteFiles: (([ComposerPastedFileItem]) -> Void)? = nil
     let onRemoveAudioDraft: (MediaDraftAttachment.ID) -> Void
     let onRemovePreparedAttachment: (MediaDraftAttachment.ID) -> Void
     let onPreviewPreparedMedia: (MediaDraftAttachment.ID) -> Void
@@ -706,6 +707,7 @@ struct ComposerBar: View {
                     fontSize: fieldFontSize,
                     focusRequest: focusRequest &* 1_000 &+ localFocusRequest,
                     onPasteImage: onPasteImage,
+                    onPasteFiles: onPasteFiles,
                     onSelectionChange: onSelectionChange,
                     selectionOverride: caretOverride,
                     onHardwareKey: handleSlashHardwareKey,
@@ -926,7 +928,7 @@ struct ComposerBar: View {
     }
 
     private var hasSendableContent: Bool {
-        hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        hasAttachments || ComposerText.hasNonWhitespaceScalar(draft)
     }
 
     private var canSend: Bool {
@@ -1373,7 +1375,11 @@ nonisolated enum ComposerExpandedEditorPresentation {
     /// Dictation owns the field, so its hidden controls can't be tapped.
     static func shouldShowExpandButton(for text: String, isDictating: Bool = false) -> Bool {
         guard !isDictating else { return false }
-        return text.count >= minimumExpandCharacterCount
+        return text.index(
+            text.startIndex,
+            offsetBy: minimumExpandCharacterCount,
+            limitedBy: text.endIndex
+        ) != nil
             || text.contains(where: \.isNewline)
     }
 }

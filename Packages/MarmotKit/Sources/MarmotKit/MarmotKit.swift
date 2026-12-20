@@ -3937,6 +3937,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func beginNetworkClassUpdate(accountRef: String) async throws  -> String
 
     /**
+     * Adopt a verified Ready remote signer into MDK's durable interactive
+     * onboarding flow without publishing relay lists or KeyPackages yet.
+     * Await successful `connect` first; other states are rejected without
+     * connecting or creating an account. Admitted adoption is runtime-owned;
+     * dropping this wait does not cancel it.
+     */
+    func beginNip46Onboarding(session: Nip46SessionFfi, options: OnboardingOptionsFfi) async throws  -> OnboardingSnapshotFfi
+
+    /**
      * Persist the identity and return before any network preflight or publication.
      */
     func beginOnboarding(nsec: String, options: OnboardingOptionsFfi) async throws  -> OnboardingSnapshotFfi
@@ -4377,6 +4386,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func demoteAdmin(accountRef: String, groupIdHex: String, memberRef: String) async throws  -> SendSummaryFfi
 
     func demoteAdminDetailed(accountRef: String, groupIdHex: String, memberRef: String) async throws  -> GroupMutationResultFfi
+
+    /**
+     * Read the account worker's published incoming link activity. Re-read on
+     * `DeviceLinkActivityChanged`. A missing value means unavailable. This call does
+     * not start a worker, advance pairing, or ask the signer to do anything.
+     */
+    func deviceLinkActivity(accountRef: String) async throws  -> [DeviceLinkAttemptFfi]?
 
     /**
      * Linking as this device shows it now: its own new-device link, if
@@ -7923,6 +7939,31 @@ open func beginNetworkClassUpdate(accountRef: String)async throws  -> String  {
 }
 
     /**
+     * Adopt a verified Ready remote signer into MDK's durable interactive
+     * onboarding flow without publishing relay lists or KeyPackages yet.
+     * Await successful `connect` first; other states are rejected without
+     * connecting or creating an account. Admitted adoption is runtime-owned;
+     * dropping this wait does not cancel it.
+     */
+open func beginNip46Onboarding(session: Nip46SessionFfi, options: OnboardingOptionsFfi)async throws  -> OnboardingSnapshotFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_begin_nip46_onboarding(
+                    self.uniffiClonePointer(),
+                    FfiConverterTypeNip46SessionFfi_lower(session),FfiConverterTypeOnboardingOptionsFfi_lower(options)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeOnboardingSnapshotFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * Persist the identity and return before any network preflight or publication.
      */
 open func beginOnboarding(nsec: String, options: OnboardingOptionsFfi)async throws  -> OnboardingSnapshotFfi  {
@@ -9280,6 +9321,29 @@ open func demoteAdminDetailed(accountRef: String, groupIdHex: String, memberRef:
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeGroupMutationResultFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Read the account worker's published incoming link activity. Re-read on
+     * `DeviceLinkActivityChanged`. A missing value means unavailable. This call does
+     * not start a worker, advance pairing, or ask the signer to do anything.
+     */
+open func deviceLinkActivity(accountRef: String)async throws  -> [DeviceLinkAttemptFfi]?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_device_link_activity(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterOptionSequenceTypeDeviceLinkAttemptFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -30058,6 +30122,125 @@ public func FfiConverterTypeCreatedGroupFfi_lower(_ value: CreatedGroupFfi) -> R
 }
 
 
+/**
+ * A decoded reference: its target plus the untrusted hints that traveled
+ * with it — the relay URLs, and for an `nevent` also its author and kind.
+ * Hints are query inputs only; they never decide identity.
+ */
+public struct DecodedReferenceFfi {
+    /**
+     * What the reference resolves to.
+     */
+    public var target: ReferenceTargetFfi
+    /**
+     * Relay URLs carried by the reference, in encoded order.
+     */
+    public var relayHints: [String]
+    /**
+     * The `nevent` author, lowercase hex, when the reference carried one.
+     * Query input only: never part of the canonical target.
+     */
+    public var authorHint: String?
+    /**
+     * The `nevent` kind, when the reference carried one. Query input only:
+     * never part of the canonical target.
+     */
+    public var kindHint: UInt16?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What the reference resolves to.
+         */target: ReferenceTargetFfi,
+        /**
+         * Relay URLs carried by the reference, in encoded order.
+         */relayHints: [String],
+        /**
+         * The `nevent` author, lowercase hex, when the reference carried one.
+         * Query input only: never part of the canonical target.
+         */authorHint: String?,
+        /**
+         * The `nevent` kind, when the reference carried one. Query input only:
+         * never part of the canonical target.
+         */kindHint: UInt16?) {
+        self.target = target
+        self.relayHints = relayHints
+        self.authorHint = authorHint
+        self.kindHint = kindHint
+    }
+}
+
+#if compiler(>=6)
+extension DecodedReferenceFfi: Sendable {}
+#endif
+
+
+extension DecodedReferenceFfi: Equatable, Hashable {
+    public static func ==(lhs: DecodedReferenceFfi, rhs: DecodedReferenceFfi) -> Bool {
+        if lhs.target != rhs.target {
+            return false
+        }
+        if lhs.relayHints != rhs.relayHints {
+            return false
+        }
+        if lhs.authorHint != rhs.authorHint {
+            return false
+        }
+        if lhs.kindHint != rhs.kindHint {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(target)
+        hasher.combine(relayHints)
+        hasher.combine(authorHint)
+        hasher.combine(kindHint)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDecodedReferenceFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DecodedReferenceFfi {
+        return
+            try DecodedReferenceFfi(
+                target: FfiConverterTypeReferenceTargetFfi.read(from: &buf),
+                relayHints: FfiConverterSequenceString.read(from: &buf),
+                authorHint: FfiConverterOptionString.read(from: &buf),
+                kindHint: FfiConverterOptionUInt16.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DecodedReferenceFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeReferenceTargetFfi.write(value.target, into: &buf)
+        FfiConverterSequenceString.write(value.relayHints, into: &buf)
+        FfiConverterOptionString.write(value.authorHint, into: &buf)
+        FfiConverterOptionUInt16.write(value.kindHint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecodedReferenceFfi_lift(_ buf: RustBuffer) throws -> DecodedReferenceFfi {
+    return try FfiConverterTypeDecodedReferenceFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecodedReferenceFfi_lower(_ value: DecodedReferenceFfi) -> RustBuffer {
+    return FfiConverterTypeDecodedReferenceFfi.lower(value)
+}
+
+
 public struct DetailedGroupCreationResultFfi {
     public var created: CreatedGroupFfi?
     public var memberOutcomes: [MemberResolutionOutcomeFfi]
@@ -30508,6 +30691,99 @@ public func FfiConverterTypeDeviceGroupSecurityFfi_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypeDeviceGroupSecurityFfi_lower(_ value: DeviceGroupSecurityFfi) -> RustBuffer {
     return FfiConverterTypeDeviceGroupSecurityFfi.lower(value)
+}
+
+
+/**
+ * Activity of one incoming request. It contains no pairing code.
+ */
+public struct DeviceLinkAttemptFfi {
+    /**
+     * Opaque id scoped to the account worker's lifetime.
+     */
+    public var attemptId: String
+    /**
+     * When this device read the request, in Unix seconds by its own clock.
+     */
+    public var receivedAt: UInt64
+    public var state: DeviceLinkAttemptStateFfi
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Opaque id scoped to the account worker's lifetime.
+         */attemptId: String,
+        /**
+         * When this device read the request, in Unix seconds by its own clock.
+         */receivedAt: UInt64, state: DeviceLinkAttemptStateFfi) {
+        self.attemptId = attemptId
+        self.receivedAt = receivedAt
+        self.state = state
+    }
+}
+
+#if compiler(>=6)
+extension DeviceLinkAttemptFfi: Sendable {}
+#endif
+
+
+extension DeviceLinkAttemptFfi: Equatable, Hashable {
+    public static func ==(lhs: DeviceLinkAttemptFfi, rhs: DeviceLinkAttemptFfi) -> Bool {
+        if lhs.attemptId != rhs.attemptId {
+            return false
+        }
+        if lhs.receivedAt != rhs.receivedAt {
+            return false
+        }
+        if lhs.state != rhs.state {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(attemptId)
+        hasher.combine(receivedAt)
+        hasher.combine(state)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceLinkAttemptFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceLinkAttemptFfi {
+        return
+            try DeviceLinkAttemptFfi(
+                attemptId: FfiConverterString.read(from: &buf),
+                receivedAt: FfiConverterUInt64.read(from: &buf),
+                state: FfiConverterTypeDeviceLinkAttemptStateFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeviceLinkAttemptFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.attemptId, into: &buf)
+        FfiConverterUInt64.write(value.receivedAt, into: &buf)
+        FfiConverterTypeDeviceLinkAttemptStateFfi.write(value.state, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceLinkAttemptFfi_lift(_ buf: RustBuffer) throws -> DeviceLinkAttemptFfi {
+    return try FfiConverterTypeDeviceLinkAttemptFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceLinkAttemptFfi_lower(_ value: DeviceLinkAttemptFfi) -> RustBuffer {
+    return FfiConverterTypeDeviceLinkAttemptFfi.lower(value)
 }
 
 
@@ -56927,6 +57203,115 @@ extension DeviceGroupMoveStateFfi: Equatable, Hashable {}
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum DeviceLinkAttemptStateFfi {
+
+    /**
+     * Waiting for the code comparison or the user's choice.
+     */
+    case pending
+    /**
+     * This device chose to link it, but the new device has not yet joined
+     * and made its first change in the device group. The link can still fail.
+     */
+    case linking
+    /**
+     * This device linked it, and the new device joined the device group and
+     * made its first change there.
+     */
+    case linked
+    /**
+     * The new device can't join, one device's app must update first, or the
+     * account has no free device slot.
+     */
+    case cannotLink
+    case ended(reason: DeviceLinkEndReasonFfi
+    )
+}
+
+
+#if compiler(>=6)
+extension DeviceLinkAttemptStateFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceLinkAttemptStateFfi: FfiConverterRustBuffer {
+    typealias SwiftType = DeviceLinkAttemptStateFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceLinkAttemptStateFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .pending
+
+        case 2: return .linking
+
+        case 3: return .linked
+
+        case 4: return .cannotLink
+
+        case 5: return .ended(reason: try FfiConverterTypeDeviceLinkEndReasonFfi.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DeviceLinkAttemptStateFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .pending:
+            writeInt(&buf, Int32(1))
+
+
+        case .linking:
+            writeInt(&buf, Int32(2))
+
+
+        case .linked:
+            writeInt(&buf, Int32(3))
+
+
+        case .cannotLink:
+            writeInt(&buf, Int32(4))
+
+
+        case let .ended(reason):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeDeviceLinkEndReasonFfi.write(reason, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceLinkAttemptStateFfi_lift(_ buf: RustBuffer) throws -> DeviceLinkAttemptStateFfi {
+    return try FfiConverterTypeDeviceLinkAttemptStateFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceLinkAttemptStateFfi_lower(_ value: DeviceLinkAttemptStateFfi) -> RustBuffer {
+    return FfiConverterTypeDeviceLinkAttemptStateFfi.lower(value)
+}
+
+
+extension DeviceLinkAttemptStateFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
  * Why a device link attempt ended.
  */
@@ -61941,6 +62326,15 @@ public enum MarmotEventFfi {
     case deviceLinkChanged(accountIdHex: String, accountLabel: String
     )
     /**
+     * Incoming link activity changed: re-read `device_link_activity`. Fires
+     * as soon as the worker has the new activity, before it waits on an
+     * external signer or relay to send its pairing reply, and once each
+     * time the account's worker opens or reconnects. Carries no device,
+     * session or group identities.
+     */
+    case deviceLinkActivityChanged(accountIdHex: String, accountLabel: String
+    )
+    /**
      * `chat_history_imports` answers differently; re-read it. Fires when a
      * held chat's delivery from another of this account's devices arrives,
      * is imported, first fails to fetch, or goes; when imported rows go, as
@@ -62039,13 +62433,16 @@ public struct FfiConverterTypeMarmotEventFfi: FfiConverterRustBuffer {
         case 19: return .deviceLinkChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
-        case 20: return .chatHistoryImportsChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        case 20: return .deviceLinkActivityChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
-        case 21: return .recoveryStatusChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        case 21: return .chatHistoryImportsChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
-        case 22: return .deviceUnlinked(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        case 22: return .recoveryStatusChanged(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
+        )
+
+        case 23: return .deviceUnlinked(accountIdHex: try FfiConverterString.read(from: &buf), accountLabel: try FfiConverterString.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -62186,20 +62583,26 @@ public struct FfiConverterTypeMarmotEventFfi: FfiConverterRustBuffer {
             FfiConverterString.write(accountLabel, into: &buf)
 
 
-        case let .chatHistoryImportsChanged(accountIdHex,accountLabel):
+        case let .deviceLinkActivityChanged(accountIdHex,accountLabel):
             writeInt(&buf, Int32(20))
             FfiConverterString.write(accountIdHex, into: &buf)
             FfiConverterString.write(accountLabel, into: &buf)
 
 
-        case let .recoveryStatusChanged(accountIdHex,accountLabel):
+        case let .chatHistoryImportsChanged(accountIdHex,accountLabel):
             writeInt(&buf, Int32(21))
             FfiConverterString.write(accountIdHex, into: &buf)
             FfiConverterString.write(accountLabel, into: &buf)
 
 
-        case let .deviceUnlinked(accountIdHex,accountLabel):
+        case let .recoveryStatusChanged(accountIdHex,accountLabel):
             writeInt(&buf, Int32(22))
+            FfiConverterString.write(accountIdHex, into: &buf)
+            FfiConverterString.write(accountLabel, into: &buf)
+
+
+        case let .deviceUnlinked(accountIdHex,accountLabel):
+            writeInt(&buf, Int32(23))
             FfiConverterString.write(accountIdHex, into: &buf)
             FfiConverterString.write(accountLabel, into: &buf)
 
@@ -68412,6 +68815,302 @@ extension ReInitSuccessorStatusFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * The surface a reference arrives on. Gates which families decode.
+ */
+
+public enum ReferenceContextFfi {
+
+    /**
+     * Account-id resolution: bare hex keys, plus `npub` and `nprofile`,
+     * each of those bare or `nostr:`-wrapped. A `nostr:`-wrapped hex token
+     * is `Malformed` — hex crosses bare only here — as is every other
+     * family.
+     */
+    case identity
+    /**
+     * Public-event preview resolution: bare or `nostr:`-wrapped hex event
+     * ids, `note`, `nevent` and `naddr`. Identity families are
+     * `UnsupportedFamily`.
+     */
+    case event
+    /**
+     * Message-prose resolution: an explicit reference only — `npub`,
+     * `nprofile`, `note`, `nevent` or `naddr`, optionally `nostr:`-wrapped.
+     * Hex is ambiguous in prose (a bare 32 bytes is both an event id
+     * and a public key), so bare or wrapped it stays `Malformed`.
+     */
+    case prose
+}
+
+
+#if compiler(>=6)
+extension ReferenceContextFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceContextFfi: FfiConverterRustBuffer {
+    typealias SwiftType = ReferenceContextFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceContextFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .identity
+
+        case 2: return .event
+
+        case 3: return .prose
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ReferenceContextFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .identity:
+            writeInt(&buf, Int32(1))
+
+
+        case .event:
+            writeInt(&buf, Int32(2))
+
+
+        case .prose:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceContextFfi_lift(_ buf: RustBuffer) throws -> ReferenceContextFfi {
+    return try FfiConverterTypeReferenceContextFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceContextFfi_lower(_ value: ReferenceContextFfi) -> RustBuffer {
+    return FfiConverterTypeReferenceContextFfi.lower(value)
+}
+
+
+extension ReferenceContextFfi: Equatable, Hashable {}
+
+
+
+
+
+
+
+/**
+ * Bounded decode failure, mirroring the shared decoder. Carries no input
+ * echo and no position data.
+ */
+public enum ReferenceDecodeErrorFfi: Swift.Error {
+
+
+
+    /**
+     * Empty input, a length over the context's budget, or a token that does
+     * not parse as any reference shape the context could accept.
+     */
+    case Malformed
+    /**
+     * A well-formed reference whose family this context does not accept.
+     */
+    case UnsupportedFamily
+    /**
+     * A secret-key reference (`nsec`). Never resolved on any context.
+     */
+    case SecretRejected
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceDecodeErrorFfi: FfiConverterRustBuffer {
+    typealias SwiftType = ReferenceDecodeErrorFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceDecodeErrorFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .Malformed
+        case 2: return .UnsupportedFamily
+        case 3: return .SecretRejected
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ReferenceDecodeErrorFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+
+        case .Malformed:
+            writeInt(&buf, Int32(1))
+
+
+        case .UnsupportedFamily:
+            writeInt(&buf, Int32(2))
+
+
+        case .SecretRejected:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceDecodeErrorFfi_lift(_ buf: RustBuffer) throws -> ReferenceDecodeErrorFfi {
+    return try FfiConverterTypeReferenceDecodeErrorFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceDecodeErrorFfi_lower(_ value: ReferenceDecodeErrorFfi) -> RustBuffer {
+    return FfiConverterTypeReferenceDecodeErrorFfi.lower(value)
+}
+
+
+extension ReferenceDecodeErrorFfi: Equatable, Hashable {}
+
+
+
+
+extension ReferenceDecodeErrorFfi: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * The target a reference resolves to. Keys and event ids cross the boundary
+ * as lowercase hex; a coordinate carries the kind as its integer value.
+ */
+
+public enum ReferenceTargetFfi {
+
+    /**
+     * The public key an `npub`/`nprofile` names, lowercase hex.
+     */
+    case identity(publicKeyHex: String
+    )
+    /**
+     * The event id a bare hex id, `note` or `nevent` names, lowercase hex.
+     */
+    case event(eventIdHex: String
+    )
+    /**
+     * The `(kind, author, d)` coordinate an `naddr` names.
+     */
+    case coordinate(kind: UInt16, authorHex: String, d: String
+    )
+}
+
+
+#if compiler(>=6)
+extension ReferenceTargetFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceTargetFfi: FfiConverterRustBuffer {
+    typealias SwiftType = ReferenceTargetFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceTargetFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .identity(publicKeyHex: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .event(eventIdHex: try FfiConverterString.read(from: &buf)
+        )
+
+        case 3: return .coordinate(kind: try FfiConverterUInt16.read(from: &buf), authorHex: try FfiConverterString.read(from: &buf), d: try FfiConverterString.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ReferenceTargetFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .identity(publicKeyHex):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(publicKeyHex, into: &buf)
+
+
+        case let .event(eventIdHex):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(eventIdHex, into: &buf)
+
+
+        case let .coordinate(kind,authorHex,d):
+            writeInt(&buf, Int32(3))
+            FfiConverterUInt16.write(kind, into: &buf)
+            FfiConverterString.write(authorHex, into: &buf)
+            FfiConverterString.write(d, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceTargetFfi_lift(_ buf: RustBuffer) throws -> ReferenceTargetFfi {
+    return try FfiConverterTypeReferenceTargetFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceTargetFfi_lower(_ value: ReferenceTargetFfi) -> RustBuffer {
+    return FfiConverterTypeReferenceTargetFfi.lower(value)
+}
+
+
+extension ReferenceTargetFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Stable relay-policy result for settings and remediation UI.
  */
 
@@ -73403,6 +74102,30 @@ fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceTypeDeviceLinkAttemptFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [DeviceLinkAttemptFfi]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceTypeDeviceLinkAttemptFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceTypeDeviceLinkAttemptFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionSequenceTypeRelayLivenessFfi: FfiConverterRustBuffer {
     typealias SwiftType = [RelayLivenessFfi]?
 
@@ -74619,6 +75342,31 @@ fileprivate struct FfiConverterSequenceTypeDeviceGroupMoveViewFfi: FfiConverterR
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDeviceGroupMoveViewFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDeviceLinkAttemptFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [DeviceLinkAttemptFfi]
+
+    public static func write(_ value: [DeviceLinkAttemptFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDeviceLinkAttemptFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DeviceLinkAttemptFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DeviceLinkAttemptFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDeviceLinkAttemptFfi.read(from: &buf))
         }
         return seq
     }
@@ -76957,6 +77705,18 @@ fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: In
     }
 }
 /**
+ * Decode one Nostr reference token for one context. `ReferenceContextFfi`
+ * documents the accepted families and the bounded failure per context.
+ */
+public func decodeReference(reference: String, context: ReferenceContextFfi)throws  -> DecodedReferenceFfi  {
+    return try  FfiConverterTypeDecodedReferenceFfi_lift(try rustCallWithError(FfiConverterTypeReferenceDecodeErrorFfi_lift) {
+    uniffi_marmot_uniffi_fn_func_decode_reference(
+        FfiConverterString.lower(reference),
+        FfiConverterTypeReferenceContextFfi_lower(context),$0
+    )
+})
+}
+/**
  * No deployment services: every list empty, every option unset, and the
  * neutral keychain service `org.marmot-protocol.mdk`. With no media servers
  * new groups are text-only; with no image servers group images can't load
@@ -77038,6 +77798,9 @@ private let initializationResult: InitializationResult = {
     let scaffolding_contract_version = ffi_marmot_uniffi_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_func_decode_reference() != 26323) {
+        return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_func_marmot_deployment_neutral() != 64004) {
         return InitializationResult.apiChecksumMismatch
@@ -77318,6 +78081,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_begin_network_class_update() != 49388) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_begin_nip46_onboarding() != 59364) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_begin_onboarding() != 30241) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -77511,6 +78277,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_demote_admin_detailed() != 49488) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_device_link_activity() != 32026) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_device_link_snapshot() != 33425) {

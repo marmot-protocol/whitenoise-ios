@@ -50,13 +50,15 @@ nonisolated enum TimelineDatePinning {
         orderedHeaderIDs: [String],
         positions: [String: Position],
         topRowHeaderID: String? = nil,
+        indexByHeaderID: [String: Int]? = nil,
         dayForHeader: (String) -> Date? = { _ in nil }
     ) -> Presentation? {
         if let first = orderedHeaderIDs.first, positions[first]?.isInline == true { return nil }
 
         // Protocol order can revisit a calendar day; choose a row, not max(date).
         let passed: Int?
-        if let topRowHeaderID, let current = orderedHeaderIDs.firstIndex(of: topRowHeaderID) {
+        if let topRowHeaderID,
+           let current = indexByHeaderID?[topRowHeaderID] ?? orderedHeaderIDs.firstIndex(of: topRowHeaderID) {
             // That day's own header is above the viewport unless it reports being on screen.
             let isAbove = positions[topRowHeaderID].map { $0 == .passed } ?? true
             passed = isAbove ? current : (current > 0 ? current - 1 : nil)

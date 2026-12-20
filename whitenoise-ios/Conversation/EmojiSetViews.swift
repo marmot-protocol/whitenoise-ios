@@ -17,25 +17,42 @@ struct EmojiSetImage<Placeholder: View>: View {
     let pointSize: CGFloat
     @ViewBuilder let placeholder: () -> Placeholder
 
-    @State private var image: UIImage?
-    @State private var failed = false
+    @State private var loaded: (id: LoadID, image: UIImage)?
+    @State private var failed: Attempt?
+    @State private var retryCount = 0
+    @State private var retryScope: EmojiSetScope?
 
     private struct LoadID: Equatable {
         let source: EmojiSetImageStore.Source
         let pixelSize: Int
-        let hasStore: Bool
+        let storeID: ObjectIdentifier?
+        let accountRef: String?
+    }
+
+    private struct Attempt: Equatable {
+        let id: LoadID
+        let retryCount: Int
     }
 
     var body: some View {
+        let size = pixelSize
+        // Resuming the same preview must not contact its host again.
+        let id = LoadID(source: source, pixelSize: size, storeID: store.map(ObjectIdentifier.init),
+                        accountRef: store?.currentScope?.accountRef)
+        let attempt = Attempt(id: id, retryCount: retryCount)
+        let retained = loaded?.id == id ? loaded?.image : nil
+        let display = retained ?? store?.cachedImageIfSynced(source, pixelSize: size)
         Group {
-            if let image {
-                Image(uiImage: image)
+            if let display {
+                Image(uiImage: display)
                     .resizable()
                     .scaledToFit()
                     .frame(width: pointSize, height: pointSize)
-            } else if failed, case .preview = source {
+            } else if failed == attempt, case .preview = source {
                 Button {
-                    Task { await load(retry: true) }
+                    guard let scope = store?.currentScope, scope.accountRef == id.accountRef else { return }
+                    retryScope = scope
+                    retryCount &+= 1
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .foregroundStyle(.secondary)
@@ -47,8 +64,8 @@ struct EmojiSetImage<Placeholder: View>: View {
                 placeholder()
             }
         }
-        .task(id: LoadID(source: source, pixelSize: pixelSize, hasStore: store != nil)) {
-            await load(retry: false)
+        .task(id: attempt) {
+            await load(attempt)
         }
     }
 
@@ -56,19 +73,32 @@ struct EmojiSetImage<Placeholder: View>: View {
         CustomEmojiInlineMetrics.pixelSize(pointSize: pointSize, scale: displayScale)
     }
 
-    private func load(retry: Bool) async {
-        guard let store else { return }
-        if let cached = store.cached(source, pixelSize: pixelSize) {
-            image = cached
+    private func load(_ attempt: Attempt) async {
+        let id = attempt.id
+        guard !Task.isCancelled, retryCount == attempt.retryCount,
+              let store, let scope = store.currentScope, scope.accountRef == id.accountRef else { return }
+        if loaded?.id == id { return }
+        // Only a new tap for this exact failed preview can clear the store's failure.
+        let retry = failed?.id == id && failed != attempt
+        if retry, retryScope != scope {
+            failed = attempt
             return
         }
-        failed = false
-        let loaded = retry
-            ? await store.retry(source, pixelSize: pixelSize, scale: displayScale)
-            : await store.image(for: source, pixelSize: pixelSize, scale: displayScale)
-        guard !Task.isCancelled else { return }
-        image = loaded
-        failed = loaded == nil
+        if failed != nil { failed = nil }
+        if let cached = store.cached(id.source, pixelSize: id.pixelSize) {
+            loaded = (id, cached)
+            return
+        }
+        if loaded != nil { loaded = nil }
+        let image = retry
+            ? await store.retry(id.source, pixelSize: id.pixelSize, scale: displayScale)
+            : await store.image(for: id.source, pixelSize: id.pixelSize, scale: displayScale)
+        guard !Task.isCancelled, retryCount == attempt.retryCount, store.currentScope?.accountRef == id.accountRef else { return }
+        if store.currentScope == scope, let image {
+            loaded = (id, image)
+        } else {
+            failed = attempt
+        }
     }
 }
 

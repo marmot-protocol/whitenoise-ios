@@ -26,12 +26,60 @@ struct RecipientRow<Trailing: View>: View {
     }
 
     var body: some View {
+        let knownName = appState.knownDisplayName(forAccountIdHex: accountIdHex)
+            ?? IdentityPresentation.knownName(
+                profile: profileOverride,
+                projectedName: nil,
+                localAccountLabel: nil
+            )
+        let resolved = IdentityPresentation.resolve(
+            accountIdHex: accountIdHex,
+            knownName: knownName
+        )
+        let avatarURL = appState.avatarURL(forAccountIdHex: accountIdHex)
+            ?? ContentSanitizer.imageURL(profileOverride?.picture)
+
+        HStack(spacing: 12) {
+            RecipientRowContent(
+                accountIdHex: accountIdHex,
+                displayName: resolved.text,
+                searchContextLabel: searchContextLabel,
+                subtitleNpub: resolved.subtitleNpub(accountIdHex: accountIdHex),
+                avatarURL: avatarURL
+            )
+            .equatable()
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var searchContextLabel: String? {
+        switch searchContext {
+        case .youFollow:
+            L10n.string("You follow")
+        case .searchResult:
+            L10n.string("Search result")
+        case nil:
+            nil
+        }
+    }
+}
+
+private struct RecipientRowContent: View, Equatable {
+    let accountIdHex: String
+    let displayName: String
+    let searchContextLabel: String?
+    let subtitleNpub: String?
+    let avatarURL: URL?
+
+    var body: some View {
         HStack(spacing: 12) {
             AvatarBubble(
                 seed: accountIdHex,
                 title: displayName,
-                pictureURL: appState.avatarURL(forAccountIdHex: accountIdHex)
-                    ?? ContentSanitizer.imageURL(profileOverride?.picture)
+                pictureURL: avatarURL
             )
             .frame(width: 44, height: 44)
 
@@ -45,48 +93,13 @@ struct RecipientRow<Trailing: View>: View {
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                 }
-                if let npub {
-                    Text(npub)
+                if let subtitleNpub {
+                    Text(subtitleNpub)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
-            Spacer(minLength: 8)
-            trailing
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var npub: String? {
-        IdentityPresentation.subtitleNpub(
-            accountIdHex: accountIdHex,
-            knownName: knownName
-        )
-    }
-
-    private var displayName: String {
-        IdentityPresentation.text(accountIdHex: accountIdHex, knownName: knownName)
-    }
-
-    private var knownName: String? {
-        appState.knownDisplayName(forAccountIdHex: accountIdHex)
-            ?? IdentityPresentation.knownName(
-                profile: profileOverride,
-                projectedName: nil,
-                localAccountLabel: nil
-            )
-    }
-
-    private var searchContextLabel: String? {
-        switch searchContext {
-        case .youFollow:
-            L10n.string("You follow")
-        case .searchResult:
-            L10n.string("Search result")
-        case nil:
-            nil
         }
     }
 }

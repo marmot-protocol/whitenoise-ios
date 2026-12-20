@@ -300,4 +300,42 @@ struct EmojiSetLibraryTests {
         harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(images.cached(stored, pixelSize: 40) == nil)
     }
+
+    @Test func isInstalledNotifiesObserversBeforeFirstLoadAndRespectsScope() async {
+        let harness = Harness()
+        let mine = harness.installedSets[0].coordinate
+        let changed = Mutex(0)
+        withObservationTracking {
+            #expect(!harness.library.isInstalled(mine))
+        } onChange: {
+            changed.withLock { $0 += 1 }
+        }
+        await harness.library.loadInstalledIfNeeded()
+        #expect(changed.withLock { $0 } == 1)
+        #expect(harness.library.isInstalled(mine))
+        #expect(harness.library.installedCoordinates == [mine])
+
+        harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
+        #expect(!harness.library.isInstalled(mine))
+    }
+
+    @Test func cachedImageIfSyncedRespectsScopeAndForget() async {
+        let harness = Harness()
+        let images = harness.library.images
+        let first = EmojiSetImageStore.Source.installed(coordinate: "set-a", shortcode: "wave", sha256: hex("aa"))
+        let second = EmojiSetImageStore.Source.installed(coordinate: "set-b", shortcode: "nap", sha256: hex("bb"))
+
+        #expect(images.cachedImageIfSynced(first, pixelSize: 40) == nil)
+        #expect(await images.image(for: first, pixelSize: 40, scale: 2) != nil)
+        #expect(await images.image(for: second, pixelSize: 40, scale: 2) != nil)
+        #expect(images.cachedImageIfSynced(first, pixelSize: 40) != nil)
+        #expect(images.cachedImageIfSynced(second, pixelSize: 40) != nil)
+
+        images.forget(setCoordinate: "set-a")
+        #expect(images.cachedImageIfSynced(first, pixelSize: 40) == nil)
+        #expect(images.cachedImageIfSynced(second, pixelSize: 40) != nil)
+
+        harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
+        #expect(images.cachedImageIfSynced(second, pixelSize: 40) == nil)
+    }
 }
