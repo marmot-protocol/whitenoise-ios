@@ -90,6 +90,8 @@ struct AppStateBootstrapTests {
             context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }
         _ = try await RemoteAvatarImageLoader.image(for: avatarURL, maxPixelSize: 16, scale: 1) { _ in png }
+        let preview = LinkPreviewLoader.Key(accountID: wipedAccount.accountIdHex, url: avatarURL)
+        _ = try await LinkPreviewLoader.image(for: preview) { _ in png }
         let rawGroupKey = GroupAvatarCacheKey.rawData(accountRef: wipedAccount.label, imageHashHex: hex("77"))
         let thumbGroupKey = GroupAvatarCacheKey.thumbnail(
             accountRef: wipedAccount.label,
@@ -108,6 +110,9 @@ struct AppStateBootstrapTests {
         #expect(appState.accounts.contains { $0.accountIdHex == importedSnapshot.accountIdHex })
         #expect(RemoteAvatarImageLoader.cachedImage(for: avatarURL, maxPixelSize: 16) == nil)
         #expect(await RemoteAvatarDiskCache.shared.data(for: avatarURL) == nil)
+        await #expect(throws: URLError(.notConnectedToInternet)) {
+            _ = try await LinkPreviewLoader.image(for: preview) { _ in throw URLError(.notConnectedToInternet) }
+        }
         #expect(await RemoteAvatarDiskCache.groupShared.data(forKey: rawGroupKey) == nil)
         #expect(await RemoteAvatarDiskCache.groupThumbnailShared.data(forKey: thumbGroupKey) == nil)
 
