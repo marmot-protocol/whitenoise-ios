@@ -4933,6 +4933,114 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    @Test func failedPushDisableRollbackRestoresRegistrationAndDrainsBeforeSignOut() async throws {
+        enum ClearFailure: Error, Equatable { case failed }
+
+        let shouldPauseRestore = Mutex(false)
+        let restorePaused = TestLatch()
+        let restoreRelease = TestLatch()
+        let restoreCancelled = TestLatch()
+        defer { restoreRelease.signal() }
+
+        let restoreOperations = NativePushRestoreOperations(
+            listAccounts: { client in
+                if shouldPauseRestore.withLock({ $0 }) {
+                    restorePaused.signal()
+                    await withTaskCancellationHandler {
+                        try? await restoreRelease.wait()
+                    } onCancel: {
+                        restoreCancelled.signal()
+                    }
+                }
+                return try await client.listAccounts()
+            }
+        )
+        let notifications = grantedNotifications()
+        let seeded = try await readyAppStateWithCreatedIdentities(
+            notifications: notifications,
+            nativePushRestoreOperations: restoreOperations
+        )
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        appState.activeAccountRef = account.label
+
+        try await eventually {
+            await appState.notificationSettings(for: account.label)?.nativePushEnabled == true
+                && appState.pendingNotificationDefaults.accountRefs.isEmpty
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+
+        notifications.recordDeviceToken(Data([0xab, 0xcd]))
+        try await eventually {
+            await appState.pushRegistration(for: account.label) != nil
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+
+        let marmot = try #require(appState.client?.marmot)
+        let coordinator = NativePushDisableCoordinator(
+            setNativePushEnabled: { enabled in
+                try await marmot.setNativePushEnabled(accountRef: account.label, enabled: enabled)
+            },
+            clearPushRegistration: {
+                _ = try await marmot.clearPushRegistration(accountRef: account.label)
+                throw ClearFailure.failed
+            },
+            restorePushRegistration: {
+                await appState.notificationCoordinator.restoreNativePushRegistration(host: appState)
+            }
+        )
+
+        // 1. When clear fails after deleting the registration row, rollback restores
+        // both nativePushEnabled and the registration row before disable returns.
+        do {
+            _ = try await coordinator.disable()
+            Issue.record("Expected clearPushRegistration failure")
+        } catch let error as ClearFailure {
+            #expect(error == .failed)
+        }
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == true)
+        #expect(await appState.pushRegistration(for: account.label) != nil)
+
+        // 2. If sign-out starts while rollback restoration is in flight, sign-out
+        // cancels and drains the tracked restoration task before clearing push.
+        shouldPauseRestore.withLock { $0 = true }
+        appState.nativePushRestoreIntents.mark(account.label)
+
+        let disableTask = Task { @MainActor in
+            do {
+                _ = try await coordinator.disable()
+                return false
+            } catch is ClearFailure {
+                return true
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+                return false
+            }
+        }
+        try await restorePaused.wait(timeout: .seconds(5))
+
+        let signOutCompleted = Mutex(false)
+        let signOutTask = Task { @MainActor in
+            let result = await appState.signOut()
+            signOutCompleted.withLock { $0 = true }
+            return result
+        }
+        try await restoreCancelled.wait(timeout: .seconds(5))
+        await Task.yield()
+        #expect(!signOutCompleted.withLock { $0 })
+
+        restoreRelease.signal()
+        let disableThrew = await disableTask.value
+        let signedOut = await signOutTask.value
+
+        #expect(disableThrew)
+        #expect(signedOut)
+        #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+        #expect(await appState.pushRegistration(for: account.label) == nil)
+
+        await stopReadyRuntime(appState)
+    }
+
     /// Suspension closes storage before draining account exit. Sign-out and
     /// wipe must therefore keep one captured client across awaits; re-reading
     /// the former non-optional AppState handle here was a fatal-error race.

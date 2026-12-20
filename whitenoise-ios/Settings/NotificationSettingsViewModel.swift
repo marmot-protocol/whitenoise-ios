@@ -373,8 +373,21 @@ final class NotificationSettingsViewModel {
             Haptics.success()
         } catch {
             let updatedAuthorizationStatus = await appState.notificationAuthorizationStatus()
+            let updatedSettings: NotificationSettingsFfi?
+            let updatedRegistration: PushRegistrationFfi?
+            if !enabled, let accountRef {
+                updatedSettings = await appState.notificationSettings(for: accountRef)
+                updatedRegistration = await appState.pushRegistration(for: accountRef)
+            } else {
+                updatedSettings = nil
+                updatedRegistration = nil
+            }
             guard canApplyActionResult(startedFor: accountRef, using: appState) else { return }
             applyAuthorizationStatus(updatedAuthorizationStatus)
+            if !enabled, let updatedSettings {
+                settings = updatedSettings
+                registration = updatedRegistration
+            }
             Haptics.error()
             actionErrors[.nativePush] = ActionFailure(error)
         }
