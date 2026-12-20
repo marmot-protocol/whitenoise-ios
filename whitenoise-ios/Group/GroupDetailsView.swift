@@ -901,7 +901,7 @@ struct GroupDetailsView: View {
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            if let notice = retentionPresentation.deletionNotice {
+                            if let notice = retentionPresentation.timerNotice {
                                 Text(notice)
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
