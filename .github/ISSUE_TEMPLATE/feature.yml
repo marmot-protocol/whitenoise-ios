@@ -1,0 +1,68 @@
+name: Feature request
+description: Propose a new capability or UX improvement in White Noise iOS
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues in this repository are public.** Before requesting a feature, please review the [Living Product Constitution](https://github.com/marmot-protocol/mdk/blob/master/docs/product-constitution.md) and [App Core Boundary](https://github.com/marmot-protocol/mdk/blob/master/docs/marmot-architecture/overview/app-core-boundary.md). For suspected vulnerabilities, use [GitHub private vulnerability reporting](https://github.com/marmot-protocol/whitenoise-ios/security/advisories/new).
+  - type: markdown
+    attributes:
+      value: |
+        <details>
+        <summary>Agent filing guidance</summary>
+
+        Before filing an agent-researched proposal, read [AGENTS.md](https://github.com/marmot-protocol/whitenoise-ios/blob/develop/AGENTS.md) and [docs/product-constitution.md](https://github.com/marmot-protocol/mdk/blob/master/docs/product-constitution.md). Put a concise analysis in **Context and alternatives** below; this guidance is not included in the submitted issue body.
+
+        - [ ] Confirm iOS vs. MDK ownership so shared product state/rules live in MDK rather than a duplicate iOS store.
+        - [ ] Search open and closed issues and PRs for prior art or existing scope.
+        - [ ] State concrete observable acceptance criteria and smaller alternatives considered.
+
+        Ordinary reporters can submit their request without completing this investigation.
+
+        </details>
+  - type: textarea
+    id: need
+    attributes:
+      label: Problem or user need
+      description: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe the expected user-visible behavior and acceptance criteria.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Product area
+      options:
+        - Conversations
+        - Media
+        - Notifications (NSE / push)
+        - Groups
+        - Profiles & identity
+        - Search
+        - Accessibility
+        - Performance & reliability
+        - Security & privacy
+        - Settings
+        - Release & tooling
+        - Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and alternatives
+      description: Link related issues, MDK prerequisites, or alternatives considered.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched open and closed issues for the same request.
+          required: true
