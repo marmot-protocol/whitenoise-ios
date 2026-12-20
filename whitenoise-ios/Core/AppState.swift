@@ -1015,31 +1015,48 @@ final class AppState {
 
     @discardableResult
     func setLocalNotificationsEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi {
-        let accountRef = activeAccountRef
-        if let accountRef { await cancelDefaultNotificationFollowup(for: accountRef) }
-        let settings = try await notificationCoordinator.setLocalNotificationsEnabled(enabled, host: self)
-        if let accountRef { pendingNotificationDefaults.clear(accountRef) }
-        return settings
+        guard let accountRef = activeAccountRef else {
+            throw NotificationSettingsActionError.noActiveAccount
+        }
+        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
+            await cancelDefaultNotificationFollowup(for: accountRef)
+            guard activeAccountRef == accountRef else { throw CancellationError() }
+            let settings = try await notificationCoordinator.setLocalNotificationsEnabled(
+                enabled,
+                accountRef: accountRef,
+                host: self
+            )
+            pendingNotificationDefaults.clear(accountRef)
+            return settings
+        }
     }
 
     @discardableResult
     func setNativePushEnabled(_ enabled: Bool) async throws -> NotificationSettingsFfi {
-        let accountRef = activeAccountRef
-        if let accountRef { await cancelDefaultNotificationFollowup(for: accountRef) }
-        // A disable supersedes a pending restore/default before it writes; an enable clears it once it succeeds.
-        if !enabled, let accountRef {
-            nativePushRestoreIntents.clear(accountRef)
-            pendingNotificationDefaults.clear(accountRef)
+        guard let accountRef = activeAccountRef else {
+            throw NotificationSettingsActionError.noActiveAccount
         }
-        let settings = try await notificationCoordinator.setNativePushEnabled(enabled, host: self)
-        if enabled, let accountRef {
-            nativePushRestoreIntents.clear(accountRef)
-            pendingNotificationDefaults.clear(accountRef)
+        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
+            await cancelDefaultNotificationFollowup(for: accountRef)
+            guard activeAccountRef == accountRef else { throw CancellationError() }
+            // A disable supersedes a pending restore/default before it writes; an enable clears it once it succeeds.
+            if !enabled {
+                nativePushRestoreIntents.clear(accountRef)
+                pendingNotificationDefaults.clear(accountRef)
+            }
+            let settings = try await notificationCoordinator.setNativePushEnabled(
+                enabled,
+                accountRef: accountRef,
+                host: self
+            )
+            if enabled {
+                nativePushRestoreIntents.clear(accountRef)
+                pendingNotificationDefaults.clear(accountRef)
+            }
+            return settings
         }
-        return settings
     }
 
-    @discardableResult
     private func enableNotificationsByDefault(for accountRef: String) async -> Bool {
         await notificationCoordinator.enableNotificationsByDefault(for: accountRef, host: self)
     }
@@ -1185,9 +1202,9 @@ final class AppState {
             return false
         }
 
+        pendingNotificationDefaults.clear(signingOut)
         // Keep any pending restore intent across a reversible sign-out so
         // signing back in restores the pre-sign-out Native Push preference.
-        pendingNotificationDefaults.clear(signingOut)
         let failures = await completeSignOut(
             removedRef: signingOut,
             removedAccountIdHex: signingOutAccountIdHex,
@@ -2673,6 +2690,7 @@ final class AppState {
 
     @ObservationIgnored private var foregroundMutationFollowupTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var defaultNotificationFollowupIDs: [String: UUID] = [:]
+    @ObservationIgnored private var explicitNotificationMutationCounts: [String: Int] = [:]
 
     private func scheduleNewIdentityMaintenance(_ summary: AccountSummaryFfi) {
         scheduleForegroundMutationFollowup { [weak self] _ in
@@ -2685,7 +2703,6 @@ final class AppState {
         scheduleDefaultNotificationsIfNeeded(for: summary.label)
     }
 
-    @MainActor
     func resumePendingNotificationDefaultsIfNeeded() {
         guard !blocksAccountWork, !isSigningOut, phase == .ready else { return }
         for accountRef in pendingNotificationDefaults.accountRefs.sorted() {
@@ -2698,12 +2715,10 @@ final class AppState {
         }
     }
 
-    @MainActor
     private func scheduleDefaultNotificationsIfNeeded(for accountRef: String) {
-        if let existingID = defaultNotificationFollowupIDs[accountRef],
-           foregroundMutationFollowupTasks[existingID] != nil {
-            return
-        }
+        guard explicitNotificationMutationCounts[accountRef, default: 0] == 0,
+              defaultNotificationFollowupIDs[accountRef] == nil
+        else { return }
         guard let id = scheduleForegroundMutationFollowup(operation: { [weak self] _ in
             guard let self else { return }
             let completed = await self.enableNotificationsByDefault(for: accountRef)
@@ -2716,13 +2731,28 @@ final class AppState {
         defaultNotificationFollowupIDs[accountRef] = id
     }
 
-    @MainActor
     private func cancelDefaultNotificationFollowup(for accountRef: String) async {
-        guard let id = defaultNotificationFollowupIDs.removeValue(forKey: accountRef),
+        guard let id = defaultNotificationFollowupIDs[accountRef],
               let task = foregroundMutationFollowupTasks[id]
         else { return }
         task.cancel()
         await task.value
+    }
+
+    private func withDefaultNotificationSchedulingSuspended<T>(
+        for accountRef: String,
+        operation: () async throws -> T
+    ) async rethrows -> T {
+        explicitNotificationMutationCounts[accountRef, default: 0] += 1
+        defer {
+            let remaining = (explicitNotificationMutationCounts[accountRef] ?? 1) - 1
+            if remaining > 0 {
+                explicitNotificationMutationCounts[accountRef] = remaining
+            } else {
+                explicitNotificationMutationCounts.removeValue(forKey: accountRef)
+            }
+        }
+        return try await operation()
     }
 
     func prewarmGroupMemberKeyPackages(

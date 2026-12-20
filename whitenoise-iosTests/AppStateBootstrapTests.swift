@@ -2378,9 +2378,172 @@ struct AppStateBootstrapTests {
                 let settings = await appState.notificationSettings(for: account.label)
                 return settings?.localNotificationsEnabled == true
                     && settings?.nativePushEnabled == true
+                    && appState.pendingNotificationDefaults.accountRefs.isEmpty
             }
-            #expect(appState.pendingNotificationDefaults.accountRefs.isEmpty)
 
+            await appState.signOut()
+            await stopReadyRuntime(appState)
+        }
+    }
+
+    @Test func createIdentityResumesDefaultNotificationsAfterColdRelaunch() async throws {
+        try await notificationDefaultsTestGate.withLock {
+            let firstPromptEntered = TestLatch()
+            let firstPromptHold = TestLatch()
+            let firstPromptCancelled = TestLatch()
+            var client: MarmotClient? = try ownedTestClient()
+            let rootPath = client!.rootPath
+            let relayUrls = client!.relayUrls
+            let initialNotifications = AppNotifications(
+                requestAuthorizationHandler: {
+                    firstPromptEntered.signal()
+                    try await withTaskCancellationHandler {
+                        try await firstPromptHold.wait()
+                    } onCancel: {
+                        firstPromptCancelled.signal()
+                        firstPromptHold.signal()
+                    }
+                    try Task.checkCancellation()
+                    return true
+                },
+                authorizationStatusProvider: { .authorized },
+                remoteNotificationRegistrar: {}
+            )
+            let appState = try ownedAppState(
+                client: client!,
+                notifications: initialNotifications,
+                accountDefaults: accountDefaults
+            )
+            await appState.bootstrap()
+
+            let account = try await appState.createIdentity()
+            try await firstPromptEntered.wait()
+
+            await appState.startRuntimeSuspension().value
+            #expect(firstPromptCancelled.isSignalled)
+            #expect(appState.pendingNotificationDefaults.accountRefs == [account.label])
+            client = nil
+
+            let relaunchedPromptEntered = TestLatch()
+            let relaunchedNotifications = grantedNotifications(
+                onAuthorizationRequest: { relaunchedPromptEntered.signal() }
+            )
+            let reborn = try ownedAppState(
+                client: try reopenedClient(rootPath: rootPath, relayUrls: relayUrls),
+                notifications: relaunchedNotifications,
+                accountDefaults: accountDefaults
+            )
+            await reborn.bootstrap()
+
+            try await relaunchedPromptEntered.wait()
+            try await eventually {
+                let settings = await reborn.notificationSettings(for: account.label)
+                return settings?.localNotificationsEnabled == true
+                    && settings?.nativePushEnabled == true
+                    && reborn.pendingNotificationDefaults.accountRefs.isEmpty
+            }
+
+            // A wipe clears any pending default-setup intent for the removed profile.
+            reborn.pendingNotificationDefaults.mark(account.label)
+            #expect(await reborn.signOutAndWipeActiveAccount())
+            #expect(reborn.pendingNotificationDefaults.accountRefs.isEmpty)
+
+            await stopReadyRuntime(reborn)
+        }
+    }
+
+    @Test func explicitPushDisableCancelsDefaultsAndBlocksForegroundResumeDuringDrain() async throws {
+        try await notificationDefaultsTestGate.withLock {
+            let promptEntered = TestLatch()
+            let promptCancelled = TestLatch()
+            let drainRelease = TestLatch()
+            let requestCount = Mutex(0)
+            let notifications = AppNotifications(
+                requestAuthorizationHandler: {
+                    requestCount.withLock { $0 += 1 }
+                    promptEntered.signal()
+                    await withTaskCancellationHandler {
+                        await drainRelease.hold()
+                    } onCancel: {
+                        promptCancelled.signal()
+                    }
+                    try Task.checkCancellation()
+                    return true
+                },
+                authorizationStatusProvider: { .authorized },
+                remoteNotificationRegistrar: {}
+            )
+            let appState = try testAppState(notifications: notifications)
+            await appState.bootstrap()
+
+            let account = try await appState.createIdentity()
+            try await promptEntered.wait()
+
+            // Hold the defaults task across cancellation so a foreground resume
+            // arrives while the explicit disable is draining it.
+            let disable = Task { @MainActor in
+                try await appState.setNativePushEnabled(false)
+            }
+            try await promptCancelled.wait()
+
+            appState.resumePendingNotificationDefaultsIfNeeded()
+            await Task.yield()
+            #expect(requestCount.withLock { $0 } == 1)
+
+            drainRelease.signal()
+            let settings = try await disable.value
+
+            #expect(!settings.nativePushEnabled)
+            #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
+            #expect(appState.pendingNotificationDefaults.accountRefs.isEmpty)
+            #expect(requestCount.withLock { $0 } == 1)
+
+            await appState.signOut()
+            await stopReadyRuntime(appState)
+        }
+    }
+
+    @Test func settingsMutationAbortsWhenActiveProfileSwitchesDuringDefaultsDrain() async throws {
+        try await notificationDefaultsTestGate.withLock {
+            let promptEntered = TestLatch()
+            let promptCancelled = TestLatch()
+            let drainRelease = TestLatch()
+            let notifications = AppNotifications(
+                requestAuthorizationHandler: {
+                    promptEntered.signal()
+                    await withTaskCancellationHandler {
+                        await drainRelease.hold()
+                    } onCancel: {
+                        promptCancelled.signal()
+                    }
+                    try Task.checkCancellation()
+                    return true
+                },
+                authorizationStatusProvider: { .authorized },
+                remoteNotificationRegistrar: {}
+            )
+            let appState = try testAppState(notifications: notifications)
+            await appState.bootstrap()
+
+            let account = try await appState.createIdentity()
+            try await promptEntered.wait()
+
+            let mutation = Task { @MainActor in
+                try await appState.setLocalNotificationsEnabled(false)
+            }
+            try await promptCancelled.wait()
+
+            // Switch away while the explicit setter is still draining defaults.
+            appState.activeAccountRef = "other-account"
+            drainRelease.signal()
+
+            await #expect(throws: CancellationError.self) {
+                _ = try await mutation.value
+            }
+            #expect(appState.pendingNotificationDefaults.accountRefs == [account.label])
+            #expect(await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == true)
+
+            appState.activeAccountRef = account.label
             await appState.signOut()
             await stopReadyRuntime(appState)
         }

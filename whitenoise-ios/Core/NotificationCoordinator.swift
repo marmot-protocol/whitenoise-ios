@@ -476,9 +476,10 @@ final class NotificationCoordinator {
     @discardableResult
     func setLocalNotificationsEnabled(
         _ enabled: Bool,
+        accountRef: String? = nil,
         host: NotificationCoordinatorHost
     ) async throws -> NotificationSettingsFfi {
-        guard let accountRef = host.activeAccountRef else {
+        guard let accountRef = accountRef ?? host.activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
         if enabled {
@@ -492,10 +493,11 @@ final class NotificationCoordinator {
     @discardableResult
     func setNativePushEnabled(
         _ enabled: Bool,
+        accountRef: String? = nil,
         host: NotificationCoordinatorHost
     ) async throws -> NotificationSettingsFfi {
         Self.tracePushToggle(enabled ? "enable.begin" : "disable.begin")
-        guard let accountRef = host.activeAccountRef else {
+        guard let accountRef = accountRef ?? host.activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
 
