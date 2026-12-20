@@ -285,8 +285,12 @@ struct OfficialAccountSurfaceTests {
         #expect(!namedGroupItem.isOfficialAccount)
     }
 
-    @Test func conversationHeaderBadgeClearsWhenSwitchingToImpersonatorGroupOrAnotherAccount() {
+    @Test func conversationHeaderBadgeClearsWhenSwitchingToImpersonatorGroupOrAnotherAccount() throws {
         let appState = AppState.test()
+        let suiteName = "OfficialAccountHeaderTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        appState.profileStore.contactNicknameDefaults = defaults
         let firstAccount = accountSummary("account-1", byte: "11")
         let secondAccount = accountSummary("account-2", byte: "22")
         appState.accountStore.accounts = [firstAccount, secondAccount]
@@ -362,8 +366,13 @@ struct OfficialAccountSurfaceTests {
         #expect(!impersonatorVM.isOfficialDirectChat)
     }
 
-    @Test func windowHeaderUpdateKeepsBadgeAndTitleConsistentBeforeGroupRecordCatchesUp() {
+    @Test func windowHeaderUpdateKeepsBadgeAndTitleConsistentBeforeGroupRecordCatchesUp() throws {
         let appState = AppState.test()
+        let suiteName = "OfficialAccountWindowTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        appState.profileStore.contactNicknameDefaults = defaults
+
         let account = accountSummary("account-1", byte: "11")
         appState.accountStore.accounts = [account]
         appState.activeAccountRef = account.label
@@ -376,6 +385,8 @@ struct OfficialAccountSurfaceTests {
             initialOtherMember: OfficialAccount.whiteNoiseHex,
             initialMemberCount: 2
         )
+        // Pre-snapshot fallback preserves legitimate pre-load official DM badge.
+        #expect(viewModel.windowHeader == nil)
         #expect(viewModel.isOfficialDirectChat)
 
         // Peer-titled 2-member window snapshot (profile or fallback) keeps the Official badge.
@@ -389,6 +400,11 @@ struct OfficialAccountSurfaceTests {
             #expect(viewModel.isOfficialDirectChat)
         }
 
+        // Local nicknames in the isolated suite alter only the displayed title, never badge eligibility.
+        appState.setContactNickname("Support Desk", forAccountIdHex: OfficialAccount.whiteNoiseHex)
+        #expect(viewModel.displayTitle == "Support Desk")
+        #expect(viewModel.isOfficialDirectChat)
+
         // If the 2-member chat is renamed and the window snapshot lands before `group` catches up
         // (`viewModel.group.name` is still empty), the title and badge stay consistent: no badge.
         var renamedSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "Team Sync")
@@ -399,6 +415,18 @@ struct OfficialAccountSurfaceTests {
         #expect(viewModel.group.name.isEmpty)
         #expect(viewModel.displayTitle == "Team Sync")
         #expect(!viewModel.isOfficialDirectChat)
+
+        // Transitioning directly from a pre-snapshot unnamed 2-member record to an ineligible
+        // authoritative window snapshot (renamed group or unavailable conversation) clears the badge.
+        let transitioningVM = ConversationViewModel(
+            appState: appState,
+            group: unnamedDmRecord,
+            initialOtherMember: OfficialAccount.whiteNoiseHex,
+            initialMemberCount: 2
+        )
+        #expect(transitioningVM.isOfficialDirectChat)
+        transitioningVM.installConversationWindow(renamedSnapshot)
+        #expect(!transitioningVM.isOfficialDirectChat)
 
         // Expanding beyond 2 members clears the badge immediately from the window snapshot.
         var expandedSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "White Noise")
@@ -417,12 +445,16 @@ struct OfficialAccountSurfaceTests {
         viewModel.installConversationWindow(unavailableSnapshot)
         #expect(!viewModel.isOfficialDirectChat)
 
-        // Impersonator peer IDs never match even with a peer-titled 2-member window snapshot.
+        // Impersonator peer IDs never match even with a peer-titled 2-member window snapshot
+        // and a matching local nickname.
+        let impersonatorHex = hex("ee")
+        appState.setContactNickname("White Noise", forAccountIdHex: impersonatorHex)
         var impersonatorSnapshot = conversationWindowSnapshot(groupIdHex: dmGroupID, title: "White Noise")
         impersonatorSnapshot.header.memberCount = 2
         impersonatorSnapshot.header.selected.titleSource = .peerProfile
-        impersonatorSnapshot.header.selected.peerId = hex("ee")
+        impersonatorSnapshot.header.selected.peerId = impersonatorHex
         viewModel.installConversationWindow(impersonatorSnapshot)
+        #expect(viewModel.displayTitle == "White Noise")
         #expect(!viewModel.isOfficialDirectChat)
     }
 }
@@ -445,7 +477,7 @@ struct OfficialAccountBadgeAppearanceTests {
         #expect(OfficialAccountBadge.accessibilityLabel != L10n.string("Verified address"))
     }
 
-    @Test func badgeAndHeadersRenderAcrossLightDarkAndAccessibilityDynamicType() {
+    @Test func badgeAndHeadersRenderAcrossLightDarkAndAccessibilityDynamicType() throws {
         for scheme in [ColorScheme.light, .dark] {
             let regularStandard = renderedSize(
                 OfficialAccountBadge(style: .regular)
@@ -506,6 +538,10 @@ struct OfficialAccountBadgeAppearanceTests {
 
         // ChatRow renders cleanly for an official DM at both standard and AX5 Dynamic Type.
         let appState = AppState.test()
+        let suiteName = "OfficialAccountAppearanceTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        appState.profileStore.contactNicknameDefaults = defaults
         let officialRow = chatListRow(
             groupIdHex: hex("c1"),
             title: "White Noise Support",
