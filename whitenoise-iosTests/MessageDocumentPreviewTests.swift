@@ -456,12 +456,26 @@ struct MessageDocumentPreviewTests {
     @Test func parseSkipsPDFKitWhenPDFPreviewIsDisallowedButKeepsNormalModeAndNonPDFPreviews() async throws {
         let pdf = Self.makePDF()
         // Normal mode parses valid PDFs inline.
-        #expect(await MessageDocumentPreview.parse(data: pdf, format: .pdf, allowsPDFPreview: true) != nil)
+        #expect(await MessageDocumentPreview.parse(data: pdf, format: .pdf, allowsPDFPreview: { true }) != nil)
         // Lockdown Mode skips PDFDocument(data:) completely.
-        #expect(await MessageDocumentPreview.parse(data: pdf, format: .pdf, allowsPDFPreview: false) == nil)
+        #expect(await MessageDocumentPreview.parse(data: pdf, format: .pdf, allowsPDFPreview: { false }) == nil)
+        // Live policy closure is evaluated inside @concurrent parse right before PDFDocument(data:).
+        let liveAllowed = Mutex<Bool>(true)
+        let policyEvaluatedInsideParse = await MessageDocumentPreview.parse(
+            data: pdf,
+            format: .pdf,
+            allowsPDFPreview: {
+                liveAllowed.withLock { current -> Bool in
+                    current = false
+                    return false
+                }
+            }
+        )
+        #expect(policyEvaluatedInsideParse == nil)
+        #expect(liveAllowed.withLock { !$0 })
         // Non-PDF formats remain unaffected when PDF preview is disabled.
-        #expect(await MessageDocumentPreview.parse(data: Data("Plain text".utf8), format: .text, allowsPDFPreview: false) != nil)
-        #expect(await MessageDocumentPreview.parse(data: Data("# Heading".utf8), format: .markdown, allowsPDFPreview: false) != nil)
+        #expect(await MessageDocumentPreview.parse(data: Data("Plain text".utf8), format: .text, allowsPDFPreview: { false }) != nil)
+        #expect(await MessageDocumentPreview.parse(data: Data("# Heading".utf8), format: .markdown, allowsPDFPreview: { false }) != nil)
     }
 
     @Test func openDocumentUnderLockdownModeSkipsPDFReadAndHandsOffWithWarningWhileKeepingNonPDFInline() async throws {
@@ -514,7 +528,7 @@ struct MessageDocumentPreviewTests {
 
         // 2. If Lockdown Mode enables mid-load during async data fetch, PDFKit parsing is skipped
         //    and the handoff warning path runs instead.
-        var allowsPDF = true
+        let allowsPDF = Mutex<Bool>(true)
         var midLoadHandoffs = 0
         let midLoadLease = AttachmentHandoffLease(
             lease: String(repeating: "c", count: 32),
@@ -524,7 +538,7 @@ struct MessageDocumentPreviewTests {
         )
         let midLoadLoader = ConversationMediaLoader(
             { _ in
-                allowsPDF = false
+                allowsPDF.withLock { $0 = false }
                 return Self.makePDF()
             },
             openHandoff: { _, _ in
@@ -537,13 +551,85 @@ struct MessageDocumentPreviewTests {
             pdfItem,
             using: midLoadLoader,
             demand: .explicit,
-            allowsInAppPDFPreview: { allowsPDF },
+            allowsInAppPDFPreview: { allowsPDF.withLock { $0 } },
             isCurrent: { true },
             handoffItem: { pdfItem },
             didReadSize: { _ in }
         )
         #expect(midLoadPreview == nil)
         #expect(midLoadHandoffs == 1)
+        #expect(presentation.file?.warning == .lockdownModePDF)
+        presentation.close()
+
+        // 2b. If Lockdown Mode enables AFTER the pre-parse check (across the @concurrent hop
+        //     right before PDFDocument(data:)), parse re-evaluates the live closure, skips PDFKit,
+        //     and falls through to handoff with the .lockdownModePDF confirmation warning.
+        let hopChecks = Mutex<Int>(0)
+        var hopHandoffs = 0
+        let hopLease = AttachmentHandoffLease(
+            lease: String(repeating: "f", count: 32),
+            path: pdfURL.path,
+            declaredMediaType: "application/pdf",
+            releaser: releaser
+        )
+        let hopLoader = ConversationMediaLoader(
+            { _ in Self.makePDF() },
+            openHandoff: { _, _ in
+                hopHandoffs += 1
+                return hopLease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        let hopPreview = try await presentation.openDocument(
+            pdfItem,
+            using: hopLoader,
+            demand: .explicit,
+            allowsInAppPDFPreview: {
+                // Checks 1 (pre-read) and 2 (pre-parse) return true; check 3 (inside @concurrent parse)
+                // and subsequent handoff check return false.
+                hopChecks.withLock { count in
+                    count += 1
+                    return count <= 2
+                }
+            },
+            isCurrent: { true },
+            handoffItem: { pdfItem },
+            didReadSize: { _ in }
+        )
+        #expect(hopPreview == nil)
+        #expect(hopHandoffs == 1)
+        #expect(hopChecks.withLock { $0 } >= 4)
+        #expect(presentation.file?.warning == .lockdownModePDF)
+        presentation.close()
+
+        // 2c. If a PDF falls back to handoff (e.g. preview limit exceeded) while Lockdown Mode is off,
+        //     and Lockdown Mode enables during the final async retention check (canShareDocument),
+        //     present(...) re-evaluates the live policy before assigning `file` and attaches .lockdownModePDF.
+        let retentionAllowed = Mutex<Bool>(true)
+        let retentionLease = AttachmentHandoffLease(
+            lease: String(repeating: "g", count: 32),
+            path: pdfURL.path,
+            declaredMediaType: "application/pdf",
+            releaser: releaser
+        )
+        let retentionLoader = ConversationMediaLoader(
+            { _ in throw AttachmentReadError.previewLimitExceeded(byteCount: 20 * 1024 * 1024) },
+            openHandoff: { _, _ in retentionLease },
+            canShareDocument: { _, _ in
+                retentionAllowed.withLock { $0 = false }
+                return true
+            }
+        )
+        let retentionPreview = try await presentation.openDocument(
+            pdfItem,
+            using: retentionLoader,
+            demand: .explicit,
+            allowsInAppPDFPreview: { retentionAllowed.withLock { $0 } },
+            isCurrent: { true },
+            handoffItem: { pdfItem },
+            didReadSize: { _ in }
+        )
+        #expect(retentionPreview == nil)
         #expect(presentation.file?.warning == .lockdownModePDF)
         presentation.close()
 

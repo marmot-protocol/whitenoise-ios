@@ -289,12 +289,12 @@ nonisolated struct MessageDocumentPreview: Identifiable {
     static func parse(
         data: Data,
         format: DocumentPreviewFormat,
-        allowsPDFPreview: Bool = true
+        allowsPDFPreview: @Sendable () -> Bool = { true }
     ) async -> sending Self? {
         guard !Task.isCancelled, data.count <= format.byteLimit else { return nil }
         switch format {
         case .pdf:
-            guard allowsPDFPreview else { return nil }
+            guard !Task.isCancelled, allowsPDFPreview() else { return nil }
             guard let document = PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else { return nil }
             return Self(content: .pdf(document))
         case .text:
@@ -325,13 +325,17 @@ final class DocumentSharePresentation {
         _ item: MessageMediaAttachment,
         using loader: ConversationMediaLoader,
         demand: AttachmentDemand,
-        allowsInAppPDFPreview: @MainActor () -> Bool = { !LockdownModeStore.shared.isEnabled },
+        allowsInAppPDFPreview: (@Sendable () -> Bool)? = nil,
         isCurrent: () -> Bool,
         handoffItem: () -> MessageMediaAttachment,
         didReadSize: (Int?) -> Void
     ) async throws -> MessageDocumentPreview? {
+        // Capture `LockdownModeStore.shared` on MainActor so its lazy
+        // `WKWebpagePreferences()` probe never initializes on a background thread.
+        let lockdownStore = LockdownModeStore.shared
+        let allowsPDF: @Sendable () -> Bool = allowsInAppPDFPreview ?? { !lockdownStore.isEnabledSnapshot }
         let format = DocumentPreviewFormat(for: item)
-        let skippedPDFForLockdown = format == .pdf && !allowsInAppPDFPreview()
+        let skippedPDFForLockdown = format == .pdf && !allowsPDF()
         var attemptedBoundedRead = false
         if let format, !skippedPDFForLockdown {
             attemptedBoundedRead = true
@@ -342,16 +346,16 @@ final class DocumentSharePresentation {
                 let data = try await loader.data(for: requested, demand: demand)
                 guard isCurrent() else { throw CancellationError() }
                 didReadSize(data.count)
-                // Re-check Lockdown Mode right before parsing in case policy changed mid-read.
-                let pdfAllowedNow = format != .pdf || allowsInAppPDFPreview()
-                if pdfAllowedNow,
+                // Re-check Lockdown Mode right before and inside `@concurrent parse`
+                // so a toggle mid-read or across the executor hop skips `PDFDocument(data:)`.
+                if format != .pdf || allowsPDF(),
                    let preview = await MessageDocumentPreview.parse(
                        data: data,
                        format: format,
-                       allowsPDFPreview: pdfAllowedNow
+                       allowsPDFPreview: allowsPDF
                    ) {
                     guard isCurrent() else { throw CancellationError() }
-                    if format != .pdf || allowsInAppPDFPreview() {
+                    if format != .pdf || allowsPDF() {
                         return preview
                     }
                 }
@@ -361,15 +365,13 @@ final class DocumentSharePresentation {
             }
         }
         guard isCurrent() else { throw CancellationError() }
-        let fallbackWarning: AttachmentHandoffWarning? =
-            (format == .pdf && !allowsInAppPDFPreview()) ? .lockdownModePDF : nil
         // The bounded read already used this tap’s retry for a missing original slot.
         // A skipped Lockdown Mode PDF or non-previewable file keeps the tap's original demand.
         try await present(
             handoffItem(),
             using: loader,
             demand: attemptedBoundedRead ? .explicit : demand,
-            fallbackWarning: fallbackWarning,
+            fallbackWarning: { (format == .pdf && !allowsPDF()) ? .lockdownModePDF : nil },
             isCurrent: isCurrent
         )
         return nil
@@ -379,7 +381,7 @@ final class DocumentSharePresentation {
         _ item: MessageMediaAttachment,
         using loader: ConversationMediaLoader,
         demand: AttachmentDemand,
-        fallbackWarning: AttachmentHandoffWarning? = nil,
+        fallbackWarning: @MainActor () -> AttachmentHandoffWarning? = { nil },
         isCurrent: () -> Bool = { true }
     ) async throws {
         guard control == nil else { return }
@@ -393,7 +395,9 @@ final class DocumentSharePresentation {
             guard control === request, !request.isCancelled(), isCurrent() else { throw CancellationError() }
             guard try await loader.canShareDocument(item, opened.lease?.target) else { throw AttachmentReadError.unavailable }
             guard control === request, !request.isCancelled(), !Task.isCancelled, isCurrent() else { throw CancellationError() }
-            file = fallbackWarning.map { opened.withFallbackWarning($0) } ?? opened
+            // Re-evaluate fallback warning after the final async retention check
+            // so a Lockdown Mode toggle during handoff still requires confirmation.
+            file = fallbackWarning().map { opened.withFallbackWarning($0) } ?? opened
         } catch {
             opened.finish()
             throw error
