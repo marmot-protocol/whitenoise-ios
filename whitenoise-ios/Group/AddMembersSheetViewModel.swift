@@ -105,12 +105,11 @@ final class AddMembersSheetViewModel {
 
     @discardableResult
     func remove(accountIdHex: String) -> Bool {
-        let previousCount = selection.count
-        selection.remove(accountIdHex: accountIdHex)
+        let didRemove = selection.remove(accountIdHex: accountIdHex)
         let normalized = accountIdHex.lowercased()
         rolesByAccountId.removeValue(forKey: normalized)
         if selection.isEmpty { isReviewing = false }
-        return selection.count != previousCount
+        return didRemove
     }
 
     /// Coalesces changes and avoids repeating relay lookups for the same selection.
