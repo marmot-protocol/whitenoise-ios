@@ -26,6 +26,11 @@ struct ContentHardeningTests {
             ("pdf", Data("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n".utf8)),
             ("avif-major", Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0x00, 0x00, 0x00, 0x00, 0x6D, 0x69, 0x66, 0x31])),
             ("avif-compat", Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00, 0x61, 0x76, 0x69, 0x66])),
+            ("heic-major", Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])),
+            ("heic-compat", Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00, 0x68, 0x65, 0x69, 0x63])),
+            ("heif-compat", Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00, 0x68, 0x65, 0x69, 0x66])),
+            ("mif1-only", Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31])),
+            ("heic-with-avif", Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00, 0x00, 0x61, 0x76, 0x69, 0x66])),
         ]
     }
 
@@ -62,13 +67,12 @@ struct ContentHardeningTests {
         #expect(AllowedImageFormat.sniff(Data("GIF89a".utf8)) == .gif)
         #expect(AllowedImageFormat.sniff(Data("GIF87a".utf8)) == .gif)
         #expect(AllowedImageFormat.sniff(Data("RIFF\u{0010}\0\0\0WEBP".utf8)) == .webP)
-        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])) == .heic)
-        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00, 0x68, 0x65, 0x69, 0x63])) == .heic)
-        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00, 0x68, 0x65, 0x69, 0x66])) == .heif)
-        // Generic mif1 with no explicit HEIC/HEIF brand is rejected.
-        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x69, 0x66, 0x31])) == nil)
-        // HEIC major brand carrying an AVIF compatible brand is rejected.
-        #expect(AllowedImageFormat.sniff(Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00, 0x00, 0x61, 0x76, 0x69, 0x66])) == nil)
+        #expect(!AllowedImageFormat.isAllowedTypeIdentifier(UTType.heic.identifier as CFString))
+        #expect(!AllowedImageFormat.isAllowedTypeIdentifier(UTType.heif.identifier as CFString))
+        #expect(!AllowedImageFormat.matches(detectedType: UTType.heic.identifier as CFString, expected: .heic))
+        #expect(!AllowedImageFormat.matches(detectedType: UTType.heif.identifier as CFString, expected: .heif))
+        #expect(!RemoteImageFetch.remoteImageAcceptHeader.contains("heic"))
+        #expect(!RemoteImageFetch.remoteImageAcceptHeader.contains("heif"))
 
         for sample in Self.disallowedFormatSamples() {
             #expect(AllowedImageFormat.sniff(sample.data) == nil, "Expected \(sample.name) to be rejected")
@@ -120,6 +124,67 @@ struct ContentHardeningTests {
         #expect(NotificationCommunicationDecorator.isAllowedAvatarData(try Self.validPNGData()))
     }
 
+    @Test func receivedHEICAndHEIFRouteToTapToOpenInlineRowsWhileOutgoingPhotosTranscodeToJPEG() throws {
+        let heic = MessageMediaAttachment(
+            id: "recv-heic",
+            reference: nil,
+            fileName: "photo.heic",
+            mediaType: "image/heic",
+            dim: "1200x900",
+            localData: nil
+        )
+        let heif = MessageMediaAttachment(
+            id: "recv-heif",
+            reference: nil,
+            fileName: "photo.heif",
+            mediaType: "image/heif",
+            dim: "1200x900",
+            localData: nil
+        )
+        let jpeg = MessageMediaAttachment(
+            id: "recv-jpeg",
+            reference: nil,
+            fileName: "photo.jpg",
+            mediaType: "image/jpeg",
+            dim: "1200x900",
+            localData: nil
+        )
+        var spoofedJPEGWithVerifiedHEIC = jpeg
+        spoofedJPEGWithVerifiedHEIC.verifiedKind = .heic
+
+        #expect(!heic.allowsAutomaticImageDecoding)
+        #expect(!heif.allowsAutomaticImageDecoding)
+        #expect(!spoofedJPEGWithVerifiedHEIC.allowsAutomaticImageDecoding)
+        #expect(jpeg.allowsAutomaticImageDecoding)
+
+        // Received HEIC/HEIF and verified-HEIC attachments stay off the automatic transcript gallery
+        // and route into inline tap-to-open attachment rows (and Shared Media Files, not auto-decoded Media).
+        #expect(!heic.isTranscriptGalleryMedia)
+        #expect(!heif.isTranscriptGalleryMedia)
+        #expect(!spoofedJPEGWithVerifiedHEIC.isTranscriptGalleryMedia)
+        #expect(jpeg.isTranscriptGalleryMedia)
+
+        let inlineRows = MessageMediaAttachment.inlineRows([heic, heif, jpeg, spoofedJPEGWithVerifiedHEIC], outgoing: false)
+        #expect(inlineRows.map(\.item.id) == ["recv-heic", "recv-heif", "recv-jpeg"])
+
+        #expect(!GroupSharedMediaItem(id: "1", attachment: heic, timestamp: 1, messageIdHex: "m1").isVisual)
+        #expect(!GroupSharedMediaItem(id: "2", attachment: heif, timestamp: 1, messageIdHex: "m2").isVisual)
+        #expect(GroupSharedMediaItem(id: "3", attachment: jpeg, timestamp: 1, messageIdHex: "m3").isVisual)
+
+        // Fullscreen media gallery excludes non-automatic image formats.
+        #expect(MessageMediaGallery(items: [heic], initialItem: heic, initialMediaData: nil) == nil)
+        let mixedGallery = try #require(MessageMediaGallery(items: [jpeg, heic], initialItem: jpeg, initialMediaData: nil))
+        #expect(mixedGallery.items.map(\.id) == [jpeg.id])
+
+        // Outgoing user-picked photos still support HEIC/HEIF input and transcode to JPEG.
+        #expect(MediaAttachmentPolicy.isSupported(mediaType: "image/heic"))
+        #expect(MediaAttachmentPolicy.isSupported(mediaType: "image/heif"))
+        let png = try Self.validPNGData()
+        let outgoing = try MediaDraftProcessor.imageAttachment(from: png, fileName: "IMG_0001.HEIC")
+        #expect(outgoing.mediaType == "image/jpeg")
+        #expect(AllowedImageFormat.sniff(outgoing.data) == .jpeg)
+    }
+
     @Test func thumbnailDecoderPassesTypeHintAndRejectsMismatchAndDisallowedVerifiedKind() throws {
         let png = try Self.validPNGData()
 
@@ -141,8 +206,9 @@ struct ContentHardeningTests {
         #expect(decoded != nil)
         #expect(capturedHint == UTType.png.identifier)
 
-        // When MDK verified a disallowed kind (e.g. AVIF or PDF), ImageIO is never called even for PNG bytes.
-        for disallowed in [AttachmentKindFfi.avif, .pdf, .mp4, .zip, .executable] {
+        // When MDK verified a disallowed kind (e.g. HEIC, AVIF, or PDF), ImageIO is never called even for PNG bytes.
+        #expect(AttachmentKindFfi.heic.allowedAutomaticImageType == nil)
+        for disallowed in [AttachmentKindFfi.heic, .avif, .pdf, .mp4, .zip, .executable] {
             var sourceCalled = false
             let result = MessageMediaThumbnailDecoder.decodeThumbnailImage(
                 data: png,
