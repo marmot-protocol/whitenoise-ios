@@ -129,7 +129,17 @@ struct LinkedDevicesView: View {
             }
             .padding(.vertical, 4)
             Button("Hide on This Device") {
-                run("compromise") { try await store.dismissCompromiseWarning(using: appState) }
+                let expectedAccountIdHex = appState.activeAccount?.accountIdHex
+                let expectedRuntimeGeneration = appState.runtimeGeneration
+                let displayedItemKeys = store.compromiseWarning.map(CompromiseWarningPresentation.itemKey)
+                run("compromise") {
+                    try await store.dismissCompromiseWarning(
+                        expectedAccountIdHex: expectedAccountIdHex,
+                        expectedRuntimeGeneration: expectedRuntimeGeneration,
+                        itemKeys: displayedItemKeys,
+                        using: appState
+                    )
+                }
             }
             .disabled(busyKey != nil)
         } footer: {

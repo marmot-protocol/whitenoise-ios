@@ -64,7 +64,10 @@ struct CompromiseWarningSheet: View {
                                 accountIdHex: modal.accountIdHex,
                                 itemKeys: modal.itemKeys
                             )
-                            appState.presentDevicesForActiveAccount()
+                            if appState.activeAccount?.accountIdHex == modal.accountIdHex,
+                               appState.runtimeGeneration == modal.runtimeGeneration {
+                                appState.presentDevicesForActiveAccount()
+                            }
                         }
                         .disabled(isHiding)
 
@@ -76,16 +79,6 @@ struct CompromiseWarningSheet: View {
                         ) {
                             hideOnThisDevice()
                         }
-                        .disabled(isHiding)
-
-                        Button("Not Now") {
-                            store.markCompromiseModalSeen(
-                                accountIdHex: modal.accountIdHex,
-                                itemKeys: modal.itemKeys
-                            )
-                        }
-                        .font(.body.weight(.medium))
-                        .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(isHiding)
                     }
                     .padding(.top, 4)
@@ -110,12 +103,20 @@ struct CompromiseWarningSheet: View {
 
     private func hideOnThisDevice() {
         guard !isHiding else { return }
+        let expectedAccountIdHex = modal.accountIdHex
+        let expectedRuntimeGeneration = modal.runtimeGeneration
+        let displayedItemKeys = modal.itemKeys
         isHiding = true
         errorMessage = nil
         Task {
             defer { isHiding = false }
             do {
-                try await store.dismissCompromiseWarning(using: appState)
+                try await store.dismissCompromiseWarning(
+                    expectedAccountIdHex: expectedAccountIdHex,
+                    expectedRuntimeGeneration: expectedRuntimeGeneration,
+                    itemKeys: displayedItemKeys,
+                    using: appState
+                )
             } catch {
                 errorMessage = UserFacingError.message(for: error)
             }

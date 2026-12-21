@@ -38,10 +38,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         label: "dev.ipf.whitenoise.ios.notification-center",
         qos: .userInitiated
     )
+    private enum PendingNotificationRoute {
+        case chat(LocalNotificationRoute)
+        case devices(LocalDevicesNotificationRoute)
+    }
+
     @ObservationIgnored private weak var appState: AppState?
     @ObservationIgnored private var foregroundBatches = ForegroundNotificationBatch()
-    @ObservationIgnored private var pendingRoutes: [LocalNotificationRoute] = []
-    @ObservationIgnored private var pendingDevicesRoutes: [LocalDevicesNotificationRoute] = []
+    @ObservationIgnored private var pendingRoutes: [PendingNotificationRoute] = []
     @ObservationIgnored private var pendingActionOperations: [NotificationActionOperation] = []
     @ObservationIgnored private var actionOperationTask: Task<Void, Never>?
     @ObservationIgnored private var queuedActionOperationsCount = 0
@@ -378,9 +382,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         accountRef: String,
         kind: DeviceSecurityNotificationKind,
         count: Int = 1,
-        alerting: Bool = true
+        alerting: Bool = true,
+        isCurrent: @MainActor () -> Bool = { true }
     ) async -> Bool {
-        guard !accountIdHex.isEmpty, !accountRef.isEmpty else { return false }
+        guard !accountIdHex.isEmpty, !accountRef.isEmpty, isCurrent() else { return false }
         guard !(appState?.isAccountUnlinked(
             accountIdHex: accountIdHex,
             accountRef: accountRef
@@ -394,6 +399,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         @unknown default:
             return false
         }
+        guard isCurrent() else { return false }
 
         let localNotificationsEnabled: Bool
         if let localNotificationsEnabledProvider {
@@ -402,7 +408,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             localNotificationsEnabled = await appState?.client?
                 .localNotificationsEnabledForPresentation(accountRef: accountRef) ?? true
         }
-        guard localNotificationsEnabled else { return false }
+        guard localNotificationsEnabled, isCurrent() else { return false }
         guard !(appState?.isAccountUnlinked(
             accountIdHex: accountIdHex,
             accountRef: accountRef
@@ -445,10 +451,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
         do {
             try await addNotificationRequest(request)
-            if appState?.isAccountUnlinked(
+            if !isCurrent() || (appState?.isAccountUnlinked(
                 accountIdHex: accountIdHex,
                 accountRef: accountRef
-            ) ?? false {
+            ) ?? false) {
                 removePendingNotificationRequests(withIdentifiers: [request.identifier])
                 removeDeliveredNotifications(withIdentifiers: [request.identifier])
                 await drainNotificationCenterMutations()
@@ -637,18 +643,18 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     private func handle(route: LocalNotificationRoute) {
         guard let appState, appState.phase == .ready else {
-            pendingRoutes = Self.appendingBounded(route, to: pendingRoutes, limit: Self.maxPendingRoutes)
+            pendingRoutes = Self.appendingBounded(.chat(route), to: pendingRoutes, limit: Self.maxPendingRoutes)
             return
         }
         appState.productActivation(.foregroundNotification)
         appState.presentNotification(route: route)
     }
 
-    private func handle(devicesRoute: LocalDevicesNotificationRoute) {
+    func handle(devicesRoute: LocalDevicesNotificationRoute) {
         guard let appState, appState.phase == .ready else {
-            pendingDevicesRoutes = Self.appendingBounded(
-                devicesRoute,
-                to: pendingDevicesRoutes,
+            pendingRoutes = Self.appendingBounded(
+                .devices(devicesRoute),
+                to: pendingRoutes,
                 limit: Self.maxPendingRoutes
             )
             return
@@ -659,16 +665,18 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     private func flushPendingRoutes() {
         guard let appState, appState.phase == .ready else { return }
-        guard !pendingRoutes.isEmpty || !pendingDevicesRoutes.isEmpty else { return }
+        guard !pendingRoutes.isEmpty else { return }
         appState.productActivation(.foregroundNotification)
-        for route in pendingRoutes {
-            appState.presentNotification(route: route)
-        }
+        let routes = pendingRoutes
         pendingRoutes.removeAll()
-        for devicesRoute in pendingDevicesRoutes {
-            appState.presentDevices(route: devicesRoute)
+        for route in routes {
+            switch route {
+            case .chat(let chatRoute):
+                appState.presentNotification(route: chatRoute)
+            case .devices(let devicesRoute):
+                appState.presentDevices(route: devicesRoute)
+            }
         }
-        pendingDevicesRoutes.removeAll()
     }
 
     private func performOrBufferAction(_ operation: NotificationActionOperation) async {

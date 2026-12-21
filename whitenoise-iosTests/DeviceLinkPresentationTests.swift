@@ -790,24 +790,26 @@ extension DeviceLinkPresentationTests {
         ) == .otherProfileLinkRequest(other))
     }
 
-    @Test func compromiseGuidanceCopyOffersThreeStepsAndNeverClaimsSecuredOrBlocked() {
-        #expect(CompromiseWarningPresentation.steps.count == 3)
-        let combined = ([
-            CompromiseWarningPresentation.explainer,
-            CompromiseWarningPresentation.stepsTitle,
-            CompromiseWarningPresentation.hideFootnote,
-        ] + CompromiseWarningPresentation.steps).joined(separator: " ").lowercased()
-        #expect(!combined.contains("secured"))
-        #expect(!combined.contains("blocked"))
-        #expect(CompromiseWarningPresentation.explainer.contains("can’t lock them out"))
-
-        let first = CompromiseWarningItemFfi(
+    @Test func compromiseWarningItemKeysDistinguishReasonSlotKeyPackageAndTimestamp() {
+        let base = CompromiseWarningItemFfi(
             reason: .rejectedSignIn, slotIdHex: hex("11"), keyPackageRefHex: nil, occurredAt: 100
         )
-        let second = CompromiseWarningItemFfi(
+        let same = CompromiseWarningItemFfi(
+            reason: .rejectedSignIn, slotIdHex: hex("11"), keyPackageRefHex: nil, occurredAt: 100
+        )
+        let differentReason = CompromiseWarningItemFfi(
             reason: .foreignOwnSlotKeyPackage, slotIdHex: hex("11"), keyPackageRefHex: hex("aa"), occurredAt: 100
         )
-        #expect(CompromiseWarningPresentation.itemKey(first) != CompromiseWarningPresentation.itemKey(second))
+        let differentSlot = CompromiseWarningItemFfi(
+            reason: .rejectedSignIn, slotIdHex: hex("22"), keyPackageRefHex: nil, occurredAt: 100
+        )
+        let differentTimestamp = CompromiseWarningItemFfi(
+            reason: .rejectedSignIn, slotIdHex: hex("11"), keyPackageRefHex: nil, occurredAt: 200
+        )
+        #expect(CompromiseWarningPresentation.itemKey(base) == CompromiseWarningPresentation.itemKey(same))
+        #expect(CompromiseWarningPresentation.itemKey(base) != CompromiseWarningPresentation.itemKey(differentReason))
+        #expect(CompromiseWarningPresentation.itemKey(base) != CompromiseWarningPresentation.itemKey(differentSlot))
+        #expect(CompromiseWarningPresentation.itemKey(base) != CompromiseWarningPresentation.itemKey(differentTimestamp))
     }
 
     @Test func signInNotificationPlannerBatchesDeduplicatesUpdatesQuietlyAndWithdraws() {

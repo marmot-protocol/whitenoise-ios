@@ -104,6 +104,7 @@ final class NavigationState {
         messageIdHex: String? = nil,
         performance: ConversationOpenPerformance? = nil
     ) -> String? {
+        pendingDevicesRoute = nil
         pendingChatPerformance = performance
         let activatedAccountRef: String?
         if let accountRef, !accountRef.isEmpty {

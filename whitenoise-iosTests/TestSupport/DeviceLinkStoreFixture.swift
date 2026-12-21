@@ -48,6 +48,7 @@ final class DeviceLinkStoreFixture {
     var approval: ((String, String, String, Bool, Bool) async throws -> DeviceLinkSnapshotFfi)?
     var decline: ((String, String) async throws -> DeviceLinkSnapshotFfi)?
     var answerSignIn: ((String, String, SignInResponseFfi) async throws -> Void)?
+    var dismissCompromise: ((String) async throws -> Void)?
     var rename: ((String, String, String) async throws -> Void)?
     var switchAccount: ((AppState, String) async -> Void)?
 
@@ -101,6 +102,11 @@ final class DeviceLinkStoreFixture {
         calls.answerSignIn = { _, account, slot, response in
             guard let answerSignIn = self.answerSignIn else { preconditionFailure("Unexpected answerSignIn") }
             try await answerSignIn(account, slot, response)
+        }
+        calls.dismissCompromiseWarning = { _, account in
+            if let dismissCompromise = self.dismissCompromise {
+                try await dismissCompromise(account)
+            }
         }
         calls.rename = { _, account, slot, label in
             guard let rename = self.rename else { preconditionFailure("Unexpected renameLinkedDevice") }

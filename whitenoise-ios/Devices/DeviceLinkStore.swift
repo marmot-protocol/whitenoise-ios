@@ -34,10 +34,16 @@ final class DeviceLinkStore {
 
     struct CompromiseWarningModal: Identifiable, Equatable {
         let accountIdHex: String
+        let runtimeGeneration: Int
         let items: [CompromiseWarningItemFfi]
         let itemKeys: [String]
 
-        var id: String { "\(accountIdHex):\(itemKeys.joined(separator: "|"))" }
+        var id: String { "\(accountIdHex):\(runtimeGeneration):\(itemKeys.joined(separator: "|"))" }
+    }
+
+    private struct SecurityNotificationKey: Hashable {
+        let accountIdHex: String
+        let kind: DeviceSecurityNotificationKind
     }
 
     private struct Scope: Equatable {
@@ -122,6 +128,14 @@ final class DeviceLinkStore {
     @ObservationIgnored private var otherProfileTickets: [String: UUID] = [:]
     @ObservationIgnored private var otherProfileSignInTickets: [String: UUID] = [:]
     @ObservationIgnored private var otherProfileCompromiseTickets: [String: UUID] = [:]
+    /// Monotonic revision per `(accountIdHex, kind)` bumped on every sync start,
+    /// account clear, runtime/scope clear, and app-data erasure so superseded
+    /// async notification operations can neither schedule stale alerts nor
+    /// rewrite `DeviceSecurityAlertLedger`.
+    @ObservationIgnored private var securityNotificationRevisions: [SecurityNotificationKey: UInt64] = [:]
+    /// Serializes security-notification delivery and ledger writes per
+    /// `(accountIdHex, kind)` so overlapping refreshes run in revision order.
+    @ObservationIgnored private var securityNotificationOperations: [SecurityNotificationKey: Task<Void, Never>] = [:]
     @ObservationIgnored private let calls: DeviceLinkCalls
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readDeviceLinkSnapshot: DeviceLinkSnapshotReader
@@ -154,14 +168,15 @@ final class DeviceLinkStore {
         guard isAvailable,
               sheet == nil,
               !compromiseWarning.isEmpty,
-              let accountIdHex = scope?.accountIdHex else { return nil }
-        let presented = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: defaults)
+              let scope else { return nil }
+        let presented = DeviceSecurityAlertLedger.record(for: scope.accountIdHex, defaults: defaults)
             .presentedWarningKeys
         let itemKeys = compromiseWarning.map(CompromiseWarningPresentation.itemKey).sorted()
         let hasUnseen = itemKeys.contains { !presented.contains($0) }
         guard hasUnseen else { return nil }
         return CompromiseWarningModal(
-            accountIdHex: accountIdHex,
+            accountIdHex: scope.accountIdHex,
+            runtimeGeneration: scope.runtimeGeneration,
             items: compromiseWarning,
             itemKeys: itemKeys
         )
@@ -173,14 +188,6 @@ final class DeviceLinkStore {
         record.presentedWarningKeys.formUnion(itemKeys)
         DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: defaults)
         compromiseModalDismissalRevision &+= 1
-    }
-
-    func markCompromiseModalSeen() {
-        guard let accountIdHex = scope?.accountIdHex, !compromiseWarning.isEmpty else { return }
-        markCompromiseModalSeen(
-            accountIdHex: accountIdHex,
-            itemKeys: compromiseWarning.map(CompromiseWarningPresentation.itemKey)
-        )
     }
     var newDeviceStep: NewDeviceLinkStep { NewDeviceLinkStep(snapshot?.newDevice) }
     var pendingPrompts: [DeviceLinkPromptFfi] {
@@ -654,10 +661,12 @@ final class DeviceLinkStore {
         otherProfileTickets = [:]
         otherProfileSignInTickets = [:]
         otherProfileCompromiseTickets = [:]
+        invalidateAllSecurityNotifications()
     }
 
     func clearAccountAlertState(accountIdHex: String, notifications: AppNotifications) {
         guard !accountIdHex.isEmpty else { return }
+        invalidateSecurityNotifications(for: accountIdHex)
         DeviceSecurityAlertLedger.clear(accountIdHex: accountIdHex, defaults: defaults)
         notifications.withdrawDeviceSecurityNotifications(accountIdHex: accountIdHex)
         otherProfileSignInTickets.removeValue(forKey: accountIdHex)
@@ -668,6 +677,7 @@ final class DeviceLinkStore {
     /// Full reset for app-data erasure, clearing cross-profile prompts, unlinked
     /// reminders, and setup-launch offers in addition to active-account state.
     func resetForErasure() {
+        invalidateAllSecurityNotifications()
         repeatedRequestsByAccount = [:]
         DeviceSecurityAlertLedger.clearAll(defaults: defaults)
         compromiseModalDismissalRevision &+= 1
@@ -967,15 +977,62 @@ final class DeviceLinkStore {
         await refresh(.signIns, using: appState)
     }
 
-    func dismissCompromiseWarning(using appState: AppState) async throws {
-        try await mutate(using: appState) { marmot, account in
-            try await marmot.dismissCompromiseWarning(accountRef: account)
+    func dismissCompromiseWarning(
+        expectedAccountIdHex: String? = nil,
+        expectedRuntimeGeneration: Int? = nil,
+        itemKeys: [String]? = nil,
+        using appState: AppState
+    ) async throws {
+        let capturedScope = try actionScope(using: appState)
+        if let expectedAccountIdHex, capturedScope.accountIdHex != expectedAccountIdHex {
+            return
         }
-        markCompromiseModalSeen()
+        if let expectedRuntimeGeneration, capturedScope.runtimeGeneration != expectedRuntimeGeneration {
+            return
+        }
+        let capturedItemKeys = itemKeys ?? compromiseWarning.map(CompromiseWarningPresentation.itemKey)
+        try await mutate(in: capturedScope, using: appState) { marmot, account in
+            try await self.calls.dismissCompromiseWarning(marmot, account)
+        }
+        if isEligibleForSecurityNotifications(
+            accountIdHex: capturedScope.accountIdHex,
+            accountRef: capturedScope.accountRef,
+            runtimeGeneration: capturedScope.runtimeGeneration,
+            using: appState
+        ) {
+            markCompromiseModalSeen(
+                accountIdHex: capturedScope.accountIdHex,
+                itemKeys: capturedItemKeys
+            )
+        }
+        guard stillIn(capturedScope, using: appState) else { return }
         await refresh(.compromise, using: appState)
     }
 
     // MARK: - Sign-in & Compromise Notifications
+
+    @discardableResult
+    private func bumpSecurityNotificationRevision(
+        accountIdHex: String,
+        kind: DeviceSecurityNotificationKind
+    ) -> UInt64 {
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: kind)
+        let next = (securityNotificationRevisions[key] ?? 0) &+ 1
+        securityNotificationRevisions[key] = next
+        return next
+    }
+
+    private func invalidateSecurityNotifications(for accountIdHex: String) {
+        for kind in [DeviceSecurityNotificationKind.signIn, .compromise] {
+            _ = bumpSecurityNotificationRevision(accountIdHex: accountIdHex, kind: kind)
+        }
+    }
+
+    private func invalidateAllSecurityNotifications() {
+        for key in securityNotificationRevisions.keys {
+            securityNotificationRevisions[key] = (securityNotificationRevisions[key] ?? 0) &+ 1
+        }
+    }
 
     private func isEligibleForSecurityNotifications(
         accountIdHex: String,
@@ -984,11 +1041,32 @@ final class DeviceLinkStore {
         using appState: AppState
     ) -> Bool {
         appState.canUseLiveRuntime
+            && !appState.isAccountExitInProgress
             && appState.runtimeGeneration == runtimeGeneration
             && !appState.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef)
             && appState.accounts.contains {
                 $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked
             }
+    }
+
+    private func enqueueSecurityNotificationOperation(
+        accountIdHex: String,
+        kind: DeviceSecurityNotificationKind,
+        _ work: @escaping @MainActor (UInt64) async -> Void
+    ) async {
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: kind)
+        let revision = bumpSecurityNotificationRevision(accountIdHex: accountIdHex, kind: kind)
+        let previous = securityNotificationOperations[key]
+        let operation = Task { @MainActor in
+            await previous?.value
+            guard self.securityNotificationRevisions[key] == revision else { return }
+            await work(revision)
+        }
+        securityNotificationOperations[key] = operation
+        await operation.value
+        if securityNotificationRevisions[key] == revision {
+            securityNotificationOperations.removeValue(forKey: key)
+        }
     }
 
     private func refreshOtherProfileSecurityAlerts(using appState: AppState) async {
@@ -1056,65 +1134,68 @@ final class DeviceLinkStore {
         runtimeGeneration: Int,
         using appState: AppState
     ) async {
-        guard isEligibleForSecurityNotifications(
-            accountIdHex: accountIdHex,
-            accountRef: accountRef,
-            runtimeGeneration: runtimeGeneration,
-            using: appState
-        ) else { return }
-
-        var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: defaults)
-        let plan = SignInAlertNotificationPlanner.plan(
-            signIns: signIns,
-            compromiseWarning: [],
-            announcedSignIns: record.announcedSignInSlots,
-            announcedWarnings: [],
-            shownReviewCount: record.shownReviewCount
-        )
-        let allCurrentSlots = Set(signIns.map(\.slotIdHex))
-        if plan.withdrawReview {
-            appState.notifications.withdrawDeviceSecurityNotification(
-                accountIdHex: accountIdHex,
-                kind: .signIn
-            )
-            record.shownReviewCount = 0
-            record.announcedSignInSlots.formIntersection(allCurrentSlots)
-            DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: defaults)
-            return
-        }
-        guard let count = plan.reviewCount else {
-            let pruned = record.announcedSignInSlots.intersection(allCurrentSlots)
-            if pruned != record.announcedSignInSlots {
-                record.announcedSignInSlots = pruned
-                DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: defaults)
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: .signIn)
+        await enqueueSecurityNotificationOperation(accountIdHex: accountIdHex, kind: .signIn) { revision in
+            @MainActor func isCurrent() -> Bool {
+                self.securityNotificationRevisions[key] == revision
+                    && self.isEligibleForSecurityNotifications(
+                        accountIdHex: accountIdHex,
+                        accountRef: accountRef,
+                        runtimeGeneration: runtimeGeneration,
+                        using: appState
+                    )
             }
-            return
-        }
-        let posted = await appState.notifications.presentDeviceSecurityNotification(
-            accountIdHex: accountIdHex,
-            accountRef: accountRef,
-            kind: .signIn,
-            count: count,
-            alerting: plan.reviewAlerts
-        )
-        guard posted else { return }
-        guard isEligibleForSecurityNotifications(
-            accountIdHex: accountIdHex,
-            accountRef: accountRef,
-            runtimeGeneration: runtimeGeneration,
-            using: appState
-        ) else {
-            appState.notifications.withdrawDeviceSecurityNotification(
-                accountIdHex: accountIdHex,
-                kind: .signIn
+            guard isCurrent() else { return }
+
+            var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            let plan = SignInAlertNotificationPlanner.plan(
+                signIns: signIns,
+                compromiseWarning: [],
+                announcedSignIns: record.announcedSignInSlots,
+                announcedWarnings: [],
+                shownReviewCount: record.shownReviewCount
             )
-            return
+            let allCurrentSlots = Set(signIns.map(\.slotIdHex))
+            if plan.withdrawReview {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .signIn
+                )
+                record.shownReviewCount = 0
+                record.announcedSignInSlots.formIntersection(allCurrentSlots)
+                DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                return
+            }
+            guard let count = plan.reviewCount else {
+                let pruned = record.announcedSignInSlots.intersection(allCurrentSlots)
+                if pruned != record.announcedSignInSlots {
+                    record.announcedSignInSlots = pruned
+                    DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                }
+                return
+            }
+            let posted = await appState.notifications.presentDeviceSecurityNotification(
+                accountIdHex: accountIdHex,
+                accountRef: accountRef,
+                kind: .signIn,
+                count: count,
+                alerting: plan.reviewAlerts,
+                isCurrent: isCurrent
+            )
+            guard posted else { return }
+            guard isCurrent() else {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .signIn
+                )
+                return
+            }
+            var latest = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            latest.announcedSignInSlots.formUnion(plan.activeReviewSlots)
+            latest.announcedSignInSlots.formIntersection(allCurrentSlots)
+            latest.shownReviewCount = count
+            DeviceSecurityAlertLedger.save(latest, for: accountIdHex, defaults: self.defaults)
         }
-        var latest = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: defaults)
-        latest.announcedSignInSlots.formUnion(plan.activeReviewSlots)
-        latest.announcedSignInSlots.formIntersection(allCurrentSlots)
-        latest.shownReviewCount = count
-        DeviceSecurityAlertLedger.save(latest, for: accountIdHex, defaults: defaults)
     }
 
     private func syncCompromiseNotifications(
@@ -1124,66 +1205,69 @@ final class DeviceLinkStore {
         runtimeGeneration: Int,
         using appState: AppState
     ) async {
-        guard isEligibleForSecurityNotifications(
-            accountIdHex: accountIdHex,
-            accountRef: accountRef,
-            runtimeGeneration: runtimeGeneration,
-            using: appState
-        ) else { return }
-
-        var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: defaults)
-        let plan = SignInAlertNotificationPlanner.plan(
-            signIns: [],
-            compromiseWarning: compromiseWarning,
-            announcedSignIns: [],
-            announcedWarnings: record.announcedWarningKeys,
-            shownReviewCount: 0
-        )
-        if plan.withdrawCompromise {
-            appState.notifications.withdrawDeviceSecurityNotification(
-                accountIdHex: accountIdHex,
-                kind: .compromise
-            )
-            record.announcedWarningKeys = []
-            record.presentedWarningKeys = []
-            DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: defaults)
-            return
-        }
-        guard plan.postCompromise else {
-            let prunedAnnounced = record.announcedWarningKeys.intersection(plan.activeWarningKeys)
-            let prunedPresented = record.presentedWarningKeys.intersection(plan.activeWarningKeys)
-            if prunedAnnounced != record.announcedWarningKeys
-                || prunedPresented != record.presentedWarningKeys {
-                record.announcedWarningKeys = prunedAnnounced
-                record.presentedWarningKeys = prunedPresented
-                DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: defaults)
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: .compromise)
+        await enqueueSecurityNotificationOperation(accountIdHex: accountIdHex, kind: .compromise) { revision in
+            @MainActor func isCurrent() -> Bool {
+                self.securityNotificationRevisions[key] == revision
+                    && self.isEligibleForSecurityNotifications(
+                        accountIdHex: accountIdHex,
+                        accountRef: accountRef,
+                        runtimeGeneration: runtimeGeneration,
+                        using: appState
+                    )
             }
-            return
-        }
-        let posted = await appState.notifications.presentDeviceSecurityNotification(
-            accountIdHex: accountIdHex,
-            accountRef: accountRef,
-            kind: .compromise,
-            count: compromiseWarning.count,
-            alerting: true
-        )
-        guard posted else { return }
-        guard isEligibleForSecurityNotifications(
-            accountIdHex: accountIdHex,
-            accountRef: accountRef,
-            runtimeGeneration: runtimeGeneration,
-            using: appState
-        ) else {
-            appState.notifications.withdrawDeviceSecurityNotification(
-                accountIdHex: accountIdHex,
-                kind: .compromise
+            guard isCurrent() else { return }
+
+            var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            let plan = SignInAlertNotificationPlanner.plan(
+                signIns: [],
+                compromiseWarning: compromiseWarning,
+                announcedSignIns: [],
+                announcedWarnings: record.announcedWarningKeys,
+                shownReviewCount: 0
             )
-            return
+            if plan.withdrawCompromise {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .compromise
+                )
+                record.announcedWarningKeys = []
+                record.presentedWarningKeys = []
+                DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                return
+            }
+            guard plan.postCompromise else {
+                let prunedAnnounced = record.announcedWarningKeys.intersection(plan.activeWarningKeys)
+                let prunedPresented = record.presentedWarningKeys.intersection(plan.activeWarningKeys)
+                if prunedAnnounced != record.announcedWarningKeys
+                    || prunedPresented != record.presentedWarningKeys {
+                    record.announcedWarningKeys = prunedAnnounced
+                    record.presentedWarningKeys = prunedPresented
+                    DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                }
+                return
+            }
+            let posted = await appState.notifications.presentDeviceSecurityNotification(
+                accountIdHex: accountIdHex,
+                accountRef: accountRef,
+                kind: .compromise,
+                count: compromiseWarning.count,
+                alerting: true,
+                isCurrent: isCurrent
+            )
+            guard posted else { return }
+            guard isCurrent() else {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .compromise
+                )
+                return
+            }
+            var latest = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            latest.announcedWarningKeys.formUnion(plan.activeWarningKeys)
+            latest.announcedWarningKeys.formIntersection(plan.activeWarningKeys)
+            DeviceSecurityAlertLedger.save(latest, for: accountIdHex, defaults: self.defaults)
         }
-        var latest = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: defaults)
-        latest.announcedWarningKeys.formUnion(plan.activeWarningKeys)
-        latest.announcedWarningKeys.formIntersection(plan.activeWarningKeys)
-        DeviceSecurityAlertLedger.save(latest, for: accountIdHex, defaults: defaults)
     }
 
     /// Ends one "still in your old device list" hint. It neither links nor

@@ -1277,4 +1277,276 @@ extension DeviceLinkStoreTests {
             #expect(state.navigation.pendingDevicesRoute == nil)
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func compromiseDismissalBindsToOriginalAccountRuntimeAndItemsAcrossAccountSwitch() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+            let warningA = CompromiseWarningItemFfi(
+                reason: .rejectedSignIn, slotIdHex: hex("e1"), keyPackageRefHex: nil, occurredAt: 100
+            )
+            let warningA2 = CompromiseWarningItemFfi(
+                reason: .foreignOwnSlotKeyPackage, slotIdHex: hex("e3"), keyPackageRefHex: hex("a3"), occurredAt: 300
+            )
+            let warningB = CompromiseWarningItemFfi(
+                reason: .foreignOwnSlotKeyPackage, slotIdHex: hex("e2"), keyPackageRefHex: hex("b2"), occurredAt: 200
+            )
+            f.warningsByAccount[f.primary.label] = [warningA]
+            f.warningsByAccount[f.secondary.label] = [warningB]
+
+            await store.refresh(using: f.appState)
+            let modalA = try #require(store.pendingCompromiseModal)
+            #expect(modalA.accountIdHex == f.primary.accountIdHex)
+
+            // Pause MDK dismissal for primary while switching active account to secondary.
+            let checkpoint = AsyncTestCheckpoint()
+            var dismissedAccounts: [String] = []
+            f.dismissCompromise = { account in
+                dismissedAccounts.append(account)
+                await checkpoint.pause()
+            }
+
+            let dismissTask = Task { @MainActor in
+                try await store.dismissCompromiseWarning(
+                    expectedAccountIdHex: modalA.accountIdHex,
+                    expectedRuntimeGeneration: modalA.runtimeGeneration,
+                    itemKeys: modalA.itemKeys,
+                    using: f.appState
+                )
+            }
+            await checkpoint.waitUntilPaused()
+
+            // Switch to secondary and refresh so store.scope & compromiseWarning now belong to secondary.
+            f.appState.activeAccountRef = f.secondary.label
+            await store.refresh(using: f.appState)
+            #expect(store.pendingCompromiseModal?.accountIdHex == f.secondary.accountIdHex)
+
+            // A stale Hide task bound to primary bails out before calling MDK when secondary is active.
+            try await store.dismissCompromiseWarning(
+                expectedAccountIdHex: modalA.accountIdHex,
+                expectedRuntimeGeneration: modalA.runtimeGeneration,
+                itemKeys: modalA.itemKeys,
+                using: f.appState
+            )
+            #expect(dismissedAccounts == [f.primary.label])
+
+            // A mismatched runtime generation for secondary also bails out without calling MDK.
+            try await store.dismissCompromiseWarning(
+                expectedAccountIdHex: f.secondary.accountIdHex,
+                expectedRuntimeGeneration: f.appState.runtimeGeneration + 99,
+                itemKeys: [CompromiseWarningPresentation.itemKey(warningB)],
+                using: f.appState
+            )
+            #expect(dismissedAccounts == [f.primary.label])
+
+            // Release primary's in-flight dismissal and verify secondary's unseen warning is untouched.
+            f.warningsByAccount[f.primary.label] = [warningA, warningA2]
+            await checkpoint.release()
+            try await dismissTask.value
+
+            #expect(store.pendingCompromiseModal?.accountIdHex == f.secondary.accountIdHex)
+            let secondaryRecord = DeviceSecurityAlertLedger.record(
+                for: f.secondary.accountIdHex,
+                defaults: f.isolatedDefaults
+            )
+            #expect(secondaryRecord.presentedWarningKeys.isEmpty)
+
+            // Primary's originally displayed warningA was marked seen, while newly arrived warningA2 was not.
+            let primaryRecord = DeviceSecurityAlertLedger.record(
+                for: f.primary.accountIdHex,
+                defaults: f.isolatedDefaults
+            )
+            #expect(primaryRecord.presentedWarningKeys.contains(CompromiseWarningPresentation.itemKey(warningA)))
+            #expect(!primaryRecord.presentedWarningKeys.contains(CompromiseWarningPresentation.itemKey(warningA2)))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func supersededOrClearedSecurityNotificationCannotRecreateWithdrawnAlertOrLedger() async throws {
+        try await withTestClient { client in
+            let firstAuthCheckpoint = AsyncTestCheckpoint()
+            let authAttempt = Mutex<Int>(0)
+            let scheduledIDs = Mutex<[String]>([])
+            let removedPending = Mutex<[[String]]>([])
+            let removedDelivered = Mutex<[[String]]>([])
+            let notifications = AppNotifications(
+                authorizationStatusProvider: {
+                    let count = authAttempt.withLock { value -> Int in
+                        value += 1
+                        return value
+                    }
+                    if count == 1 {
+                        await firstAuthCheckpoint.pause()
+                    }
+                    return .authorized
+                },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { ids in
+                    removedPending.withLock { $0.append(ids) }
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(ids) }
+                },
+                notificationRequestScheduler: { request in
+                    scheduledIDs.withLock { $0.append(request.identifier) }
+                }
+            )
+            let state = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: state)
+            let f = DeviceLinkStoreFixture(client: client, state: state)
+            f.appState.accountStore.accounts = [f.primary]
+            let store = f.makeStore()
+
+            // 1. Overlapping empty sign-in refresh supersedes a paused older sign-in post.
+            let secondReadCompleted = TestLatch()
+            var readCount = 0
+            f.signInsRead = {
+                readCount += 1
+                if readCount == 1 {
+                    return [unrecognizedSignIn(slot: hex("c1"))]
+                }
+                secondReadCompleted.signal()
+                return []
+            }
+            let firstSync = Task { @MainActor in
+                await store.refresh(using: f.appState)
+            }
+            await firstAuthCheckpoint.waitUntilPaused()
+
+            let secondSync = Task { @MainActor in
+                await store.refresh(using: f.appState)
+            }
+            try await secondReadCompleted.wait()
+            // Wait until secondSync applies the empty snapshot and synchronously bumps
+            // the per-account notification revision before resuming firstSync.
+            while !store.signIns.isEmpty {
+                await Task.yield()
+            }
+            await Task.yield()
+            await firstAuthCheckpoint.release()
+            await firstSync.value
+            await secondSync.value
+
+            #expect(scheduledIDs.withLock { $0 }.isEmpty)
+            let afterEmpty = DeviceSecurityAlertLedger.record(
+                for: f.primary.accountIdHex,
+                defaults: f.isolatedDefaults
+            )
+            #expect(afterEmpty.shownReviewCount == 0)
+            #expect(afterEmpty.announcedSignInSlots.isEmpty)
+
+            // 2. Account exit / clearAccountAlertState during an in-flight compromise add
+            //    withdraws the just-scheduled alert and never writes back to the ledger.
+            let addCheckpoint = AsyncTestCheckpoint()
+            let scheduledCompromiseIDs = Mutex<[String]>([])
+            let removedCompromisePending = Mutex<[[String]]>([])
+            let removedCompromiseDelivered = Mutex<[[String]]>([])
+            let exitNotifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { ids in
+                    removedCompromisePending.withLock { $0.append(ids) }
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedCompromiseDelivered.withLock { $0.append(ids) }
+                },
+                notificationRequestScheduler: { request in
+                    scheduledCompromiseIDs.withLock { $0.append(request.identifier) }
+                    await addCheckpoint.pause()
+                }
+            )
+            let exitState = AppState.test(client: client, notifications: exitNotifications)
+            exitNotifications.configure(appState: exitState)
+            let exitFixture = DeviceLinkStoreFixture(client: client, state: exitState)
+            let exitStore = exitFixture.makeStore()
+            exitFixture.warningsByAccount[exitFixture.primary.label] = [
+                CompromiseWarningItemFfi(
+                    reason: .rejectedSignIn, slotIdHex: hex("f9"), keyPackageRefHex: nil, occurredAt: 500
+                )
+            ]
+
+            let compromiseSync = Task { @MainActor in
+                await exitStore.refresh(using: exitFixture.appState)
+            }
+            await addCheckpoint.waitUntilPaused()
+
+            exitStore.clearAccountAlertState(
+                accountIdHex: exitFixture.primary.accountIdHex,
+                notifications: exitNotifications
+            )
+            await addCheckpoint.release()
+            await compromiseSync.value
+
+            let expectedCompromiseID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: exitFixture.primary.accountIdHex,
+                kind: .compromise
+            )
+            #expect(scheduledCompromiseIDs.withLock { $0 } == [expectedCompromiseID])
+            #expect(removedCompromisePending.withLock { $0.flatMap { $0 } }.contains(expectedCompromiseID))
+            #expect(removedCompromiseDelivered.withLock { $0.flatMap { $0 } }.contains(expectedCompromiseID))
+            let afterClear = DeviceSecurityAlertLedger.record(
+                for: exitFixture.primary.accountIdHex,
+                defaults: exitFixture.isolatedDefaults
+            )
+            #expect(afterClear.announcedWarningKeys.isEmpty)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func coldLaunchNotificationRoutesPreserveTapOrderAndChatSupersedesDevicesRoute() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let chatRoute = LocalNotificationRoute(
+                accountRef: primary.label,
+                groupIdHex: hex("77"),
+                notificationKey: "chat-77",
+                messageIdHex: nil
+            )
+            let devicesRoute = LocalDevicesNotificationRoute(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .signIn
+            )
+
+            // 1. Devices tapped first, then Chat tapped second -> Chat wins on flush.
+            let notifications1 = AppNotifications()
+            let state1 = AppState.test(client: client, notifications: notifications1)
+            state1.accountStore.accounts = [primary]
+            state1.activeAccountRef = primary.label
+            state1.setPhase(.onboarding)
+            notifications1.configure(appState: state1)
+
+            notifications1.handle(devicesRoute: devicesRoute)
+            await notifications1.dispatchActionResponse(.openChat(chatRoute))
+            #expect(state1.pendingChatId == nil)
+            #expect(state1.navigation.pendingDevicesRoute == nil)
+
+            state1.setPhase(.ready)
+            notifications1.configure(appState: state1)
+            #expect(state1.pendingChatId == chatRoute.groupIdHex)
+            #expect(state1.navigation.pendingDevicesRoute == nil)
+
+            // 2. Chat tapped first, then Devices tapped second -> Devices wins on flush.
+            let notifications2 = AppNotifications()
+            let state2 = AppState.test(client: client, notifications: notifications2)
+            state2.accountStore.accounts = [primary]
+            state2.activeAccountRef = primary.label
+            state2.setPhase(.onboarding)
+            notifications2.configure(appState: state2)
+
+            await notifications2.dispatchActionResponse(.openChat(chatRoute))
+            notifications2.handle(devicesRoute: devicesRoute)
+
+            state2.setPhase(.ready)
+            notifications2.configure(appState: state2)
+            #expect(state2.navigation.pendingDevicesRoute?.accountIdHex == primary.accountIdHex)
+            #expect(state2.pendingChatId == nil)
+
+            // 3. Warm presentChat clears an existing pendingDevicesRoute.
+            state2.presentChat(groupIdHex: chatRoute.groupIdHex, accountRef: primary.label)
+            #expect(state2.pendingChatId == chatRoute.groupIdHex)
+            #expect(state2.navigation.pendingDevicesRoute == nil)
+        }
+    }
 }
