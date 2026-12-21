@@ -296,7 +296,13 @@ struct ChatsListView: View {
             if appState.pendingChatId != nil { consumePendingChat() }
         }
         // Cold path: a deep link that set pendingChatId before this appeared.
-        .task { consumePendingChat() }
+        .task {
+            consumePendingChat()
+            consumePendingDevicesRoute()
+        }
+        .onChange(of: appState.navigation.pendingDevicesRoute?.id) { _, _ in
+            if appState.navigation.pendingDevicesRoute != nil { consumePendingDevicesRoute() }
+        }
         // Account-keyed bindings live here, not in the sidebar column, so they
         // follow the active account while Settings replaces the list at regular width.
         .task(id: subscriptionScope) {
@@ -1534,6 +1540,27 @@ struct ChatsListView: View {
             showShareInDetail = true
         case .devices:
             showShareInDetail = false
+            showDevices = true
+        }
+    }
+
+    private func consumePendingDevicesRoute() {
+        guard let route = appState.navigation.pendingDevicesRoute else { return }
+        appState.clearPendingDevicesRoute()
+        guard appState.activeAccount?.accountIdHex == route.accountIdHex,
+              !appState.isAccountUnlinked(accountIdHex: route.accountIdHex, accountRef: route.accountRef) else {
+            return
+        }
+        exitSearch()
+        endSelectionMode()
+        showNewChat = false
+        showAddProfile = false
+        showChatSyncInfo = false
+        if ChatSplitSelection.layout(for: sizeClass) == .split {
+            showSettingsInDetail(.devices)
+        } else {
+            showSettings = false
+            path = []
             showDevices = true
         }
     }

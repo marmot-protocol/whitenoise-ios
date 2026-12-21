@@ -33,6 +33,23 @@ struct MainView: View {
                 }
                 .appAppearance()
             }
+            .sheet(item: Binding<DeviceLinkStore.CompromiseWarningModal?>(
+                get: {
+                    guard !appState.blocksAccountWork, appState.pendingProfile == nil else { return nil }
+                    return appState.deviceLinks.pendingCompromiseModal
+                },
+                set: {
+                    if $0 == nil, let current = appState.deviceLinks.pendingCompromiseModal {
+                        appState.deviceLinks.markCompromiseModalSeen(
+                            accountIdHex: current.accountIdHex,
+                            itemKeys: current.itemKeys
+                        )
+                    }
+                }
+            )) { modal in
+                CompromiseWarningSheet(modal: modal)
+                    .appAppearance()
+            }
             .alert("Link Stopped", isPresented: Binding(
                 get: { appState.deviceLinks.showsLinkStoppedAlert },
                 set: { if !$0 { appState.deviceLinks.dismissLinkStoppedAlert() } }

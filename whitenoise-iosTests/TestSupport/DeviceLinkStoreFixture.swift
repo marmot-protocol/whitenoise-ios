@@ -29,9 +29,17 @@ final class DeviceLinkStoreFixture {
     var leftover: UInt32 = 0
     var fresh = false
     var signIns: [UnrecognizedSignInFfi] = []
+    var signInsByAccount: [String: [UnrecognizedSignInFfi]] = [:]
     var warnings: [CompromiseWarningItemFfi] = []
+    var warningsByAccount: [String: [CompromiseWarningItemFfi]] = [:]
     var overdue = false
     var imports: [ChatHistoryImportFfi] = []
+    private let isolatedSuiteName: String
+    let isolatedDefaults: UserDefaults
+
+    nonisolated deinit {
+        UserDefaults(suiteName: isolatedSuiteName)?.removePersistentDomain(forName: isolatedSuiteName)
+    }
     var snapshotRead: ((String) async throws -> DeviceLinkSnapshotFfi)?
     var rosterRead: (() async throws -> [LinkedDeviceFfi])?
     var signInsRead: (() async throws -> [UnrecognizedSignInFfi])?
@@ -44,6 +52,8 @@ final class DeviceLinkStoreFixture {
     var switchAccount: ((AppState, String) async -> Void)?
 
     init(client: MarmotClient, state: AppState? = nil) {
+        isolatedSuiteName = "DeviceLinkStoreFixture.\(UUID().uuidString)"
+        isolatedDefaults = UserDefaults(suiteName: isolatedSuiteName) ?? .standard
         appState = state ?? AppState.test(client: client)
         appState.setPhase(.ready)
         appState.setAppSceneActive(true)
@@ -51,7 +61,8 @@ final class DeviceLinkStoreFixture {
         appState.activeAccountRef = primary.label
     }
 
-    func makeStore(defaults: UserDefaults = .standard) -> DeviceLinkStore {
+    func makeStore(defaults: UserDefaults? = nil) -> DeviceLinkStore {
+        let storeDefaults = defaults ?? isolatedDefaults
         var calls = DeviceLinkCalls()
         calls.linkedDevices = { _, _ in
             if let read = self.rosterRead { return try await read() }
@@ -60,11 +71,15 @@ final class DeviceLinkStoreFixture {
         calls.chatsClosed = { _, _ in self.closed }
         calls.leftoverChats = { _, _ in self.leftover }
         calls.startedFresh = { _, _ in self.fresh }
-        calls.signIns = { _, _ in
+        calls.signIns = { _, account in
             if let read = self.signInsRead { return try await read() }
-            return self.signIns
+            if let scoped = self.signInsByAccount[account] { return scoped }
+            return account == self.appState.activeAccountRef ? self.signIns : []
         }
-        calls.compromiseWarning = { _, _ in self.warnings }
+        calls.compromiseWarning = { _, account in
+            if let scoped = self.warningsByAccount[account] { return scoped }
+            return account == self.appState.activeAccountRef ? self.warnings : []
+        }
         calls.keyPackageOverdue = { _, _ in self.overdue }
         calls.historyImports = { _, _ in self.imports }
         calls.startLink = { marmot, account in
@@ -95,7 +110,7 @@ final class DeviceLinkStoreFixture {
             if let switchAccount = self.switchAccount { await switchAccount(state, account) }
             else { state.activeAccountRef = account }
         }
-        return DeviceLinkStore(calls: calls, defaults: defaults) { _, account in
+        return DeviceLinkStore(calls: calls, defaults: storeDefaults) { _, account in
             try await self.readSnapshot(account)
         }
     }

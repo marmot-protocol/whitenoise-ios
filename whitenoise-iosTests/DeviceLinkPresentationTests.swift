@@ -696,4 +696,231 @@ extension DeviceLinkPresentationTests {
             #expect(store.unlinkedNotice?.accountIdHex == hex("f1"))
         }
     }
+
+    // MARK: Sign-in alerts & compromise guidance (#1392)
+
+    @Test func untrustedClientClaimIsSanitizedCappedBidiIsolatedAndPlacedAfterTime() {
+        let now = Date(timeIntervalSince1970: 1_700_000_600)
+        // Strips bidi overrides, zero-width marks, newlines, private-use scalars, and collapses whitespace.
+        let hostile = "  \u{202E}White\n\tNoise\u{200B}\u{E000}   App  "
+        let claim = UnrecognizedSignInPresentation.clientClaim(hostile)
+        #expect(claim == "\u{2068}White Noise App\u{2069}")
+
+        // Overlong claims cap at 32 characters with an ellipsis and stay wrapped in FSI/PDI.
+        let longClient = String(repeating: "A", count: 40)
+        let capped = UnrecognizedSignInPresentation.clientClaim(longClient)
+        #expect(capped == "\u{2068}\(String(repeating: "A", count: 32))…\u{2069}")
+
+        // Invisible-only or blank claims yield nil.
+        #expect(UnrecognizedSignInPresentation.clientClaim("   \u{202E}\u{200B}\n ") == nil)
+
+        var signIn = unrecognizedSignIn(slot: hex("a1"))
+        signIn.client = "whitenoise"
+        signIn.appearedAt = 1_700_000_000
+        let detail = UnrecognizedSignInPresentation.detail(signIn, now: now)
+        let claimFragment = L10n.formatted("Says it’s: %@", "\u{2068}whitenoise\u{2069}")
+        #expect(detail.contains(claimFragment))
+        let claimRange = detail.range(of: claimFragment)
+        // Time leads before the self-reported client claim.
+        #expect(claimRange != nil && claimRange!.lowerBound > detail.startIndex)
+    }
+
+    @Test func reviewableSignInsAndTierClassificationExcludePassiveStates() {
+        let activeNew = unrecognizedSignIn(slot: hex("01"), beforeThisDevice: false, signedIn: true, state: .prompt)
+        let earlier = unrecognizedSignIn(slot: hex("02"), beforeThisDevice: true, signedIn: true, state: .prompt)
+        let signedOut = unrecognizedSignIn(slot: hex("03"), beforeThisDevice: false, signedIn: false, state: .prompt)
+        let deferred = unrecognizedSignIn(slot: hex("04"), beforeThisDevice: false, signedIn: true, state: .notNow)
+        let linked = unrecognizedSignIn(slot: hex("05"), beforeThisDevice: false, signedIn: true, state: .linkedElsewhere)
+        let rejected = unrecognizedSignIn(slot: hex("06"), beforeThisDevice: false, signedIn: true, state: .rejectedElsewhere)
+
+        let all = [activeNew, earlier, signedOut, deferred, linked, rejected]
+        #expect(UnrecognizedSignInPresentation.reviewable(all).map(\.slotIdHex) == [hex("01")])
+        #expect(SignInAlertTier.classify(signIns: [earlier, signedOut, deferred], compromiseWarning: []) == .passive)
+        #expect(SignInAlertTier.classify(signIns: all, compromiseWarning: []) == .review(count: 1))
+
+        let warning = CompromiseWarningItemFfi(
+            reason: .rejectedSignIn, slotIdHex: hex("09"), keyPackageRefHex: nil, occurredAt: 100
+        )
+        #expect(SignInAlertTier.classify(signIns: all, compromiseWarning: [warning]) == .compromise)
+    }
+
+    @Test func unrecognizedSignInBannerHasNeutralPriorityBelowLinkRequestsAndAboveSync() {
+        let sync = ChatSyncProgressBanner(done: 1, total: 2, onNewDevice: true, closedChats: 0)
+        let other = OtherProfileLinkRequest(accountIdHex: hex("b2"), accountRef: "secondary", promptID: "p-other")
+
+        // Unknown sign-in banner beats sync progress and post-link notice.
+        #expect(DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: [],
+            presentedPromptID: nil,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false,
+            reviewableSignInCount: 2,
+            chatSyncProgress: sync,
+            showsPostLinkChatsNotice: true
+        ) == .unrecognizedSignIns(count: 2))
+
+        // Higher-urgency banners still take precedence over unknown sign-ins.
+        #expect(DeviceAttentionBanner.select(
+            compromiseWarningCount: 1,
+            pendingPromptIDs: [],
+            presentedPromptID: nil,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false,
+            reviewableSignInCount: 2
+        ) == .compromiseWarning)
+
+        #expect(DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: ["p1"],
+            presentedPromptID: nil,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false,
+            reviewableSignInCount: 2
+        ) == .linkRequest(promptID: "p1"))
+
+        #expect(DeviceAttentionBanner.select(
+            compromiseWarningCount: 0,
+            pendingPromptIDs: [],
+            presentedPromptID: nil,
+            newDeviceStep: .intro,
+            newDeviceFlowVisible: false,
+            otherProfileRequest: other,
+            reviewableSignInCount: 2
+        ) == .otherProfileLinkRequest(other))
+    }
+
+    @Test func compromiseGuidanceCopyOffersThreeStepsAndNeverClaimsSecuredOrBlocked() {
+        #expect(CompromiseWarningPresentation.steps.count == 3)
+        let combined = ([
+            CompromiseWarningPresentation.explainer,
+            CompromiseWarningPresentation.stepsTitle,
+            CompromiseWarningPresentation.hideFootnote,
+        ] + CompromiseWarningPresentation.steps).joined(separator: " ").lowercased()
+        #expect(!combined.contains("secured"))
+        #expect(!combined.contains("blocked"))
+        #expect(CompromiseWarningPresentation.explainer.contains("can’t lock them out"))
+
+        let first = CompromiseWarningItemFfi(
+            reason: .rejectedSignIn, slotIdHex: hex("11"), keyPackageRefHex: nil, occurredAt: 100
+        )
+        let second = CompromiseWarningItemFfi(
+            reason: .foreignOwnSlotKeyPackage, slotIdHex: hex("11"), keyPackageRefHex: hex("aa"), occurredAt: 100
+        )
+        #expect(CompromiseWarningPresentation.itemKey(first) != CompromiseWarningPresentation.itemKey(second))
+    }
+
+    @Test func signInNotificationPlannerBatchesDeduplicatesUpdatesQuietlyAndWithdraws() {
+        let s1 = unrecognizedSignIn(slot: hex("01"))
+        let s2 = unrecognizedSignIn(slot: hex("02"))
+        let w1 = CompromiseWarningItemFfi(
+            reason: .rejectedSignIn, slotIdHex: hex("99"), keyPackageRefHex: nil, occurredAt: 50
+        )
+        let w2 = CompromiseWarningItemFfi(
+            reason: .foreignOwnSlotKeyPackage, slotIdHex: hex("98"), keyPackageRefHex: hex("ab"), occurredAt: 60
+        )
+
+        // Two new unknown sign-ins arriving together share one alerting notification.
+        let initial = SignInAlertNotificationPlanner.plan(
+            signIns: [s1, s2],
+            compromiseWarning: [w1],
+            announcedSignIns: [],
+            announcedWarnings: [],
+            shownReviewCount: 0
+        )
+        #expect(initial.reviewCount == 2)
+        #expect(initial.reviewAlerts == true)
+        #expect(initial.withdrawReview == false)
+        #expect(initial.postCompromise == true)
+        #expect(initial.withdrawCompromise == false)
+
+        // Re-reading the same state produces no duplicate alert.
+        let repeatRead = SignInAlertNotificationPlanner.plan(
+            signIns: [s1, s2],
+            compromiseWarning: [w1],
+            announcedSignIns: initial.activeReviewSlots,
+            announcedWarnings: initial.activeWarningKeys,
+            shownReviewCount: 2
+        )
+        #expect(repeatRead.reviewCount == nil)
+        #expect(repeatRead.reviewAlerts == false)
+        #expect(repeatRead.postCompromise == false)
+
+        // Answering one of the two sign-ins updates the count quietly without alerting.
+        let decreased = SignInAlertNotificationPlanner.plan(
+            signIns: [s2],
+            compromiseWarning: [w1, w2],
+            announcedSignIns: initial.activeReviewSlots,
+            announcedWarnings: initial.activeWarningKeys,
+            shownReviewCount: 2
+        )
+        #expect(decreased.reviewCount == 1)
+        #expect(decreased.reviewAlerts == false)
+        #expect(decreased.postCompromise == true)
+
+        // Clearing sign-ins and warnings withdraws both notifications.
+        let cleared = SignInAlertNotificationPlanner.plan(
+            signIns: [],
+            compromiseWarning: [],
+            announcedSignIns: initial.activeReviewSlots,
+            announcedWarnings: decreased.activeWarningKeys,
+            shownReviewCount: 1
+        )
+        #expect(cleared.withdrawReview == true)
+        #expect(cleared.withdrawCompromise == true)
+    }
+
+    @Test func deviceSecurityNotificationPresentationStaysNeutralAcrossPreviewModes() {
+        let accountId = hex("a5")
+        let accountRef = "secret-account-label"
+
+        for mode in [NotificationPreviewMode.generic, .senderOnly, .senderAndMessage] {
+            let signIn = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: accountId,
+                accountRef: accountRef,
+                kind: .signIn,
+                count: 2,
+                previewMode: mode
+            )
+            #expect(!signIn.title.contains(accountRef))
+            #expect(!signIn.body.contains(accountRef))
+            #expect(!signIn.title.contains(accountId))
+            #expect(!signIn.body.contains(accountId))
+            #expect(signIn.categoryIdentifier == NotificationActionCategory.deviceSecuritySignIn)
+            #expect(LocalNotificationProjection.devicesRoute(from: signIn.userInfo) == LocalDevicesNotificationRoute(
+                accountIdHex: accountId,
+                accountRef: accountRef,
+                kind: .signIn
+            ))
+
+            let compromise = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: accountId,
+                accountRef: accountRef,
+                kind: .compromise,
+                count: 1,
+                previewMode: mode
+            )
+            #expect(!compromise.title.contains(accountRef))
+            #expect(!compromise.body.contains(accountRef))
+            #expect(!compromise.title.contains(accountId))
+            #expect(!compromise.body.contains(accountId))
+            #expect(compromise.categoryIdentifier == NotificationActionCategory.deviceSecurityCompromise)
+            #expect(compromise.highPriority == true)
+            #expect(LocalNotificationProjection.devicesRoute(from: compromise.userInfo) == LocalDevicesNotificationRoute(
+                accountIdHex: accountId,
+                accountRef: accountRef,
+                kind: .compromise
+            ))
+        }
+
+        let quietSignIn = LocalNotificationProjection.makeDeviceSecurityPresentation(
+            accountIdHex: accountId,
+            accountRef: accountRef,
+            kind: .signIn,
+            count: 1,
+            previewMode: .senderAndMessage,
+            quiet: true
+        )
+        #expect(LocalNotificationProjection.isQuietDeviceSecurityNotification(from: quietSignIn.userInfo))
+    }
 }

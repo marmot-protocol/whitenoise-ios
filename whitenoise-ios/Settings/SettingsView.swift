@@ -351,8 +351,7 @@ struct SettingsView: View {
                             selectedRow = .destination(.devices)
                             onShowInDetail(.devices)
                         } label: {
-                            Label(destination.title, systemImage: destination.symbol)
-                                .foregroundStyle(SidebarPalette.label)
+                            destinationRowLabel(destination)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(.rect)
                         }
@@ -362,8 +361,7 @@ struct SettingsView: View {
                         NavigationLink {
                             destinationView(destination)
                         } label: {
-                            Label(destination.title, systemImage: destination.symbol)
-                                .foregroundStyle(SidebarPalette.label)
+                            destinationRowLabel(destination)
                         }
                         .tag(SettingsRow.destination(destination))
                         .listRowBackground(destinationRowBackground(destination))
@@ -371,6 +369,45 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.\(destination.rawValue)")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func destinationRowLabel(_ destination: SettingsDestination) -> some View {
+        if destination == .devices {
+            HStack {
+                Label(destination.title, systemImage: destination.symbol)
+                    .foregroundStyle(SidebarPalette.label)
+                Spacer()
+                devicesAlertBadge
+            }
+        } else {
+            Label(destination.title, systemImage: destination.symbol)
+                .foregroundStyle(SidebarPalette.label)
+        }
+    }
+
+    @ViewBuilder
+    private var devicesAlertBadge: some View {
+        switch appState.deviceLinks.signInAlertTier {
+        case .compromise:
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.subheadline)
+                .foregroundStyle(.red)
+                .accessibilityLabel(Text("Security warning"))
+        case .review(let count):
+            Text(String(count))
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color(.tertiarySystemFill), in: Capsule())
+                .accessibilityLabel(Text(verbatim: count == 1
+                    ? L10n.string("Sign-in to review")
+                    : L10n.plural("%lld new sign-ins to review", Int64(count))))
+        case .passive:
+            EmptyView()
         }
     }
 

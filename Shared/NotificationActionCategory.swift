@@ -6,6 +6,8 @@ import MarmotKit
 /// content stamp the same category; only the main app registers the actions.
 nonisolated enum NotificationActionCategory {
     static let message = "dm_message_actions"
+    static let deviceSecuritySignIn = "dm_device_security_sign_in"
+    static let deviceSecurityCompromise = "dm_device_security_compromise"
     static let replyActionIdentifier = "dm_action_reply"
     static let markReadActionIdentifier = "dm_action_mark_read"
 

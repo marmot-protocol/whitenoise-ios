@@ -1,6 +1,8 @@
 import Foundation
 import MarmotKit
+import Synchronization
 import Testing
+import UserNotifications
 @testable import whitenoise_ios
 
 @MainActor
@@ -741,6 +743,7 @@ extension DeviceLinkStoreTests {
             // stopped prompt even while the follow-up snapshot refresh is still running.
             let slot2 = hex("d1")
             f.warnings = []
+            f.signIns = []
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("p2", .comparing(code: linkCode()), slot: slot2)]
             )
@@ -1021,6 +1024,257 @@ extension DeviceLinkStoreTests {
 
             store.presentPendingLinkStoppedAlert()
             #expect(!store.showsLinkStoppedAlert)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func unknownSignInAndCompromiseNotificationsDeduplicateRespectPreferencesAndIsolateAccounts() async throws {
+        try await withTestClient { original in
+            try await withTestClient { replacement in
+                var scheduled: [UNNotificationRequest] = []
+                let removedPending = Mutex<[[String]]>([])
+                let removedDelivered = Mutex<[[String]]>([])
+                var authStatus: UNAuthorizationStatus = .denied
+                var localEnabledByAccount: [String: Bool] = ["primary": false, "secondary": true]
+
+                let notifications = AppNotifications(
+                    authorizationStatusProvider: { authStatus },
+                    localNotificationsEnabledProvider: { accountRef in
+                        localEnabledByAccount[accountRef] ?? true
+                    },
+                    pendingNotificationRequestsRemover: { ids in
+                        removedPending.withLock { $0.append(ids) }
+                    },
+                    deliveredNotificationIdentifiersRemover: { ids in
+                        removedDelivered.withLock { $0.append(ids) }
+                    },
+                    notificationRequestScheduler: { request in
+                        scheduled.append(request)
+                    }
+                )
+                let state = AppState.test(
+                    client: original,
+                    notifications: notifications,
+                    runtimeClientFactory: { _, _, _, _ in replacement },
+                    runtimeStarter: { _ in }
+                )
+                notifications.configure(appState: state)
+                let f = DeviceLinkStoreFixture(client: original, state: state)
+                state.setPhase(.onboarding)
+                let store = f.makeStore()
+
+                let signIn1 = unrecognizedSignIn(slot: hex("c1"), beforeThisDevice: false, signedIn: true, state: .prompt)
+                let passiveEarlier = unrecognizedSignIn(slot: hex("c2"), beforeThisDevice: true, signedIn: true, state: .prompt)
+                let warning1 = CompromiseWarningItemFfi(
+                    reason: .rejectedSignIn, slotIdHex: hex("d1"), keyPackageRefHex: nil, occurredAt: 100
+                )
+                f.signInsByAccount[f.primary.label] = [signIn1, passiveEarlier]
+                f.warningsByAccount[f.primary.label] = [warning1]
+
+                // Denied OS permission holds notifications back without marking them announced.
+                await store.refresh(using: f.appState)
+                #expect(scheduled.isEmpty)
+                // In-app banners and modal still surface even while notifications are off.
+                #expect(store.signInAlertTier == .compromise)
+                #expect(store.pendingCompromiseModal?.accountIdHex == f.primary.accountIdHex)
+
+                // Granting OS permission still respects per-account localNotificationsEnabled == false.
+                authStatus = .authorized
+                await store.refresh(using: f.appState)
+                #expect(scheduled.isEmpty)
+
+                // Enabling primary's local notifications delivers the held-back alerts once.
+                localEnabledByAccount["primary"] = true
+                await store.refresh(using: f.appState)
+                #expect(scheduled.count == 2)
+                let signInReq = try #require(scheduled.first {
+                    $0.identifier == LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                        accountIdHex: f.primary.accountIdHex, kind: .signIn
+                    )
+                })
+                let compromiseReq = try #require(scheduled.first {
+                    $0.identifier == LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                        accountIdHex: f.primary.accountIdHex, kind: .compromise
+                    )
+                })
+                #expect(!signInReq.content.title.contains(f.primary.label))
+                #expect(!signInReq.content.body.contains(f.primary.label))
+                #expect(compromiseReq.content.relevanceScore == 1.0)
+                #expect(compromiseReq.content.sound != nil)
+
+                // Refreshing again or rebuilding the runtime for the same account does not duplicate.
+                await store.refresh(using: f.appState)
+                await f.appState.runtimeLifecycle.startRuntimeSuspension().value
+                await f.appState.runtimeLifecycle.startForegroundActivation().value
+                f.appState.accountStore.accounts = [f.primary, f.secondary]
+                f.appState.activeAccountRef = f.primary.label
+                await store.refresh(using: f.appState)
+                #expect(scheduled.count == 2)
+
+                // An unknown sign-in on an inactive signed-in profile posts its own isolated alert.
+                let secondarySignIn = unrecognizedSignIn(slot: hex("e1"), beforeThisDevice: false, signedIn: true, state: .prompt)
+                f.signInsByAccount[f.secondary.label] = [secondarySignIn]
+                store.observe(
+                    .unrecognizedSignInsChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                    using: f.appState
+                )
+                try await eventually {
+                    scheduled.contains {
+                        $0.identifier == LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                            accountIdHex: f.secondary.accountIdHex, kind: .signIn
+                        )
+                    }
+                }
+                #expect(scheduled.count == 3)
+
+                // Answering/clearing primary's sign-in and compromise warning withdraws primary's notifications.
+                f.signInsByAccount[f.primary.label] = [passiveEarlier]
+                f.warningsByAccount[f.primary.label] = []
+                await store.refresh(using: f.appState)
+                await notifications.drainNotificationCenterMutations()
+                let primarySignInId = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                    accountIdHex: f.primary.accountIdHex, kind: .signIn
+                )
+                let primaryCompromiseId = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                    accountIdHex: f.primary.accountIdHex, kind: .compromise
+                )
+                #expect(removedDelivered.withLock { $0.flatMap { $0 } }.contains(primarySignInId))
+                #expect(removedDelivered.withLock { $0.flatMap { $0 } }.contains(primaryCompromiseId))
+
+                // Unlinking secondary clears its alert ledger and withdraws its notifications.
+                store.observe(
+                    .deviceUnlinked(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                    using: f.appState
+                )
+                await notifications.drainNotificationCenterMutations()
+                let secondarySignInId = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                    accountIdHex: f.secondary.accountIdHex, kind: .signIn
+                )
+                #expect(removedPending.withLock { $0.flatMap { $0 } }.contains(secondarySignInId))
+                #expect(removedDelivered.withLock { $0.flatMap { $0 } }.contains(secondarySignInId))
+            }
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func compromiseModalShowsOncePerItemKeepsRedBannerOnNotNowAndIsolatesAccounts() async throws {
+        try await withTestClient { original in
+            try await withTestClient { replacement in
+                let state = AppState.test(
+                    client: original,
+                    runtimeClientFactory: { _, _, _, _ in replacement },
+                    runtimeStarter: { _ in }
+                )
+                let f = DeviceLinkStoreFixture(client: original, state: state)
+                state.setPhase(.onboarding)
+                let store = f.makeStore()
+                let warningA = CompromiseWarningItemFfi(
+                    reason: .rejectedSignIn, slotIdHex: hex("d1"), keyPackageRefHex: nil, occurredAt: 100
+                )
+                let warningB = CompromiseWarningItemFfi(
+                    reason: .foreignOwnSlotKeyPackage, slotIdHex: hex("d2"), keyPackageRefHex: hex("f2"), occurredAt: 200
+                )
+                f.warningsByAccount[f.primary.label] = [warningA]
+                f.warningsByAccount[f.secondary.label] = [warningB]
+
+                await store.refresh(using: f.appState)
+                let modalA = try #require(store.pendingCompromiseModal)
+                #expect(modalA.accountIdHex == f.primary.accountIdHex)
+
+                // "Not Now" marks primary's warning seen while leaving the red Chats banner active.
+                store.markCompromiseModalSeen(accountIdHex: modalA.accountIdHex, itemKeys: modalA.itemKeys)
+                #expect(store.pendingCompromiseModal == nil)
+                #expect(store.attentionBanner(using: f.appState, hasVisibleChats: true) == .compromiseWarning)
+
+                // Same-account runtime restart does not re-open the modal for warningA.
+                await f.appState.runtimeLifecycle.startRuntimeSuspension().value
+                await f.appState.runtimeLifecycle.startForegroundActivation().value
+                f.appState.accountStore.accounts = [f.primary, f.secondary]
+                f.appState.activeAccountRef = f.primary.label
+                await store.refresh(using: f.appState)
+                #expect(store.pendingCompromiseModal == nil)
+
+                // Switching to secondary still surfaces secondary's unseen compromise modal.
+                f.appState.activeAccountRef = f.secondary.label
+                await store.refresh(using: f.appState)
+                let modalB = try #require(store.pendingCompromiseModal)
+                #expect(modalB.accountIdHex == f.secondary.accountIdHex)
+
+                // A brand-new compromise item on primary re-opens the modal once.
+                f.appState.activeAccountRef = f.primary.label
+                let warningA2 = CompromiseWarningItemFfi(
+                    reason: .foreignOwnSlotKeyPackage, slotIdHex: hex("d3"), keyPackageRefHex: hex("f3"), occurredAt: 300
+                )
+                f.warningsByAccount[f.primary.label] = [warningA, warningA2]
+                await store.refresh(using: f.appState)
+                #expect(store.pendingCompromiseModal?.items.count == 2)
+            }
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func deviceSecurityNotificationPresentationOptionsAndRoutingHonorUnlinkAndAccountState() async throws {
+        try await withTestClient { client in
+            var localEnabled = true
+            let notifications = AppNotifications(
+                localNotificationsEnabledProvider: { _ in localEnabled }
+            )
+            let state = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: state)
+            let primary = accountSummary("primary", byte: "a1")
+            let secondary = accountSummary("secondary", byte: "a2")
+            var signedOut = accountSummary("signed-out", byte: "a3", signedOut: true)
+            signedOut.unlinked = false
+            state.accountStore.accounts = [primary, secondary, signedOut]
+            state.activeAccountRef = primary.label
+            state.setPhase(.ready)
+
+            let activePresentation = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .compromise,
+                previewMode: .senderAndMessage
+            )
+            #expect(await notifications.presentationOptions(for: activePresentation.userInfo) == [.banner, .list, .sound])
+
+            let quietPresentation = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .signIn,
+                previewMode: .senderAndMessage,
+                quiet: true
+            )
+            #expect(await notifications.presentationOptions(for: quietPresentation.userInfo) == [.list])
+
+            localEnabled = false
+            #expect(await notifications.presentationOptions(for: activePresentation.userInfo) == [])
+
+            localEnabled = true
+            state.markAccountUnlinkedAndSweepNotifications(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label
+            )
+            #expect(await notifications.presentationOptions(for: activePresentation.userInfo) == [])
+
+            // Clear unlink state and verify tapping secondary's notification switches account and queues Devices.
+            state.clearUnlinkedNotificationSuppression(forAccountIdHex: secondary.accountIdHex)
+            let secondaryRoute = LocalDevicesNotificationRoute(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .signIn
+            )
+            state.presentDevices(route: secondaryRoute)
+            #expect(state.activeAccountRef == secondary.label)
+            #expect(state.navigation.pendingDevicesRoute?.accountIdHex == secondary.accountIdHex)
+
+            // Signed-out accounts are never routed to Devices.
+            state.clearPendingDevicesRoute()
+            state.presentDevices(route: LocalDevicesNotificationRoute(
+                accountIdHex: signedOut.accountIdHex,
+                accountRef: signedOut.label,
+                kind: .signIn
+            ))
+            #expect(state.navigation.pendingDevicesRoute == nil)
         }
     }
 }

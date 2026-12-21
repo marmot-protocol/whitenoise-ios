@@ -1230,7 +1230,10 @@ final class AppState {
         routesAway: Bool = true
     ) async -> [WipeFailureItem] {
         var localCleanupFailures: [WipeFailureItem] = []
-        if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
+        if let removedAccountIdHex {
+            toastState.discardQueued(forAccount: removedAccountIdHex)
+            deviceLinks.clearAccountAlertState(accountIdHex: removedAccountIdHex, notifications: notifications)
+        }
         pendingInviteAvatarReveals.clear(account: removedRef)
         avatarManualReveals.clear(account: removedRef)
         if let removedAccountIdHex {

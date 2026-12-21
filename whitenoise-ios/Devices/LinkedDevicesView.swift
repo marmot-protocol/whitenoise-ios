@@ -106,23 +106,34 @@ struct LinkedDevicesView: View {
 
     private var compromiseSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 Label("Someone else may have your private key", systemImage: "exclamationmark.shield.fill")
                     .font(.headline)
                     .foregroundStyle(.red)
-                Text("Someone published from your profile where your devices didn’t. Anyone with your private key can read and send messages as you.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                 ForEach(Array(store.compromiseWarning.enumerated()), id: \.offset) { _, item in
                     Text(CompromiseWarningPresentation.detail(item))
-                        .font(.footnote)
+                        .font(.subheadline)
+                }
+                Text(CompromiseWarningPresentation.explainer)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(CompromiseWarningPresentation.stepsTitle)
+                        .font(.subheadline.weight(.semibold))
+                    ForEach(Array(CompromiseWarningPresentation.steps.enumerated()), id: \.offset) { _, step in
+                        Text(step)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .padding(.vertical, 4)
-            Button("Dismiss") {
+            Button("Hide on This Device") {
                 run("compromise") { try await store.dismissCompromiseWarning(using: appState) }
             }
             .disabled(busyKey != nil)
+        } footer: {
+            Text(CompromiseWarningPresentation.hideFootnote)
         }
     }
 

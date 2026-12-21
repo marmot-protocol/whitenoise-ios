@@ -425,6 +425,51 @@ nonisolated enum LinkedDevicePresentation {
 }
 
 nonisolated enum UnrecognizedSignInPresentation {
+    /// Maximum user-perceived characters shown for a sign-in's untrusted
+    /// self-reported client claim.
+    static let maxClientClaimCharacters = 32
+
+    private static let firstStrongIsolate = "\u{2068}"
+    private static let popDirectionalIsolate = "\u{2069}"
+
+    /// New unknown sign-ins that require user attention outside the Devices
+    /// screen: appeared after this device, still signed in, and waiting in
+    /// MDK's `.prompt` state. Earlier sign-ins, signed-out slots, and ones
+    /// answered `Not now` or answered elsewhere stay passive in Devices.
+    static func reviewable(_ signIns: [UnrecognizedSignInFfi]) -> [UnrecognizedSignInFfi] {
+        signIns.filter { !$0.beforeThisDevice && $0.signedIn && $0.state == .prompt }
+    }
+
+    /// Formats a sign-in's untrusted self-reported client name as a safe,
+    /// bidi-isolated, length-capped string, or nil when nothing visible remains.
+    static func clientClaim(_ raw: String) -> String? {
+        guard let cleaned = ContentSanitizer.compactSingleLine(
+            raw,
+            maxLength: maxClientClaimCharacters + 1
+        ) else { return nil }
+        let filteredScalars = cleaned.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .privateUse, .surrogate, .unassigned, .control, .format,
+                 .lineSeparator, .paragraphSeparator:
+                return false
+            default:
+                return true
+            }
+        }
+        let visible = String(String.UnicodeScalarView(filteredScalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !visible.isEmpty else { return nil }
+        let capped: String
+        if visible.count > maxClientClaimCharacters {
+            let trimmedPrefix = String(visible.prefix(maxClientClaimCharacters))
+                .trimmingCharacters(in: .whitespaces)
+            capped = trimmedPrefix + "…"
+        } else {
+            capped = visible
+        }
+        return "\(firstStrongIsolate)\(capped)\(popDirectionalIsolate)"
+    }
+
     static func title(_ signIn: UnrecognizedSignInFfi) -> String {
         switch signIn.state {
         case .linkedElsewhere: return L10n.string("Linked on another device")
@@ -435,10 +480,10 @@ nonisolated enum UnrecognizedSignInPresentation {
         return L10n.string("New sign-in")
     }
 
+    /// Leads with the time, then frames any self-reported client name as an
+    /// untrusted claim ("Says it’s: …"), then signed-out status if applicable.
     static func detail(_ signIn: UnrecognizedSignInFfi, now: Date = .now) -> String {
         var parts: [String] = []
-        let client = signIn.client.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !client.isEmpty { parts.append(client) }
         if signIn.beforeThisDevice {
             parts.append(L10n.formatted(
                 "last seen %@", DeviceTimePresentation.relative(unixSeconds: signIn.lastSeenAt, now: now)
@@ -447,6 +492,9 @@ nonisolated enum UnrecognizedSignInPresentation {
             parts.append(L10n.formatted(
                 "appeared %@", DeviceTimePresentation.relative(unixSeconds: signIn.appearedAt, now: now)
             ))
+        }
+        if let claim = clientClaim(signIn.client) {
+            parts.append(L10n.formatted("Says it’s: %@", claim))
         }
         if !signIn.signedIn { parts.append(L10n.string("signed out")) }
         return parts.joined(separator: " · ")
@@ -512,6 +560,17 @@ nonisolated enum DeviceGroupResetResult: Equatable {
 }
 
 nonisolated enum CompromiseWarningPresentation {
+    /// Stable per-item identity so each compromise reason is notified and
+    /// surfaced in the one-time guidance sheet once even across refreshes.
+    static func itemKey(_ item: CompromiseWarningItemFfi) -> String {
+        let reasonTag: String
+        switch item.reason {
+        case .rejectedSignIn: reasonTag = "rejected_sign_in"
+        case .foreignOwnSlotKeyPackage: reasonTag = "foreign_own_slot_key_package"
+        }
+        return "\(reasonTag):\(item.slotIdHex):\(item.occurredAt):\(item.keyPackageRefHex ?? "")"
+    }
+
     static func detail(_ item: CompromiseWarningItemFfi, now: Date = .now) -> String {
         let when = DeviceTimePresentation.relative(unixSeconds: item.occurredAt, now: now)
         switch item.reason {
@@ -520,6 +579,98 @@ nonisolated enum CompromiseWarningPresentation {
         case .foreignOwnSlotKeyPackage:
             return L10n.formatted("A messaging key this device didn’t make, %@", when)
         }
+    }
+
+    static var explainer: String {
+        L10n.string(
+            "Your key can sign in anywhere and can’t be changed or cancelled. White Noise keeps unknown devices out of your linked devices, but it can’t lock them out."
+        )
+    }
+
+    static var stepsTitle: String {
+        L10n.string("What to do")
+    }
+
+    static var steps: [String] {
+        [
+            L10n.string("1. Remove any device you don’t recognize."),
+            L10n.string("2. If you use a signer app, open its connected apps and remove any you don’t recognize."),
+            L10n.string("3. Move to a new account. Your contacts will need to add it."),
+        ]
+    }
+
+    static var hideFootnote: String {
+        L10n.string(
+            "Hides this warning on this device only. It doesn’t remove a device, reject a sign-in, or change your key."
+        )
+    }
+}
+
+/// How loudly an account's sign-in and key-compromise state is announced
+/// outside Settings → Devices. Time alone never escalates a sign-in.
+nonisolated enum SignInAlertTier: Equatable, Sendable {
+    case passive
+    case review(count: Int)
+    case compromise
+
+    static func classify(
+        signIns: [UnrecognizedSignInFfi],
+        compromiseWarning: [CompromiseWarningItemFfi]
+    ) -> SignInAlertTier {
+        if !compromiseWarning.isEmpty {
+            return .compromise
+        }
+        let reviewableCount = UnrecognizedSignInPresentation.reviewable(signIns).count
+        if reviewableCount > 0 {
+            return .review(count: reviewableCount)
+        }
+        return .passive
+    }
+}
+
+/// Planned notification mutations for one account after reading its sign-ins
+/// and compromise warnings.
+nonisolated struct SignInAlertNotificationPlan: Equatable, Sendable {
+    let reviewCount: Int?
+    let reviewAlerts: Bool
+    let withdrawReview: Bool
+    let postCompromise: Bool
+    let withdrawCompromise: Bool
+    let activeReviewSlots: Set<String>
+    let activeWarningKeys: Set<String>
+}
+
+nonisolated enum SignInAlertNotificationPlanner {
+    static func plan(
+        signIns: [UnrecognizedSignInFfi],
+        compromiseWarning: [CompromiseWarningItemFfi],
+        announcedSignIns: Set<String>,
+        announcedWarnings: Set<String>,
+        shownReviewCount: Int
+    ) -> SignInAlertNotificationPlan {
+        let reviewSlots = Set(UnrecognizedSignInPresentation.reviewable(signIns).map(\.slotIdHex))
+        let newSignIns = reviewSlots.subtracting(announcedSignIns)
+        let warningKeys = Set(compromiseWarning.map(CompromiseWarningPresentation.itemKey))
+        let newWarnings = warningKeys.subtracting(announcedWarnings)
+
+        let reviewCount: Int?
+        if !newSignIns.isEmpty {
+            reviewCount = reviewSlots.count
+        } else if !reviewSlots.isEmpty && shownReviewCount > reviewSlots.count {
+            reviewCount = reviewSlots.count
+        } else {
+            reviewCount = nil
+        }
+
+        return SignInAlertNotificationPlan(
+            reviewCount: reviewCount,
+            reviewAlerts: !newSignIns.isEmpty,
+            withdrawReview: reviewSlots.isEmpty,
+            postCompromise: !newWarnings.isEmpty,
+            withdrawCompromise: warningKeys.isEmpty,
+            activeReviewSlots: reviewSlots,
+            activeWarningKeys: warningKeys
+        )
     }
 }
 
@@ -550,6 +701,7 @@ nonisolated enum DeviceAttentionBanner: Equatable {
     case linkRequest(promptID: String)
     case linkingThisDevice
     case otherProfileLinkRequest(OtherProfileLinkRequest)
+    case unrecognizedSignIns(count: Int)
     case syncingChats(ChatSyncProgressBanner)
     case postLinkChatsNotice(closedChats: UInt32)
 
@@ -561,6 +713,7 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         newDeviceStep: NewDeviceLinkStep,
         newDeviceFlowVisible: Bool,
         otherProfileRequest: OtherProfileLinkRequest? = nil,
+        reviewableSignInCount: Int = 0,
         chatSyncProgress: ChatSyncProgressBanner? = nil,
         showsPostLinkChatsNotice: Bool = false,
         postLinkClosedChats: UInt32 = 0
@@ -571,6 +724,7 @@ nonisolated enum DeviceAttentionBanner: Equatable {
         }
         if newDeviceStep.isInProgress, !newDeviceFlowVisible { return .linkingThisDevice }
         if let otherProfileRequest { return .otherProfileLinkRequest(otherProfileRequest) }
+        if reviewableSignInCount > 0 { return .unrecognizedSignIns(count: reviewableSignInCount) }
         if let chatSyncProgress { return .syncingChats(chatSyncProgress) }
         if showsPostLinkChatsNotice { return .postLinkChatsNotice(closedChats: postLinkClosedChats) }
         return nil

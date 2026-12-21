@@ -30,13 +30,14 @@ func linkedDevice(
 func unrecognizedSignIn(
     slot: String,
     beforeThisDevice: Bool = false,
+    signedIn: Bool = true,
     state: UnrecognizedSignInStateFfi = .prompt,
     previouslyLinkedHere: Bool = false,
     otherPqKey: Bool = false
 ) -> UnrecognizedSignInFfi {
     UnrecognizedSignInFfi(
         slotIdHex: slot, client: "whitenoise", appearedAt: 1_700_000_000, lastSeenAt: 1_700_000_000,
-        beforeThisDevice: beforeThisDevice, signedIn: true, state: state, linkedBySlotIdHex: nil,
+        beforeThisDevice: beforeThisDevice, signedIn: signedIn, state: state, linkedBySlotIdHex: nil,
         previouslyLinkedHere: previouslyLinkedHere, otherPqKey: otherPqKey
     )
 }
