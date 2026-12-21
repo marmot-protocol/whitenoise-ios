@@ -182,6 +182,15 @@ final class DeviceLinkStore {
         )
     }
 
+    func pendingCompromiseModal(for appState: AppState) -> CompromiseWarningModal? {
+        guard let modal = pendingCompromiseModal,
+              modal.accountIdHex == appState.activeAccount?.accountIdHex,
+              modal.runtimeGeneration == appState.runtimeGeneration else {
+            return nil
+        }
+        return modal
+    }
+
     func markCompromiseModalSeen(accountIdHex: String, itemKeys: [String]) {
         guard !accountIdHex.isEmpty, !itemKeys.isEmpty else { return }
         var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: defaults)

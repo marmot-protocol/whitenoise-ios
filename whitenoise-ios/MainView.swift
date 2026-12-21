@@ -37,7 +37,7 @@ struct MainView: View {
             .sheet(item: Binding<DeviceLinkStore.CompromiseWarningModal?>(
                 get: {
                     guard !appState.blocksAccountWork, appState.pendingProfile == nil else { return nil }
-                    return appState.deviceLinks.pendingCompromiseModal
+                    return appState.deviceLinks.pendingCompromiseModal(for: appState)
                 },
                 set: { next in
                     if next == nil, let dismissed = presentedCompromiseModal {

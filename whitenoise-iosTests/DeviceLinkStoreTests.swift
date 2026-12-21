@@ -1142,6 +1142,8 @@ extension DeviceLinkStoreTests {
                 #expect(removedDelivered.withLock { $0.flatMap { $0 } }.contains(primaryCompromiseId))
 
                 // Unlinking secondary clears its alert ledger and withdraws its notifications.
+                removedPending.withLock { $0.removeAll() }
+                removedDelivered.withLock { $0.removeAll() }
                 store.observe(
                     .deviceUnlinked(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
                     using: f.appState
@@ -1296,7 +1298,7 @@ extension DeviceLinkStoreTests {
             f.warningsByAccount[f.secondary.label] = [warningB]
 
             await store.refresh(using: f.appState)
-            let modalA = try #require(store.pendingCompromiseModal)
+            let modalA = try #require(store.pendingCompromiseModal(for: f.appState))
             #expect(modalA.accountIdHex == f.primary.accountIdHex)
 
             // Pause MDK dismissal for primary while switching active account to secondary.
@@ -1317,10 +1319,11 @@ extension DeviceLinkStoreTests {
             }
             await checkpoint.waitUntilPaused()
 
-            // Switch to secondary and refresh so store.scope & compromiseWarning now belong to secondary.
+            // Switch to secondary: before store.refresh rebinds scope, active-scoped lookup must hide primary's modal.
             f.appState.activeAccountRef = f.secondary.label
+            #expect(store.pendingCompromiseModal(for: f.appState) == nil)
             await store.refresh(using: f.appState)
-            #expect(store.pendingCompromiseModal?.accountIdHex == f.secondary.accountIdHex)
+            #expect(store.pendingCompromiseModal(for: f.appState)?.accountIdHex == f.secondary.accountIdHex)
 
             // A stale Hide task bound to primary bails out before calling MDK when secondary is active.
             try await store.dismissCompromiseWarning(
@@ -1417,16 +1420,21 @@ extension DeviceLinkStoreTests {
             let secondSync = Task { @MainActor in
                 await store.refresh(using: f.appState)
             }
-            try await secondReadCompleted.wait()
-            // Wait until secondSync applies the empty snapshot and synchronously bumps
-            // the per-account notification revision before resuming firstSync.
-            while !store.signIns.isEmpty {
+            do {
+                try await secondReadCompleted.wait()
+                // Wait until secondSync applies the empty snapshot and synchronously bumps
+                // the per-account notification revision before resuming firstSync.
+                try await eventually { store.signIns.isEmpty }
                 await Task.yield()
+                await firstAuthCheckpoint.release()
+                await firstSync.value
+                await secondSync.value
+            } catch {
+                await firstAuthCheckpoint.release()
+                await firstSync.value
+                await secondSync.value
+                throw error
             }
-            await Task.yield()
-            await firstAuthCheckpoint.release()
-            await firstSync.value
-            await secondSync.value
 
             #expect(scheduledIDs.withLock { $0 }.isEmpty)
             let afterEmpty = DeviceSecurityAlertLedger.record(
@@ -1490,6 +1498,44 @@ extension DeviceLinkStoreTests {
                 defaults: exitFixture.isolatedDefaults
             )
             #expect(afterClear.announcedWarningKeys.isEmpty)
+
+            // 3. Disabling local notifications while addNotificationRequest is in flight
+            //    withdraws the accepted request and returns false.
+            let prefCheckpoint = AsyncTestCheckpoint()
+            let localEnabled = Mutex(true)
+            let prefRemovedPending = Mutex<[[String]]>([])
+            let prefRemovedDelivered = Mutex<[[String]]>([])
+            let prefNotifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in localEnabled.withLock { $0 } },
+                pendingNotificationRequestsRemover: { ids in
+                    prefRemovedPending.withLock { $0.append(ids) }
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    prefRemovedDelivered.withLock { $0.append(ids) }
+                },
+                notificationRequestScheduler: { _ in
+                    await prefCheckpoint.pause()
+                }
+            )
+            let prefTask = Task { @MainActor in
+                await prefNotifications.presentDeviceSecurityNotification(
+                    accountIdHex: f.primary.accountIdHex,
+                    accountRef: f.primary.label,
+                    kind: .signIn
+                )
+            }
+            await prefCheckpoint.waitUntilPaused()
+            localEnabled.withLock { $0 = false }
+            await prefCheckpoint.release()
+            let presentedAfterDisable = await prefTask.value
+            let expectedSignInID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: f.primary.accountIdHex,
+                kind: .signIn
+            )
+            #expect(!presentedAfterDisable)
+            #expect(prefRemovedPending.withLock { $0.flatMap { $0 } }.contains(expectedSignInID))
+            #expect(prefRemovedDelivered.withLock { $0.flatMap { $0 } }.contains(expectedSignInID))
         }
     }
 

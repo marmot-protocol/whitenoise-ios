@@ -401,14 +401,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         guard isCurrent() else { return false }
 
-        let localNotificationsEnabled: Bool
-        if let localNotificationsEnabledProvider {
-            localNotificationsEnabled = await localNotificationsEnabledProvider(accountRef)
-        } else {
-            localNotificationsEnabled = await appState?.client?
-                .localNotificationsEnabledForPresentation(accountRef: accountRef) ?? true
-        }
-        guard localNotificationsEnabled, isCurrent() else { return false }
+        guard await localNotificationsEnabledForDeviceSecurity(accountRef: accountRef),
+              isCurrent() else { return false }
         guard !(appState?.isAccountUnlinked(
             accountIdHex: accountIdHex,
             accountRef: accountRef
@@ -451,7 +445,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
         do {
             try await addNotificationRequest(request)
-            if !isCurrent() || (appState?.isAccountUnlinked(
+            let stillEnabled = await localNotificationsEnabledForDeviceSecurity(accountRef: accountRef)
+            if !stillEnabled || !isCurrent() || (appState?.isAccountUnlinked(
                 accountIdHex: accountIdHex,
                 accountRef: accountRef
             ) ?? false) {
@@ -464,6 +459,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         } catch {
             return false
         }
+    }
+
+    private func localNotificationsEnabledForDeviceSecurity(accountRef: String) async -> Bool {
+        if let localNotificationsEnabledProvider {
+            return await localNotificationsEnabledProvider(accountRef)
+        }
+        return await appState?.client?
+            .localNotificationsEnabledForPresentation(accountRef: accountRef) ?? true
     }
 
     func withdrawDeviceSecurityNotification(
