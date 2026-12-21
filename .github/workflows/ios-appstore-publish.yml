@@ -31,10 +31,15 @@ jobs:
       build_number: ${{ steps.check.outputs.build_number }}
       marmotkit_tag: ${{ steps.check.outputs.marmotkit_tag }}
     steps:
+      # Check out `master` (not the pushed tag) with `fetch-tags: true` so
+      # actions/checkout does not overwrite `refs/tags/<tag>` with a lightweight
+      # ref pointing to GITHUB_SHA, which would break the annotated-tag check.
       - name: Checkout full history
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: master
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
       - name: Verify tag ancestry, channel, and version
