@@ -20,6 +20,7 @@ enum ChatSplitLayout: Equatable {
 /// when the user picks another chat or switches/re-taps Settings detail screens.
 enum ChatSplitDetailIdentity: Hashable {
     case devices(resetGeneration: Int)
+    case mediaLibrary
     case shareAndConnect(accountIdHex: String, resetGeneration: Int)
     case chat(navigationId: UUID)
     case settingsEmpty
@@ -65,6 +66,7 @@ enum ChatSplitSelection {
     /// pushed screens (Chat Info, profiles, etc.).
     static func detailIdentity(
         showDevices: Bool,
+        showMediaLibrary: Bool = false,
         showSettings: Bool,
         showShareInDetail: Bool,
         activeAccountIdHex: String?,
@@ -73,6 +75,9 @@ enum ChatSplitSelection {
     ) -> ChatSplitDetailIdentity {
         if showDevices {
             return .devices(resetGeneration: settingsDetailResetGeneration)
+        }
+        if showMediaLibrary {
+            return .mediaLibrary
         }
         if showSettings, showShareInDetail, let activeAccountIdHex {
             return .shareAndConnect(
