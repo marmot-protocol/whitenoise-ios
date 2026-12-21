@@ -118,7 +118,7 @@ nonisolated enum SharedMediaLibraryPresentation {
             || (kind == MessageSemantics.kindComment && MessageSemantics.isChatActivity(kind: kind, tags: tags))
     }
 
-    struct LinkItem: Identifiable, Equatable {
+    struct LinkItem: Identifiable, Equatable, Sendable {
         let id: String
         let messageIdHex: String
         let urlString: String
