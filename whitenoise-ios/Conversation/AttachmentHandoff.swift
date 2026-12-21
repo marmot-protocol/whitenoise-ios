@@ -263,6 +263,19 @@ struct AttachmentShareFile: Identifiable {
         warning = nil
     }
 
+    private init(url: URL, lease: AttachmentHandoffLease?, warning: AttachmentHandoffWarning?) {
+        self.url = url
+        self.lease = lease
+        self.warning = warning
+    }
+
+    /// Attaches a fallback confirmation warning (such as Lockdown Mode PDF
+    /// handoff) when no higher-severity file or mismatch warning is already present.
+    func withFallbackWarning(_ fallback: AttachmentHandoffWarning) -> AttachmentShareFile {
+        guard warning == nil else { return self }
+        return AttachmentShareFile(url: url, lease: lease, warning: fallback)
+    }
+
     /// Call when the share sheet completes or dismisses.
     func finish() { lease?.release() }
 }
@@ -278,6 +291,9 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
     /// MDK inspected the decrypted bytes and found a different kind than the
     /// sender declared.
     case contentMismatch(verifiedKind: AttachmentKindFfi)
+    /// In-process PDFKit parsing is disabled while iOS Lockdown Mode is active;
+    /// require explicit confirmation before handing the file to another app.
+    case lockdownModePDF
 
     /// Extensions whose files install, run or configure something when opened on
     /// iOS, or on a Mac, PC or Android device the file is passed on to.

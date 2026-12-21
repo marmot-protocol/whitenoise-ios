@@ -214483,6 +214483,138 @@
           }
         }
       }
+    },
+    "In-app PDF preview is disabled while Lockdown Mode is on. Continue only if you trust the sender and want to open or save this file in another app." : {
+      "comment" : "Confirmation message explaining why a tapped PDF requires external handoff under Lockdown Mode.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die PDF-Vorschau in der App ist deaktiviert, solange der Blockierungsmodus eingeschaltet ist. Fahre nur fort, wenn du dem Absender vertraust und diese Datei in einer anderen App öffnen oder speichern möchtest."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La vista previa de PDF en la app está desactivada mientras el modo de aislamiento está activado. Continúa solo si confías en el remitente y quieres abrir o guardar este archivo en otra app."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sovelluksen sisäinen PDF-esikatselu on pois käytöstä sulkutilan ollessa päällä. Jatka vain, jos luotat lähettäjään ja haluat avata tai tallentaa tiedoston toisessa sovelluksessa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’aperçu PDF intégré est désactivé lorsque le mode Isolement est activé. Continuez uniquement si vous faites confiance à l’expéditeur et souhaitez ouvrir ou enregistrer ce fichier dans une autre app."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’anteprima PDF nell’app è disattivata quando la modalità Isolamento è attiva. Continua solo se ti fidi del mittente e vuoi aprire o salvare questo file in un’altra app."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pré-visualização de PDF no app fica desativada enquanto o Modo de Bloqueio está ativo. Continue apenas se confiar no remetente e quiser abrir ou salvar este arquivo em outro app."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Встроенный просмотр PDF отключён при включённом режиме блокировки. Продолжайте, только если вы доверяете отправителю и хотите открыть или сохранить этот файл в другом приложении."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kilitleme Modu açıkken uygulama içi PDF önizlemesi devre dışıdır. Yalnızca gönderene güveniyorsanız ve bu dosyayı başka bir uygulamada açmak veya kaydetmek istiyorsanız devam edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启锁定模式时已停用应用内 PDF 预览。仅在你信任发送者并希望在其他应用中打开或保存此文件时才继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟鎖定模式時已停用應用程式內 PDF 預覽。僅在你信任傳送者並希望在其他應用程式中開啟或儲存此檔案時才繼續。"
+          }
+        }
+      }
+    },
+    "PDF Preview Disabled in Lockdown Mode" : {
+      "comment" : "Heading on the attachment handoff confirmation sheet when a PDF is tapped while Lockdown Mode is active.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF-Vorschau im Blockierungsmodus deaktiviert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vista previa de PDF desactivada en modo de aislamiento"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF-esikatselu pois käytöstä sulkutilassa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aperçu PDF désactivé en mode Isolement"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anteprima PDF disattivata in modalità Isolamento"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pré-visualização de PDF desativada no Modo de Bloqueio"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Просмотр PDF отключён в режиме блокировки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kilitleme Modunda PDF Önizlemesi Devre Dışı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定模式下已停用 PDF 预览"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "鎖定模式下已停用 PDF 預覽"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"

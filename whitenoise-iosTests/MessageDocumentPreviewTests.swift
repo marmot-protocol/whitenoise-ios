@@ -446,6 +446,218 @@ struct MessageDocumentPreviewTests {
         #expect(presentation.file == nil)
     }
 
+    // MARK: - #1603 Lockdown Mode PDF Preview Gate
+
+    private static func makePDF() -> Data {
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 120, height: 120))
+        return renderer.pdfData { context in context.beginPage() }
+    }
+
+    @Test func parseSkipsPDFKitWhenPDFPreviewIsDisallowedButKeepsNormalModeAndNonPDFPreviews() async throws {
+        let pdf = Self.makePDF()
+        // Normal mode parses valid PDFs inline.
+        #expect(await MessageDocumentPreview.parse(data: pdf, format: .pdf, allowsPDFPreview: true) != nil)
+        // Lockdown Mode skips PDFDocument(data:) completely.
+        #expect(await MessageDocumentPreview.parse(data: pdf, format: .pdf, allowsPDFPreview: false) == nil)
+        // Non-PDF formats remain unaffected when PDF preview is disabled.
+        #expect(await MessageDocumentPreview.parse(data: Data("Plain text".utf8), format: .text, allowsPDFPreview: false) != nil)
+        #expect(await MessageDocumentPreview.parse(data: Data("# Heading".utf8), format: .markdown, allowsPDFPreview: false) != nil)
+    }
+
+    @Test func openDocumentUnderLockdownModeSkipsPDFReadAndHandsOffWithWarningWhileKeepingNonPDFInline() async throws {
+        let pdfURL = FileManager.default.temporaryDirectory.appendingPathComponent("report-\(UUID().uuidString).pdf")
+        try Self.makePDF().write(to: pdfURL)
+        defer { try? FileManager.default.removeItem(at: pdfURL) }
+
+        let pdfItem = MessageMediaAttachment(
+            id: "pdf-lockdown", reference: nil, fileName: "report.pdf", mediaType: "application/pdf", dim: nil, localData: nil
+        )
+        let releaser = NoopHandoffReleaser()
+        let lease = AttachmentHandoffLease(
+            lease: String(repeating: "b", count: 32),
+            path: pdfURL.path,
+            declaredMediaType: "application/pdf",
+            releaser: releaser
+        )
+
+        // 1. Under Lockdown Mode, tapping a PDF never reads preview bytes into memory or calls PDFDocument(data:),
+        //    and instead hands off via AttachmentShareSheet with the .lockdownModePDF confirmation warning.
+        let presentation = DocumentSharePresentation()
+        var previewDataReads = 0
+        var handoffCalls = 0
+        let lockdownLoader = ConversationMediaLoader(
+            { _ in
+                previewDataReads += 1
+                return Self.makePDF()
+            },
+            openHandoff: { _, _ in
+                handoffCalls += 1
+                return lease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        let pdfPreview = try await presentation.openDocument(
+            pdfItem,
+            using: lockdownLoader,
+            demand: .retry,
+            allowsInAppPDFPreview: { false },
+            isCurrent: { true },
+            handoffItem: { pdfItem },
+            didReadSize: { _ in }
+        )
+        #expect(pdfPreview == nil)
+        #expect(previewDataReads == 0)
+        #expect(handoffCalls == 1)
+        #expect(presentation.file?.url == pdfURL)
+        #expect(presentation.file?.warning == .lockdownModePDF)
+        presentation.close()
+
+        // 2. If Lockdown Mode enables mid-load during async data fetch, PDFKit parsing is skipped
+        //    and the handoff warning path runs instead.
+        var allowsPDF = true
+        var midLoadHandoffs = 0
+        let midLoadLease = AttachmentHandoffLease(
+            lease: String(repeating: "c", count: 32),
+            path: pdfURL.path,
+            declaredMediaType: "application/pdf",
+            releaser: releaser
+        )
+        let midLoadLoader = ConversationMediaLoader(
+            { _ in
+                allowsPDF = false
+                return Self.makePDF()
+            },
+            openHandoff: { _, _ in
+                midLoadHandoffs += 1
+                return midLoadLease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        let midLoadPreview = try await presentation.openDocument(
+            pdfItem,
+            using: midLoadLoader,
+            demand: .explicit,
+            allowsInAppPDFPreview: { allowsPDF },
+            isCurrent: { true },
+            handoffItem: { pdfItem },
+            didReadSize: { _ in }
+        )
+        #expect(midLoadPreview == nil)
+        #expect(midLoadHandoffs == 1)
+        #expect(presentation.file?.warning == .lockdownModePDF)
+        presentation.close()
+
+        // 3. A higher-severity file mismatch warning is preserved rather than replaced by .lockdownModePDF.
+        let mismatchURL = FileManager.default.temporaryDirectory.appendingPathComponent("trap-\(UUID().uuidString).mobileconfig")
+        try Data("fake".utf8).write(to: mismatchURL)
+        defer { try? FileManager.default.removeItem(at: mismatchURL) }
+        let mismatchLease = AttachmentHandoffLease(
+            lease: String(repeating: "d", count: 32),
+            path: mismatchURL.path,
+            declaredMediaType: "application/pdf",
+            releaser: releaser
+        )
+        let mismatchLoader = ConversationMediaLoader(
+            { _ in Self.makePDF() },
+            openHandoff: { _, _ in mismatchLease },
+            canShareDocument: { _, _ in true }
+        )
+        _ = try await presentation.openDocument(
+            pdfItem,
+            using: mismatchLoader,
+            demand: .explicit,
+            allowsInAppPDFPreview: { false },
+            isCurrent: { true },
+            handoffItem: { pdfItem },
+            didReadSize: { _ in }
+        )
+        #expect(presentation.file?.warning == .riskyType(fileExtension: "mobileconfig"))
+        presentation.close()
+
+        // 4. Cancellation during Lockdown Mode PDF handoff drops the result and releases the lease cleanly.
+        var stillCurrent = true
+        let cancelledLease = AttachmentHandoffLease(
+            lease: String(repeating: "e", count: 32),
+            path: pdfURL.path,
+            declaredMediaType: "application/pdf",
+            releaser: releaser
+        )
+        let cancelledLoader = ConversationMediaLoader(
+            { _ in Self.makePDF() },
+            openHandoff: { _, _ in
+                stillCurrent = false
+                return cancelledLease
+            },
+            canShareDocument: { _, _ in true }
+        )
+        await #expect(throws: CancellationError.self) {
+            _ = try await presentation.openDocument(
+                pdfItem,
+                using: cancelledLoader,
+                demand: .explicit,
+                allowsInAppPDFPreview: { false },
+                isCurrent: { stillCurrent },
+                handoffItem: { pdfItem },
+                didReadSize: { _ in }
+            )
+        }
+        #expect(presentation.file == nil)
+
+        // 5. Non-PDF previews (text, Markdown, contact cards) continue opening inline under Lockdown Mode.
+        let markdownItem = MessageMediaAttachment(
+            id: "md-lockdown", reference: nil, fileName: "guide.md", mediaType: "text/markdown", dim: nil, localData: nil
+        )
+        let textItem = MessageMediaAttachment(
+            id: "txt-lockdown", reference: nil, fileName: "notes.txt", mediaType: "text/plain", dim: nil, localData: nil
+        )
+        let vcardItem = MessageMediaAttachment(
+            id: "vcf-lockdown", reference: nil, fileName: "alice.vcf", mediaType: "text/vcard", dim: nil, localData: nil
+        )
+        let vcardData = Data("BEGIN:VCARD\nVERSION:3.0\nFN:Alice\nTEL:+15551234567\nEND:VCARD\n".utf8)
+        let nonPDFLoader = ConversationMediaLoader(
+            { media in
+                switch media.id {
+                case "md-lockdown": return Data("# Hello".utf8)
+                case "txt-lockdown": return Data("Notes".utf8)
+                default: return vcardData
+                }
+            },
+            openHandoff: { _, _ in nil },
+            canShareDocument: { _, _ in true }
+        )
+        let mdPreview = try await presentation.openDocument(
+            markdownItem, using: nonPDFLoader, demand: .explicit,
+            allowsInAppPDFPreview: { false }, isCurrent: { true }, handoffItem: { markdownItem }, didReadSize: { _ in }
+        )
+        let txtPreview = try await presentation.openDocument(
+            textItem, using: nonPDFLoader, demand: .explicit,
+            allowsInAppPDFPreview: { false }, isCurrent: { true }, handoffItem: { textItem }, didReadSize: { _ in }
+        )
+        let vcfPreview = try await presentation.openDocument(
+            vcardItem, using: nonPDFLoader, demand: .explicit,
+            allowsInAppPDFPreview: { false }, isCurrent: { true }, handoffItem: { vcardItem }, didReadSize: { _ in }
+        )
+        #expect(mdPreview != nil)
+        #expect(txtPreview != nil)
+        #expect(vcfPreview != nil)
+
+        // 6. Normal mode continues to preview valid PDFs inline.
+        let normalPDFLoader = ConversationMediaLoader(
+            { _ in Self.makePDF() },
+            openHandoff: { _, _ in nil },
+            canShareDocument: { _, _ in true }
+        )
+        let normalPDFPreview = try await presentation.openDocument(
+            pdfItem, using: normalPDFLoader, demand: .explicit,
+            allowsInAppPDFPreview: { true }, isCurrent: { true }, handoffItem: { pdfItem }, didReadSize: { _ in }
+        )
+        if case .pdf(let doc) = normalPDFPreview?.content {
+            #expect(doc.pageCount == 1)
+        } else {
+            Issue.record("Expected inline PDF preview in normal mode")
+        }
+    }
+
     private func findFirst<V: UIView>(_ type: V.Type, in root: UIView) -> V? {
         if let match = root as? V { return match }
         for subview in root.subviews {

@@ -676,7 +676,11 @@ struct SharedMediaLibraryView: View {
                 share.finish()
                 return
             }
-            fileShare = share
+            if DocumentPreviewFormat(for: item.attachment) == .pdf, LockdownModeStore.shared.isEnabled {
+                fileShare = share.withFallbackWarning(.lockdownModePDF)
+            } else {
+                fileShare = share
+            }
         } catch is CancellationError {
             return
         } catch AttachmentHandoffFailure.storageFull {
