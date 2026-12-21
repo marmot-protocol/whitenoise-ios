@@ -236,4 +236,32 @@ struct GroupRetentionPresentationTests {
             }
         }
     }
+
+    @Test func timerNoticeShowsOnlyOnTheReadOnlyRowWhileATimerIsActive() {
+        let locale = Locale(identifier: "en_US")
+        let notice = GroupRetentionPresentation.timerNotice
+
+        func resolve(canEdit: Bool, disbanded: Bool = false, secs: UInt64) -> GroupRetentionControlPresentation {
+            GroupRetentionControlPresentation.resolve(
+                canEditGroup: canEdit,
+                isGroupDisbandingOrDisbanded: disbanded,
+                membershipActionInFlight: false,
+                disappearingMessageSecs: secs,
+                locale: locale
+            )
+        }
+
+        #expect(resolve(canEdit: false, secs: 86_400).timerNotice == notice)
+        #expect(resolve(canEdit: true, disbanded: true, secs: 86_400).timerNotice == notice)
+        #expect(resolve(canEdit: false, secs: 0).timerNotice == nil)
+        #expect(resolve(canEdit: true, secs: 86_400).timerNotice == nil)
+        #expect(resolve(canEdit: true, secs: 0).timerNotice == nil)
+    }
+
+    @Test func timerFooterIsOneNoticeWhenATimerIsSetAndTheKeepNoticeWhenOff() {
+        withAppLanguage(.english) {
+            #expect(GroupRetentionPresentation.timerFooter(isOff: true) == "Messages are kept until you delete them.")
+        }
+        #expect(GroupRetentionPresentation.timerFooter(isOff: false) == GroupRetentionPresentation.timerNotice)
+    }
 }

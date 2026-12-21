@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated struct LinkPreviewMetadata: Equatable, Sendable {
+nonisolated struct LinkPreviewMetadata: Codable, Equatable, Sendable {
     static let maximumTitleLength = 200
     static let maximumScannedBytes = 2 * 1024 * 1024
 

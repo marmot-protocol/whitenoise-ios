@@ -123,6 +123,7 @@ struct NotificationServiceWakeCoordinatorTests {
         var deliveredContents: [UNNotificationContent] = []
         var makeAttempts = 0
         var recordedDelays: [Duration] = []
+        let clock = Mutex(ContinuousClock.now)
 
         let update = notificationUpdate(
             notificationKey: "after-contention-retry",
@@ -153,10 +154,12 @@ struct NotificationServiceWakeCoordinatorTests {
             loadPolicySnapshot: Self.allVisiblePolicySnapshot,
             maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
             proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            now: { clock.withLock { $0 } },
             sleep: { _ in try await parkUntilCancelled() },
             submitAdditionalPresentation: { _, _ in },
             contentionRetrySleep: { delay in
                 recordedDelays.append(delay)
+                clock.withLock { $0 += delay }
             }
         )
 
@@ -268,6 +271,7 @@ struct NotificationServiceWakeCoordinatorTests {
         var wake1Contents: [UNNotificationContent] = []
         var wake2Contents: [UNNotificationContent] = []
         var makeAttempts = 0
+        let clock = Mutex(ContinuousClock.now)
 
         let wake2Update = notificationUpdate(
             notificationKey: "wake-2-after-cancel",
@@ -298,6 +302,7 @@ struct NotificationServiceWakeCoordinatorTests {
             loadPolicySnapshot: Self.allVisiblePolicySnapshot,
             maxWaitMs: NotificationServiceProjection.maxWakeWaitMs,
             proactiveBudget: NotificationServiceTimeoutPolicy.proactiveExpirationDelay,
+            now: { clock.withLock { $0 } },
             sleep: { _ in try await parkUntilCancelled() },
             submitAdditionalPresentation: { _, _ in },
             contentionRetrySleep: { _ in
