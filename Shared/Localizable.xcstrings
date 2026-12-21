@@ -99618,73 +99618,73 @@
         }
       }
     },
-    "Messages are deleted for everyone after the selected time." : {
+    "Messages are deleted for everyone after this time. Anyone offline until then may miss them." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nachrichten werden nach der gewählten Zeit für alle gelöscht."
+            "value" : "Nachrichten werden nach dieser Zeit für alle gelöscht. Wer bis dahin offline ist, verpasst sie möglicherweise."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Messages are deleted for everyone after the selected time."
+            "value" : "Messages are deleted for everyone after this time. Anyone offline until then may miss them."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los mensajes se eliminan para todos después del tiempo seleccionado."
+            "value" : "Los mensajes se eliminan para todos después de este tiempo. Quien esté sin conexión hasta entonces puede perdérselos."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Viestit poistetaan kaikilta valitun ajan kuluttua."
+            "value" : "Viestit poistetaan kaikilta tämän ajan kuluttua. Se, joka on siihen asti offline-tilassa, ei välttämättä näe niitä."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les messages sont supprimés pour tout le monde après le délai sélectionné."
+            "value" : "Les messages sont supprimés pour tout le monde après ce délai. Toute personne restée hors ligne d’ici là risque de les manquer."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "I messaggi vengono eliminati per tutti dopo il tempo selezionato."
+            "value" : "I messaggi vengono eliminati per tutti dopo questo tempo. Chi resta offline fino ad allora potrebbe non vederli."
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "As mensagens são apagadas para todos após o tempo selecionado."
+            "value" : "As mensagens são apagadas para todos após esse tempo. Quem ficar offline até lá pode não vê-las."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сообщения удаляются у всех по истечении выбранного времени."
+            "value" : "Сообщения удаляются у всех по истечении этого времени. Кто не в сети до тех пор, может их не увидеть."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mesajlar seçilen sürenin sonunda herkes için silinir."
+            "value" : "Mesajlar bu sürenin sonunda herkes için silinir. O zamana kadar çevrimdışı olanlar mesajları kaçırabilir."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "消息将在所选时间后为所有人删除。"
+            "value" : "消息将在此时间后为所有人删除。在此之前一直离线的人可能会错过这些消息。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "訊息將在所選時間後為所有人刪除。"
+            "value" : "訊息將在此時間後為所有人刪除。在此之前一直離線的人可能會錯過這些訊息。"
           }
         }
       }
