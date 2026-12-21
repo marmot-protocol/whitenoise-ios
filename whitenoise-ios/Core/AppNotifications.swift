@@ -31,7 +31,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let pendingNotificationRequestsRemover: @Sendable ([String]) -> Void
     private let deliveredNotificationIdentifiersRemover: @Sendable ([String]) -> Void
     private let notificationCategoriesSetter: @Sendable (Set<UNNotificationCategory>) -> Void
-    private let activeNotificationCategoryIdentifiersProvider: @Sendable () -> [String]
+    private let activeNotificationCategoryIdentifiersProvider: @Sendable () -> [String]?
+    @ObservationIgnored nonisolated private let retainedLiveNotificationEmojis = Mutex<[String]>([])
     private let quickReactionDefaultsSuiteName: String?
     /// Notification Center mutations make a synchronous XPC round trip, so they
     /// run on this serial queue instead of the main thread, in call order.
@@ -78,7 +79,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
         notificationCategoriesSetter: (@Sendable (Set<UNNotificationCategory>) -> Void)? = nil,
-        activeNotificationCategoryIdentifiersProvider: (@Sendable () -> [String])? = nil,
+        activeNotificationCategoryIdentifiersProvider: (@Sendable () -> [String]?)? = nil,
         quickReactionDefaultsSuiteName: String? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
         notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -174,12 +175,22 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             let persistedEmojis = isolatedDefaults.map {
                 NotificationQuickReactionStore.registeredEmojis(current: currentEmoji, defaults: $0)
             } ?? NotificationQuickReactionStore.registeredEmojis(current: currentEmoji)
-            let liveEmojis = includeLiveNotifications
-                ? NotificationQuickReactionStore.liveNotificationEmojis(
-                    fromCategoryIdentifiers: activeCategoryIdentifiersProvider(),
+            let liveEmojis: [String]
+            if !includeLiveNotifications {
+                self.retainedLiveNotificationEmojis.withLock { $0.removeAll() }
+                liveEmojis = []
+            } else if let activeCategoryIdentifiers = activeCategoryIdentifiersProvider() {
+                let resolved = NotificationQuickReactionStore.liveNotificationEmojis(
+                    fromCategoryIdentifiers: activeCategoryIdentifiers,
                     excluding: persistedEmojis
                 )
-                : []
+                self.retainedLiveNotificationEmojis.withLock { $0 = resolved }
+                liveEmojis = resolved
+            } else {
+                liveEmojis = self.retainedLiveNotificationEmojis.withLock { existing in
+                    existing.filter { !persistedEmojis.contains($0) }
+                }
+            }
             let emojis = persistedEmojis + liveEmojis
             var categorySet: Set<UNNotificationCategory> = [
                 Self.makeMessageNotificationCategory(
@@ -231,10 +242,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// `centerMutationQueue` with a bounded wait so already-delivered
     /// notifications keep their actions even after their emoji ages out of the
     /// persisted 12-item MRU list. Reads pending before delivered so a request
-    /// transitioning between the two is still captured.
+    /// transitioning between the two is still captured. Returns `nil` when
+    /// either lookup times out so callers preserve previously retained live
+    /// categories instead of pruning on a partial view.
     private nonisolated static func fetchActiveNotificationCategoryIdentifiers(
         from centerReference: NotificationCenterReference
-    ) -> [String] {
+    ) -> [String]? {
         let deadline = DispatchTime.now() + .milliseconds(500)
         let collected = Mutex<[String]>([])
 
@@ -244,7 +257,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             collected.withLock { $0.append(contentsOf: ids) }
             pendingDone.signal()
         }
-        _ = pendingDone.wait(timeout: deadline)
+        guard pendingDone.wait(timeout: deadline) == .success else { return nil }
 
         let deliveredDone = DispatchSemaphore(value: 0)
         centerReference.value.getDeliveredNotifications { notifications in
@@ -252,7 +265,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             collected.withLock { $0.append(contentsOf: ids) }
             deliveredDone.signal()
         }
-        _ = deliveredDone.wait(timeout: deadline)
+        guard deliveredDone.wait(timeout: deadline) == .success else { return nil }
 
         return collected.withLock { $0 }
     }

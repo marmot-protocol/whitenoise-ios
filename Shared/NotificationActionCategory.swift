@@ -11,9 +11,9 @@ nonisolated enum NotificationActionCategory {
     static let reactActionIdentifier = "dm_action_react"
     static let markReadActionIdentifier = "dm_action_mark_read"
 
-    /// Maximum UTF-8 hex length decoded from a reaction category identifier
-    /// (128 UTF-8 bytes comfortably covers multi-scalar Unicode emojis).
-    private static let maxReactionCategoryHexLength = 256
+    /// Maximum UTF-8 hex length decoded from a reaction category identifier,
+    /// matching `NotificationQuickReactionStore.maxEmojiUTF8Bytes`.
+    private static let maxReactionCategoryHexLength = NotificationQuickReactionStore.maxEmojiUTF8Bytes * 2
 
     /// Stable, emoji-specific category identifier so changing quick-reaction
     /// settings later never mutates the `React %@` title on already-delivered

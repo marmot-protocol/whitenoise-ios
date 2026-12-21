@@ -715,13 +715,23 @@ struct NotificationActionCategoryTests {
         #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_zz") == nil)
         #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_3a637573746f6d3a") == nil)
         #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_\(String(repeating: "61", count: 140))") == nil)
+        // Producer rejects values exceeding the 128-byte decoder cap so every stored value round-trips.
+        let oversizedEmoji = String(repeating: "👨‍👩‍👧", count: 8)
+        #expect(oversizedEmoji.utf8.count > NotificationQuickReactionStore.maxEmojiUTF8Bytes)
+        #expect(NotificationQuickReactionStore.validatedEmoji(oversizedEmoji) == nil)
+        let validMultiScalar = try #require(NotificationQuickReactionStore.validatedEmoji("👨‍👩‍👧"))
+        #expect(
+            NotificationActionCategory.quickReactionEmoji(
+                fromCategoryIdentifier: NotificationActionCategory.messageWithReaction(emoji: validMultiScalar)
+            ) == validMultiScalar
+        )
 
         let suiteName = "NotificationQuickReactionEviction.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let fireCategoryID = NotificationActionCategory.messageWithReaction(emoji: "🔥")
-        let activeCategoryIDs = Mutex<[String]>([fireCategoryID, NotificationActionCategory.message, "unrelated_category"])
+        let activeCategoryIDs = Mutex<[String]?>([fireCategoryID, NotificationActionCategory.message, "unrelated_category"])
         let latestCategories = Mutex<Set<UNNotificationCategory>>([])
 
         let notifications = AppNotifications(
@@ -762,14 +772,29 @@ struct NotificationActionCategoryTests {
             NotificationActionCategory.markReadActionIdentifier,
         ])
 
+        // An incomplete/timed-out Notification Center lookup (`nil`) preserves previously
+        // retained live categories instead of pruning them on a partial result.
+        activeCategoryIDs.withLock { $0 = nil }
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+        #expect(latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
         // Post-erasure registration (`includeLiveNotifications: false`) never resurrects stale
-        // categories even if Notification Center has not finished asynchronously flushing them.
+        // categories even if Notification Center has not finished asynchronously flushing them
+        // or a subsequent lookup times out.
+        activeCategoryIDs.withLock { $0 = [fireCategoryID] }
         notifications.registerNotificationCategories(includeLiveNotifications: false)
         await notifications.drainNotificationCenterMutations()
         #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
 
-        // Re-enabling live lookup while the notification is still present restores it, and
-        // dismissing the notification drops it cleanly on the next registration.
+        activeCategoryIDs.withLock { $0 = nil }
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+        #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        // Re-enabling a complete live lookup while the notification is still present restores it,
+        // and dismissing the notification drops it cleanly on the next complete registration.
+        activeCategoryIDs.withLock { $0 = [fireCategoryID] }
         notifications.registerNotificationCategories()
         await notifications.drainNotificationCenterMutations()
         #expect(latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })

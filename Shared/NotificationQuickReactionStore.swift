@@ -15,6 +15,9 @@ nonisolated enum NotificationQuickReactionStore {
     /// or pending notifications in Notification Center (matching iOS's 64-item
     /// pending notification ceiling). Never persisted to `UserDefaults`.
     static let maxLiveNotificationEmojis = 64
+    /// Maximum UTF-8 byte length accepted for a stored notification quick-reaction
+    /// emoji so every persisted value round-trips through `NotificationActionCategory`.
+    static let maxEmojiUTF8Bytes = 128
 
     static var defaults: UserDefaults? {
         UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)
@@ -31,7 +34,7 @@ nonisolated enum NotificationQuickReactionStore {
             return nil
         }
         let sanitized = ContentSanitizer.reactionEmoji(trimmed)
-        guard !sanitized.isEmpty else { return nil }
+        guard !sanitized.isEmpty, sanitized.utf8.count <= maxEmojiUTF8Bytes else { return nil }
         if sanitized.hasPrefix(":"), sanitized.hasSuffix(":"), sanitized.count >= 3 {
             return nil
         }
