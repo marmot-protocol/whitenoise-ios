@@ -505,7 +505,7 @@ struct ConversationCustomEmojiSenderTests {
             draft: ConversationDraftSnapshot(canonicalText: "yay :party:", replyToMessageIdHex: nil, mediaAttachments: []))
     }
 
-    @Test func claimIsHeldUntilDraftCleanupFinishesAndCacheWritesComeLast() async throws {
+    @Test func claimIsHeldUntilDraftCleanupFinishesAndCacheWritesBeforeAccepted() async throws {
         let harness = SubmitterHarness()
         harness.holdsFinish = true
         let first = Task { await harness.submitter.submit(harness.submission, emoji: []) }
@@ -518,7 +518,7 @@ struct ConversationCustomEmojiSenderTests {
 
         harness.finishGate?.resume()
         #expect(await first.value)
-        #expect(harness.events == ["accepted", "cache"])
+        #expect(harness.events == ["cache", "accepted"])
         #expect(harness.claimed == nil)
     }
 

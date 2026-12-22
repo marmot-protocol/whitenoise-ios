@@ -352,6 +352,8 @@ final class ConversationViewModel {
             return try await self.reactionEmojiArtwork(emoji: emoji, reactionMessageIdHex: reactionMessageIdHex)
         }
     )
+    var emojiSetImages: EmojiSetImageStore? { appState?.emojiSetLibrary.images }
+
     /// Resolved `:shortcode:` reaction artwork, by reaction event id, for
     /// `reactionArtworkScope`. Feeds the custom emoji catalog.
     private(set) var reactionArtwork: [String: CustomEmojiReactionArtwork] = [:]
@@ -452,7 +454,11 @@ final class ConversationViewModel {
                 guard let plaintext = item.plaintext else { continue }
                 await MessageMediaCache.store(plaintext, for: item.reference, producerGeneration: generation)
             }
-            self?.customEmojiStore.noteLocalBytesStored()
+            self?.customEmojiStore.noteLocalBytesStored(
+                uploaded: uploaded,
+                scope: self?.customEmojiScope,
+                generation: generation
+            )
         },
         cacheGeneration: { MessageMediaCache.currentProducerEpoch() }
     )

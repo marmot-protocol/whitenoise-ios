@@ -500,6 +500,8 @@ private struct ConversationComposerInputView: View {
                 },
                 onSend: onSend
             )
+            .environment(\.customEmojiStore, viewModel?.customEmojiStore)
+            .environment(\.emojiSetImages, viewModel?.emojiSetImages)
         }
     }
 

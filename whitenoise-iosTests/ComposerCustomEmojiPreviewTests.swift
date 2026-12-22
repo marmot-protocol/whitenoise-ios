@@ -1,3 +1,4 @@
+import MarmotKit
 import SwiftUI
 import Testing
 import UIKit
@@ -110,44 +111,54 @@ struct ComposerCustomEmojiPreviewTests {
         let textBinding = Binding(get: { box.text }, set: { box.text = $0 })
         let focusedBinding = Binding(get: { box.focused }, set: { box.focused = $0 })
 
-        let root = ComposerTextInput(
-            text: textBinding,
-            isFocused: focusedBinding,
-            fontSize: 17,
-            focusRequest: 0,
-            customEmojiImages: [angry: image],
-            onPasteImage: { _ in }
-        )
-        .frame(width: 260)
+        let makeRoot = {
+            ComposerTextInput(
+                text: textBinding,
+                isFocused: focusedBinding,
+                fontSize: 17,
+                focusRequest: 0,
+                customEmojiImages: [angry: image],
+                onPasteImage: { _ in }
+            )
+            .frame(width: 260)
+        }
 
-        let controller = UIHostingController(rootView: root)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = controller
-        window.isHidden = false
-        defer { window.isHidden = true }
+        let controller = UIHostingController(rootView: makeRoot())
+        try await withHostedWindow(
+            controller,
+            frame: CGRect(x: 0, y: 0, width: 390, height: 844),
+            awaitingFirstUpdate: false
+        ) { _ in
+            let textView = try #require(findTextView(in: controller.view))
+            #expect(textView.attributedText.length == 1)
+            #expect(textView.attributedText.attribute(.attachment, at: 0, effectiveRange: nil) is CustomEmojiTextAttachment)
+            #expect(textView.selectedRange == NSRange(location: 1, length: 0))
 
-        controller.view.frame = window.bounds
-        controller.view.layoutIfNeeded()
+            textView.insertText(" Hey")
+            await Task.yield()
+            #expect(box.text == ":marmot_angry: Hey")
+            #expect(textView.typingAttributes[.attachment] == nil)
 
-        let textView = try #require(findTextView(in: controller.view))
-        #expect(textView.attributedText.length == 1)
-        #expect(textView.attributedText.attribute(.attachment, at: 0, effectiveRange: nil) is CustomEmojiTextAttachment)
-        #expect(textView.selectedRange == NSRange(location: 1, length: 0))
+            // Selecting across the attachment copies the literal :shortcode: text rather than U+FFFC.
+            textView.selectedRange = NSRange(location: 0, length: textView.attributedText.length)
+            #expect(textView.selectedCustomEmojiPlainText() == ":marmot_angry: Hey")
 
-        textView.insertText(" Hey")
-        await Task.yield()
-        #expect(box.text == ":marmot_angry: Hey")
-        #expect(textView.typingAttributes[.attachment] == nil)
+            // Cutting a mixed selection updates both the pasteboard and the bound draft string.
+            textView.selectedRange = NSRange(location: 0, length: 2)
+            textView.cut(nil)
+            await Task.yield()
+            #expect(UIPasteboard.general.string == ":marmot_angry: ")
+            #expect(box.text == "Hey")
 
-        // Selecting across the attachment copies the literal :shortcode: text rather than U+FFFC.
-        textView.selectedRange = NSRange(location: 0, length: textView.attributedText.length)
-        #expect(textView.selectedCustomEmojiPlainText() == ":marmot_angry: Hey")
-
-        // Backspace at the end of the attachment removes the whole custom emoji token.
-        textView.selectedRange = NSRange(location: 1, length: 0)
-        textView.deleteBackward()
-        await Task.yield()
-        #expect(box.text == " Hey")
+            // Re-insert and verify backspace at the end of an attachment removes the whole token.
+            box.text = ":marmot_angry: Hey"
+            controller.rootView = makeRoot()
+            controller.view.layoutIfNeeded()
+            textView.selectedRange = NSRange(location: 1, length: 0)
+            textView.deleteBackward()
+            await Task.yield()
+            #expect(box.text == " Hey")
+        }
     }
 
     @Test func customEmojiStoreRetriesAfterNoteLocalBytesStored() async throws {
@@ -156,6 +167,11 @@ struct ComposerCustomEmojiPreviewTests {
         let expectedData = Data([1, 2, 3])
         let expectedSha256 = "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"
         let expectedImage = makeTestImage()
+        let lockdown = LockdownModeStore(
+            defaults: UserDefaults(suiteName: "ComposerCustomEmojiPreviewTests.\(UUID().uuidString)")!,
+            detect: { false },
+            onChange: {}
+        )
 
         let store = ConversationCustomEmojiStore(
             scopeProvider: { scope },
@@ -163,32 +179,16 @@ struct ComposerCustomEmojiPreviewTests {
                 if shouldSucceed { return expectedData }
                 throw NSError(domain: "test", code: 1)
             },
-            decode: { _, _, _ in expectedImage }
+            decode: { _, _, _ in expectedImage },
+            lockdownMode: lockdown
         )
 
-        let item = MessageMediaAttachment(
-            id: "msg::0",
-            kind: .image,
-            mimeType: "image/png",
-            filename: "emoji.png",
-            url: nil,
-            sha256: expectedSha256,
-            sizeBytes: Int64(expectedData.count),
-            isPending: false,
-            reference: MediaAttachmentReferenceFfi(
-                id: "ref",
-                kind: .image,
-                mimeType: "image/png",
-                filename: "emoji.png",
-                sizeBytes: UInt64(expectedData.count),
-                plaintextSha256: expectedSha256,
-                locators: [],
-                width: 20,
-                height: 20,
-                blurhash: nil,
-                nonceHex: nil,
-                schemeVersion: nil
-            )
+        let reference = CustomEmojiFixtures.reference(
+            url: "https://blossom.example.com/emoji",
+            sha: expectedSha256
+        )
+        let item = try #require(
+            CustomEmojiFixtures.attachments([.accepted(attachmentIndex: 0, reference: reference)]).first
         )
 
         let first = await store.inlineImage(for: item, pixelSize: 20, scale: 1, policyRevision: "rev1")

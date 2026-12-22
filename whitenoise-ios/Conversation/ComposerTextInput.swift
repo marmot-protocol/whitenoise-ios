@@ -164,7 +164,8 @@ struct ComposerTextInput: UIViewRepresentable {
                font: activeFont
            ) {
             let currentAttributed = uiView.attributedText ?? NSAttributedString()
-            let wasAtEnd = uiView.selectedRange.location + uiView.selectedRange.length == currentAttributed.length
+            let wasAtEnd = uiView.selectedRange.length == 0
+                && uiView.selectedRange.location == currentAttributed.length
             let previousDraftSelection = CustomEmojiComposerAttributedText.draftRange(
                 fromDisplayRange: uiView.selectedRange,
                 in: currentAttributed
@@ -674,7 +675,12 @@ final class ImagePasteTextView: UITextView {
         if let selected = selectedCustomEmojiPlainText() {
             UIPasteboard.general.string = selected
             if let selectedTextRange {
+                let textBefore = attributedText.string
                 replace(selectedTextRange, withText: "")
+                if attributedText.string == textBefore {
+                    return
+                }
+                delegate?.textViewDidChange?(self)
             }
             return
         }
