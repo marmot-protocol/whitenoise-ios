@@ -287,6 +287,7 @@ struct ComposerBar: View {
     var onCreatePoll: () -> Void = {}
     /// The conversation holds custom emoji this person can send.
     var customEmojiAvailable = false
+    var customEmojiCatalogRevision: ConversationViewModel.CustomEmojiCatalogRevision?
     var resolveCustomEmojiSendables: () -> [CustomEmojiSendable] = { [] }
     var onCustomEmoji: () -> Void = {}
     var stickersAvailable = false
@@ -340,6 +341,7 @@ struct ComposerBar: View {
     @State private var loadedInstalledEmojiImages: [InstalledComposerEmojiKey: UIImage] = [:]
     @State private var cachedCustomEmojiSendables: [CustomEmojiSendable] = []
     @State private var cachedSendablesScope: CustomEmojiScope?
+    @State private var cachedSendablesRevision: ConversationViewModel.CustomEmojiCatalogRevision?
     @ScaledMetric(relativeTo: .body)
     private var fieldFontSize = BottomInputChromeLayout.fieldFontSize
 
@@ -1015,6 +1017,8 @@ struct ComposerBar: View {
         let chatScope: CustomEmojiScope?
         let setScope: EmojiSetScope?
         let colonCount: Int
+        let usedShortcodes: [CustomEmojiShortcode]
+        let catalogRevision: ConversationViewModel.CustomEmojiCatalogRevision?
         let pixelSize: Int
         let policyRevision: String
     }
@@ -1043,6 +1047,8 @@ struct ComposerBar: View {
             chatScope: customEmojiStore?.currentScope,
             setScope: emojiSetImages?.currentScope,
             colonCount: colonCount,
+            usedShortcodes: composerCustomEmojiUsed.map(\.shortcode),
+            catalogRevision: customEmojiCatalogRevision,
             pixelSize: composerCustomEmojiPixelSize,
             policyRevision: policyRevision
         )
@@ -1087,14 +1093,18 @@ struct ComposerBar: View {
         let setScope = emojiSetImages?.currentScope
         loadedChatEmojiImages = loadedChatEmojiImages.filter { $0.key.scope == chatScope }
         loadedInstalledEmojiImages = loadedInstalledEmojiImages.filter { $0.key.scope == setScope }
-        if cachedSendablesScope != chatScope {
+        if cachedSendablesScope != chatScope || cachedSendablesRevision != customEmojiCatalogRevision {
             cachedCustomEmojiSendables = []
             cachedSendablesScope = chatScope
+            cachedSendablesRevision = customEmojiCatalogRevision
         }
 
         guard customEmojiAvailable, draft.utf8.contains(0x3A) else { return }
-        cachedCustomEmojiSendables = resolveCustomEmojiSendables()
-        cachedSendablesScope = chatScope
+        if cachedCustomEmojiSendables.isEmpty {
+            cachedCustomEmojiSendables = resolveCustomEmojiSendables()
+            cachedSendablesScope = chatScope
+            cachedSendablesRevision = customEmojiCatalogRevision
+        }
 
         let used = composerCustomEmojiUsed
         guard !used.isEmpty else { return }

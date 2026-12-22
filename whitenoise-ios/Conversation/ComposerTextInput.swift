@@ -506,6 +506,7 @@ final class ImagePasteTextView: UITextView {
     var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
+    private var didNotifyTextChangeDuringCut = false
     private var interceptedHardwareKeyCodes: Set<UIKeyboardHIDUsage> = []
     private var textVersion: UInt64 = 0
     private var cachedHeight: (key: HeightCacheKey, height: CGFloat)?
@@ -580,7 +581,7 @@ final class ImagePasteTextView: UITextView {
     private func configureHeightCacheInvalidation() {
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleTextMutationNotification),
+            selector: #selector(handleTextDidChangeNotification),
             name: UITextView.textDidChangeNotification,
             object: self
         )
@@ -595,6 +596,11 @@ final class ImagePasteTextView: UITextView {
         ) { (view: ImagePasteTextView, _: UITraitCollection) in
             view.invalidateNaturalContentHeightCache()
         }
+    }
+
+    @objc private func handleTextDidChangeNotification() {
+        didNotifyTextChangeDuringCut = true
+        invalidateNaturalContentHeightCache()
     }
 
     @objc private func handleTextMutationNotification() {
@@ -740,7 +746,12 @@ final class ImagePasteTextView: UITextView {
         if let selected = selectedCustomEmojiPlainText() {
             pasteboard.string = selected
             if let selectedTextRange {
+                let textBefore = attributedText.string
+                didNotifyTextChangeDuringCut = false
                 replace(selectedTextRange, withText: "")
+                if !didNotifyTextChangeDuringCut, attributedText.string != textBefore {
+                    delegate?.textViewDidChange?(self)
+                }
             }
             return
         }
