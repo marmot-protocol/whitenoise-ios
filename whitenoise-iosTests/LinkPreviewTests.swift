@@ -115,6 +115,7 @@ struct LinkPreviewTests {
                     MarkdownDisplayListItem(marker: .bullet, blocks: [.heading(nestedLink)]),
                 ], tight: true),
             ]),
+            .paragraph(text),
         ]
         #expect(LinkPreviewMetadata.previewURL(in: nestedBlocks) == URL(string: "https://nested.example.com/item"))
     }

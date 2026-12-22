@@ -17,6 +17,8 @@ struct StickerLoadRequest {
     private(set) var sequence = 0
     private var pending: (StickerKey, StickerScope)?
 
+    var hasPendingRequest: Bool { pending != nil }
+
     mutating func request(_ sticker: StickerKey, scope: StickerScope) {
         sequence &+= 1
         pending = (sticker, scope)
@@ -145,7 +147,7 @@ struct StickerImage: View {
     private func load(accountRef: String?, sequence: Int) async {
         guard !Task.isCancelled, let store, let requestScope = store.currentScope,
               requestScope.accountRef == accountRef, sequence == request.sequence else { return }
-        let explicit = request.consume(sticker, scope: requestScope, sequence: sequence)
+        let explicit = request.hasPendingRequest && request.consume(sticker, scope: requestScope, sequence: sequence)
         if loaded?.sticker == sticker && loaded?.accountRef == accountRef {
             if phase != .idle { phase = .idle }
             return

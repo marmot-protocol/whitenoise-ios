@@ -31,7 +31,12 @@ nonisolated struct MessageLinkTarget: Equatable, Hashable {
         guard let blocks else { return [] }
         var seen = Set<String>()
         var targets: [MessageLinkTarget] = []
-        collectTargets(in: blocks, includeImageLinks: includeImageLinks, seen: &seen, into: &targets)
+        visitTargets(in: blocks, includeImageLinks: includeImageLinks) { target in
+            if seen.insert(target.copyText).inserted {
+                targets.append(target)
+            }
+            return true
+        }
         return targets
     }
 
@@ -66,32 +71,31 @@ nonisolated struct MessageLinkTarget: Equatable, Hashable {
         return source
     }
 
-    private static func collectTargets(
+    /// Visit in display order. Return false from the visitor to stop at the first match.
+    @discardableResult
+    static func visitTargets(
         in blocks: [MarkdownDisplayBlock],
         includeImageLinks: Bool,
-        seen: inout Set<String>,
-        into targets: inout [MessageLinkTarget]
-    ) {
+        _ visit: (MessageLinkTarget) -> Bool
+    ) -> Bool {
         for block in blocks {
             switch block {
             case .paragraph(let text), .heading(let text):
                 for run in text.runs {
                     guard let link = run.link else { continue }
                     if !includeImageLinks, run[MarkdownImageLinkAttribute.self] == true { continue }
-                    guard let target = MessageLinkTarget(url: link),
-                          seen.insert(target.copyText).inserted
-                    else { continue }
-                    targets.append(target)
+                    if let target = MessageLinkTarget(url: link), !visit(target) { return false }
                 }
             case .blockQuote(let nested):
-                collectTargets(in: nested, includeImageLinks: includeImageLinks, seen: &seen, into: &targets)
+                if !visitTargets(in: nested, includeImageLinks: includeImageLinks, visit) { return false }
             case .list(let items, _):
                 for item in items {
-                    collectTargets(in: item.blocks, includeImageLinks: includeImageLinks, seen: &seen, into: &targets)
+                    if !visitTargets(in: item.blocks, includeImageLinks: includeImageLinks, visit) { return false }
                 }
             case .codeBlock, .thematicBreak:
                 break
             }
         }
+        return true
     }
 }

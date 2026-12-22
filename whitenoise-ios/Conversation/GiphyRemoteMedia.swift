@@ -444,7 +444,7 @@ final class GiphyAnimatedImageUIView: UIImageView {
         let generation = playbackGeneration
         let options = loopMode == .forever ? [kCGImageAnimationLoopCount: Double.infinity] as CFDictionary : nil
         var remainingFrames: Int?
-        if let precomputed = precomputedRemainingFrames {
+        if loopMode == .source, let precomputed = precomputedRemainingFrames {
             remainingFrames = precomputed
         } else if loopMode == .source,
                   let hint = AllowedImageFormat.sniff(data),

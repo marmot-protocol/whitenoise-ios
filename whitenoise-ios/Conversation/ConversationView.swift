@@ -4277,6 +4277,7 @@ struct ConversationView: View {
             for byte in draft.utf8 where byte == 0x40 {
                 atCount += 1
             }
+            // Each @ may gain a 63-character npub when mentions are expanded.
             if atCount <= (ContentSanitizer.maxMessageLength - utf8Count) / 63 {
                 if composer.textOverage != nil {
                     composer.textOverage = nil

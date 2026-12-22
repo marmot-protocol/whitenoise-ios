@@ -156,14 +156,11 @@ nonisolated enum ContentSanitizer {
         return boundedPrefix(cleaned, maxGraphemes: maxLength)
     }
 
-    /// Normalize line endings (CRLF and lone CR → LF) then clamp runs of 3+
-    /// newlines to a single blank line. Normalizing first means `\r\n` and `\r`
-    /// sequences can't slip past the `\n{3,}` clamp.
+    /// Clamp runs of three or more line feeds to one blank line after normalizing
+    /// line endings. Preserve Foundation's handling of CR next to combining marks.
     private static func clampBlankLineRuns(_ s: String) -> String {
         guard needsBlankLineClamping(s) else { return s }
 
-        // Foundation can leave a CR in place before a combining mark.
-        // After Foundation normalization, only collapse runs of LF.
         let input: String
         let useFoundation = s.utf8.contains(0x0D) && !s.utf8.allSatisfy { $0 < 0x80 }
         if useFoundation {
