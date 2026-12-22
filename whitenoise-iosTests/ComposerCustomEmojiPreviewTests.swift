@@ -143,19 +143,44 @@ struct ComposerCustomEmojiPreviewTests {
             textView.selectedRange = NSRange(location: 0, length: textView.attributedText.length)
             #expect(textView.selectedCustomEmojiPlainText() == ":marmot_angry: Hey")
 
-            // Cutting a mixed selection updates both the injected clipboard and the bound draft string.
-            var clipboardText: String?
-            textView.writeClipboardString = { clipboardText = $0 }
+            // Cutting a mixed selection updates both the injected pasteboard and the bound draft string.
+            let pasteboard = UIPasteboard.withUniqueName()
+            defer { UIPasteboard.remove(withName: pasteboard.name) }
             textView.selectedRange = NSRange(location: 0, length: 2)
-            textView.cut(nil)
+            textView.performCut(to: pasteboard) {}
             await Task.yield()
-            #expect(clipboardText == ":marmot_angry: ")
+            #expect(pasteboard.string == ":marmot_angry: ")
             #expect(box.text == "Hey")
 
-            // Re-insert and verify backspace at the end of an attachment removes the whole token.
+            // Nonempty selection ending at the end of text is preserved when fontSize changes.
             box.text = ":marmot_angry: Hey"
-            controller.rootView = makeRoot()
+            controller.rootView = ComposerTextInput(
+                text: textBinding,
+                isFocused: focusedBinding,
+                fontSize: 17,
+                focusRequest: 0,
+                customEmojiImages: [angry: image],
+                onPasteImage: { _ in }
+            )
+            .frame(width: 260)
             controller.view.layoutIfNeeded()
+            textView.selectedRange = NSRange(location: 1, length: 4)
+            controller.rootView = ComposerTextInput(
+                text: textBinding,
+                isFocused: focusedBinding,
+                fontSize: 24,
+                focusRequest: 0,
+                customEmojiImages: [angry: image],
+                onPasteImage: { _ in }
+            )
+            .frame(width: 260)
+            controller.view.layoutIfNeeded()
+            #expect(textView.font?.pointSize == 24)
+            #expect(textView.selectedRange == NSRange(location: 1, length: 4))
+            let resizedAttachment = textView.attributedText.attribute(.attachment, at: 0, effectiveRange: nil) as? CustomEmojiTextAttachment
+            #expect(resizedAttachment?.bounds.width == CustomEmojiTextAttachment.side(for: UIFont.systemFont(ofSize: 24)))
+
+            // Verify backspace at the end of an attachment removes the whole token.
             textView.selectedRange = NSRange(location: 1, length: 0)
             textView.deleteBackward()
             await Task.yield()
@@ -163,49 +188,29 @@ struct ComposerCustomEmojiPreviewTests {
         }
     }
 
-    @Test func customEmojiStoreRetriesAfterNoteLocalBytesStored() async throws {
-        let scope = CustomEmojiScope(accountRef: "acc", runtimeGeneration: 1, groupIdHex: "group")
-        var shouldSucceed = false
-        let expectedData = Data([1, 2, 3])
-        let expectedSha256 = "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"
-        let expectedImage = makeTestImage()
-        let lockdown = LockdownModeStore(
-            defaults: UserDefaults(suiteName: "ComposerCustomEmojiPreviewTests.\(UUID().uuidString)")!,
-            detect: { false },
-            onChange: {}
+    @Test func inPlaceTextStorageUpdateResolvesAndRescalesWithoutRebuilding() throws {
+        let angry = try #require(CustomEmojiShortcode("marmot_angry"))
+        let image = makeTestImage()
+        let storage = NSTextStorage(
+            string: "Hi :marmot_angry:!",
+            attributes: CustomEmojiComposerAttributedText.baseAttributes(font: UIFont.systemFont(ofSize: 17))
         )
 
-        let store = ConversationCustomEmojiStore(
-            scopeProvider: { scope },
-            loadData: { _ in
-                if shouldSucceed { return expectedData }
-                throw NSError(domain: "test", code: 1)
-            },
-            decode: { _, _, _ in expectedImage },
-            lockdownMode: lockdown
+        CustomEmojiComposerAttributedText.applyInlineAttachments(
+            to: storage,
+            images: [angry: image],
+            font: UIFont.systemFont(ofSize: 17)
         )
+        #expect(CustomEmojiComposerAttributedText.plainText(from: storage) == "Hi :marmot_angry:!")
+        #expect(storage.length == 5)
+        #expect(storage.attribute(.attachment, at: 3, effectiveRange: nil) is CustomEmojiTextAttachment)
 
-        let reference = CustomEmojiFixtures.reference(
-            url: "https://blossom.example.com/emoji",
-            sha: expectedSha256
+        CustomEmojiComposerAttributedText.applyInlineAttachments(
+            to: storage,
+            images: [angry: image],
+            font: UIFont.systemFont(ofSize: 24)
         )
-        let item = try #require(
-            CustomEmojiFixtures.attachments([.accepted(attachmentIndex: 0, reference: reference)]).first
-        )
-
-        let first = await store.inlineImage(for: item, pixelSize: 20, scale: 1, policyRevision: "rev1")
-        #expect(first == nil)
-
-        shouldSucceed = true
-        // Without noteLocalBytesStored, the cached failure suppresses retry under the same policyRevision.
-        let stillSuppressed = await store.inlineImage(for: item, pixelSize: 20, scale: 1, policyRevision: "rev1")
-        #expect(stillSuppressed == nil)
-
-        let revisionBefore = store.localBytesRevision
-        store.noteLocalBytesStored()
-        #expect(store.localBytesRevision == revisionBefore + 1)
-
-        let retried = await store.inlineImage(for: item, pixelSize: 20, scale: 1, policyRevision: "rev1")
-        #expect(retried != nil)
+        let rescaled = storage.attribute(.attachment, at: 3, effectiveRange: nil) as? CustomEmojiTextAttachment
+        #expect(rescaled?.bounds.width == CustomEmojiTextAttachment.side(for: UIFont.systemFont(ofSize: 24)))
     }
 }

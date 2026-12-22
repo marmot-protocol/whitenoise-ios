@@ -10,9 +10,6 @@ struct ChatRow: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.appDensity) private var density
-    @Environment(\.displayScale) private var displayScale
-    @ScaledMetric(relativeTo: .subheadline) private var previewEmojiPointSize: CGFloat = 17
-    @ScaledMetric(relativeTo: .subheadline) private var previewEmojiBaselineOffset: CGFloat = -3.5
     let item: ChatsListViewModel.Item
 
     var body: some View {
@@ -181,16 +178,8 @@ struct ChatRow: View {
 
     private var previewText: Text {
         let preview = self.preview
-        let rendered = Self.renderedPreviewBody(
-            preview.body,
-            pointSize: previewEmojiPointSize,
-            baselineOffset: previewEmojiBaselineOffset,
-            scale: displayScale
-        )
-        var body = rendered.text
-        let hidesPhotoSymbol = rendered.hasCustomEmoji
-            && (preview.systemImageName == "photo" || preview.systemImageName == "photo.on.rectangle")
-        if !hidesPhotoSymbol, let symbolName = preview.systemImageName {
+        var body = Text(verbatim: preview.body)
+        if let symbolName = preview.systemImageName {
             body = Text(Image(systemName: symbolName)) + Text(verbatim: " ") + body
         }
         if let prefix = preview.prefix {
@@ -199,31 +188,6 @@ struct ChatRow: View {
                 + body
         }
         return body
-    }
-
-    private static func renderedPreviewBody(
-        _ text: String,
-        pointSize: CGFloat,
-        baselineOffset: CGFloat,
-        scale: CGFloat
-    ) -> (text: Text, hasCustomEmoji: Bool) {
-        guard text.utf8.contains(0x3A) else { return (Text(verbatim: text), false) }
-        let shortcodes = CustomEmojiText.shortcodes(in: text, among: CustomEmojiBuiltins.shortcodes)
-        guard !shortcodes.isEmpty else { return (Text(verbatim: text), false) }
-        let pixelSize = CustomEmojiInlineMetrics.pixelSize(pointSize: pointSize, scale: scale)
-        var images: [CustomEmojiShortcode: UIImage] = [:]
-        for shortcode in shortcodes {
-            if let image = CustomEmojiBuiltinImages.image(for: shortcode, pixelSize: pixelSize, scale: scale) {
-                images[shortcode] = image
-            }
-        }
-        guard !images.isEmpty else { return (Text(verbatim: text), false) }
-        let context = CustomEmojiInlineContext(
-            resolvable: shortcodes,
-            images: images,
-            baselineOffset: baselineOffset
-        )
-        return (CustomEmojiTextComposer.text(AttributedString(text), context: context), true)
     }
 
     static func previewPresentation(

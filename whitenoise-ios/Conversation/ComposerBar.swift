@@ -287,7 +287,7 @@ struct ComposerBar: View {
     var onCreatePoll: () -> Void = {}
     /// The conversation holds custom emoji this person can send.
     var customEmojiAvailable = false
-    var customEmojiSendables: [CustomEmojiSendable] = []
+    var resolveCustomEmojiSendables: () -> [CustomEmojiSendable] = { [] }
     var onCustomEmoji: () -> Void = {}
     var stickersAvailable = false
     var onStickers: () -> Void = {}
@@ -338,6 +338,8 @@ struct ComposerBar: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @State private var loadedChatEmojiImages: [CustomEmojiImageKey: UIImage] = [:]
     @State private var loadedInstalledEmojiImages: [InstalledComposerEmojiKey: UIImage] = [:]
+    @State private var cachedCustomEmojiSendables: [CustomEmojiSendable] = []
+    @State private var cachedSendablesScope: CustomEmojiScope?
     @ScaledMetric(relativeTo: .body)
     private var fieldFontSize = BottomInputChromeLayout.fieldFontSize
 
@@ -1012,7 +1014,7 @@ struct ComposerBar: View {
     private struct ComposerCustomEmojiTaskID: Equatable {
         let chatScope: CustomEmojiScope?
         let setScope: EmojiSetScope?
-        let shortcodes: [CustomEmojiShortcode]
+        let colonCount: Int
         let pixelSize: Int
         let policyRevision: String
     }
@@ -1023,18 +1025,24 @@ struct ComposerBar: View {
     }
 
     private var composerCustomEmojiUsed: [CustomEmojiSendable] {
-        guard !customEmojiSendables.isEmpty, draft.utf8.contains(0x3A) else { return [] }
-        return CustomEmojiSendCatalog.used(in: draft, sendables: customEmojiSendables)
+        guard customEmojiAvailable, draft.utf8.contains(0x3A) else { return [] }
+        let sendables = cachedSendablesScope == customEmojiStore?.currentScope && !cachedCustomEmojiSendables.isEmpty
+            ? cachedCustomEmojiSendables
+            : CustomEmojiBuiltins.all.map(CustomEmojiSendable.init(builtin:))
+        return CustomEmojiSendCatalog.used(in: draft, sendables: sendables)
     }
 
     private var composerCustomEmojiTaskID: ComposerCustomEmojiTaskID {
         let policyRevision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(
             allowingAutomaticLoads: allowsAutomaticMediaLoads
         )
+        let colonCount = customEmojiAvailable && draft.utf8.contains(0x3A)
+            ? draft.utf8.reduce(0) { $0 + ($1 == 0x3A ? 1 : 0) }
+            : 0
         return ComposerCustomEmojiTaskID(
             chatScope: customEmojiStore?.currentScope,
             setScope: emojiSetImages?.currentScope,
-            shortcodes: composerCustomEmojiUsed.map(\.shortcode),
+            colonCount: colonCount,
             pixelSize: composerCustomEmojiPixelSize,
             policyRevision: policyRevision
         )
@@ -1079,6 +1087,14 @@ struct ComposerBar: View {
         let setScope = emojiSetImages?.currentScope
         loadedChatEmojiImages = loadedChatEmojiImages.filter { $0.key.scope == chatScope }
         loadedInstalledEmojiImages = loadedInstalledEmojiImages.filter { $0.key.scope == setScope }
+        if cachedSendablesScope != chatScope {
+            cachedCustomEmojiSendables = []
+            cachedSendablesScope = chatScope
+        }
+
+        guard customEmojiAvailable, draft.utf8.contains(0x3A) else { return }
+        cachedCustomEmojiSendables = resolveCustomEmojiSendables()
+        cachedSendablesScope = chatScope
 
         let used = composerCustomEmojiUsed
         guard !used.isEmpty else { return }

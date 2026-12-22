@@ -471,7 +471,7 @@ private struct ConversationComposerInputView: View {
                 pollsAvailable: composer.editSession == nil && (viewModel?.canCreatePolls ?? false),
                 onCreatePoll: onCreatePoll,
                 customEmojiAvailable: composer.editSession == nil && (viewModel?.canSendCustomEmoji ?? false),
-                customEmojiSendables: viewModel?.customEmojiSendables ?? [],
+                resolveCustomEmojiSendables: { viewModel?.customEmojiSendables ?? [] },
                 onCustomEmoji: onCustomEmoji,
                 stickersAvailable: composer.editSession == nil && (viewModel?.canSendStickers ?? false),
                 onStickers: onStickers,
@@ -502,6 +502,7 @@ private struct ConversationComposerInputView: View {
             )
             .environment(\.customEmojiStore, viewModel?.customEmojiStore)
             .environment(\.emojiSetImages, viewModel?.emojiSetImages)
+            .environment(\.allowsAutomaticMediaLoads, viewModel?.allowsAutomaticMediaLoads ?? false)
         }
     }
 

@@ -505,7 +505,7 @@ struct ConversationCustomEmojiSenderTests {
             draft: ConversationDraftSnapshot(canonicalText: "yay :party:", replyToMessageIdHex: nil, mediaAttachments: []))
     }
 
-    @Test func claimIsHeldUntilDraftCleanupFinishesAndCacheWritesBeforeAccepted() async throws {
+    @Test func claimIsHeldUntilDraftCleanupFinishesAndCacheWritesComeLast() async throws {
         let harness = SubmitterHarness()
         harness.holdsFinish = true
         let first = Task { await harness.submitter.submit(harness.submission, emoji: []) }
@@ -518,7 +518,7 @@ struct ConversationCustomEmojiSenderTests {
 
         harness.finishGate?.resume()
         #expect(await first.value)
-        #expect(harness.events == ["cache", "accepted"])
+        #expect(harness.events == ["accepted", "cache"])
         #expect(harness.claimed == nil)
     }
 
@@ -533,7 +533,7 @@ struct ConversationCustomEmojiSenderTests {
         harness.sendError = nil
         #expect(await harness.submitter.submit(harness.submission, emoji: []))
         #expect(harness.submitter.errorMessage == nil)
-        #expect(harness.events == ["rejected", "cache", "accepted"])
+        #expect(harness.events == ["rejected", "accepted", "cache"])
     }
 
     // MARK: Reconciling the composer on screen

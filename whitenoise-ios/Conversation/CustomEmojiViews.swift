@@ -92,7 +92,6 @@ struct CustomEmojiInlineLoader: ViewModifier {
         let isVisible: Bool
         let pixelSize: Int
         let policyRevision: String
-        let localBytesRevision: Int
     }
 
     func body(content: Content) -> some View {
@@ -105,8 +104,7 @@ struct CustomEmojiInlineLoader: ViewModifier {
                 itemIDs: resolution.inline.values.map(\.id).sorted(),
                 isVisible: isVisible,
                 pixelSize: size,
-                policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads),
-                localBytesRevision: store?.localBytesRevision ?? 0
+                policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)
             )) {
                 images = images.filter { $0.key.scope == scope }
                 guard isVisible, let store, scope != nil, !resolution.inline.isEmpty else { return }
@@ -445,6 +443,76 @@ enum CustomEmojiComposerAttributedText {
             }
         }
         return isMatch
+    }
+
+    /// Updates `textStorage` in-place so existing undo/autocorrect state on
+    /// surrounding text is preserved when `:shortcode:` tokens resolve or rescale.
+    static func applyInlineAttachments(
+        to textStorage: NSTextStorage,
+        images: [CustomEmojiShortcode: UIImage],
+        font: UIFont,
+        textColor: UIColor = .label
+    ) {
+        let attributes = baseAttributes(font: font, textColor: textColor)
+        let expectedSide = CustomEmojiTextAttachment.side(for: font)
+        let resolvable = Set(images.keys)
+
+        enum Edit {
+            case replace(NSRange, NSAttributedString)
+            case updateAttachment(NSRange, CustomEmojiTextAttachment)
+        }
+
+        var edits: [Edit] = []
+        let nsString = textStorage.string as NSString
+        textStorage.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: textStorage.length)
+        ) { value, range, _ in
+            if let emoji = value as? CustomEmojiTextAttachment {
+                if let image = images[emoji.shortcode] {
+                    if emoji.image !== image || emoji.bounds.width != expectedSide {
+                        let replacement = CustomEmojiTextAttachment(shortcode: emoji.shortcode, image: image, font: font)
+                        edits.append(.updateAttachment(range, replacement))
+                    }
+                } else {
+                    edits.append(.replace(range, NSAttributedString(string: emoji.shortcode.token, attributes: attributes)))
+                }
+            } else if value == nil, !resolvable.isEmpty {
+                let slice = nsString.substring(with: range)
+                let tokens = CustomEmojiText.tokens(in: slice, resolvable: resolvable)
+                var utf16Offset = range.location
+                for token in tokens {
+                    switch token {
+                    case .text(let run):
+                        utf16Offset += (run as NSString).length
+                    case .emoji(let shortcode):
+                        let tokenLength = (shortcode.token as NSString).length
+                        let matchRange = NSRange(location: utf16Offset, length: tokenLength)
+                        utf16Offset += tokenLength
+                        if let image = images[shortcode] {
+                            let attachment = CustomEmojiTextAttachment(shortcode: shortcode, image: image, font: font)
+                            let attachmentString = NSMutableAttributedString(attachment: attachment)
+                            attachmentString.addAttributes(attributes, range: NSRange(location: 0, length: attachmentString.length))
+                            edits.append(.replace(matchRange, attachmentString))
+                        }
+                    }
+                }
+            }
+        }
+
+        textStorage.beginEditing()
+        if textStorage.length > 0 {
+            textStorage.addAttributes(attributes, range: NSRange(location: 0, length: textStorage.length))
+        }
+        for edit in edits.reversed() {
+            switch edit {
+            case .replace(let range, let replacement):
+                textStorage.replaceCharacters(in: range, with: replacement)
+            case .updateAttachment(let range, let attachment):
+                textStorage.addAttribute(.attachment, value: attachment, range: range)
+            }
+        }
+        textStorage.endEditing()
     }
 
     static func draftLocation(fromDisplayLocation displayLocation: Int, in attributedText: NSAttributedString) -> Int {

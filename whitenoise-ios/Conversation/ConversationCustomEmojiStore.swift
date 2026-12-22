@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import UIKit
 import MarmotKit
 
@@ -14,7 +13,6 @@ import MarmotKit
 /// row-scoped attachment id, and a result is dropped if that scope changed
 /// while it was loading. Views own cancellation through their `.task(id:)`.
 @MainActor
-@Observable
 final class ConversationCustomEmojiStore {
     typealias LoadData = @MainActor (MessageMediaAttachment) async throws -> Data
     typealias Decode = @MainActor (Data, Int, CGFloat) async -> UIImage?
@@ -52,7 +50,6 @@ final class ConversationCustomEmojiStore {
         let imageKey: CustomEmojiImageKey
         let scale: CGFloat
         let policyRevision: String
-        let localBytesRevision: Int
     }
 
     private struct ReactionInFlightKey: Hashable {
@@ -64,51 +61,25 @@ final class ConversationCustomEmojiStore {
         let policyRevision: String
     }
 
-    private struct SentEmojiCacheEntry {
-        let scope: CustomEmojiScope
-        let reference: MediaAttachmentReferenceFfi
-        let generation: Int
-    }
+    private let scopeProvider: @MainActor () -> CustomEmojiScope?
+    private let loadData: LoadData
+    private let decode: Decode
+    private let resolveReaction: ResolveReaction
+    private let lockdownMode: LockdownModeStore
+    private let notificationCenter: NotificationCenter
+    private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
 
-    @ObservationIgnored private let scopeProvider: @MainActor () -> CustomEmojiScope?
-    @ObservationIgnored private let loadData: LoadData
-    @ObservationIgnored private let decode: Decode
-    @ObservationIgnored private let resolveReaction: ResolveReaction
-    @ObservationIgnored private let lockdownMode: LockdownModeStore
-    @ObservationIgnored private let notificationCenter: NotificationCenter
-    @ObservationIgnored private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
-
-    @ObservationIgnored private var scope: CustomEmojiScope?
-    @ObservationIgnored private let images: NSCache<CacheKey, UIImage> = {
+    private var scope: CustomEmojiScope?
+    private let images: NSCache<CacheKey, UIImage> = {
         let cache = NSCache<CacheKey, UIImage>()
         cache.countLimit = ConversationCustomEmojiStore.imageLimit
         cache.totalCostLimit = ConversationCustomEmojiStore.totalCostLimitBytes
         return cache
     }()
     /// Policy revision at which a load failed; retried after the policy changes.
-    @ObservationIgnored private var failures: [CustomEmojiImageKey: String] = [:]
-    @ObservationIgnored private var sentCacheEntries: [String: SentEmojiCacheEntry] = [:]
-    @ObservationIgnored private let inFlightInline = ImageLoadPool<InlineInFlightKey, UIImage>()
-    @ObservationIgnored private let inFlightReactions = ImageLoadPool<ReactionInFlightKey, ReactionImage>()
-    private(set) var localBytesRevision = 0
-
-    func noteLocalBytesStored(
-        uploaded: [CustomEmojiUploadCache.Uploaded] = [],
-        scope: CustomEmojiScope? = nil,
-        generation: Int = MessageMediaCache.currentProducerEpoch()
-    ) {
-        if let scope {
-            for item in uploaded where item.plaintext != nil {
-                sentCacheEntries[item.reference.plaintextSha256.lowercased()] = SentEmojiCacheEntry(
-                    scope: scope,
-                    reference: item.reference,
-                    generation: generation
-                )
-            }
-        }
-        failures.removeAll()
-        localBytesRevision &+= 1
-    }
+    private var failures: [CustomEmojiImageKey: String] = [:]
+    private let inFlightInline = ImageLoadPool<InlineInFlightKey, UIImage>()
+    private let inFlightReactions = ImageLoadPool<ReactionInFlightKey, ReactionImage>()
 
     init(
         scopeProvider: @escaping @MainActor () -> CustomEmojiScope?,
@@ -133,7 +104,6 @@ final class ConversationCustomEmojiStore {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.images.removeAllObjects()
-                self?.sentCacheEntries.removeAll()
             }
         }
     }
@@ -159,13 +129,7 @@ final class ConversationCustomEmojiStore {
         if let cached = images.object(forKey: CacheKey(key)) { return (key, cached) }
         guard failures[key] != policyRevision else { return nil }
 
-        let expectedLocalBytesRevision = localBytesRevision
-        let inFlightKey = InlineInFlightKey(
-            imageKey: key,
-            scale: scale,
-            policyRevision: policyRevision,
-            localBytesRevision: expectedLocalBytesRevision
-        )
+        let inFlightKey = InlineInFlightKey(imageKey: key, scale: scale, policyRevision: policyRevision)
         let image = try? await inFlightInline.value(for: inFlightKey) { [weak self] in
             guard let self, self.canLoadInline(key) else { return nil }
             var requested = item
@@ -176,8 +140,7 @@ final class ConversationCustomEmojiStore {
                 key: key,
                 pixelSize: pixelSize,
                 scale: scale,
-                policyRevision: policyRevision,
-                expectedLocalBytesRevision: expectedLocalBytesRevision
+                policyRevision: policyRevision
             )
         }
         guard let image, canLoadInline(key) else { return nil }
@@ -241,8 +204,7 @@ final class ConversationCustomEmojiStore {
         key: CustomEmojiImageKey,
         pixelSize: Int,
         scale: CGFloat,
-        policyRevision: String,
-        expectedLocalBytesRevision: Int
+        policyRevision: String
     ) async -> UIImage? {
         do {
             let data = try await loadData(requested)
@@ -250,9 +212,8 @@ final class ConversationCustomEmojiStore {
             guard await MediaPlaintextHash.matches(data, expectedSha256: expectedSha256),
                   canLoadInline(key),
                   let image = await decode(data, pixelSize, scale) else {
-                if canLoadInline(key), localBytesRevision == expectedLocalBytesRevision {
-                    failures[key] = policyRevision
-                }
+                guard canLoadInline(key) else { return nil }
+                failures[key] = policyRevision
                 return nil
             }
             guard canLoadInline(key) else { return nil }
@@ -261,26 +222,8 @@ final class ConversationCustomEmojiStore {
             return sized
         } catch is CancellationError {
             return nil
-        } catch let error as AttachmentReadError where error == .stale || error == .unavailable {
-            if let entry = sentCacheEntries[expectedSha256.lowercased()],
-               entry.scope == key.scope,
-               MessageMediaCache.currentProducerEpoch() == entry.generation,
-               let cached = await MessageMediaCache.cachedData(for: entry.reference),
-               canLoadInline(key),
-               await MediaPlaintextHash.matches(cached, expectedSha256: expectedSha256),
-               canLoadInline(key),
-               let image = await decode(cached, pixelSize, scale),
-               canLoadInline(key) {
-                let sized = Self.sizedToPoints(image, pixelSize: pixelSize, scale: scale)
-                store(sized, for: key)
-                return sized
-            }
-            if canLoadInline(key), localBytesRevision == expectedLocalBytesRevision {
-                failures[key] = policyRevision
-            }
-            return nil
         } catch {
-            if canLoadInline(key), localBytesRevision == expectedLocalBytesRevision {
+            if canLoadInline(key) {
                 failures[key] = policyRevision
             }
             return nil

@@ -185,10 +185,10 @@ final class CustomEmojiComposerSubmitter {
             Haptics.error()
             return false
         }
-        await storeSentBytes(uploaded, generation)
         await finish(claimID, submission, true)
         state = .idle
         Haptics.tap()
+        await storeSentBytes(uploaded, generation)
         return true
     }
 
