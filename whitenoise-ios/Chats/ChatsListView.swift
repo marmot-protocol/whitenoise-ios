@@ -164,18 +164,22 @@ struct ChatsListView: View {
         /// Identifies one selected navigation, so a fresh open never inherits a reader place.
         let navigationId = UUID()
         let groupIdHex: String
+        let accountRef: String?
         let messageIdHex: String?
         let unreadMessageIdHex: String?
         let performance: ConversationOpenPerformance?
 
         init(
             groupIdHex: String,
+            accountRef: String? = nil,
             messageIdHex: String? = nil,
             unreadMessageIdHex: String? = nil,
             performance: ConversationOpenPerformance? = nil
         ) {
             self.performance = performance
             self.groupIdHex = groupIdHex
+            let account = accountRef?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.accountRef = account?.isEmpty == false ? account : nil
             let messageId = messageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.messageIdHex = messageId?.isEmpty == false ? messageId : nil
             let unreadMessageId = unreadMessageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,6 +190,7 @@ struct ChatsListView: View {
         // the same destination and performance token, so `navigationId` stays outside value equality.
         static func == (lhs: ChatNavigationTarget, rhs: ChatNavigationTarget) -> Bool {
             lhs.groupIdHex == rhs.groupIdHex
+                && lhs.accountRef == rhs.accountRef
                 && lhs.messageIdHex == rhs.messageIdHex
                 && lhs.unreadMessageIdHex == rhs.unreadMessageIdHex
                 && lhs.performance == rhs.performance
@@ -193,6 +198,7 @@ struct ChatsListView: View {
 
         func hash(into hasher: inout Hasher) {
             hasher.combine(groupIdHex)
+            hasher.combine(accountRef)
             hasher.combine(messageIdHex)
             hasher.combine(unreadMessageIdHex)
             hasher.combine(performance)
@@ -505,6 +511,10 @@ struct ChatsListView: View {
                     if appState.navigation.pendingChatPerformance !== target.performance {
                         target.performance?.finish(.cancelled, recorder: appState.productAnalytics)
                     }
+                    appState.navigation.clearConversationNavigationState(
+                        accountRef: target.accountRef,
+                        groupIdHex: target.groupIdHex
+                    )
                 }
             }
             .onChange(of: appState.openSettingsAfterProfileSelection) {
@@ -668,11 +678,24 @@ struct ChatsListView: View {
     private func consumePendingChat() {
         guard let request = currentPendingChatRequest else { return }
         let performance = appState.navigation.pendingChatPerformance
-        let hasConversationOverlay = appState.navigation.hasConversationOverlay(for: path.last?.groupIdHex)
+        let activeAccountRef = appState.activeAccountRef
+        let pathMatchesActiveAccount = path.last?.accountRef == activeAccountRef
+        let hasConversationOverlay = appState.navigation.hasConversationOverlay(
+            accountRef: path.last?.accountRef,
+            groupIdHex: path.last?.groupIdHex
+        )
         let hasNonConversationNavigation = showSettings || showDevices || showMediaLibrary
         let hadNonEmptyStack = !path.isEmpty || hasNonConversationNavigation || hasConversationOverlay
-        let hasOnlyConversationsInStack = !path.isEmpty && !hasNonConversationNavigation && !hasConversationOverlay
+        let hasOnlyConversationsInStack = !path.isEmpty
+            && pathMatchesActiveAccount
+            && !hasNonConversationNavigation
+            && !hasConversationOverlay
         let topConversationGroupIdHex = hasOnlyConversationsInStack ? path.last?.groupIdHex : nil
+        let canJumpInPlace = hasOnlyConversationsInStack
+            && appState.navigation.canConsumeInPlaceJump(
+                accountRef: activeAccountRef,
+                groupIdHex: topConversationGroupIdHex
+            )
 
         pendingChatTask?.cancel()
         pendingChatTask = nil
@@ -702,7 +725,8 @@ struct ChatsListView: View {
             blockers: blockers,
             hadNonEmptyStack: hadNonEmptyStack,
             hasOnlyConversationsInStack: hasOnlyConversationsInStack,
-            topConversationGroupIdHex: topConversationGroupIdHex
+            topConversationGroupIdHex: topConversationGroupIdHex,
+            canJumpInPlace: canJumpInPlace
         )
 
         switch action {
@@ -786,6 +810,7 @@ struct ChatsListView: View {
             if !confirmStickiness {
                 let target = ChatNavigationTarget(
                     groupIdHex: request.groupIdHex,
+                    accountRef: appState.activeAccountRef,
                     messageIdHex: appState.pendingChatMessageIdHex,
                     performance: performance
                 )
@@ -811,6 +836,7 @@ struct ChatsListView: View {
                     // Re-read the anchor so a newer jump for the same chat wins.
                     let target = ChatNavigationTarget(
                         groupIdHex: request.groupIdHex,
+                        accountRef: appState.activeAccountRef,
                         messageIdHex: appState.pendingChatMessageIdHex,
                         performance: performance
                     )
@@ -852,6 +878,7 @@ struct ChatsListView: View {
             else { return }
             let target = ChatNavigationTarget(
                 groupIdHex: request.groupIdHex,
+                accountRef: appState.activeAccountRef,
                 messageIdHex: appState.pendingChatMessageIdHex,
                 performance: performance
             )
@@ -863,11 +890,26 @@ struct ChatsListView: View {
             guard currentPendingChatRequest == request,
                   appState.navigation.pendingChatPerformance === performance
             else { return }
-            appState.navigation.requestInPlaceJump(
-                groupIdHex: request.groupIdHex,
-                messageIdHex: appState.pendingChatMessageIdHex,
-                performance: performance
-            )
+            if let activeAccountRef = appState.activeAccountRef,
+               appState.navigation.canConsumeInPlaceJump(
+                   accountRef: activeAccountRef,
+                   groupIdHex: request.groupIdHex
+               ) {
+                appState.navigation.requestInPlaceJump(
+                    accountRef: activeAccountRef,
+                    groupIdHex: request.groupIdHex,
+                    messageIdHex: appState.pendingChatMessageIdHex,
+                    performance: performance
+                )
+            } else {
+                let target = ChatNavigationTarget(
+                    groupIdHex: request.groupIdHex,
+                    accountRef: appState.activeAccountRef,
+                    messageIdHex: appState.pendingChatMessageIdHex,
+                    performance: performance
+                )
+                path = [target]
+            }
             appState.clearPendingChat()
         case .expire(let request):
             pendingChatTask?.cancel()
@@ -1545,6 +1587,7 @@ struct ChatsListView: View {
         path = [
             ChatNavigationTarget(
                 groupIdHex: item.id,
+                accountRef: appState.activeAccountRef,
                 messageIdHex: item.firstUnreadMessageIdHex,
                 unreadMessageIdHex: item.firstUnreadMessageIdHex,
                 performance: performance
@@ -1589,6 +1632,7 @@ struct ChatsListView: View {
               readerPlace.messageIdHex != target.messageIdHex else { return target }
         return ChatNavigationTarget(
             groupIdHex: target.groupIdHex,
+            accountRef: target.accountRef,
             messageIdHex: readerPlace.messageIdHex,
             unreadMessageIdHex: target.unreadMessageIdHex,
             performance: target.performance
@@ -1725,7 +1769,7 @@ struct ChatsListView: View {
             return
         }
         selectionRestored = true
-        path = [ChatNavigationTarget(groupIdHex: groupIdHex)]
+        path = [ChatNavigationTarget(groupIdHex: groupIdHex, accountRef: appState.activeAccountRef)]
     }
 
     /// Clears the selected chat and reveals the sidebar; used by the detail column's back control.

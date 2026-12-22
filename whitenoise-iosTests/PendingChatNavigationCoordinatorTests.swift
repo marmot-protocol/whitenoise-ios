@@ -191,6 +191,23 @@ struct PendingChatNavigationCoordinatorTests {
         #expect(coordinator.activeRequest == nil)
     }
 
+    @Test func conversationsOnlyStackWithSameTopChatReplacesWhenConsumerIsNotMounted() {
+        var coordinator = PendingChatNavigationCoordinator()
+        let request = PendingChatNavigationRequest(groupIdHex: "chat-1", performanceID: UUID())
+
+        let action = coordinator.begin(
+            request,
+            blockers: clearBlockers,
+            hadNonEmptyStack: true,
+            hasOnlyConversationsInStack: true,
+            topConversationGroupIdHex: "chat-1",
+            canJumpInPlace: false
+        )
+
+        #expect(action == .replace(request))
+        #expect(coordinator.activeRequest == nil)
+    }
+
     @Test func sameTopChatWithPushedScreenAboveItWaitsForUnwindInsteadOfJumpingInPlace() {
         var coordinator = PendingChatNavigationCoordinator()
         let request = PendingChatNavigationRequest(groupIdHex: "chat-1", performanceID: UUID())

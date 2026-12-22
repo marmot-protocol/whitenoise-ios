@@ -60,8 +60,8 @@ nonisolated struct PendingChatNavigationCoordinator: Equatable, Sendable {
     ///
     /// When `hasOnlyConversationsInStack` is `true` and `blockers` are clear,
     /// `ChatsListView` skips popping `path` to root: it jumps in place when
-    /// `topConversationGroupIdHex == request.groupIdHex`, or replaces `path`
-    /// in one transaction otherwise.
+    /// `topConversationGroupIdHex == request.groupIdHex` and `canJumpInPlace` is
+    /// `true`, or replaces `path` in one transaction otherwise.
     ///
     /// In all other cases, `ChatsListView` unwinds open sheets/stacks first
     /// and waits for SwiftUI's `onDismiss` and navigation-unwind callbacks.
@@ -70,11 +70,12 @@ nonisolated struct PendingChatNavigationCoordinator: Equatable, Sendable {
         blockers: PendingChatNavigationBlockers,
         hadNonEmptyStack: Bool,
         hasOnlyConversationsInStack: Bool = false,
-        topConversationGroupIdHex: String? = nil
+        topConversationGroupIdHex: String? = nil,
+        canJumpInPlace: Bool = true
     ) -> PendingChatNavigationAction {
         if hasOnlyConversationsInStack, !blockers.isBlocking {
             reset()
-            if topConversationGroupIdHex == request.groupIdHex {
+            if topConversationGroupIdHex == request.groupIdHex, canJumpInPlace {
                 return .jumpInPlace(request)
             }
             return .replace(request)

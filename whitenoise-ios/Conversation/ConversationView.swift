@@ -740,6 +740,7 @@ final class ConversationComposerState {
             || showGiphySearch
             || showStickerPicker
             || customEmojiPicker != nil
+            || showDraftConflictAlert
     }
 
     // Imperative / non-body state: observed by `ConversationComposerInputView`
@@ -1205,11 +1206,19 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
             )
             .onChange(of: composer.hasPresentedSheet, initial: true) { _, isPresented in
                 if isPresented || appState.pendingChatId == nil {
-                    appState.navigation.setConversationComposerSheet(active: isPresented, groupIdHex: groupIdHex)
+                    appState.navigation.setConversationComposerSheet(
+                        active: isPresented,
+                        accountRef: draftAccountRef,
+                        groupIdHex: groupIdHex
+                    )
                 }
             }
             .onDisappear {
-                appState.navigation.setConversationComposerSheet(active: false, groupIdHex: groupIdHex)
+                appState.navigation.setConversationComposerSheet(
+                    active: false,
+                    accountRef: draftAccountRef,
+                    groupIdHex: groupIdHex
+                )
             }
     }
 }
@@ -1309,6 +1318,8 @@ struct ConversationView: View {
     @State private var pendingActionsPresentation: PendingActionsPresentation?
     @State private var pendingActionFrameMeasurementClearTask: Task<Void, Never>?
     private let openPerformance: ConversationOpenPerformance?
+    @State private var activeInPlacePerformance: ConversationOpenPerformance?
+    @State private var lastMeasuredComposerOutcome: Bool??
     @State private var popTransition = InteractivePopTransitionState()
     /// Bumped by `send()` to ask the timeline to re-pin. The composer is a
     /// sibling of the `ScrollViewReader`, so it has no `ScrollViewProxy`; this
@@ -1564,7 +1575,8 @@ struct ConversationView: View {
                             enabled: sendEnabled
                         )
                     } action: { value in
-                        openPerformance?.rendered(local: false, composer: value, recorder: appState.productAnalytics)
+                        lastMeasuredComposerOutcome = value
+                        currentOpenPerformance?.rendered(local: false, composer: value, recorder: appState.productAnalytics)
                     }
                     .frame(maxWidth: .infinity)
             }
@@ -1635,6 +1647,7 @@ struct ConversationView: View {
                 } else {
                     appState.navigation.setConversationOverlay(
                         active: hasPresentedNavigationOrSheet,
+                        accountRef: draftAccountRef,
                         groupIdHex: chat.groupIdHex
                     )
                 }
@@ -1643,12 +1656,16 @@ struct ConversationView: View {
                 if isPresented || appState.pendingChatId == nil {
                     appState.navigation.setConversationOverlay(
                         active: isPresented,
+                        accountRef: draftAccountRef,
                         groupIdHex: chat.groupIdHex
                     )
                 }
             }
             .onChange(of: appState.navigation.pendingInPlaceJump) { _, jump in
-                guard let jump, jump.groupIdHex == chat.groupIdHex else { return }
+                guard let jump,
+                      jump.groupIdHex == chat.groupIdHex,
+                      jump.accountRef == draftAccountRef
+                else { return }
                 handleInPlaceJump(jump)
             }
             .onChange(of: viewModel?.conversationWindow?.revision) { _, _ in
@@ -2151,13 +2168,29 @@ struct ConversationView: View {
             .onAppear {
                 visibleChatRoute = appState.beginViewingChat(groupIdHex: chat.groupIdHex)
                 isConversationOnScreen = true
+                appState.navigation.setMountedConversation(
+                    active: true,
+                    accountRef: draftAccountRef,
+                    groupIdHex: chat.groupIdHex
+                )
             }
             .onChange(of: acceptsIncomingFiles, initial: true) { _, accepts in
                 if accepts { attachIncomingFiles() }
             }
             .onDisappear {
                 isConversationOnScreen = false
-                appState.navigation.setConversationOverlay(active: false, groupIdHex: chat.groupIdHex)
+                appState.navigation.setMountedConversation(
+                    active: false,
+                    accountRef: draftAccountRef,
+                    groupIdHex: chat.groupIdHex
+                )
+                if !showDetails && senderProfileTarget == nil {
+                    appState.navigation.setConversationOverlay(
+                        active: false,
+                        accountRef: draftAccountRef,
+                        groupIdHex: chat.groupIdHex
+                    )
+                }
                 if let visibleChatRoute {
                     appState.endViewingChat(visibleChatRoute)
                 }
@@ -5582,9 +5615,19 @@ struct ConversationView: View {
         clearMentionHighlight()
     }
 
+    private var currentOpenPerformance: ConversationOpenPerformance? {
+        activeInPlacePerformance ?? openPerformance
+    }
+
     private var hasPresentedNavigationOrSheet: Bool {
         showDetails
             || senderProfileTarget != nil
+            || actionsTarget != nil
+            || deleteTarget != nil
+            || blockTarget != nil
+            || failedSendTarget != nil
+            || showBatchDeleteConfirmation
+            || showStepDownDeclineConfirmation
             || longMessageTarget != nil
             || transcriptMedia != nil
             || emojiPickerTarget != nil
@@ -5602,8 +5645,29 @@ struct ConversationView: View {
     private func handleInPlaceJump(_ jump: InPlaceChatJump) {
         guard let viewModel else { return }
         appState.navigation.clearInPlaceJump(id: jump.id)
-        jump.performance?.rendered(local: true, composer: nil, recorder: appState.productAnalytics)
-        guard let messageIdHex = jump.messageIdHex else { return }
+        activeInPlacePerformance = jump.performance
+        jump.performance?.rendered(
+            local: true,
+            composer: lastMeasuredComposerOutcome ?? nil,
+            recorder: appState.productAnalytics
+        )
+        showDetails = false
+        senderProfileTarget = nil
+        longMessageTarget = nil
+        if isSelectingMessages {
+            exitMessageSelection()
+        }
+        if viewModel.search.isActive {
+            closeSearch()
+        }
+        guard let messageIdHex = jump.messageIdHex else {
+            if pendingInPlaceJumpMessageId != nil {
+                pendingInPlaceJumpMessageId = nil
+                viewModel.openingMessageId = nil
+                viewModel.followConversationLatest()
+            }
+            return
+        }
         if viewModel.hasActiveWindowSubscription {
             pendingInPlaceJumpMessageId = nil
             navigateToTimelineMessage(messageIdHex, viewModel: viewModel)

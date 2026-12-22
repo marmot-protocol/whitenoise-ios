@@ -6,8 +6,14 @@ struct AppProfileLink: Identifiable, Equatable {
     var id: String { npub }
 }
 
+struct ConversationNavigationKey: Equatable, Hashable {
+    let accountRef: String
+    let groupIdHex: String
+}
+
 struct InPlaceChatJump: Equatable {
     let id = UUID()
+    let accountRef: String
     let groupIdHex: String
     let messageIdHex: String?
     let performance: ConversationOpenPerformance?
@@ -29,8 +35,9 @@ final class NavigationState {
     private(set) var pendingChatAccountRef: String?
     private(set) var pendingChatMessageIdHex: String?
     private(set) var pendingInPlaceJump: InPlaceChatJump?
-    private(set) var conversationOverlayGroupIdHex: String?
-    private(set) var conversationComposerSheetGroupIdHex: String?
+    private(set) var mountedConversationKey: ConversationNavigationKey?
+    private(set) var conversationOverlayKey: ConversationNavigationKey?
+    private(set) var conversationComposerSheetKey: ConversationNavigationKey?
     private(set) var visibleChat: VisibleChatRoute?
     /// The route token returned by `beginViewingChat` before any in-place ReInit
     /// successor follow, so `endViewingChat(originalRoute)` still clears `visibleChat`.
@@ -128,12 +135,14 @@ final class NavigationState {
 
     @MainActor
     func requestInPlaceJump(
+        accountRef: String,
         groupIdHex: String,
         messageIdHex: String?,
         performance: ConversationOpenPerformance?
     ) {
         let trimmed = messageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
         pendingInPlaceJump = InPlaceChatJump(
+            accountRef: accountRef,
             groupIdHex: groupIdHex,
             messageIdHex: trimmed?.isEmpty == false ? trimmed : nil,
             performance: performance
@@ -148,27 +157,62 @@ final class NavigationState {
     }
 
     @MainActor
-    func setConversationOverlay(active: Bool, groupIdHex: String) {
+    func setMountedConversation(active: Bool, accountRef: String?, groupIdHex: String) {
+        guard let accountRef, !accountRef.isEmpty else { return }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
         if active {
-            conversationOverlayGroupIdHex = groupIdHex
-        } else if conversationOverlayGroupIdHex == groupIdHex {
-            conversationOverlayGroupIdHex = nil
+            mountedConversationKey = key
+        } else if mountedConversationKey == key {
+            mountedConversationKey = nil
+        }
+    }
+
+    func canConsumeInPlaceJump(accountRef: String?, groupIdHex: String?) -> Bool {
+        guard let accountRef, !accountRef.isEmpty, let groupIdHex else { return false }
+        return mountedConversationKey == ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
+    @MainActor
+    func setConversationOverlay(active: Bool, accountRef: String?, groupIdHex: String) {
+        guard let accountRef, !accountRef.isEmpty else { return }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        if active {
+            conversationOverlayKey = key
+        } else if conversationOverlayKey == key {
+            conversationOverlayKey = nil
         }
     }
 
     @MainActor
-    func setConversationComposerSheet(active: Bool, groupIdHex: String) {
+    func setConversationComposerSheet(active: Bool, accountRef: String?, groupIdHex: String) {
+        guard let accountRef, !accountRef.isEmpty else { return }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
         if active {
-            conversationComposerSheetGroupIdHex = groupIdHex
-        } else if conversationComposerSheetGroupIdHex == groupIdHex {
-            conversationComposerSheetGroupIdHex = nil
+            conversationComposerSheetKey = key
+        } else if conversationComposerSheetKey == key {
+            conversationComposerSheetKey = nil
         }
     }
 
-    func hasConversationOverlay(for groupIdHex: String?) -> Bool {
-        guard let groupIdHex else { return false }
-        return conversationOverlayGroupIdHex == groupIdHex
-            || conversationComposerSheetGroupIdHex == groupIdHex
+    @MainActor
+    func clearConversationNavigationState(accountRef: String?, groupIdHex: String) {
+        guard let accountRef, !accountRef.isEmpty else { return }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        if mountedConversationKey == key {
+            mountedConversationKey = nil
+        }
+        if conversationOverlayKey == key {
+            conversationOverlayKey = nil
+        }
+        if conversationComposerSheetKey == key {
+            conversationComposerSheetKey = nil
+        }
+    }
+
+    func hasConversationOverlay(accountRef: String?, groupIdHex: String?) -> Bool {
+        guard let accountRef, !accountRef.isEmpty, let groupIdHex else { return false }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        return conversationOverlayKey == key || conversationComposerSheetKey == key
     }
 
     @MainActor
