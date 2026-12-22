@@ -1,6 +1,8 @@
 import MarmotKit
 import Foundation
+import Observation
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 @testable import whitenoise_ios
@@ -71,6 +73,33 @@ struct AddMembersSheetViewModelTests {
         // Removing every invitee exits the review step cleanly.
         #expect(model.remove(accountIdHex: alice.accountIdHex))
         #expect(model.remove(accountIdHex: bob.accountIdHex))
+        #expect(!model.isReviewing)
+    }
+
+    @Test func repeatedRemovalKeepsRemainingInviteeRoleObserversQuiet() {
+        let model = AddMembersSheetViewModel()
+        let alice = member(hexByte: "aa", npub: "npub1alice")
+        let bob = member(hexByte: "bb", npub: "npub1bob")
+        model.selection.add(alice)
+        model.selection.add(bob)
+        model.setRole(.admin, for: bob.accountIdHex)
+        model.beginReview()
+        #expect(model.remove(accountIdHex: alice.accountIdHex))
+
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.role(for: bob.accountIdHex)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        #expect(!model.remove(accountIdHex: alice.accountIdHex))
+        #expect(!changed.withLock { $0 })
+        #expect(model.isReviewing)
+        #expect(model.role(for: bob.accountIdHex) == .admin)
+
+        #expect(model.remove(accountIdHex: bob.accountIdHex))
+        #expect(changed.withLock { $0 })
         #expect(!model.isReviewing)
     }
 
