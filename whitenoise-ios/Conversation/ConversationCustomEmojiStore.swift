@@ -52,6 +52,7 @@ final class ConversationCustomEmojiStore {
         let imageKey: CustomEmojiImageKey
         let scale: CGFloat
         let policyRevision: String
+        let localBytesRevision: Int
     }
 
     private struct ReactionInFlightKey: Hashable {
@@ -159,7 +160,12 @@ final class ConversationCustomEmojiStore {
         guard failures[key] != policyRevision else { return nil }
 
         let expectedLocalBytesRevision = localBytesRevision
-        let inFlightKey = InlineInFlightKey(imageKey: key, scale: scale, policyRevision: policyRevision)
+        let inFlightKey = InlineInFlightKey(
+            imageKey: key,
+            scale: scale,
+            policyRevision: policyRevision,
+            localBytesRevision: expectedLocalBytesRevision
+        )
         let image = try? await inFlightInline.value(for: inFlightKey) { [weak self] in
             guard let self, self.canLoadInline(key) else { return nil }
             var requested = item

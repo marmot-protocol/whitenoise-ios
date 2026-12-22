@@ -451,6 +451,7 @@ final class ImagePasteTextView: UITextView {
     var onPasteImage: ((UIImage) -> Void)?
     var onPasteFiles: (([ComposerPastedFileItem]) -> Void)?
     var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
+    var writeClipboardString: (String) -> Void = { UIPasteboard.general.string = $0 }
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
     private var interceptedHardwareKeyCodes: Set<UIKeyboardHIDUsage> = []
@@ -665,7 +666,7 @@ final class ImagePasteTextView: UITextView {
 
     override func copy(_ sender: Any?) {
         if let selected = selectedCustomEmojiPlainText() {
-            UIPasteboard.general.string = selected
+            writeClipboardString(selected)
             return
         }
         super.copy(sender)
@@ -673,7 +674,7 @@ final class ImagePasteTextView: UITextView {
 
     override func cut(_ sender: Any?) {
         if let selected = selectedCustomEmojiPlainText() {
-            UIPasteboard.general.string = selected
+            writeClipboardString(selected)
             if let selectedTextRange {
                 let textBefore = attributedText.string
                 replace(selectedTextRange, withText: "")

@@ -438,7 +438,7 @@ enum CustomEmojiComposerAttributedText {
                 }
             } else if value == nil {
                 let slice = nsString.substring(with: range)
-                if !CustomEmojiText.matches(in: slice, resolvable: resolvable).isEmpty {
+                if !CustomEmojiText.shortcodes(in: slice, among: resolvable).isEmpty {
                     isMatch = false
                     stop.pointee = true
                 }

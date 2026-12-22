@@ -143,11 +143,13 @@ struct ComposerCustomEmojiPreviewTests {
             textView.selectedRange = NSRange(location: 0, length: textView.attributedText.length)
             #expect(textView.selectedCustomEmojiPlainText() == ":marmot_angry: Hey")
 
-            // Cutting a mixed selection updates both the pasteboard and the bound draft string.
+            // Cutting a mixed selection updates both the injected clipboard and the bound draft string.
+            var clipboardText: String?
+            textView.writeClipboardString = { clipboardText = $0 }
             textView.selectedRange = NSRange(location: 0, length: 2)
             textView.cut(nil)
             await Task.yield()
-            #expect(UIPasteboard.general.string == ":marmot_angry: ")
+            #expect(clipboardText == ":marmot_angry: ")
             #expect(box.text == "Hey")
 
             // Re-insert and verify backspace at the end of an attachment removes the whole token.

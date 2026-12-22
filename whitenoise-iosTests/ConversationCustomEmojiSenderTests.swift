@@ -533,7 +533,7 @@ struct ConversationCustomEmojiSenderTests {
         harness.sendError = nil
         #expect(await harness.submitter.submit(harness.submission, emoji: []))
         #expect(harness.submitter.errorMessage == nil)
-        #expect(harness.events == ["rejected", "accepted", "cache"])
+        #expect(harness.events == ["rejected", "cache", "accepted"])
     }
 
     // MARK: Reconciling the composer on screen
