@@ -7,6 +7,10 @@ struct TimelineDateHeading: Identifiable, Equatable {
 }
 
 private final class PositionBox {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     var value = TimelineDatePinning.Position.offscreenBelow
 }
 
