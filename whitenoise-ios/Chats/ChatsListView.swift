@@ -511,10 +511,12 @@ struct ChatsListView: View {
                     if appState.navigation.pendingChatPerformance !== target.performance {
                         target.performance?.finish(.cancelled, recorder: appState.productAnalytics)
                     }
-                    appState.navigation.clearConversationNavigationState(
-                        accountRef: target.accountRef,
-                        groupIdHex: target.groupIdHex
-                    )
+                    if !newPath.contains(where: { $0.accountRef == target.accountRef && $0.groupIdHex == target.groupIdHex }) {
+                        appState.navigation.clearConversationNavigationState(
+                            accountRef: target.accountRef,
+                            groupIdHex: target.groupIdHex
+                        )
+                    }
                 }
             }
             .onChange(of: appState.openSettingsAfterProfileSelection) {
