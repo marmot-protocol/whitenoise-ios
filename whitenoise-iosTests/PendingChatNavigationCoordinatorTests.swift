@@ -158,4 +158,84 @@ struct PendingChatNavigationCoordinatorTests {
         #expect(coordinator.blockersChanged(clearBlockers, currentRequest: nil) == .idle)
         #expect(coordinator.activeRequest == nil)
     }
+
+    @Test func conversationsOnlyStackWithoutBlockersReplacesDirectlyWithoutWaitingForUnwind() {
+        var coordinator = PendingChatNavigationCoordinator()
+        let request = PendingChatNavigationRequest(groupIdHex: "chat-2", performanceID: UUID())
+
+        let action = coordinator.begin(
+            request,
+            blockers: clearBlockers,
+            hadNonEmptyStack: true,
+            hasOnlyConversationsInStack: true,
+            topConversationGroupIdHex: "chat-1"
+        )
+
+        #expect(action == .replace(request))
+        #expect(coordinator.activeRequest == nil)
+    }
+
+    @Test func conversationsOnlyStackWithSameTopChatJumpsInPlaceWithoutUnwinding() {
+        var coordinator = PendingChatNavigationCoordinator()
+        let request = PendingChatNavigationRequest(groupIdHex: "chat-1", performanceID: UUID())
+
+        let action = coordinator.begin(
+            request,
+            blockers: clearBlockers,
+            hadNonEmptyStack: true,
+            hasOnlyConversationsInStack: true,
+            topConversationGroupIdHex: "chat-1"
+        )
+
+        #expect(action == .jumpInPlace(request))
+        #expect(coordinator.activeRequest == nil)
+    }
+
+    @Test func sameTopChatWithPushedScreenAboveItWaitsForUnwindInsteadOfJumpingInPlace() {
+        var coordinator = PendingChatNavigationCoordinator()
+        let request = PendingChatNavigationRequest(groupIdHex: "chat-1", performanceID: UUID())
+
+        let action = coordinator.begin(
+            request,
+            blockers: clearBlockers,
+            hadNonEmptyStack: true,
+            hasOnlyConversationsInStack: false,
+            topConversationGroupIdHex: "chat-1"
+        )
+
+        #expect(action == .wait)
+        #expect(coordinator.activeRequest == request)
+        #expect(
+            coordinator.blockersChanged(clearBlockers, currentRequest: request, unwindCommitted: true)
+                == .push(request, confirmStickiness: true)
+        )
+    }
+
+    @Test func conversationsOnlyStackWithBlockerWaitsForBothUnwindAndBlockerDismissal() {
+        var coordinator = PendingChatNavigationCoordinator()
+        let request = PendingChatNavigationRequest(groupIdHex: "chat-2", performanceID: UUID())
+        let sheetBlocking = PendingChatNavigationBlockers(
+            hasDismissingSheet: true,
+            hasDiagnosticsPrompt: false,
+            hasUnwindingNavigation: false
+        )
+
+        #expect(
+            coordinator.begin(
+                request,
+                blockers: sheetBlocking,
+                hadNonEmptyStack: true,
+                hasOnlyConversationsInStack: true,
+                topConversationGroupIdHex: "chat-1"
+            ) == .wait
+        )
+        #expect(
+            coordinator.blockersChanged(sheetBlocking, currentRequest: request, unwindCommitted: true)
+                == .wait
+        )
+        #expect(
+            coordinator.blockersChanged(clearBlockers, currentRequest: request)
+                == .push(request, confirmStickiness: true)
+        )
+    }
 }

@@ -728,6 +728,20 @@ final class ConversationComposerState {
     var customEmojiPicker: CustomEmojiPicker?
     var showDraftConflictAlert = false
 
+    var hasPresentedSheet: Bool {
+        showCameraCapture
+            || showPhotoLibraryPicker
+            || mediaSelection != nil
+            || showFileImporter
+            || showLocationPicker
+            || pollComposerSession != nil
+            || showContactPicker
+            || showUserPicker
+            || showGiphySearch
+            || showStickerPicker
+            || customEmojiPicker != nil
+    }
+
     // Imperative / non-body state: observed by `ConversationComposerInputView`
     // (for `voiceRecorder`) or read only in callbacks, never invalidating the
     // conversation timeline.
@@ -1189,6 +1203,14 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                 allowsMultipleSelection: true,
                 onCompletion: onFileImporterResult
             )
+            .onChange(of: composer.hasPresentedSheet, initial: true) { _, isPresented in
+                if isPresented || appState.pendingChatId == nil {
+                    appState.navigation.setConversationComposerSheet(active: isPresented, groupIdHex: groupIdHex)
+                }
+            }
+            .onDisappear {
+                appState.navigation.setConversationComposerSheet(active: false, groupIdHex: groupIdHex)
+            }
     }
 }
 
@@ -1308,6 +1330,7 @@ struct ConversationView: View {
     @State private var lastAutomaticBottomScrollTargetID: String?
     @State private var pendingSearchMatchScrollTask: Task<Void, Never>?
     @State private var messageNavigationTarget: MessageNavigationTarget?
+    @State private var pendingInPlaceJumpMessageId: String?
     @State private var visitedUnreadMentionIDs: Set<String> = []
     @State private var highlightedMentionRowID: String?
     @State private var mentionHighlightClearTask: Task<Void, Never>?
@@ -1609,7 +1632,27 @@ struct ConversationView: View {
                     showDetails = false
                     senderProfileTarget = nil
                     longMessageTarget = nil
+                } else {
+                    appState.navigation.setConversationOverlay(
+                        active: hasPresentedNavigationOrSheet,
+                        groupIdHex: chat.groupIdHex
+                    )
                 }
+            }
+            .onChange(of: hasPresentedNavigationOrSheet, initial: true) { _, isPresented in
+                if isPresented || appState.pendingChatId == nil {
+                    appState.navigation.setConversationOverlay(
+                        active: isPresented,
+                        groupIdHex: chat.groupIdHex
+                    )
+                }
+            }
+            .onChange(of: appState.navigation.pendingInPlaceJump) { _, jump in
+                guard let jump, jump.groupIdHex == chat.groupIdHex else { return }
+                handleInPlaceJump(jump)
+            }
+            .onChange(of: viewModel?.conversationWindow?.revision) { _, _ in
+                flushDeferredInPlaceJumpIfReady()
             }
             .navigationDestination(item: $senderProfileTarget) { target in
                 ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false)
@@ -2114,6 +2157,7 @@ struct ConversationView: View {
             }
             .onDisappear {
                 isConversationOnScreen = false
+                appState.navigation.setConversationOverlay(active: false, groupIdHex: chat.groupIdHex)
                 if let visibleChatRoute {
                     appState.endViewingChat(visibleChatRoute)
                 }
@@ -5536,6 +5580,46 @@ struct ConversationView: View {
         cancelPendingSearchMatchScroll()
         cancelActionFrameMeasurement()
         clearMentionHighlight()
+    }
+
+    private var hasPresentedNavigationOrSheet: Bool {
+        showDetails
+            || senderProfileTarget != nil
+            || longMessageTarget != nil
+            || transcriptMedia != nil
+            || emojiPickerTarget != nil
+            || messageInfoTarget != nil
+            || reactionDetailsTarget != nil
+            || pollVotesTarget != nil
+            || agentSessionControlsTarget != nil
+            || agentSubagentThreadTarget != nil
+            || forwardTarget != nil
+            || forwardSelectionTarget != nil
+            || reportTarget != nil
+            || editHistoryTarget != nil
+    }
+
+    private func handleInPlaceJump(_ jump: InPlaceChatJump) {
+        guard let viewModel else { return }
+        appState.navigation.clearInPlaceJump(id: jump.id)
+        jump.performance?.rendered(local: true, composer: nil, recorder: appState.productAnalytics)
+        guard let messageIdHex = jump.messageIdHex else { return }
+        if viewModel.hasActiveWindowSubscription {
+            pendingInPlaceJumpMessageId = nil
+            navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
+        } else {
+            viewModel.prepareForInPlaceJump(to: messageIdHex)
+            pendingInPlaceJumpMessageId = messageIdHex
+        }
+    }
+
+    private func flushDeferredInPlaceJumpIfReady() {
+        guard let messageIdHex = pendingInPlaceJumpMessageId,
+              let viewModel,
+              viewModel.hasActiveWindowSubscription
+        else { return }
+        pendingInPlaceJumpMessageId = nil
+        navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
     }
 
     private func navigateToTimelineMessage(

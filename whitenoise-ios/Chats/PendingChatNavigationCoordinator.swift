@@ -31,6 +31,12 @@ nonisolated enum PendingChatNavigationAction: Equatable, Sendable {
     /// cascades, so the caller verifies the push stays in `path` within the
     /// bounded deadline before clearing `AppState.pendingChatId`.
     case push(PendingChatNavigationRequest, confirmStickiness: Bool)
+    /// The stack holds only conversations with no blockers; replace `path` with `[target]`
+    /// in one transaction without popping to the root first.
+    case replace(PendingChatNavigationRequest)
+    /// The target conversation is already on top of the stack with no pushed screen or
+    /// blocker above it; keep the stack and jump to the requested message in place.
+    case jumpInPlace(PendingChatNavigationRequest)
     /// The bounded fallback expired while blockers remained active; finish the
     /// open-performance measurement as `.cancelled` and clear `pendingChatId`.
     case expire(PendingChatNavigationRequest)
@@ -39,8 +45,9 @@ nonisolated enum PendingChatNavigationAction: Equatable, Sendable {
 /// Pure decision state for coordinating `ChatsListView.consumePendingChat()`
 /// with SwiftUI's sheet `onDismiss` and navigation-unwind callbacks.
 ///
-/// Guarantees every pending chat request reaches a terminal outcome (`.push` or
-/// bounded `.expire`) rather than remaining stranded in `AppState.pendingChatId`.
+/// Guarantees every pending chat request reaches a terminal outcome (`.push`,
+/// `.replace`, `.jumpInPlace`, or bounded `.expire`) rather than remaining
+/// stranded in `AppState.pendingChatId`.
 nonisolated struct PendingChatNavigationCoordinator: Equatable, Sendable {
     static let defaultTimeout: Duration = .seconds(3)
     static let postUnwindConfirmationDelay: Duration = .milliseconds(300)
@@ -49,13 +56,29 @@ nonisolated struct PendingChatNavigationCoordinator: Equatable, Sendable {
     private(set) var awaitingUnwindCommit = false
     private(set) var needsPostUnwindConfirmation = false
 
-    /// Begins (or replaces) coordination for `request` immediately after
-    /// `ChatsListView` starts dismissing its navigation sheets and clears `path`.
+    /// Begins (or replaces) coordination for `request`.
+    ///
+    /// When `hasOnlyConversationsInStack` is `true` and `blockers` are clear,
+    /// `ChatsListView` skips popping `path` to root: it jumps in place when
+    /// `topConversationGroupIdHex == request.groupIdHex`, or replaces `path`
+    /// in one transaction otherwise.
+    ///
+    /// In all other cases, `ChatsListView` unwinds open sheets/stacks first
+    /// and waits for SwiftUI's `onDismiss` and navigation-unwind callbacks.
     mutating func begin(
         _ request: PendingChatNavigationRequest,
         blockers: PendingChatNavigationBlockers,
-        hadNonEmptyStack: Bool
+        hadNonEmptyStack: Bool,
+        hasOnlyConversationsInStack: Bool = false,
+        topConversationGroupIdHex: String? = nil
     ) -> PendingChatNavigationAction {
+        if hasOnlyConversationsInStack, !blockers.isBlocking {
+            reset()
+            if topConversationGroupIdHex == request.groupIdHex {
+                return .jumpInPlace(request)
+            }
+            return .replace(request)
+        }
         activeRequest = request
         awaitingUnwindCommit = hadNonEmptyStack
         needsPostUnwindConfirmation = hadNonEmptyStack

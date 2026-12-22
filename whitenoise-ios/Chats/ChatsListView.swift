@@ -273,6 +273,7 @@ struct ChatsListView: View {
         .onChange(of: showMediaLibrary) { _, isOpen in
             if !isOpen {
                 mediaLibrarySelectedTarget = nil
+                reconcilePendingChatNavigation(unwindCommitted: true)
             }
         }
         .onChange(of: sizeClass) { _, _ in
@@ -667,7 +668,11 @@ struct ChatsListView: View {
     private func consumePendingChat() {
         guard let request = currentPendingChatRequest else { return }
         let performance = appState.navigation.pendingChatPerformance
-        let hadNonEmptyStack = !path.isEmpty || showSettings || showDevices
+        let hasConversationOverlay = appState.navigation.hasConversationOverlay(for: path.last?.groupIdHex)
+        let hasNonConversationNavigation = showSettings || showDevices || showMediaLibrary
+        let hadNonEmptyStack = !path.isEmpty || hasNonConversationNavigation || hasConversationOverlay
+        let hasOnlyConversationsInStack = !path.isEmpty && !hasNonConversationNavigation && !hasConversationOverlay
+        let topConversationGroupIdHex = hasOnlyConversationsInStack ? path.last?.groupIdHex : nil
 
         pendingChatTask?.cancel()
         pendingChatTask = nil
@@ -681,13 +686,32 @@ struct ChatsListView: View {
         showChatSyncInfo = false
         exitSearch()
         scope = .active
-        path = []
+
+        let blockers = PendingChatNavigationBlockers(
+            hasDismissingSheet: showNewChat
+                || showAddProfile
+                || showChatSyncInfo
+                || secondarySheetVisible
+                || appState.navigation.incomingFileShare != nil,
+            hasDiagnosticsPrompt: showDiagnosticsPrompt,
+            hasUnwindingNavigation: showSettings || showDevices || showMediaLibrary
+        )
 
         let action = pendingChatCoordinator.begin(
             request,
-            blockers: pendingChatBlockers,
-            hadNonEmptyStack: hadNonEmptyStack
+            blockers: blockers,
+            hadNonEmptyStack: hadNonEmptyStack,
+            hasOnlyConversationsInStack: hasOnlyConversationsInStack,
+            topConversationGroupIdHex: topConversationGroupIdHex
         )
+
+        switch action {
+        case .replace, .jumpInPlace:
+            break
+        case .idle, .wait, .push, .expire:
+            path = []
+        }
+
         handlePendingChatAction(action, performance: performance)
     }
 
@@ -707,7 +731,7 @@ struct ChatsListView: View {
                 || secondarySheetVisible
                 || appState.navigation.incomingFileShare != nil,
             hasDiagnosticsPrompt: showDiagnosticsPrompt,
-            hasUnwindingNavigation: !path.isEmpty || showSettings || showDevices
+            hasUnwindingNavigation: !path.isEmpty || showSettings || showDevices || showMediaLibrary
         )
     }
 
@@ -820,6 +844,31 @@ struct ChatsListView: View {
                     }
                 }
             }
+        case .replace(let request):
+            pendingChatTask?.cancel()
+            pendingChatTask = nil
+            guard currentPendingChatRequest == request,
+                  appState.navigation.pendingChatPerformance === performance
+            else { return }
+            let target = ChatNavigationTarget(
+                groupIdHex: request.groupIdHex,
+                messageIdHex: appState.pendingChatMessageIdHex,
+                performance: performance
+            )
+            path = [target]
+            appState.clearPendingChat()
+        case .jumpInPlace(let request):
+            pendingChatTask?.cancel()
+            pendingChatTask = nil
+            guard currentPendingChatRequest == request,
+                  appState.navigation.pendingChatPerformance === performance
+            else { return }
+            appState.navigation.requestInPlaceJump(
+                groupIdHex: request.groupIdHex,
+                messageIdHex: appState.pendingChatMessageIdHex,
+                performance: performance
+            )
+            appState.clearPendingChat()
         case .expire(let request):
             pendingChatTask?.cancel()
             pendingChatTask = nil

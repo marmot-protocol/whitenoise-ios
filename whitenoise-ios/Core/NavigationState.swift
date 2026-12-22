@@ -6,6 +6,17 @@ struct AppProfileLink: Identifiable, Equatable {
     var id: String { npub }
 }
 
+struct InPlaceChatJump: Equatable {
+    let id = UUID()
+    let groupIdHex: String
+    let messageIdHex: String?
+    let performance: ConversationOpenPerformance?
+
+    static func == (lhs: InPlaceChatJump, rhs: InPlaceChatJump) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
 @Observable
 final class NavigationState {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
@@ -17,6 +28,9 @@ final class NavigationState {
     private(set) var pendingChatId: String?
     private(set) var pendingChatAccountRef: String?
     private(set) var pendingChatMessageIdHex: String?
+    private(set) var pendingInPlaceJump: InPlaceChatJump?
+    private(set) var conversationOverlayGroupIdHex: String?
+    private(set) var conversationComposerSheetGroupIdHex: String?
     private(set) var visibleChat: VisibleChatRoute?
     /// The route token returned by `beginViewingChat` before any in-place ReInit
     /// successor follow, so `endViewingChat(originalRoute)` still clears `visibleChat`.
@@ -87,6 +101,7 @@ final class NavigationState {
         messageIdHex: String? = nil,
         performance: ConversationOpenPerformance? = nil
     ) -> String? {
+        pendingInPlaceJump = nil
         pendingChatPerformance = performance
         let activatedAccountRef: String?
         if let accountRef, !accountRef.isEmpty {
@@ -109,6 +124,51 @@ final class NavigationState {
         pendingChatId = nil
         pendingChatAccountRef = nil
         pendingChatMessageIdHex = nil
+    }
+
+    @MainActor
+    func requestInPlaceJump(
+        groupIdHex: String,
+        messageIdHex: String?,
+        performance: ConversationOpenPerformance?
+    ) {
+        let trimmed = messageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingInPlaceJump = InPlaceChatJump(
+            groupIdHex: groupIdHex,
+            messageIdHex: trimmed?.isEmpty == false ? trimmed : nil,
+            performance: performance
+        )
+    }
+
+    @MainActor
+    func clearInPlaceJump(id: UUID) {
+        if pendingInPlaceJump?.id == id {
+            pendingInPlaceJump = nil
+        }
+    }
+
+    @MainActor
+    func setConversationOverlay(active: Bool, groupIdHex: String) {
+        if active {
+            conversationOverlayGroupIdHex = groupIdHex
+        } else if conversationOverlayGroupIdHex == groupIdHex {
+            conversationOverlayGroupIdHex = nil
+        }
+    }
+
+    @MainActor
+    func setConversationComposerSheet(active: Bool, groupIdHex: String) {
+        if active {
+            conversationComposerSheetGroupIdHex = groupIdHex
+        } else if conversationComposerSheetGroupIdHex == groupIdHex {
+            conversationComposerSheetGroupIdHex = nil
+        }
+    }
+
+    func hasConversationOverlay(for groupIdHex: String?) -> Bool {
+        guard let groupIdHex else { return false }
+        return conversationOverlayGroupIdHex == groupIdHex
+            || conversationComposerSheetGroupIdHex == groupIdHex
     }
 
     @MainActor

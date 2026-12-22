@@ -294,6 +294,7 @@ final class ConversationViewModel {
     /// Send capability from the last window snapshot that had a live epoch.
     private(set) var lastLiveCanSend: Bool?
     private var windowSubscription: ConversationWindowSubscription?
+    var hasActiveWindowSubscription: Bool { windowSubscription != nil }
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
     private var startRequest = UUID()
@@ -2379,6 +2380,14 @@ final class ConversationViewModel {
         latestAnchorIntent = nil
         enqueueConversationCommand(.jump(messageId))
         await windowCommandTask?.value
+    }
+
+    func prepareForInPlaceJump(to messageId: String) {
+        navigationFailure = nil
+        viewportIntent = .history(messageId)
+        openingMessageId = messageId
+        navigationIntentRevision &+= 1
+        latestAnchorIntent = nil
     }
 
     private func enqueueConversationCommand(_ command: ConversationWindowCommand) {
