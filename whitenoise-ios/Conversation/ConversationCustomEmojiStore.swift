@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import UIKit
 import MarmotKit
 
@@ -13,6 +14,7 @@ import MarmotKit
 /// row-scoped attachment id, and a result is dropped if that scope changed
 /// while it was loading. Views own cancellation through their `.task(id:)`.
 @MainActor
+@Observable
 final class ConversationCustomEmojiStore {
     typealias LoadData = @MainActor (MessageMediaAttachment) async throws -> Data
     typealias Decode = @MainActor (Data, Int, CGFloat) async -> UIImage?
@@ -61,25 +63,31 @@ final class ConversationCustomEmojiStore {
         let policyRevision: String
     }
 
-    private let scopeProvider: @MainActor () -> CustomEmojiScope?
-    private let loadData: LoadData
-    private let decode: Decode
-    private let resolveReaction: ResolveReaction
-    private let lockdownMode: LockdownModeStore
-    private let notificationCenter: NotificationCenter
-    private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
+    @ObservationIgnored private let scopeProvider: @MainActor () -> CustomEmojiScope?
+    @ObservationIgnored private let loadData: LoadData
+    @ObservationIgnored private let decode: Decode
+    @ObservationIgnored private let resolveReaction: ResolveReaction
+    @ObservationIgnored private let lockdownMode: LockdownModeStore
+    @ObservationIgnored private let notificationCenter: NotificationCenter
+    @ObservationIgnored private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
 
-    private var scope: CustomEmojiScope?
-    private let images: NSCache<CacheKey, UIImage> = {
+    @ObservationIgnored private var scope: CustomEmojiScope?
+    @ObservationIgnored private let images: NSCache<CacheKey, UIImage> = {
         let cache = NSCache<CacheKey, UIImage>()
         cache.countLimit = ConversationCustomEmojiStore.imageLimit
         cache.totalCostLimit = ConversationCustomEmojiStore.totalCostLimitBytes
         return cache
     }()
     /// Policy revision at which a load failed; retried after the policy changes.
-    private var failures: [CustomEmojiImageKey: String] = [:]
-    private let inFlightInline = ImageLoadPool<InlineInFlightKey, UIImage>()
-    private let inFlightReactions = ImageLoadPool<ReactionInFlightKey, ReactionImage>()
+    @ObservationIgnored private var failures: [CustomEmojiImageKey: String] = [:]
+    @ObservationIgnored private let inFlightInline = ImageLoadPool<InlineInFlightKey, UIImage>()
+    @ObservationIgnored private let inFlightReactions = ImageLoadPool<ReactionInFlightKey, ReactionImage>()
+    private(set) var localBytesRevision = 0
+
+    func noteLocalBytesStored() {
+        failures.removeAll()
+        localBytesRevision &+= 1
+    }
 
     init(
         scopeProvider: @escaping @MainActor () -> CustomEmojiScope?,

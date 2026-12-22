@@ -471,6 +471,7 @@ private struct ConversationComposerInputView: View {
                 pollsAvailable: composer.editSession == nil && (viewModel?.canCreatePolls ?? false),
                 onCreatePoll: onCreatePoll,
                 customEmojiAvailable: composer.editSession == nil && (viewModel?.canSendCustomEmoji ?? false),
+                customEmojiSendables: viewModel?.customEmojiSendables ?? [],
                 onCustomEmoji: onCustomEmoji,
                 stickersAvailable: composer.editSession == nil && (viewModel?.canSendStickers ?? false),
                 onStickers: onStickers,

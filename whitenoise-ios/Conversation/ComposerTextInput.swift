@@ -97,6 +97,7 @@ struct ComposerTextInput: UIViewRepresentable {
     @Binding var isFocused: Bool
     let fontSize: CGFloat
     let focusRequest: Int
+    var customEmojiImages: [CustomEmojiShortcode: UIImage] = [:]
     let onPasteImage: (UIImage) -> Void
     var onPasteFiles: (([ComposerPastedFileItem]) -> Void)? = nil
     var onBeginEditing: () -> Void = {}
@@ -125,6 +126,9 @@ struct ComposerTextInput: UIViewRepresentable {
         textView.backgroundColor = .clear
         textView.font = .systemFont(ofSize: fontSize)
         textView.textColor = .label
+        textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(
+            font: textView.font ?? .systemFont(ofSize: fontSize)
+        )
         textView.tintColor = UIColor(named: "AccentColor")
         textView.textContainerInset = UIEdgeInsets(
             top: BottomInputChromeLayout.fieldVerticalPadding,
@@ -151,8 +155,43 @@ struct ComposerTextInput: UIViewRepresentable {
         uiView.onPasteFiles = onPasteFiles
         uiView.onHardwareKey = onHardwareKey
         context.coordinator.updateDictationAvailability()
-        if uiView.text != text {
-            uiView.text = text
+        let activeFont = uiView.font ?? .systemFont(ofSize: fontSize)
+        if uiView.markedTextRange == nil,
+           !CustomEmojiComposerAttributedText.matches(
+               attributedText: uiView.attributedText,
+               draft: text,
+               images: customEmojiImages,
+               font: activeFont
+           ) {
+            let currentAttributed = uiView.attributedText ?? NSAttributedString()
+            let wasAtEnd = uiView.selectedRange.location + uiView.selectedRange.length == currentAttributed.length
+            let previousDraftSelection = CustomEmojiComposerAttributedText.draftRange(
+                fromDisplayRange: uiView.selectedRange,
+                in: currentAttributed
+            )
+            let previousPlainText = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+            let updatedAttributed = CustomEmojiComposerAttributedText.attributedString(
+                for: text,
+                images: customEmojiImages,
+                font: activeFont
+            )
+            uiView.attributedText = updatedAttributed
+            uiView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: activeFont)
+            if text.isEmpty {
+                uiView.selectedRange = NSRange(location: 0, length: 0)
+            } else if wasAtEnd
+                || (previousPlainText != text && previousDraftSelection.location == (previousPlainText as NSString).length) {
+                uiView.selectedRange = NSRange(location: updatedAttributed.length, length: 0)
+            } else {
+                let draftLength = (text as NSString).length
+                let start = min(max(0, previousDraftSelection.location), draftLength)
+                let end = min(max(start, previousDraftSelection.location + previousDraftSelection.length), draftLength)
+                let targetDraftRange = NSRange(location: start, length: end - start)
+                uiView.selectedRange = CustomEmojiComposerAttributedText.displayRange(
+                    fromDraftRange: targetDraftRange,
+                    in: updatedAttributed
+                )
+            }
             uiView.invalidateIntrinsicContentSize()
             uiView.updateScrollability(
                 maximumHeight: maximumHeight,
@@ -163,7 +202,12 @@ struct ComposerTextInput: UIViewRepresentable {
         if let override = selectionOverride,
            override.id != context.coordinator.lastSelectionOverrideId {
             context.coordinator.lastSelectionOverrideId = override.id
-            let clamped = min(max(0, override.location), (uiView.text as NSString).length)
+            let currentAttributed = uiView.attributedText ?? NSAttributedString()
+            let displayLocation = CustomEmojiComposerAttributedText.displayLocation(
+                fromDraftLocation: override.location,
+                in: currentAttributed
+            )
+            let clamped = min(max(0, displayLocation), currentAttributed.length)
             let range = NSRange(location: clamped, length: 0)
             if uiView.selectedRange != range {
                 uiView.selectedRange = range
@@ -342,8 +386,17 @@ struct ComposerTextInput: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             rememberKeyboardLanguage(of: textView)
-            parent.text = textView.text
-            parent.onSelectionChange(textView.selectedRange)
+            let currentAttributed = textView.attributedText ?? NSAttributedString()
+            parent.text = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+            parent.onSelectionChange(
+                CustomEmojiComposerAttributedText.draftRange(
+                    fromDisplayRange: textView.selectedRange,
+                    in: currentAttributed
+                )
+            )
+            if textView.typingAttributes[.attachment] != nil, let font = textView.font {
+                textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: font)
+            }
             textView.invalidateIntrinsicContentSize()
             guard let textView = textView as? ImagePasteTextView else { return }
             textView.invalidateNaturalContentHeightCache()
@@ -355,7 +408,16 @@ struct ComposerTextInput: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            parent.onSelectionChange(textView.selectedRange)
+            let currentAttributed = textView.attributedText ?? NSAttributedString()
+            parent.onSelectionChange(
+                CustomEmojiComposerAttributedText.draftRange(
+                    fromDisplayRange: textView.selectedRange,
+                    in: currentAttributed
+                )
+            )
+            if textView.typingAttributes[.attachment] != nil, let font = textView.font {
+                textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: font)
+            }
             (textView as? ImagePasteTextView)?.revealSelectionAfterLayout()
         }
 
@@ -598,6 +660,35 @@ final class ImagePasteTextView: UITextView {
             return true
         }
         return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func copy(_ sender: Any?) {
+        if let selected = selectedCustomEmojiPlainText() {
+            UIPasteboard.general.string = selected
+            return
+        }
+        super.copy(sender)
+    }
+
+    override func cut(_ sender: Any?) {
+        if let selected = selectedCustomEmojiPlainText() {
+            UIPasteboard.general.string = selected
+            if let selectedTextRange {
+                replace(selectedTextRange, withText: "")
+            }
+            return
+        }
+        super.cut(sender)
+    }
+
+    func selectedCustomEmojiPlainText() -> String? {
+        guard selectedRange.length > 0,
+              let attributedText,
+              CustomEmojiComposerAttributedText.containsCustomEmojiAttachment(in: attributedText, range: selectedRange)
+        else { return nil }
+        return CustomEmojiComposerAttributedText.plainText(
+            from: attributedText.attributedSubstring(from: selectedRange)
+        )
     }
 
     override func paste(_ sender: Any?) {

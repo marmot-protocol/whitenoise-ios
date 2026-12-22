@@ -447,11 +447,12 @@ final class ConversationViewModel {
             await self?.appState?.conversationDraftStore.finishUnrevisionedSend(
                 claim, accepted: accepted, accountRef: submission.accountRef, groupIdHex: submission.groupIdHex)
         },
-        storeSentBytes: { uploaded, generation in
+        storeSentBytes: { [weak self] uploaded, generation in
             for item in uploaded {
                 guard let plaintext = item.plaintext else { continue }
                 await MessageMediaCache.store(plaintext, for: item.reference, producerGeneration: generation)
             }
+            self?.customEmojiStore.noteLocalBytesStored()
         },
         cacheGeneration: { MessageMediaCache.currentProducerEpoch() }
     )
