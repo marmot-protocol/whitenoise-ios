@@ -415,6 +415,8 @@ struct MarkdownMessageBuilderTests {
             "wss://relay.example:/path",
             "wss://relay.example.com:0",
             "wss://relay.example.com:70000",
+            "wss://user:password@relay.example.com",
+            "wss://relay.example.com/inbox#fragment",
             "wss://relay.example.com/" + String(repeating: "a", count: ContentSanitizer.maxImageURLLength),
         ]
         for dest in malformedDestinations {

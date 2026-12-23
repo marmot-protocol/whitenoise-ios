@@ -51,6 +51,9 @@ nonisolated enum MessageLinkPolicy {
         guard raw.utf8.count <= ContentSanitizer.maxImageURLLength,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               isWebSocketScheme(components.scheme),
+              components.user == nil,
+              components.password == nil,
+              components.fragment == nil,
               let host = components.host,
               !host.isEmpty,
               let schemeEnd = raw.range(of: "://")?.upperBound
@@ -58,9 +61,8 @@ nonisolated enum MessageLinkPolicy {
 
         let rest = raw[schemeEnd...]
         let authorityEnd = rest.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? rest.endIndex
-        let authority = rest[..<authorityEnd]
-        let hostPort = authority.lastIndex(of: "@").map { authority[authority.index(after: $0)...] } ?? authority
-        guard !hostPort.isEmpty else { return false }
+        let hostPort = rest[..<authorityEnd]
+        guard !hostPort.isEmpty, !hostPort.contains("@") else { return false }
 
         let rawPort: Substring?
         if hostPort.hasPrefix("[") {

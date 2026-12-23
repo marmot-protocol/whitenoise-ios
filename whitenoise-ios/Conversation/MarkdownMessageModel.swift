@@ -411,17 +411,11 @@ enum MarkdownMessageBuilder {
     ) -> URL? {
         switch verdict {
         case .inert:
-            guard let fallbackDest else { return nil }
-            if classification == .web,
-               let url = allowedLinkURL(fallbackDest, classification: .web),
-               MessageLinkPolicy.isWebSocketScheme(url.scheme) {
+            guard let fallbackDest, let url = allowedLinkURL(fallbackDest) else { return nil }
+            if classification == .web, MessageLinkPolicy.isWebSocketScheme(url.scheme) {
                 return url
             }
-            if let url = allowedLinkURL(fallbackDest),
-               DeepLink.isKnownInteropScheme(url.scheme) {
-                return url
-            }
-            return nil
+            return classification != .web && DeepLink.isKnownInteropScheme(url.scheme) ? url : nil
         case .inApp(let url), .external(let url, _, _):
             guard let parsed = URL(string: url) else { return nil }
             if MessageLinkPolicy.isWebSocketScheme(parsed.scheme) {

@@ -199,6 +199,7 @@ struct MessageLinkPolicyTests {
         for raw in [
             "wss://relay.example.com",
             "wss://relay.example.com:8443/inbox?v=1",
+            "wss://relay.example.com/inbox%23path",
             "ws://localhost:8080/ws",
             "ws://127.0.0.1:7777",
             "ws://[::1]:8080",
@@ -246,6 +247,10 @@ struct MessageLinkPolicyTests {
             "wss://relay.example:/path",
             "wss://relay.example.com:0",
             "wss://relay.example.com:65536",
+            "wss://user:password@relay.example.com",
+            "wss://user@relay.example.com",
+            "wss://relay.example.com/inbox#fragment",
+            "wss://relay.example.com/inbox#",
             "wss://relay.example.com/" + String(repeating: "x", count: ContentSanitizer.maxImageURLLength),
         ] {
             if let url = URL(string: raw) {
