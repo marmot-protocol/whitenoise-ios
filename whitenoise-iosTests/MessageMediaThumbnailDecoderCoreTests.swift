@@ -77,6 +77,18 @@ struct MessageMediaThumbnailDecoderCoreTests {
         #expect(MessageMediaThumbnailDecoder.thumbnailCacheCost(for: image, sourceData: sourceData) == expectedCost)
     }
 
+    @Test func thumbnailCacheCostWithNilSourceDataCountsOnlyDecodedBitmapBytes() throws {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 7))
+        let image = renderer.image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 12, height: 7))
+        }
+        let cgImage = try #require(image.cgImage)
+        let expectedBitmapCost = cgImage.bytesPerRow * cgImage.height
+
+        #expect(MessageMediaThumbnailDecoder.thumbnailCacheCost(for: image, sourceData: nil) == expectedBitmapCost)
+    }
+
     @Test func decoderRejectsDisallowedSourceTypeBeforeThumbnailing() throws {
         let data = try sampleImageData()
         #expect(UIImage(data: data) != nil)

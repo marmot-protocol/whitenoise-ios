@@ -7,11 +7,15 @@ import MarmotKit
 @MainActor
 @Observable
 final class SharedMediaLibraryViewModel {
+    nonisolated deinit {}
+
     private(set) var items: [GroupSharedMediaItem] = []
     // Derived once per load: `body` re-runs on segment switches and gallery
     // presentation, and regrouping every item plus a fresh DateFormatter per
     // render is pure waste for a media-heavy group.
     private(set) var visualItems: [GroupSharedMediaItem] = []
+    private(set) var voiceItems: [GroupSharedMediaItem] = []
+    private(set) var fileItems: [GroupSharedMediaItem] = []
     private(set) var visualMonthSections: [SharedMediaLibraryPresentation.MonthSection] = []
     private(set) var links: [SharedMediaLibraryPresentation.LinkItem] = []
     private(set) var isLoading = false
@@ -95,6 +99,8 @@ final class SharedMediaLibraryViewModel {
                 items.append(contentsOf: GroupSharedMediaPresentation.items(entries: page.entries)
                     .filter { ids.insert($0.id).inserted })
                 visualItems = GroupSharedMediaPresentation.visualItems(from: items)
+                voiceItems = SharedMediaLibraryPresentation.voiceItems(from: items)
+                fileItems = SharedMediaLibraryPresentation.fileItems(from: items)
                 rebuildMonthSections()
                 didLoad = true
                 break
@@ -127,6 +133,8 @@ final class SharedMediaLibraryViewModel {
         pager = .init()
         items = []
         visualItems = []
+        voiceItems = []
+        fileItems = []
         visualMonthSections = []
         hasNewAttachments = false
         didLoad = false
@@ -191,8 +199,12 @@ struct SharedMediaLibraryView: View {
     @State private var linkToOpen: SharedMediaLibraryPresentation.LinkItem?
     @Environment(\.openURL) private var openURL
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(minimum: 64), spacing: 3),
+    private static let gridGap: CGFloat = 3
+    // The grid contributes one gap at each section boundary and along both edges.
+    private static let headerInset: CGFloat = 16 - gridGap
+    private static let headerGap: CGFloat = 18 - gridGap
+    private static let columns = Array(
+        repeating: GridItem(.flexible(minimum: 64), spacing: gridGap),
         count: 3
     )
 
@@ -373,13 +385,9 @@ struct SharedMediaLibraryView: View {
             }
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVGrid(columns: Self.columns, spacing: Self.gridGap) {
                     ForEach(model.visualMonthSections) { section in
-                        Text(section.title)
-                            .font(.headline)
-                            .padding(.horizontal, 16)
-
-                        LazyVGrid(columns: columns, spacing: 3) {
+                        Section {
                             ForEach(section.items) { item in
                                 GroupSharedMediaThumbnail(
                                     item: item.attachment,
@@ -400,10 +408,17 @@ struct SharedMediaLibraryView: View {
                                     self.gallery = gallery
                                 }
                             }
+                        } header: {
+                            Text(section.title)
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, Self.headerInset)
+                                .padding(.top, section.id == model.visualMonthSections.first?.id ? 0 : Self.headerGap)
+                                .padding(.bottom, Self.headerGap)
                         }
-                        .padding(.horizontal, 3)
                     }
                 }
+                .padding(.horizontal, Self.gridGap)
                 .padding(.vertical, 16)
             }
             .scrollIndicators(.hidden)
@@ -429,7 +444,7 @@ struct SharedMediaLibraryView: View {
 
     @ViewBuilder
     private var voiceSection: some View {
-        let voice = SharedMediaLibraryPresentation.voiceItems(from: model.items)
+        let voice = model.voiceItems
         if model.waitingForFirstPage {
             loadingRow
         } else if let error = model.loadError, model.items.isEmpty {
@@ -455,7 +470,7 @@ struct SharedMediaLibraryView: View {
 
     @ViewBuilder
     private var filesSection: some View {
-        let files = SharedMediaLibraryPresentation.fileItems(from: model.items)
+        let files = model.fileItems
         if model.waitingForFirstPage {
             loadingRow
         } else if let error = model.loadError, model.items.isEmpty {

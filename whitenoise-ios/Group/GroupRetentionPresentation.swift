@@ -136,7 +136,7 @@ nonisolated enum GroupRetentionPresentation {
         let week = CustomUnit.weeks.secondsPerUnit
         if seconds > 0, seconds.isMultiple(of: week) {
             let calendar = Calendar.autoupdatingCurrent
-            let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+            let locale = locale.formatterSnapshot
             let key = CompactWeekFormatterKey(
                 locale: locale,
                 calendarIdentifier: calendar.identifier
