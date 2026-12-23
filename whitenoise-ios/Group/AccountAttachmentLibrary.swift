@@ -89,8 +89,12 @@ nonisolated enum AccountAttachmentLibraryPresentation {
     static func matches(
         _ item: AccountAttachmentItem,
         category: AccountAttachmentCategory,
-        searchText: String
+        searchText: String,
+        allowedGroupIds: Set<String>? = nil
     ) -> Bool {
+        if let allowedGroupIds, !allowedGroupIds.contains(item.groupIdHex) {
+            return false
+        }
         switch category {
         case .all:
             break
@@ -101,18 +105,18 @@ nonisolated enum AccountAttachmentLibraryPresentation {
         case .audio:
             guard item.isAudio else { return false }
         }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return true }
-        return item.attachment.fileName.localizedStandardContains(query)
-            || item.attachment.mediaType.localizedStandardContains(query)
+        return AttachmentSearchMetadata.matches(query: searchText, attachment: item.attachment)
     }
 
     static func filteredItems(
         _ items: [AccountAttachmentItem],
         category: AccountAttachmentCategory,
-        searchText: String
+        searchText: String,
+        allowedGroupIds: Set<String>? = nil
     ) -> [AccountAttachmentItem] {
-        items.filter { matches($0, category: category, searchText: searchText) }
+        items.filter {
+            matches($0, category: category, searchText: searchText, allowedGroupIds: allowedGroupIds)
+        }
     }
 
     static func monthSections(
@@ -353,6 +357,13 @@ final class AccountAttachmentLibraryModel {
         }
     }
 
+    var allowedGroupIds: Set<String>? {
+        didSet {
+            guard oldValue != allowedGroupIds else { return }
+            recomputeDerivedPresentation()
+        }
+    }
+
     private(set) var selectedGroupIdHex: String?
     private(set) var isLoading = false
     private(set) var loadError: String?
@@ -392,6 +403,14 @@ final class AccountAttachmentLibraryModel {
 
     func rebuildMonthSections() {
         visualMonthSections = AccountAttachmentLibraryPresentation.monthSections(visualItems)
+    }
+
+    func reset() {
+        generation &+= 1
+        scope = nil
+        isLoading = false
+        loadError = nil
+        resetPages()
     }
 
     func load(using appState: AppState, force: Bool = false, nextPage: Bool = false) async {
@@ -522,7 +541,12 @@ final class AccountAttachmentLibraryModel {
                 recomputeDerivedPresentation()
 
                 let newlyMatchedCount = uniqueNew.filter {
-                    AccountAttachmentLibraryPresentation.matches($0, category: category, searchText: searchText)
+                    AccountAttachmentLibraryPresentation.matches(
+                        $0,
+                        category: category,
+                        searchText: searchText,
+                        allowedGroupIds: allowedGroupIds
+                    )
                 }.count
                 let totalMatchedCount = filteredItems.count
                 let shouldContinueForFilter = nextPage
@@ -685,7 +709,8 @@ final class AccountAttachmentLibraryModel {
         filteredItems = AccountAttachmentLibraryPresentation.filteredItems(
             items,
             category: category,
-            searchText: searchText
+            searchText: searchText,
+            allowedGroupIds: allowedGroupIds
         )
         visualItems = filteredItems.filter(\.isVisual)
         visualMonthSections = AccountAttachmentLibraryPresentation.monthSections(visualItems)

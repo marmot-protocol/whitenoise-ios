@@ -43,8 +43,13 @@ struct SharedMediaLibraryPresentationTests {
     @Test func trimsWrappingPunctuationAndValidatesShape() {
         #expect(SharedMediaLibraryPresentation.normalizedLink("(https://example.com/a).") == "https://example.com/a")
         #expect(SharedMediaLibraryPresentation.normalizedLink("\"https://example.com\"") == "https://example.com")
+        #expect(SharedMediaLibraryPresentation.normalizedLink("www.example.com/guide") == "https://www.example.com/guide")
+        #expect(SharedMediaLibraryPresentation.normalizedLink("(www.example.com/a).") == "https://www.example.com/a")
+        #expect(SharedMediaLibraryPresentation.normalizedLink("[docs](www.example.com/docs)") == "https://www.example.com/docs")
         #expect(SharedMediaLibraryPresentation.normalizedLink("ftp://example.com") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("https://") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("www.") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("www..com") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("example.com") == nil)
         let oversized = "https://example.com/" + String(repeating: "x", count: 2100)
         #expect(SharedMediaLibraryPresentation.normalizedLink(oversized) == nil)
@@ -55,9 +60,13 @@ struct SharedMediaLibraryPresentationTests {
     /// message had linked to it.
     @Test func ignoresWebSchemesEmbeddedMidToken() {
         #expect(SharedMediaLibraryPresentation.normalizedLink("javascript:alert(1)//HTTPs://player.twitch.tv/abc") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("javascript:alert(1)//www.example.com") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("[x](javascript:alert(1)//https://bank.example)") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("[x](javascript:alert(1)//www.bank.example)") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("evilhttps://example.com") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("evilwww.example.com") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("label](HTTPS://example.com/docs)") == "HTTPS://example.com/docs")
+        #expect(SharedMediaLibraryPresentation.normalizedLink("label](WWW.example.com/docs)") == "https://WWW.example.com/docs")
     }
 
     @Test func deduplicatesRepeatedLinksWithinAMessageButNotAcrossMessages() {
@@ -334,5 +343,299 @@ extension SharedMediaLibraryPresentationTests {
             .init(messages: [stuck], hasMoreBefore: true)
         })
         #expect(capped.isTruncated)
+        #expect(capped.nextCursor == .init(before: 10, beforeMessageId: "m-1"))
+    }
+
+    @Test func extractsBareWWWAndMarkdownASTLinksExcludingCodeAndNonWebSchemes() {
+        let astRecord = SharedMediaLibraryPresentation.LinkScanRecord(
+            messageIdHex: "m-ast",
+            kind: 9,
+            content: "raw ignored text https://code.example",
+            timelineAt: 30,
+            markdown: MarkdownDocumentFfi(
+                blocks: [
+                    .paragraph(inlines: [
+                        .link(
+                            dest: "https://docs.example.org/spec",
+                            title: nil,
+                            children: [.text(content: "Full Spec")],
+                            classification: .web,
+                            verdict: .external(url: "https://docs.example.org/spec", displayHost: nil, confirmationReasons: [])
+                        ),
+                        .text(content: " "),
+                        .autolink(
+                            url: "www.münchen.example/guide",
+                            kind: .www,
+                            classification: .web,
+                            verdict: .external(url: "https://www.münchen.example/guide", displayHost: nil, confirmationReasons: [])
+                        ),
+                        .text(content: " "),
+                        .autolink(
+                            url: "mailto:user@example.com",
+                            kind: .email,
+                            classification: .contact,
+                            verdict: .external(url: "mailto:user@example.com", displayHost: nil, confirmationReasons: [])
+                        ),
+                        .code(content: "https://code-only.example"),
+                    ]),
+                    .codeBlock(kind: .fenced, info: "", content: "https://fenced-code.example"),
+                ],
+                truncated: false
+            )
+        )
+        let plainWWW = SharedMediaLibraryPresentation.LinkScanRecord(
+            messageIdHex: "m-www",
+            kind: 9,
+            content: "check www.example.org/help and [Guide](www.example.net/start)",
+            timelineAt: 20
+        )
+
+        let links = SharedMediaLibraryPresentation.linkItems(from: [astRecord, plainWWW])
+
+        #expect(links.map(\.urlString) == [
+            "https://docs.example.org/spec",
+            "https://www.münchen.example/guide",
+            "https://www.example.org/help",
+            "https://www.example.net/start",
+        ])
+        #expect(links.map(\.hasInternationalizedHost) == [false, true, false, false])
+    }
+
+    @Test func scanLinksReturnsContinuationCursorPastMessageLimitAndFindsSoleLinkBeyond2000Messages() async throws {
+        // 2,050 messages: newest 2,000 have no links; sole link lives at message #2,020.
+        let total = 2050
+        let allMessages = (1...total).map { index in
+            SharedMediaLibraryPresentation.LinkScanRecord(
+                messageIdHex: "m-\(index)",
+                kind: 9,
+                content: index == 30 ? "old link www.archive.example/sole" : "chat \(index)",
+                timelineAt: UInt64(index)
+            )
+        }
+        let fetchPage: @Sendable (UInt64?, String?) async throws -> SharedMediaLibraryPresentation.LinkScanPage? = { before, _ in
+            let upper = before.map { Int($0) - 1 } ?? total
+            guard upper >= 1 else { return .init(messages: [], hasMoreBefore: false) }
+            let lower = max(1, upper - 199)
+            return .init(
+                messages: Array(allMessages[(lower - 1)...(upper - 1)]),
+                hasMoreBefore: lower > 1
+            )
+        }
+
+        let firstBatch = try #require(await SharedMediaLibraryPresentation.scanLinks(
+            messageLimit: SharedMediaLibraryPresentation.linkScanMessageLimit,
+            fetchPage: fetchPage
+        ))
+        #expect(firstBatch.links.isEmpty)
+        #expect(firstBatch.isTruncated)
+        #expect(firstBatch.scannedMessageCount == 2000)
+        let resumeCursor = try #require(firstBatch.nextCursor)
+        #expect(resumeCursor == .init(before: 51, beforeMessageId: "m-51"))
+
+        let secondBatch = try #require(await SharedMediaLibraryPresentation.scanLinks(
+            messageLimit: SharedMediaLibraryPresentation.linkScanMessageLimit,
+            startingCursor: resumeCursor,
+            fetchPage: fetchPage
+        ))
+        #expect(!secondBatch.isTruncated)
+        #expect(secondBatch.nextCursor == nil)
+        #expect(secondBatch.scannedMessageCount == 50)
+        #expect(secondBatch.links.map(\.urlString) == ["https://www.archive.example/sole"])
+        #expect(secondBatch.links.map(\.messageIdHex) == ["m-30"])
+    }
+
+    @Test func scanLinksPreservesPartialProgressAndCursorWhenMidBatchPageFails() async throws {
+        struct TransientScanError: Error {}
+        let attempts = Mutex(0)
+        let page1 = [
+            SharedMediaLibraryPresentation.LinkScanRecord(
+                messageIdHex: "m-2", kind: 9, content: "https://newer.example", timelineAt: 20
+            ),
+        ]
+        let page2 = [
+            SharedMediaLibraryPresentation.LinkScanRecord(
+                messageIdHex: "m-1", kind: 9, content: "www.older.example", timelineAt: 10
+            ),
+        ]
+        let fetcher: @Sendable (UInt64?, String?) async throws -> SharedMediaLibraryPresentation.LinkScanPage? = { before, _ in
+            if before == nil {
+                return .init(messages: page1, hasMoreBefore: true)
+            }
+            let call = attempts.withLock { n -> Int in n += 1; return n }
+            if call == 1 {
+                throw TransientScanError()
+            }
+            return .init(messages: page2, hasMoreBefore: false)
+        }
+
+        var partialCursor: SharedMediaLibraryPresentation.LinkScanCursor?
+        var partialLinks: [SharedMediaLibraryPresentation.LinkItem] = []
+        do {
+            _ = try await SharedMediaLibraryPresentation.scanLinks(messageLimit: 2000, fetchPage: fetcher)
+            Issue.record("Expected mid-batch failure to throw LinkScanPartialError")
+        } catch let error as SharedMediaLibraryPresentation.LinkScanPartialError {
+            partialLinks = error.partialResult.links
+            partialCursor = error.partialResult.nextCursor
+            #expect(error.partialResult.isTruncated)
+        }
+
+        #expect(partialLinks.map(\.urlString) == ["https://newer.example"])
+        let cursor = try #require(partialCursor)
+        #expect(cursor == .init(before: 20, beforeMessageId: "m-2"))
+
+        let resumed = try #require(await SharedMediaLibraryPresentation.scanLinks(
+            messageLimit: 2000,
+            startingCursor: cursor,
+            fetchPage: fetcher
+        ))
+        #expect(!resumed.isTruncated)
+        #expect(resumed.nextCursor == nil)
+        #expect(resumed.links.map(\.urlString) == ["https://www.older.example"])
+    }
+
+    @MainActor
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func sharedMediaViewModelContinuesLinksPast2000MessagesRetriesFailuresAndIsolatesAccounts() async throws {
+        struct ScanFailure: Error {}
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let secondary = accountSummary("secondary", byte: "b2")
+            let state = AppState.test(client: client)
+            state.accountStore.accounts = [primary, secondary]
+            state.accountStore.activeAccountRef = primary.label
+            state.setPhase(.ready)
+
+            let groupID = String(repeating: "ab", count: 32)
+            let batch1Cursor = SharedMediaLibraryPresentation.LinkScanCursor(before: 51, beforeMessageId: "m-51")
+            let oldLink = SharedMediaLibraryPresentation.LinkItem(
+                id: "m-30#https://www.archive.example/sole",
+                messageIdHex: "m-30",
+                urlString: "https://www.archive.example/sole",
+                display: "https://www.archive.example/sole",
+                timelineAt: 30,
+                hasInternationalizedHost: false
+            )
+            let editedLink = SharedMediaLibraryPresentation.LinkItem(
+                id: "m-30#https://www.archive.example/updated",
+                messageIdHex: "m-30",
+                urlString: "https://www.archive.example/updated",
+                display: "https://www.archive.example/updated",
+                timelineAt: 30,
+                hasInternationalizedHost: false
+            )
+
+            let callCount = Mutex(0)
+            let pauseLatches = Mutex<(entered: TestLatch, release: TestLatch)?>(nil)
+            let model = SharedMediaLibraryViewModel { _, account, _, _, _, startingCursor, shouldContinue in
+                let call = callCount.withLock { n -> Int in n += 1; return n }
+                if let latches = pauseLatches.withLock({ value -> (entered: TestLatch, release: TestLatch)? in
+                    let current = value
+                    value = nil
+                    return current
+                }) {
+                    latches.entered.signal()
+                    try await latches.release.wait()
+                    guard try await shouldContinue() else { return nil }
+                }
+                if account == secondary.label {
+                    return .init(links: [], isTruncated: false, nextCursor: nil, scannedMessageCount: 5)
+                }
+                switch call {
+                case 1:
+                    // Batch 1: 2,000 messages scanned, 0 links, cursor remaining.
+                    #expect(startingCursor == nil)
+                    return .init(links: [], isTruncated: true, nextCursor: batch1Cursor, scannedMessageCount: 2000)
+                case 2:
+                    // Continuation attempt fails transiently: must preserve cursor and stay retryable.
+                    #expect(startingCursor == batch1Cursor)
+                    throw ScanFailure()
+                case 3:
+                    // Retry continuation from the preserved cursor finds the sole older link.
+                    #expect(startingCursor == batch1Cursor)
+                    return .init(links: [oldLink], isTruncated: false, nextCursor: nil, scannedMessageCount: 50)
+                case 4:
+                    // Refresh after edit replaces the old link with the edited destination.
+                    #expect(startingCursor == nil)
+                    return .init(links: [editedLink], isTruncated: false, nextCursor: nil, scannedMessageCount: 2050)
+                default:
+                    return .init(links: [editedLink], isTruncated: false, nextCursor: nil, scannedMessageCount: 2050)
+                }
+            }
+
+            // 1. First batch stops at 2,000 with 0 hits -> NOT definitive empty; offers continuation.
+            await model.loadLinks(groupIdHex: groupID, using: state, enteringTab: true)
+            #expect(model.links.isEmpty)
+            #expect(model.hasMoreLinks)
+            #expect(!model.showsDefinitiveEmptyLinks)
+            #expect(model.linksError == nil)
+
+            // 2. Failed continuation keeps cursor and surfaces retryable error.
+            await model.loadLinks(groupIdHex: groupID, using: state, nextPage: true)
+            #expect(model.linksError != nil)
+            #expect(model.hasMoreLinks)
+            #expect(model.linksCursor == batch1Cursor)
+            #expect(!model.showsDefinitiveEmptyLinks)
+
+            // 3. Retry continuation succeeds and exhausts history.
+            await model.loadLinks(groupIdHex: groupID, using: state, nextPage: true)
+            #expect(model.linksError == nil)
+            #expect(model.links == [oldLink])
+            #expect(!model.hasMoreLinks)
+            #expect(model.scannedLinksMessageCount == 2050)
+
+            // 4. Edit projection update refreshes visible Links tab and replaces old link.
+            let editUpdate = RuntimeProjectionUpdateFfi(
+                accountIdHex: primary.accountIdHex,
+                accountLabel: primary.label,
+                update: TimelineProjectionUpdateFfi(
+                    groupIdHex: groupID,
+                    messages: [],
+                    changes: [.upsert(
+                        trigger: .messageEditedOrReprojected,
+                        message: timelineRecord(
+                            messageIdHex: "m-30",
+                            plaintext: "updated www.archive.example/updated",
+                            timelineAt: 30
+                        )
+                    )],
+                    chatListRow: nil,
+                    chatListTrigger: .lastMessageContentChanged
+                )
+            )
+            await model.observeProjectionUpdate(editUpdate, groupIdHex: groupID, using: state, isLinksTabVisible: true)
+            #expect(model.links == [editedLink])
+
+            // 5. Hidden-tab invalidation cancels an in-flight scan so stale links are never written.
+            let invalidationEntered = TestLatch()
+            let invalidationRelease = TestLatch()
+            pauseLatches.withLock { $0 = (invalidationEntered, invalidationRelease) }
+            let invalidatedScan = Task { @MainActor in
+                await model.loadLinks(groupIdHex: groupID, using: state, force: true)
+            }
+            try await invalidationEntered.wait()
+            await model.invalidateLinks(groupIdHex: groupID, using: state, isLinksTabVisible: false)
+            invalidationRelease.signal()
+            await invalidatedScan.value
+            #expect(model.links.isEmpty)
+            #expect(!model.showsDefinitiveEmptyLinks)
+
+            // 6. Account switch while a scan is in flight discards primary's links and reaches definitive empty for secondary.
+            let switchEntered = TestLatch()
+            let switchRelease = TestLatch()
+            pauseLatches.withLock { $0 = (switchEntered, switchRelease) }
+            let staleScan = Task { @MainActor in
+                await model.loadLinks(groupIdHex: groupID, using: state, force: true)
+            }
+            try await switchEntered.wait()
+            state.accountStore.activeAccountRef = secondary.label
+            await model.loadLinks(groupIdHex: groupID, using: state, enteringTab: true)
+            switchRelease.signal()
+            await staleScan.value
+
+            #expect(model.scope?.account == secondary.label)
+            #expect(model.links.isEmpty)
+            #expect(!model.hasMoreLinks)
+            #expect(model.showsDefinitiveEmptyLinks)
+        }
     }
 }

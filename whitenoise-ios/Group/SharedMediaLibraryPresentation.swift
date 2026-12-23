@@ -95,19 +95,22 @@ nonisolated enum SharedMediaLibraryPresentation {
         let content: String
         let timelineAt: UInt64
         let isLinkEligible: Bool
+        let markdown: MarkdownDocumentFfi?
 
         init(
             messageIdHex: String,
             kind: UInt64,
             content: String,
             timelineAt: UInt64,
-            isLinkEligible: Bool? = nil
+            isLinkEligible: Bool? = nil,
+            markdown: MarkdownDocumentFfi? = nil
         ) {
             self.messageIdHex = messageIdHex
             self.kind = kind
             self.content = content
             self.timelineAt = timelineAt
             self.isLinkEligible = isLinkEligible ?? (kind == SharedMediaLibraryPresentation.chatMessageKind)
+            self.markdown = markdown
         }
     }
 
@@ -130,6 +133,11 @@ nonisolated enum SharedMediaLibraryPresentation {
         let hasInternationalizedHost: Bool
     }
 
+    struct LinkScanCursor: Equatable, Sendable {
+        let before: UInt64
+        let beforeMessageId: String
+    }
+
     struct LinkScanPage: Equatable, Sendable {
         let messages: [LinkScanRecord]
         let hasMoreBefore: Bool
@@ -138,6 +146,28 @@ nonisolated enum SharedMediaLibraryPresentation {
     struct LinkScanResult: Equatable, Sendable {
         let links: [LinkItem]
         let isTruncated: Bool
+        let nextCursor: LinkScanCursor?
+        let scannedMessageCount: Int
+
+        init(
+            links: [LinkItem],
+            isTruncated: Bool,
+            nextCursor: LinkScanCursor? = nil,
+            scannedMessageCount: Int = 0
+        ) {
+            self.links = links
+            self.isTruncated = isTruncated
+            self.nextCursor = nextCursor
+            self.scannedMessageCount = scannedMessageCount
+        }
+    }
+
+    /// Preserves links and cursor progress collected before a mid-batch page
+    /// fetch failure so callers can keep found links and retry from the failed
+    /// cursor without losing work.
+    struct LinkScanPartialError: Error {
+        let partialResult: LinkScanResult
+        let underlying: any Error
     }
 
     /// Walks ascending timeline pages backwards off the MainActor using each
@@ -146,62 +176,103 @@ nonisolated enum SharedMediaLibraryPresentation {
     /// preserve newest-first order. When `stopAfterFirstLink` is true (e.g.
     /// when voice or files are already present so a single link makes the row
     /// generic), stops immediately upon finding one link. Any other early stop
-    /// while `hasMoreBefore` is true marks `isTruncated = true`.
+    /// while `hasMoreBefore` is true marks `isTruncated = true` and returns
+    /// `nextCursor` whenever history can be continued from an advancing row.
     @concurrent
     static func scanLinks(
         messageLimit: Int = linkScanMessageLimit,
         stopAfterFirstLink: Bool = false,
+        startingCursor: LinkScanCursor? = nil,
         fetchPage: @Sendable (_ before: UInt64?, _ beforeMessageId: String?) async throws -> LinkScanPage?
     ) async throws -> LinkScanResult? {
         var links: [LinkItem] = []
         var seen: Set<String> = []
         var scannedCount = 0
-        var before: UInt64?
-        var beforeMessageId: String?
+        var before: UInt64? = startingCursor?.before
+        var beforeMessageId: String? = startingCursor?.beforeMessageId
         var truncated = false
+        var nextCursor: LinkScanCursor?
         while true {
             try Task.checkCancellation()
-            guard let page = try await fetchPage(before, beforeMessageId) else { return nil }
+            let page: LinkScanPage
+            do {
+                guard let fetched = try await fetchPage(before, beforeMessageId) else { return nil }
+                page = fetched
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if scannedCount > 0 {
+                    let resumeCursor: LinkScanCursor? = if let before, let beforeMessageId {
+                        LinkScanCursor(before: before, beforeMessageId: beforeMessageId)
+                    } else {
+                        nil
+                    }
+                    throw LinkScanPartialError(
+                        partialResult: LinkScanResult(
+                            links: links,
+                            isTruncated: true,
+                            nextCursor: resumeCursor,
+                            scannedMessageCount: scannedCount
+                        ),
+                        underlying: error
+                    )
+                }
+                throw error
+            }
             scannedCount += page.messages.count
             for record in page.messages.reversed() {
                 appendLinks(from: record, into: &links, seen: &seen)
                 if stopAfterFirstLink, !links.isEmpty {
-                    return LinkScanResult(links: [links[0]], isTruncated: false)
+                    return LinkScanResult(
+                        links: [links[0]],
+                        isTruncated: false,
+                        nextCursor: nil,
+                        scannedMessageCount: scannedCount
+                    )
                 }
             }
             guard page.hasMoreBefore else { break }
+            let candidateCursor: LinkScanCursor?
+            if let oldest = page.messages.first,
+               before != oldest.timelineAt || beforeMessageId != oldest.messageIdHex {
+                candidateCursor = LinkScanCursor(
+                    before: oldest.timelineAt,
+                    beforeMessageId: oldest.messageIdHex
+                )
+            } else {
+                candidateCursor = nil
+            }
             if scannedCount >= messageLimit {
                 truncated = true
+                nextCursor = candidateCursor
                 break
             }
-            guard let oldest = page.messages.first else {
+            guard let candidateCursor else {
                 truncated = true
+                nextCursor = nil
                 break
             }
-            let nextBefore = oldest.timelineAt
-            let nextBeforeMessageId = oldest.messageIdHex
-            if before == nextBefore, beforeMessageId == nextBeforeMessageId {
-                truncated = true
-                break
-            }
-            before = nextBefore
-            beforeMessageId = nextBeforeMessageId
+            before = candidateCursor.before
+            beforeMessageId = candidateCursor.beforeMessageId
         }
         try Task.checkCancellation()
         return LinkScanResult(
             links: links,
-            isTruncated: truncated
+            isTruncated: truncated,
+            nextCursor: nextCursor,
+            scannedMessageCount: scannedCount
         )
     }
 
     static let chatMessageKind: UInt64 = 9
     static let maxLinkLength = 2048
+    private static let maxMarkdownDepth = 32
     private static let trailingTrim = CharacterSet(charactersIn: ").,;:!?]}\"'>")
     private static let leadingTrim = CharacterSet(charactersIn: "([{<\"'")
 
-    /// Extracts HTTP(S) links from chat messages, newest-first input order
-    /// preserved, deduplicated per message. Display text is sanitized and
-    /// bounded; peer-controlled URLs are never rendered unbounded.
+    /// Extracts HTTP(S) and bare `www.` links from chat messages, newest-first
+    /// input order preserved, deduplicated per message. Display text is
+    /// sanitized and bounded; peer-controlled URLs are never rendered unbounded.
     static func linkItems(from records: [LinkScanRecord]) -> [LinkItem] {
         var results: [LinkItem] = []
         var seen: Set<String> = []
@@ -216,50 +287,155 @@ nonisolated enum SharedMediaLibraryPresentation {
         into results: inout [LinkItem],
         seen: inout Set<String>
     ) {
-        guard record.isLinkEligible, record.content.contains("://") else { return }
+        guard record.isLinkEligible else { return }
+        if let markdown = record.markdown, !markdown.blocks.isEmpty {
+            for urlString in markdownWebURLs(in: markdown) {
+                appendLink(urlString, from: record, into: &results, seen: &seen)
+            }
+            if !markdown.truncated {
+                return
+            }
+        }
+        guard record.content.contains("://") || record.content.localizedCaseInsensitiveContains("www.") else { return }
         for token in record.content.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
-            guard token.contains("://"), let urlString = normalizedLink(String(token)) else { continue }
-            let dedupeKey = "\(record.messageIdHex)#\(urlString.lowercased())"
-            guard seen.insert(dedupeKey).inserted else { continue }
-            let display = ContentSanitizer.compactSingleLine(urlString, maxLength: 120) ?? urlString
-            let parsed = URL(string: urlString)
-            let decodedHost = parsed?.host(percentEncoded: false) ?? ""
-            let encodedHost = parsed?.host(percentEncoded: true) ?? ""
-            let isIDN = MessageExternalLinkConfirmation.isInternationalizedHost(decodedHost)
-                || MessageExternalLinkConfirmation.isInternationalizedHost(encodedHost)
-            results.append(LinkItem(
-                id: dedupeKey,
-                messageIdHex: record.messageIdHex,
-                urlString: urlString,
-                display: display,
-                timelineAt: record.timelineAt,
-                hasInternationalizedHost: isIDN
-            ))
+            guard token.contains("://") || token.localizedCaseInsensitiveContains("www."),
+                  let urlString = normalizedLink(String(token))
+            else { continue }
+            appendLink(urlString, from: record, into: &results, seen: &seen)
         }
     }
 
-    /// Trims wrapping punctuation and validates shape: http(s), a host, and a
-    /// bounded length. The link must start the token, or be a Markdown
-    /// destination starting right after `](` (`[x](https://…)`). A scheme
-    /// anywhere else in a token is not a link: `javascript:…//https://…` is
-    /// rejected, not sliced down to its harmless-looking tail. Returns the
-    /// cleaned URL string or nil.
+    private static func appendLink(
+        _ urlString: String,
+        from record: LinkScanRecord,
+        into results: inout [LinkItem],
+        seen: inout Set<String>
+    ) {
+        let dedupeKey = "\(record.messageIdHex)#\(urlString.lowercased())"
+        guard seen.insert(dedupeKey).inserted else { return }
+        let display = ContentSanitizer.compactSingleLine(urlString, maxLength: 120) ?? urlString
+        let parsed = URL(string: urlString)
+        let decodedHost = parsed?.host(percentEncoded: false) ?? ""
+        let encodedHost = parsed?.host(percentEncoded: true) ?? ""
+        let isIDN = MessageExternalLinkConfirmation.isInternationalizedHost(decodedHost)
+            || MessageExternalLinkConfirmation.isInternationalizedHost(encodedHost)
+        results.append(LinkItem(
+            id: dedupeKey,
+            messageIdHex: record.messageIdHex,
+            urlString: urlString,
+            display: display,
+            timelineAt: record.timelineAt,
+            hasInternationalizedHost: isIDN
+        ))
+    }
+
+    private static func markdownWebURLs(in document: MarkdownDocumentFfi) -> [String] {
+        var urls: [String] = []
+        collectMarkdownWebURLs(in: document.blocks, depth: 0, into: &urls)
+        return urls
+    }
+
+    private static func collectMarkdownWebURLs(
+        in blocks: [MarkdownBlockFfi],
+        depth: Int,
+        into urls: inout [String]
+    ) {
+        guard depth < maxMarkdownDepth else { return }
+        for block in blocks {
+            switch block {
+            case .paragraph(let inlines), .heading(_, let inlines):
+                collectMarkdownWebURLs(in: inlines, depth: depth + 1, into: &urls)
+            case .blockQuote(let nested, _):
+                collectMarkdownWebURLs(in: nested, depth: depth + 1, into: &urls)
+            case .listBlock(_, _, let items):
+                for item in items {
+                    collectMarkdownWebURLs(in: item.blocks, depth: depth + 1, into: &urls)
+                }
+            case .table(_, let header, let rows):
+                for cell in header {
+                    collectMarkdownWebURLs(in: cell.inlines, depth: depth + 1, into: &urls)
+                }
+                for row in rows {
+                    for cell in row {
+                        collectMarkdownWebURLs(in: cell.inlines, depth: depth + 1, into: &urls)
+                    }
+                }
+            case .details(let summary, _, let body, _):
+                collectMarkdownWebURLs(in: summary, depth: depth + 1, into: &urls)
+                collectMarkdownWebURLs(in: body, depth: depth + 1, into: &urls)
+            case .codeBlock, .thematicBreak, .mathBlock:
+                break
+            }
+        }
+    }
+
+    private static func collectMarkdownWebURLs(
+        in inlines: [MarkdownInlineFfi],
+        depth: Int,
+        into urls: inout [String]
+    ) {
+        guard depth < maxMarkdownDepth else { return }
+        for inline in inlines {
+            switch inline {
+            case .link(_, _, let children, _, let verdict):
+                if case .external(let raw, _, _) = verdict, let normalized = normalizedLink(raw) {
+                    urls.append(normalized)
+                }
+                collectMarkdownWebURLs(in: children, depth: depth + 1, into: &urls)
+            case .autolink(_, _, _, let verdict):
+                if case .external(let raw, _, _) = verdict, let normalized = normalizedLink(raw) {
+                    urls.append(normalized)
+                }
+            case .emph(let children), .strong(let children), .strikethrough(let children):
+                collectMarkdownWebURLs(in: children, depth: depth + 1, into: &urls)
+            case .text, .softBreak, .hardBreak, .code, .image, .math, .nostrMention, .nostrUri, .timestamp:
+                break
+            }
+        }
+    }
+
+    /// Trims wrapping punctuation and validates shape: http(s) or bare `www.`
+    /// (normalized to `https://`), a valid host, and a bounded length. The link
+    /// must start the token, or be a Markdown destination starting right after
+    /// `](` (`[x](https://…)` / `[x](www.…)`). A scheme or `www.` anywhere else
+    /// in a token is not a link: `javascript:…//https://…` and
+    /// `javascript:…//www.…` are rejected, not sliced down to their
+    /// harmless-looking tail. Returns the cleaned URL string or nil.
     static func normalizedLink(_ raw: String) -> String? {
-        guard raw.count <= maxLinkLength, raw.contains("://") else { return nil }
+        guard raw.count <= maxLinkLength,
+              raw.contains("://") || raw.localizedCaseInsensitiveContains("www.")
+        else { return nil }
         var value = raw.trimmingCharacters(in: leadingTrim)
-        if !startsWithWebScheme(value), let destination = value.range(of: "](") {
+        if !startsWithWebScheme(value), !startsWithBareWWW(value), let destination = value.range(of: "](") {
             value = String(value[destination.upperBound...])
         }
         while let last = value.unicodeScalars.last, trailingTrim.contains(last) {
             value.removeLast()
         }
+        let wasBareWWW = startsWithBareWWW(value)
+        if wasBareWWW {
+            value = "https://\(value)"
+        }
         guard value.count <= maxLinkLength, startsWithWebScheme(value) else { return nil }
         guard let url = URL(string: value), let host = url.host, !host.isEmpty else { return nil }
+        if wasBareWWW {
+            guard isValidBareWWWHost(host) else { return nil }
+        }
         return value
     }
 
     private static func startsWithWebScheme(_ value: String) -> Bool {
         let lowered = value.prefix(8).lowercased()
         return lowered.hasPrefix("http://") || lowered.hasPrefix("https://")
+    }
+
+    private static func startsWithBareWWW(_ value: String) -> Bool {
+        value.prefix(4).lowercased() == "www."
+    }
+
+    private static func isValidBareWWWHost(_ host: String) -> Bool {
+        guard !host.hasPrefix("."), !host.hasSuffix("."), !host.contains("..") else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.count >= 3 && labels[0].lowercased() == "www" && labels.allSatisfy { !$0.isEmpty }
     }
 }

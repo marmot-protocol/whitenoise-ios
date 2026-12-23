@@ -74,6 +74,7 @@ struct ChatsListView: View {
     /// The selection is the navigation path: the detail column (regular width) or the pushed chat (compact).
     @State private var path: [ChatNavigationTarget] = []
     @State private var search = ChatListSearchPresentation()
+    @State private var attachmentSearchModel = AccountAttachmentLibraryModel()
     @State private var identifierQuery = RecipientQueryModel()
     @State private var scope: ChatScope = .active
     @State private var listViewport = ChatListViewport()
@@ -269,6 +270,19 @@ struct ChatsListView: View {
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
             mediaLibrarySelectedTarget = nil
             readerPlaceBox.current = nil
+        }
+        .task(id: attachmentSearchTaskID) {
+            await syncAttachmentSearch()
+        }
+        .onReceive(appState.attachmentProjectionUpdates) { update in
+            guard search.isFiltering,
+                  update.accountLabel == appState.activeAccountRef || update.accountIdHex == appState.activeAccount?.accountIdHex
+            else { return }
+            Task { await attachmentSearchModel.refreshVersion(using: appState) }
+        }
+        .onChange(of: appState.retentionSweepGeneration) { _, _ in
+            guard search.isFiltering else { return }
+            Task { await attachmentSearchModel.refreshVersion(using: appState) }
         }
         .onChange(of: showMediaLibrary) { _, isOpen in
             if !isOpen {
@@ -834,6 +848,49 @@ struct ChatsListView: View {
     /// Every exit funnels here; removing the bar takes the keyboard with it.
     private func exitSearch() {
         search.exit()
+        attachmentSearchModel.reset()
+    }
+
+    private struct AttachmentSearchTaskID: Equatable {
+        let availability: AccountAttachmentScope.Availability
+        let isFiltering: Bool
+        let query: String
+        let scope: ChatScope
+        let scopedGroupIds: Set<String>
+    }
+
+    private var scopedSearchGroupIds: Set<String> {
+        guard search.isFiltering, let viewModel else { return [] }
+        return Set(scopedRows(viewModel).map(\.id))
+    }
+
+    private var attachmentSearchTaskID: AttachmentSearchTaskID {
+        AttachmentSearchTaskID(
+            availability: AccountAttachmentScope.Availability(appState),
+            isFiltering: search.isFiltering,
+            query: search.trimmedQuery,
+            scope: scope,
+            scopedGroupIds: scopedSearchGroupIds
+        )
+    }
+
+    private func syncAttachmentSearch() async {
+        let scopedIds = scopedSearchGroupIds
+        guard search.isFiltering, !scopedIds.isEmpty else {
+            attachmentSearchModel.reset()
+            return
+        }
+        attachmentSearchModel.searchText = search.trimmedQuery
+        attachmentSearchModel.allowedGroupIds = scopedIds
+        let currentScope = AccountAttachmentScope(appState: appState)
+        if attachmentSearchModel.scope == currentScope,
+           attachmentSearchModel.hasMore,
+           attachmentSearchModel.filteredItems.isEmpty
+        {
+            await attachmentSearchModel.load(using: appState, nextPage: true)
+        } else {
+            await attachmentSearchModel.load(using: appState)
+        }
     }
 
     private var subscriptionScope: SubscriptionScope {
@@ -950,6 +1007,11 @@ struct ChatsListView: View {
             let pinnedRows = groupsPinnedRows ? rows.filter(\.isPinned) : []
             let otherRows = groupsPinnedRows ? rows.filter { !$0.isPinned } : []
 
+            let showAttachmentSearchSection = search.isFiltering
+                && (!attachmentSearchModel.filteredItems.isEmpty
+                    || attachmentSearchModel.loadError != nil
+                    || attachmentSearchModel.hasMore)
+
             List {
                 if viewModel.windowSnapshot?.hasMoreBefore == true {
                     windowPageButton(.backward, viewModel: viewModel)
@@ -976,6 +1038,9 @@ struct ChatsListView: View {
                         chatListRow(item)
                     }
                 }
+                if showAttachmentSearchSection {
+                    attachmentSearchSection(viewModel: viewModel)
+                }
                 if viewModel.windowSnapshot?.hasMoreAfter == true {
                     windowPageButton(.forward, viewModel: viewModel)
                 }
@@ -992,7 +1057,9 @@ struct ChatsListView: View {
             .listStyle(.plain)
             .compatibleBottomScrollEdgeEffect()
             .overlay {
-                if rows.isEmpty { emptyState }
+                if rows.isEmpty && !showAttachmentSearchSection && !(search.isFiltering && attachmentSearchModel.isLoading) {
+                    emptyState
+                }
             }
             .refreshable {
                 if case .window = viewModel.listMode {
@@ -1000,6 +1067,9 @@ struct ChatsListView: View {
                     await viewModel.returnWindowToTop()
                 } else {
                     await viewModel.refreshRows()
+                    if search.isFiltering, !scopedSearchGroupIds.isEmpty {
+                        await attachmentSearchModel.load(using: appState, force: true)
+                    }
                 }
             }
         }
@@ -1417,21 +1487,24 @@ struct ChatsListView: View {
         .disabled(selectedChatIds.isEmpty)
     }
 
+    private func scopedRows(_ viewModel: ChatsListViewModel) -> [ChatsListViewModel.Item] {
+        switch scope {
+        case .active:
+            viewModel.items.filter { !$0.belongsToLeft }
+        case .archived:
+            viewModel.archivedItems.filter { !$0.belongsToLeft }
+        case .unread:
+            viewModel.items.filter { !$0.belongsToLeft && !$0.row.pendingConfirmation && ($0.hasUnread || $0.row.manuallyMarkedUnread) }
+        case .left:
+            (viewModel.items + viewModel.archivedItems).filter(\.belongsToLeft)
+        }
+    }
+
     private func currentRows(_ viewModel: ChatsListViewModel) -> [ChatsListViewModel.Item] {
         if case .window = viewModel.listMode {
             return viewModel.windowSnapshot?.rows.compactMap { viewModel.item(groupIdHex: $0.row.groupIdHex) } ?? []
         }
-        let base: [ChatsListViewModel.Item]
-        switch scope {
-        case .active:
-            base = viewModel.items.filter { !$0.belongsToLeft }
-        case .archived:
-            base = viewModel.archivedItems.filter { !$0.belongsToLeft }
-        case .unread:
-            base = viewModel.items.filter { !$0.belongsToLeft && !$0.row.pendingConfirmation && ($0.hasUnread || $0.row.manuallyMarkedUnread) }
-        case .left:
-            base = (viewModel.items + viewModel.archivedItems).filter(\.belongsToLeft)
-        }
+        let base = scopedRows(viewModel)
         let rows: [ChatsListViewModel.Item]
         if selectionMode && !bulkLeave.retainedIDs.isEmpty {
             let baseIDs = Set(base.map(\.id))
@@ -1445,6 +1518,89 @@ struct ChatsListView: View {
         let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return rows }
         return rows.filter { ChatListSearch.matches(query: query, in: $0.searchHaystack) }
+    }
+
+    @ViewBuilder
+    private func attachmentSearchSection(viewModel: ChatsListViewModel) -> some View {
+        Section("Attachments") {
+            ForEach(attachmentSearchModel.filteredItems) { item in
+                let title = AccountAttachmentLibraryPresentation.rowTitle(for: item)
+                let chatTitle = viewModel.item(groupIdHex: item.groupIdHex)?.title
+                let subtitle = AccountAttachmentLibraryPresentation.subtitle(for: item, chatTitle: chatTitle)
+                Button {
+                    navigate(toAttachment: item)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.isAudio ? "waveform" : item.attachment.kind.systemImageName)
+                            .font(.title3)
+                            .foregroundStyle(.tint)
+                            .frame(width: 30, height: 30)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+            if let error = attachmentSearchModel.loadError {
+                HStack(spacing: 12) {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button("Retry") {
+                        Task {
+                            await attachmentSearchModel.load(
+                                using: appState,
+                                force: attachmentSearchModel.items.isEmpty,
+                                nextPage: !attachmentSearchModel.items.isEmpty
+                            )
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .disabled(attachmentSearchModel.isLoading)
+                }
+            }
+            if attachmentSearchModel.hasMore {
+                Button {
+                    Task { await attachmentSearchModel.load(using: appState, nextPage: true) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if attachmentSearchModel.isLoading {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                        Text("Load more")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .disabled(attachmentSearchModel.isLoading)
+            }
+        }
+    }
+
+    private func navigate(toAttachment item: AccountAttachmentItem) {
+        let performance = appState.beginConversationOpenPerformance()
+        viewModel?.retainDestination(groupIdHex: item.groupIdHex)
+        exitSearch()
+        showDevices = false
+        showMediaLibrary = false
+        showShareInDetail = false
+        path = [
+            ChatNavigationTarget(
+                groupIdHex: item.groupIdHex,
+                messageIdHex: item.messageIdHex,
+                performance: performance
+            )
+        ]
     }
 
     @MainActor

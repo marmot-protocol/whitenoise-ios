@@ -88,6 +88,62 @@ struct AccountAttachmentLibraryTests {
         #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .audio, searchText: "").map(\.messageIdHex) == ["m3"])
         #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .all, searchText: "invoice").map(\.messageIdHex) == ["m2"])
         #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .media, searchText: "invoice").isEmpty)
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .all, searchText: "photo").map(\.messageIdHex) == ["m1"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .all, searchText: "document").map(\.messageIdHex) == ["m2"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .all, searchText: "voice message").map(\.messageIdHex) == ["m3"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .all, searchText: "audio").map(\.messageIdHex) == ["m3"])
+        // Scoping by allowedGroupIds enforces active vs archived/unread/left chat scope boundaries.
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(
+            items,
+            category: .all,
+            searchText: "invoice",
+            allowedGroupIds: ["group-a"]
+        ).isEmpty)
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(
+            items,
+            category: .all,
+            searchText: "invoice",
+            allowedGroupIds: ["group-b"]
+        ).map(\.messageIdHex) == ["m2"])
+    }
+
+    @Test func allowedGroupIdsScopesModelSearchAndResetDiscardsStalePages() async {
+        let activeEntry = makeEntry(
+            groupID: "active-chat",
+            messageID: "m-active",
+            slot: 0,
+            fileName: "budget.pdf",
+            mediaType: "application/pdf",
+            category: .file,
+            timestamp: 200
+        )
+        let archivedEntry = makeEntry(
+            groupID: "archived-chat",
+            messageID: "m-archived",
+            slot: 0,
+            fileName: "budget-old.pdf",
+            mediaType: "application/pdf",
+            category: .file,
+            timestamp: 100
+        )
+        let recorder = PageRecorder(responses: [
+            .page(entries: [activeEntry, archivedEntry], version: version(1), nextCursor: nil, nextExpiry: nil),
+        ])
+        let model = AccountAttachmentLibraryModel()
+        let scope = AccountAttachmentScope(account: "acc-1", accountID: "id-1", runtimeGeneration: 1)
+        model.searchText = "budget"
+        model.allowedGroupIds = ["active-chat"]
+
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        #expect(model.filteredItems.map(\.messageIdHex) == ["m-active"])
+
+        model.allowedGroupIds = ["archived-chat"]
+        #expect(model.filteredItems.map(\.messageIdHex) == ["m-archived"])
+
+        model.reset()
+        #expect(model.items.isEmpty)
+        #expect(model.filteredItems.isEmpty)
+        #expect(model.scope == nil)
     }
 
     @Test func paginatesAcrossMultiplePagesAndRespectsBoundedFilteredHops() async {
