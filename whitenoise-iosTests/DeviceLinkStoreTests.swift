@@ -1595,4 +1595,74 @@ extension DeviceLinkStoreTests {
             #expect(state2.navigation.pendingDevicesRoute == nil)
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func signOutClearDoesNotResurrectDismissedCompromiseModalAndExitSuppressesModal() async throws {
+        try await withTestClient { client in
+            let notifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { _ in },
+                notificationRequestScheduler: { _ in }
+            )
+            let state = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: state)
+            let f = DeviceLinkStoreFixture(client: client, state: state)
+            let store = f.makeStore()
+            let warning = CompromiseWarningItemFfi(
+                reason: .rejectedSignIn,
+                slotIdHex: hex("e2"),
+                keyPackageRefHex: nil,
+                occurredAt: 700
+            )
+            f.warningsByAccount[f.primary.label] = [warning]
+            await store.refresh(using: f.appState)
+
+            // 1. User dismisses the compromise warning modal ("Not Now").
+            let initialModal = try #require(store.pendingCompromiseModal(for: f.appState))
+            store.markCompromiseModalSeen(
+                accountIdHex: initialModal.accountIdHex,
+                itemKeys: initialModal.itemKeys
+            )
+            #expect(store.pendingCompromiseModal(for: f.appState) == nil)
+
+            // 2. Mid-sign-out teardown clears alert state while primary is still active:
+            //    active-account store state clears too, so the dismissed modal never resurrects.
+            store.clearAccountAlertState(
+                accountIdHex: f.primary.accountIdHex,
+                notifications: notifications
+            )
+            #expect(!store.isAvailable)
+            #expect(store.compromiseWarning.isEmpty)
+            #expect(store.pendingCompromiseModal(for: f.appState) == nil)
+
+            // 3. Even an unseen compromise warning stays suppressed while account exit is in progress.
+            let exitStarted = TestLatch()
+            let exitRelease = TestLatch()
+            let exitState = AppState.test(client: client, notifications: notifications)
+            exitState.setPhase(.ready)
+            let exitFixture = DeviceLinkStoreFixture(client: client, state: exitState)
+            let exitStore = exitFixture.makeStore()
+            exitFixture.warningsByAccount[exitFixture.primary.label] = [warning]
+            await exitStore.refresh(using: exitState)
+            #expect(exitStore.pendingCompromiseModal(for: exitState) != nil)
+
+            // Pause real signOut via the existing DEBUG exit hook so isAccountExitInProgress == true
+            // while activeAccount is still primary.
+            exitState.afterAccountExitClientCapturedForTesting = {
+                exitStarted.signal()
+                try? await exitRelease.wait()
+            }
+            let signOutTask = Task { @MainActor in
+                await exitState.signOut()
+            }
+            try await exitStarted.wait()
+            #expect(exitState.isAccountExitInProgress)
+            #expect(!exitState.blocksAccountWork)
+            #expect(exitStore.pendingCompromiseModal(for: exitState) == nil)
+            exitRelease.signal()
+            await signOutTask.value
+        }
+    }
 }

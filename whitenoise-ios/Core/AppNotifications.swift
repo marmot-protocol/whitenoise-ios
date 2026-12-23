@@ -521,13 +521,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             return []
         }
         if let devicesRoute = LocalNotificationProjection.devicesRoute(from: userInfo) {
-            let localNotificationsEnabled: Bool
-            if let localNotificationsEnabledProvider {
-                localNotificationsEnabled = await localNotificationsEnabledProvider(devicesRoute.accountRef)
-            } else {
-                localNotificationsEnabled = await appState?.client?
-                    .localNotificationsEnabledForPresentation(accountRef: devicesRoute.accountRef) ?? true
-            }
+            let localNotificationsEnabled = await localNotificationsEnabledForDeviceSecurity(
+                accountRef: devicesRoute.accountRef
+            )
             if !localNotificationsEnabled
                 || (appState?.isAccountUnlinked(
                     accountIdHex: devicesRoute.accountIdHex,

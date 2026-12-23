@@ -183,7 +183,9 @@ final class DeviceLinkStore {
     }
 
     func pendingCompromiseModal(for appState: AppState) -> CompromiseWarningModal? {
-        guard let modal = pendingCompromiseModal,
+        guard !appState.blocksAccountWork,
+              !appState.isAccountExitInProgress,
+              let modal = pendingCompromiseModal,
               modal.accountIdHex == appState.activeAccount?.accountIdHex,
               modal.runtimeGeneration == appState.runtimeGeneration else {
             return nil
@@ -680,6 +682,9 @@ final class DeviceLinkStore {
         notifications.withdrawDeviceSecurityNotifications(accountIdHex: accountIdHex)
         otherProfileSignInTickets.removeValue(forKey: accountIdHex)
         otherProfileCompromiseTickets.removeValue(forKey: accountIdHex)
+        if accountIdHex == scope?.accountIdHex {
+            clear()
+        }
         compromiseModalDismissalRevision &+= 1
     }
 
@@ -1273,8 +1278,7 @@ final class DeviceLinkStore {
                 return
             }
             var latest = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
-            latest.announcedWarningKeys.formUnion(plan.activeWarningKeys)
-            latest.announcedWarningKeys.formIntersection(plan.activeWarningKeys)
+            latest.announcedWarningKeys = plan.activeWarningKeys
             DeviceSecurityAlertLedger.save(latest, for: accountIdHex, defaults: self.defaults)
         }
     }

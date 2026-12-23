@@ -153,6 +153,10 @@ struct ChatsListView: View {
     }
 
     private final class ReaderPlaceBox {
+        // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+        // https://github.com/swiftlang/swift/issues/88036
+        nonisolated deinit {}
+
         var current: ReaderPlace?
     }
 
@@ -2129,8 +2133,7 @@ struct ChatsListView: View {
             requiresSelfDemotion: GroupManagementPresentation.shouldSelfDemoteBeforeLeave(state: state),
             blockedMessage: GroupManagementPresentation.leaveHelpMessage(
                 state: state,
-                fallbackIsLastAdmin: false,
-                isArchived: row.archived
+                fallbackIsLastAdmin: false
             )
         )
     }

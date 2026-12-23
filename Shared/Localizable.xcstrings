@@ -66,6 +66,534 @@
         }
       }
     },
+    "%lld new sign-ins to review" : {
+      "comment" : "Title for multiple unrecognized sign-ins waiting for review.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neue Anmeldung prüfen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neue Anmeldungen prüfen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new sign-in to review"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new sign-ins to review"
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nuevo inicio de sesión por revisar"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nuevos inicios de sesión por revisar"
+                }
+              }
+            }
+          }
+        },
+        "fi" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld uusi kirjautuminen tarkistettavana"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld uutta kirjautumista tarkistettavana"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nouvelle connexion à vérifier"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nouvelles connexions à vérifier"
+                }
+              }
+            }
+          }
+        },
+        "it" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nuovo accesso da verificare"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nuovi accessi da verificare"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld novo acesso para revisar"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld novos acessos para revisar"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld новых входа для проверки"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld новых входов для проверки"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld новый вход для проверки"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld нового входа для проверки"
+                }
+              }
+            }
+          }
+        },
+        "tr" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "İncelenecek %lld yeni oturum açma"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 次新登录需要检查"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hant" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 次新登入需要檢查"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "1. Remove any device you don’t recognize." : {
+      "comment" : "Compromise recovery step 1.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Entferne jedes Gerät, das du nicht erkennst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Elimina cualquier dispositivo que no reconozcas."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Poista kaikki laitteet, joita et tunnista."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Supprimez tout appareil que vous ne reconnaissez pas."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Rimuovi qualsiasi dispositivo che non riconosci."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Remova qualquer dispositivo que você não reconheça."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Удалите все устройства, которые вы не узнаёте."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Tanımadığınız tüm cihazları kaldırın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. 移除所有你不认识的设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. 移除所有你不認識的裝置。"
+          }
+        }
+      }
+    },
+    "2. If you use a signer app, open its connected apps and remove any you don’t recognize." : {
+      "comment" : "Compromise recovery step 2.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Wenn du eine Signier-App nutzt, öffne dort die verbundenen Apps und entferne alle, die du nicht erkennst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Si usas una app firmante, abre sus apps conectadas y elimina cualquiera que no reconozcas."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Jos käytät allekirjoitussovellusta, avaa sen yhdistetyt sovellukset ja poista kaikki, joita et tunnista."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Si vous utilisez une app de signature, ouvrez ses apps connectées et supprimez celles que vous ne reconnaissez pas."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Se usi un’app di firma, apri le app collegate e rimuovi quelle che non riconosci."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Se você usa um app assinador, abra os apps conectados e remova qualquer um que não reconheça."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Если вы пользуетесь приложением-подписантом, откройте подключённые приложения и удалите все незнакомые."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Bir imzalayıcı uygulama kullanıyorsanız bağlı uygulamalarını açın ve tanımadıklarınızı kaldırın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. 如果你使用签名应用，请打开其已连接的应用列表并移除你不认识的应用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. 如果你使用簽章應用程式，請開啟其已連結的應用程式列表並移除你不認識的應用程式。"
+          }
+        }
+      }
+    },
+    "3. Move to a new account. Your contacts will need to add it." : {
+      "comment" : "Compromise recovery step 3.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Wechsle zu einem neuen Konto. Deine Kontakte müssen es hinzufügen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Cámbiate a una cuenta nueva. Tus contactos tendrán que añadirla."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Siirry uuteen tiliin. Yhteystietojesi on lisättävä se."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Passez à un nouveau compte. Vos contacts devront l’ajouter."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Passa a un nuovo account. I tuoi contatti dovranno aggiungerlo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Mude para uma nova conta. Seus contatos precisarão adicioná-la."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Перейдите на новый аккаунт. Вашим контактам понадобится добавить его."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. Yeni bir hesaba geçin. Kişilerinizin yeni hesabı eklemesi gerekecek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. 迁移到新账号。你的联系人需要重新添加它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3. 遷移至新帳號。你的聯絡人需要重新加入它。"
+          }
+        }
+      }
+    },
+    "A device you haven’t linked signed in to your account. Check whether it’s yours." : {
+      "comment" : "Chats list banner message for an unrecognized sign-in.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein nicht verknüpftes Gerät hat sich bei deinem Konto angemeldet. Prüfe, ob es deins ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un dispositivo que no has vinculado inició sesión en tu cuenta. Comprueba si es tuyo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laite, jota et ole linkittänyt, kirjautui tilillesi. Tarkista, onko se sinun."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un appareil que vous n’avez pas associé s’est connecté à votre compte. Vérifiez s’il s’agit du vôtre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un dispositivo che non hai collegato ha effettuato l’accesso al tuo account. Verifica se è tuo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um dispositivo que você não vinculou entrou na sua conta. Verifique se é seu."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устройство, которое вы не привязывали, вошло в ваш аккаунт. Проверьте, ваше ли оно."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlamadığınız bir cihaz hesabınızda oturum açtı. Size ait olup olmadığını kontrol edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一台未关联的设备登录了你的账号。请检查是否为本人操作。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一台未連結的裝置登入了你的帳號。請檢查是否為本人操作。"
+          }
+        }
+      }
+    },
+    "A device you haven’t linked signed in to your account. Open White Noise to check whether it’s yours." : {
+      "comment" : "Local notification body for an unrecognized sign-in.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein nicht verknüpftes Gerät hat sich bei deinem Konto angemeldet. Öffne White Noise, um zu prüfen, ob es deins ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un dispositivo que no has vinculado inició sesión en tu cuenta. Abre White Noise para comprobar si es tuyo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laite, jota et ole linkittänyt, kirjautui tilillesi. Avaa White Noise tarkistaaksesi, onko se sinun."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un appareil que vous n’avez pas associé s’est connecté à votre compte. Ouvrez White Noise pour vérifier s’il s’agit du vôtre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un dispositivo che non hai collegato ha effettuato l’accesso al tuo account. Apri White Noise per verificare se è tuo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um dispositivo que você não vinculou entrou na sua conta. Abra o White Noise para verificar se é seu."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Устройство, которое вы не привязывали, вошло в ваш аккаунт. Откройте White Noise, чтобы проверить, ваше ли оно."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlamadığınız bir cihaz hesabınızda oturum açtı. Size ait olup olmadığını kontrol etmek için White Noise’u açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一台未关联的设备登录了你的账号。请打开 White Noise 确认是否为本人操作。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一台未連結的裝置登入了你的帳號。請開啟 White Noise 確認是否為本人操作。"
+          }
+        }
+      }
+    },
     "All Chats" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -474,6 +1002,138 @@
         }
       }
     },
+    "Hide on This Device" : {
+      "comment" : "Button to dismiss the compromise warning on this device only.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Gerät ausblenden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar en este dispositivo"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Piilota tällä laitteella"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer sur cet appareil"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nascondi su questo dispositivo"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar neste dispositivo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрыть на этом устройстве"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu Cihazda Gizle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上隐藏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上隱藏"
+          }
+        }
+      }
+    },
+    "Hides this warning on this device only. It doesn’t remove a device, reject a sign-in, or change your key." : {
+      "comment" : "Footer explaining what Hide on This Device does.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blendet diese Warnung nur auf diesem Gerät aus. Dadurch wird kein Gerät entfernt, keine Anmeldung abgelehnt und dein Schlüssel nicht geändert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oculta este aviso solo en este dispositivo. No elimina ningún dispositivo, no rechaza un inicio de sesión ni cambia tu clave."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Piilottaa tämän varoituksen vain tältä laitteelta. Se ei poista laitetta, hylkää kirjautumista eikä vaihda avaintasi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masque cet avertissement uniquement sur cet appareil. Cela ne supprime aucun appareil, ne refuse aucune connexion et ne change pas votre clé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nasconde questo avviso solo su questo dispositivo. Non rimuove alcun dispositivo, non rifiuta un accesso e non cambia la tua chiave."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oculta este aviso apenas neste dispositivo. Isso não remove um dispositivo, não recusa um acesso nem altera sua chave."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрывает это предупреждение только на этом устройстве. Оно не удаляет устройства, не отклоняет вход и не меняет ваш ключ."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu uyarıyı yalnızca bu cihazda gizler. Bir cihazı kaldırmaz, oturum açmayı reddetmez veya anahtarınızı değiştirmez."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅在此设备上隐藏此警告。它不会移除设备、拒绝登录或更改你的密钥。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅在此裝置上隱藏此警告。它不會移除裝置、拒絕登入或變更你的金鑰。"
+          }
+        }
+      }
+    },
     "Invited admins can manage members, edit group info, and change group settings." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -665,6 +1325,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "受邀人"
+          }
+        }
+      }
+    },
+    "It’s removed from your devices and from every chat it can be removed from, and stops getting messages in those chats. A chat admin can remove it from any chat that still includes it. If this device was lost or stolen, whoever has it may still have your key. To use it again, sign in on it and link it anew." : {
+      "comment" : "Confirmation alert message when removing a linked device.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es wird aus deinen Geräten und aus jedem Chat entfernt, aus dem es entfernt werden kann, und erhält in diesen Chats keine Nachrichten mehr. Ein Chat-Admin kann es aus allen übrigen Chats entfernen. Falls dieses Gerät verloren ging oder gestohlen wurde, hat die Person, die es besitzt, möglicherweise noch deinen Schlüssel. Um es wieder zu nutzen, melde dich darauf an und verknüpfe es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se eliminará de tus dispositivos y de cada chat del que pueda eliminarse, y dejará de recibir mensajes en esos chats. Un administrador del chat puede eliminarlo de cualquier chat en el que siga estando. Si perdiste o te robaron este dispositivo, quien lo tenga podría seguir teniendo tu clave. Para volver a usarlo, inicia sesión en él y vincúlalo de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se poistetaan laitteistasi ja jokaisesta keskustelusta, josta se voidaan poistaa, eikä se enää saa viestejä niissä keskusteluissa. Keskustelun ylläpitäjä voi poistaa sen keskusteluista, joissa se vielä on. Jos tämä laite katosi tai varastettiin, sen haltijalla voi yhä olla avaimesi. Käyttääksesi sitä uudelleen kirjaudu sillä sisään ja linkitä se uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il est supprimé de vos appareils et de chaque discussion dont il peut être retiré, et ne reçoit plus de messages dans ces discussions. Un administrateur peut le retirer des discussions qui l’incluent encore. Si cet appareil a été perdu ou volé, la personne qui le détient possède peut-être encore votre clé. Pour le réutiliser, reconnectez-vous dessus et associez-le à nouveau."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viene rimosso dai tuoi dispositivi e da ogni chat da cui può essere rimosso, e smette di ricevere messaggi in quelle chat. Un amministratore può rimuoverlo dalle chat che lo includono ancora. Se questo dispositivo è stato smarrito o rubato, chi lo possiede potrebbe avere ancora la tua chiave. Per usarlo di nuovo, accedi su di esso e collegalo nuovamente."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele é removido dos seus dispositivos e de todas as conversas de onde puder ser removido, deixando de receber mensagens nessas conversas. Um administrador pode removê-lo de qualquer conversa em que ainda esteja. Se este dispositivo foi perdido ou roubado, quem está com ele ainda pode ter sua chave. Para usá-lo novamente, entre nele e vincule-o de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оно будет удалено из списка ваших устройств и из всех чатов, откуда его можно удалить, и перестанет получать там сообщения. Администратор чата может удалить его из оставшихся чатов. Если это устройство было потеряно или украдено, у того, кто им владеет, всё ещё может быть ваш ключ. Чтобы использовать его снова, войдите на нём и привяжите заново."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazlarınızdan ve çıkarılabileceği tüm sohbetlerden kaldırılır ve bu sohbetlerde artık mesaj almaz. Bir sohbet yöneticisi hâlâ bulunduğu sohbetlerden onu çıkarabilir. Bu cihaz kaybolduysa veya çalındıysa, elinde bulunduran kişi anahtarınıza hâlâ sahip olabilir. Yeniden kullanmak için cihazda oturum açıp tekrar bağlayın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备将从你的设备列表以及所有可移除它的聊天中移除，并不再接收这些聊天的消息。聊天管理员可以从仍包含它的聊天中将其移除。如果此设备丢失或被盗，持有者可能仍拥有你的密钥。如需再次使用，请在该设备上登录并重新关联。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "該裝置將從你的裝置列表以及所有可移除它的聊天中移除，並不再接收這些聊天的訊息。聊天管理員可以從仍包含它的聊天中將其移除。如果此裝置遺失或遭竊，持有者可能仍擁有你的金鑰。若要再次使用，請在該裝置上登入並重新連結。"
           }
         }
       }
@@ -1018,6 +1744,72 @@
         }
       }
     },
+    "New sign-in to review" : {
+      "comment" : "Title for a single unrecognized sign-in alert banner or notification.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Anmeldung prüfen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo inicio de sesión por revisar"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uusi kirjautuminen tarkistettavana"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nouvelle connexion à vérifier"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuovo accesso da verificare"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Novo acesso para revisar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новый вход для проверки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İncelenecek yeni oturum açma"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有新的登录需要检查"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有新的登入需要檢查"
+          }
+        }
+      }
+    },
     "No matching items in loaded history" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1302,6 +2094,72 @@
         }
       }
     },
+    "Open White Noise to see what happened and what to do." : {
+      "comment" : "Neutral notification body for a key-compromise warning.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne White Noise, um zu sehen, was passiert ist und was zu tun ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre White Noise para ver qué ocurrió y qué hacer."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avaa White Noise nähdäksesi, mitä tapahtui ja mitä tehdä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrez White Noise pour voir ce qui s’est passé et quoi faire."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri White Noise per vedere cos’è successo e cosa fare."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abra o White Noise para ver o que aconteceu e o que fazer."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откройте White Noise, чтобы узнать, что произошло и что делать."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne olduğunu ve ne yapmanız gerektiğini görmek için White Noise’u açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 White Noise 查看发生了什么以及如何处理。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟 White Noise 查看發生了什麼以及如何處理。"
+          }
+        }
+      }
+    },
     "React with %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1363,6 +2221,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用 %@ 回應"
+          }
+        }
+      }
+    },
+    "Review Devices" : {
+      "comment" : "Primary action in compromise warning sheet to open Devices.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geräte prüfen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisar dispositivos"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarkista laitteet"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifier les appareils"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controlla dispositivi"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisar dispositivos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверить устройства"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazları İncele"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檢查裝置"
           }
         }
       }
@@ -1497,6 +2421,72 @@
         }
       }
     },
+    "Says it’s: %@" : {
+      "comment" : "Frames a sign-in's untrusted self-reported client name as a claim.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gibt sich aus als: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dice ser: %@"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Väittää olevansa: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se présente comme : %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dichiara di essere: %@"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diz ser: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Называет себя: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kendini şöyle tanıtıyor: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自称：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自稱：%@"
+          }
+        }
+      }
+    },
     "Search files" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1568,330 +2558,401 @@
         }
       }
     },
-    "You're the only member left, so no one else can be made an admin. Open Group Info and tap Archive to hide this group." : {
+    "Security check needed" : {
+      "comment" : "Neutral notification title and lock-screen placeholder for a key-compromise warning.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Öffne „Gruppeninfo“ und tippe auf „Archivieren“, um diese Gruppe auszublenden."
+            "value" : "Sicherheitsprüfung erforderlich"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Abre Información del grupo y toca Archivar para ocultar este grupo."
+            "value" : "Revisión de seguridad necesaria"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Avaa Ryhmän tiedot ja piilota tämä ryhmä napauttamalla Arkistoi."
+            "value" : "Turvatarkistus tarvitaan"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Ouvrez Infos du groupe et appuyez sur Archiver pour masquer ce groupe."
+            "value" : "Vérification de sécurité nécessaire"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Apri Info gruppo e tocca Archivia per nascondere questo gruppo."
+            "value" : "Controllo di sicurezza necessario"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Abra Dados do grupo e toque em Arquivar para ocultar este grupo."
+            "value" : "Verificação de segurança necessária"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Откройте «Данные группы» и нажмите «Архивировать», чтобы скрыть эту группу."
+            "value" : "Требуется проверка безопасности"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grubu gizlemek için Grup bilgisi bölümünü açıp Arşivle'ye dokunun."
+            "value" : "Güvenlik kontrolü gerekli"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。请打开“群组信息”并轻点“归档”来隐藏此群组。"
+            "value" : "需要进行安全检查"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。請開啟「群組資訊」並點一下「封存」來隱藏此群組。"
+            "value" : "需要進行安全檢查"
           }
         }
       }
     },
-    "You're the only member left, so no one else can be made an admin. This group is already archived." : {
+    "Security Warning" : {
+      "comment" : "Navigation title of the compromise warning sheet.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Diese Gruppe ist bereits archiviert."
+            "value" : "Sicherheitswarnung"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Este grupo ya está archivado."
+            "value" : "Aviso de seguridad"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Tämä ryhmä on jo arkistoitu."
+            "value" : "Turvavaroitus"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Ce groupe est déjà archivé."
+            "value" : "Avertissement de sécurité"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Questo gruppo è già archiviato."
+            "value" : "Avviso di sicurezza"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Este grupo já está arquivado."
+            "value" : "Aviso de segurança"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Эта группа уже в архиве."
+            "value" : "Предупреждение безопасности"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grup zaten arşivlendi."
+            "value" : "Güvenlik Uyarısı"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。此群组已归档。"
+            "value" : "安全警告"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。此群組已封存。"
+            "value" : "安全警告"
           }
         }
       }
     },
-    "You're the only member left, so no one else can be made an admin. Use Archive above to hide this group." : {
+    "Security warning" : {
+      "comment" : "Accessibility label for the compromise warning badge on Settings → Devices.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Nutze oben „Archivieren“, um diese Gruppe auszublenden."
+            "value" : "Sicherheitswarnung"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Usa Archivar arriba para ocultar este grupo."
+            "value" : "Aviso de seguridad"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Piilota tämä ryhmä käyttämällä yllä olevaa Arkistoi-toimintoa."
+            "value" : "Turvavaroitus"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Utilisez Archiver ci-dessus pour masquer ce groupe."
+            "value" : "Avertissement de sécurité"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Usa Archivia qui sopra per nascondere questo gruppo."
+            "value" : "Avviso di sicurezza"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Use Arquivar acima para ocultar este grupo."
+            "value" : "Aviso de segurança"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Используйте «Архивировать» выше, чтобы скрыть эту группу."
+            "value" : "Предупреждение безопасности"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grubu gizlemek için yukarıdaki Arşivle seçeneğini kullanın."
+            "value" : "Güvenlik uyarısı"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。请使用上方的“归档”来隐藏此群组。"
+            "value" : "安全警告"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。請使用上方的「封存」來隱藏此群組。"
+            "value" : "安全警告"
           }
         }
       }
     },
-    "You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history." : {
+    "Sign-in to review" : {
+      "comment" : "Generic lock-screen placeholder and badge accessibility label for an unrecognized sign-in.",
+      "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied. Öffne Gruppeninfo und tippe auf „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend auf „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
+            "value" : "Anmeldung prüfen"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eres el único miembro que queda. Abre Información del grupo y toca Finalizar grupo para disolver este grupo, y luego Eliminar copia local para borrar el historial local."
+            "value" : "Inicio de sesión por revisar"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja napauta Lopeta ryhmä purkaaksesi tämän ryhmän, ja valitse sitten Poista paikallinen kopio poistaaksesi paikallisen historian."
+            "value" : "Kirjautuminen tarkistettavana"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Mettre fin au groupe pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
+            "value" : "Connexion à vérifier"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Termina gruppo per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
+            "value" : "Accesso da verificare"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Finalizar grupo para dissolver este grupo, e depois em Excluir cópia local para remover o histórico local."
+            "value" : "Acesso para revisar"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Вы единственный оставшийся участник. Откройте «Данные группы» и нажмите «Завершить группу», чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
+            "value" : "Вход для проверки"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kalan tek üye sensin. Grup bilgisi ekranını açıp bu grubu dağıtmak için Grubu Sonlandır seçeneğine dokun, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğini kullan."
+            "value" : "İncelenecek oturum açma"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
+            "value" : "登录待检查"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
+            "value" : "登入待檢查"
           }
         }
-      },
-      "extractionState" : "manual"
+      }
     },
-    "You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history." : {
+    "What to do" : {
+      "comment" : "Section heading for compromise warning recovery steps.",
+      "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
+            "value" : "Was du tun solltest"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eres el único miembro que queda. Usa Finalizar grupo arriba para disolver este grupo y luego Eliminar copia local para borrar el historial local."
+            "value" : "Qué hacer"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen. Pura tämä ryhmä yllä olevalla Lopeta ryhmä -toiminnolla ja poista sitten paikallinen historia valitsemalla Poista paikallinen kopio."
+            "value" : "Mitä tehdä"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vous êtes le seul membre restant. Utilisez Mettre fin au groupe ci-dessus pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
+            "value" : "Marche à suivre"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sei l'unico membro rimasto. Usa Termina gruppo qui sopra per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
+            "value" : "Cosa fare"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Você é o único membro restante. Use Finalizar grupo acima para dissolver este grupo e depois Excluir cópia local para remover o histórico local."
+            "value" : "O que fazer"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Вы единственный оставшийся участник. Используйте «Завершить группу» выше, чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
+            "value" : "Что делать"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kalan tek üye sensin. Bu grubu dağıtmak için yukarıdaki Grubu Sonlandır seçeneğini kullan, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğine dokun."
+            "value" : "Ne yapmalısınız"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成员。请使用上方的“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
+            "value" : "应对步骤"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你是唯一剩下的成員。請使用上方的「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
+            "value" : "因應步驟"
           }
         }
-      },
-      "extractionState" : "manual"
+      }
+    },
+    "Your key can sign in anywhere and can’t be changed or cancelled. White Noise keeps unknown devices out of your linked devices, but it can’t lock them out." : {
+      "comment" : "Compromise warning explainer stating key limitations honestly without claiming the account is secured or blocked.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit deinem Schlüssel kann man sich überall anmelden, und er kann weder geändert noch widerrufen werden. White Noise hält unbekannte Geräte aus deinen verknüpften Geräten fern, kann sie aber nicht aussperren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu clave puede iniciar sesión en cualquier lugar y no se puede cambiar ni cancelar. White Noise mantiene los dispositivos desconocidos fuera de tus dispositivos vinculados, pero no puede expulsarlos."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avaimellasi voi kirjautua minne tahansa, eikä sitä voi vaihtaa tai peruuttaa. White Noise pitää tuntemattomat laitteet poissa linkitetyistä laitteistasi, mutta ei voi sulkea niitä ulos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre clé peut se connecter n’importe où et ne peut être ni modifiée ni annulée. White Noise tient les appareils inconnus à l’écart de vos appareils associés, mais ne peut pas les empêcher de se connecter."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La tua chiave può accedere ovunque e non può essere cambiata o annullata. White Noise tiene i dispositivi sconosciuti fuori dai tuoi dispositivi collegati, ma non può impedirne l’accesso."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sua chave pode entrar em qualquer lugar e não pode ser alterada ou cancelada. O White Noise mantém dispositivos desconhecidos fora dos seus dispositivos vinculados, mas não pode impedi-los de entrar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "С вашим ключом можно войти где угодно, и его нельзя изменить или отозвать. White Noise не добавляет неизвестные устройства в список связанных, но не может закрыть им доступ."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anahtarınız her yerde oturum açabilir ve değiştirilemez ya da iptal edilemez. White Noise bilinmeyen cihazları bağlı cihazlarınızın dışında tutar ancak erişimlerini kesemez."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的密钥可以在任何地方登录，且无法更改或撤销。White Noise 会将未知设备排除在你的已关联设备之外，但无法阻止其登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的金鑰可以在任何地方登入，且無法變更或撤銷。White Noise 會將未知裝置排除在你的已連結裝置之外，但無法阻止其登入。"
+          }
+        }
+      }
     },
     "·" : {
       "comment" : "A period.",
@@ -215204,1388 +216265,144 @@
         }
       }
     },
-    "%lld new sign-ins to review" : {
-      "comment" : "Title for multiple unrecognized sign-ins waiting for review.",
+    "You're the only member left. Open Group Info and tap Delete Local Copy to remove this group from this device." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld neue Anmeldung prüfen"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld neue Anmeldungen prüfen"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist das einzige verbleibende Mitglied. Öffne Gruppeninfo und tippe auf „Lokale Kopie löschen“, um diese Gruppe von diesem Gerät zu entfernen."
           }
         },
         "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld new sign-in to review"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld new sign-ins to review"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're the only member left. Open Group Info and tap Delete Local Copy to remove this group from this device."
           }
         },
         "es" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld nuevo inicio de sesión por revisar"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld nuevos inicios de sesión por revisar"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres el único miembro que queda. Abre Información del grupo y toca Eliminar copia local para eliminar este grupo de este dispositivo."
           }
         },
         "fi" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld uusi kirjautuminen tarkistettavana"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld uutta kirjautumista tarkistettavana"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja napauta Poista paikallinen kopio poistaaksesi tämän ryhmän tästä laitteesta."
           }
         },
         "fr" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld nouvelle connexion à vérifier"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld nouvelles connexions à vérifier"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Supprimer la copie locale pour supprimer ce groupe de cet appareil."
           }
         },
         "it" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld nuovo accesso da verificare"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld nuovi accessi da verificare"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Elimina copia locale per rimuovere questo gruppo da questo dispositivo."
           }
         },
         "pt" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld novo acesso para revisar"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld novos acessos para revisar"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Excluir cópia local para remover este grupo deste dispositivo."
           }
         },
         "ru" : {
-          "variations" : {
-            "plural" : {
-              "few" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld новых входа для проверки"
-                }
-              },
-              "many" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld новых входов для проверки"
-                }
-              },
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld новый вход для проверки"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld нового входа для проверки"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы единственный оставшийся участник. Откройте «Данные группы» и нажмите «Удалить локальную копию», чтобы удалить эту группу с этого устройства."
           }
         },
         "tr" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "İncelenecek %lld yeni oturum açma"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalan tek üye sensin. Bu grubu bu cihazdan kaldırmak için Grup bilgisi ekranını açıp Yerel kopyayı sil seçeneğine dokun."
           }
         },
         "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld 次新登录需要检查"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“删除本地副本”从此设备移除此群组。"
           }
         },
         "zh-Hant" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld 次新登入需要檢查"
-                }
-              }
-            }
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「刪除本機副本」從此裝置移除此群組。"
           }
         }
       }
     },
-    "1. Remove any device you don’t recognize." : {
-      "comment" : "Compromise recovery step 1.",
+    "You're the only member left. Use Delete Local Copy above to remove this group from this device." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Entferne jedes Gerät, das du nicht erkennst."
+            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Lokale Kopie löschen“, um diese Gruppe von diesem Gerät zu entfernen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're the only member left. Use Delete Local Copy above to remove this group from this device."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Elimina cualquier dispositivo que no reconozcas."
+            "value" : "Eres el único miembro que queda. Usa Eliminar copia local arriba para eliminar este grupo de este dispositivo."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Poista kaikki laitteet, joita et tunnista."
+            "value" : "Olet ainoa jäljellä oleva jäsen. Poista tämä ryhmä tästä laitteesta valitsemalla yltä Poista paikallinen kopio."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Supprimez tout appareil que vous ne reconnaissez pas."
+            "value" : "Vous êtes le seul membre restant. Utilisez Supprimer la copie locale ci-dessus pour supprimer ce groupe de cet appareil."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Rimuovi qualsiasi dispositivo che non riconosci."
+            "value" : "Sei l'unico membro rimasto. Usa Elimina copia locale qui sopra per rimuovere questo gruppo da questo dispositivo."
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Remova qualquer dispositivo que você não reconheça."
+            "value" : "Você é o único membro restante. Use Excluir cópia local acima para remover este grupo deste dispositivo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Удалите все устройства, которые вы не узнаёте."
+            "value" : "Вы единственный оставшийся участник. Используйте «Удалить локальную копию» выше, чтобы удалить эту группу с этого устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. Tanımadığınız tüm cihazları kaldırın."
+            "value" : "Kalan tek üye sensin. Bu grubu bu cihazdan kaldırmak için yukarıdaki Yerel kopyayı sil seçeneğini kullan."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. 移除所有你不认识的设备。"
+            "value" : "你是唯一剩下的成员。请使用上方的“删除本地副本”从此设备移除此群组。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1. 移除所有你不認識的裝置。"
-          }
-        }
-      }
-    },
-    "2. If you use a signer app, open its connected apps and remove any you don’t recognize." : {
-      "comment" : "Compromise recovery step 2.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Wenn du eine Signier-App nutzt, öffne dort die verbundenen Apps und entferne alle, die du nicht erkennst."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Si usas una app firmante, abre sus apps conectadas y elimina cualquiera que no reconozcas."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Jos käytät allekirjoitussovellusta, avaa sen yhdistetyt sovellukset ja poista kaikki, joita et tunnista."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Si vous utilisez une app de signature, ouvrez ses apps connectées et supprimez celles que vous ne reconnaissez pas."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Se usi un’app di firma, apri le app collegate e rimuovi quelle che non riconosci."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Se você usa um app assinador, abra os apps conectados e remova qualquer um que não reconheça."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Если вы пользуетесь приложением-подписантом, откройте подключённые приложения и удалите все незнакомые."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. Bir imzalayıcı uygulama kullanıyorsanız bağlı uygulamalarını açın ve tanımadıklarınızı kaldırın."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. 如果你使用签名应用，请打开其已连接的应用列表并移除你不认识的应用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2. 如果你使用簽章應用程式，請開啟其已連結的應用程式列表並移除你不認識的應用程式。"
-          }
-        }
-      }
-    },
-    "3. Move to a new account. Your contacts will need to add it." : {
-      "comment" : "Compromise recovery step 3.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Wechsle zu einem neuen Konto. Deine Kontakte müssen es hinzufügen."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Cámbiate a una cuenta nueva. Tus contactos tendrán que añadirla."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Siirry uuteen tiliin. Yhteystietojesi on lisättävä se."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Passez à un nouveau compte. Vos contacts devront l’ajouter."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Passa a un nuovo account. I tuoi contatti dovranno aggiungerlo."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Mude para uma nova conta. Seus contatos precisarão adicioná-la."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Перейдите на новый аккаунт. Вашим контактам понадобится добавить его."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. Yeni bir hesaba geçin. Kişilerinizin yeni hesabı eklemesi gerekecek."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. 迁移到新账号。你的联系人需要重新添加它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3. 遷移至新帳號。你的聯絡人需要重新加入它。"
-          }
-        }
-      }
-    },
-    "A device you haven’t linked signed in to your account. Check whether it’s yours." : {
-      "comment" : "Chats list banner message for an unrecognized sign-in.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ein nicht verknüpftes Gerät hat sich bei deinem Konto angemeldet. Prüfe, ob es deins ist."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un dispositivo que no has vinculado inició sesión en tu cuenta. Comprueba si es tuyo."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Laite, jota et ole linkittänyt, kirjautui tilillesi. Tarkista, onko se sinun."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un appareil que vous n’avez pas associé s’est connecté à votre compte. Vérifiez s’il s’agit du vôtre."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un dispositivo che non hai collegato ha effettuato l’accesso al tuo account. Verifica se è tuo."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um dispositivo que você não vinculou entrou na sua conta. Verifique se é seu."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Устройство, которое вы не привязывали, вошло в ваш аккаунт. Проверьте, ваше ли оно."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bağlamadığınız bir cihaz hesabınızda oturum açtı. Size ait olup olmadığını kontrol edin."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有一台未关联的设备登录了你的账号。请检查是否为本人操作。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有一台未連結的裝置登入了你的帳號。請檢查是否為本人操作。"
-          }
-        }
-      }
-    },
-    "A device you haven’t linked signed in to your account. Open White Noise to check whether it’s yours." : {
-      "comment" : "Local notification body for an unrecognized sign-in.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ein nicht verknüpftes Gerät hat sich bei deinem Konto angemeldet. Öffne White Noise, um zu prüfen, ob es deins ist."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un dispositivo que no has vinculado inició sesión en tu cuenta. Abre White Noise para comprobar si es tuyo."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Laite, jota et ole linkittänyt, kirjautui tilillesi. Avaa White Noise tarkistaaksesi, onko se sinun."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un appareil que vous n’avez pas associé s’est connecté à votre compte. Ouvrez White Noise pour vérifier s’il s’agit du vôtre."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un dispositivo che non hai collegato ha effettuato l’accesso al tuo account. Apri White Noise per verificare se è tuo."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um dispositivo que você não vinculou entrou na sua conta. Abra o White Noise para verificar se é seu."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Устройство, которое вы не привязывали, вошло в ваш аккаунт. Откройте White Noise, чтобы проверить, ваше ли оно."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bağlamadığınız bir cihaz hesabınızda oturum açtı. Size ait olup olmadığını kontrol etmek için White Noise’u açın."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有一台未关联的设备登录了你的账号。请打开 White Noise 确认是否为本人操作。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有一台未連結的裝置登入了你的帳號。請開啟 White Noise 確認是否為本人操作。"
-          }
-        }
-      }
-    },
-    "Hide on This Device" : {
-      "comment" : "Button to dismiss the compromise warning on this device only.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auf diesem Gerät ausblenden"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar en este dispositivo"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Piilota tällä laitteella"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Masquer sur cet appareil"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nascondi su questo dispositivo"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar neste dispositivo"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скрыть на этом устройстве"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu Cihazda Gizle"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此设备上隐藏"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此裝置上隱藏"
-          }
-        }
-      }
-    },
-    "Hides this warning on this device only. It doesn’t remove a device, reject a sign-in, or change your key." : {
-      "comment" : "Footer explaining what Hide on This Device does.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Blendet diese Warnung nur auf diesem Gerät aus. Dadurch wird kein Gerät entfernt, keine Anmeldung abgelehnt und dein Schlüssel nicht geändert."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Oculta este aviso solo en este dispositivo. No elimina ningún dispositivo, no rechaza un inicio de sesión ni cambia tu clave."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Piilottaa tämän varoituksen vain tältä laitteelta. Se ei poista laitetta, hylkää kirjautumista eikä vaihda avaintasi."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Masque cet avertissement uniquement sur cet appareil. Cela ne supprime aucun appareil, ne refuse aucune connexion et ne change pas votre clé."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nasconde questo avviso solo su questo dispositivo. Non rimuove alcun dispositivo, non rifiuta un accesso e non cambia la tua chiave."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Oculta este aviso apenas neste dispositivo. Isso não remove um dispositivo, não recusa um acesso nem altera sua chave."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скрывает это предупреждение только на этом устройстве. Оно не удаляет устройства, не отклоняет вход и не меняет ваш ключ."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu uyarıyı yalnızca bu cihazda gizler. Bir cihazı kaldırmaz, oturum açmayı reddetmez veya anahtarınızı değiştirmez."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅在此设备上隐藏此警告。它不会移除设备、拒绝登录或更改你的密钥。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅在此裝置上隱藏此警告。它不會移除裝置、拒絕登入或變更你的金鑰。"
-          }
-        }
-      }
-    },
-    "It’s removed from your devices and from every chat it can be removed from, and stops getting messages in those chats. A chat admin can remove it from any chat that still includes it. If this device was lost or stolen, whoever has it may still have your key. To use it again, sign in on it and link it anew." : {
-      "comment" : "Confirmation alert message when removing a linked device.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Es wird aus deinen Geräten und aus jedem Chat entfernt, aus dem es entfernt werden kann, und erhält in diesen Chats keine Nachrichten mehr. Ein Chat-Admin kann es aus allen übrigen Chats entfernen. Falls dieses Gerät verloren ging oder gestohlen wurde, hat die Person, die es besitzt, möglicherweise noch deinen Schlüssel. Um es wieder zu nutzen, melde dich darauf an und verknüpfe es erneut."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se eliminará de tus dispositivos y de cada chat del que pueda eliminarse, y dejará de recibir mensajes en esos chats. Un administrador del chat puede eliminarlo de cualquier chat en el que siga estando. Si perdiste o te robaron este dispositivo, quien lo tenga podría seguir teniendo tu clave. Para volver a usarlo, inicia sesión en él y vincúlalo de nuevo."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se poistetaan laitteistasi ja jokaisesta keskustelusta, josta se voidaan poistaa, eikä se enää saa viestejä niissä keskusteluissa. Keskustelun ylläpitäjä voi poistaa sen keskusteluista, joissa se vielä on. Jos tämä laite katosi tai varastettiin, sen haltijalla voi yhä olla avaimesi. Käyttääksesi sitä uudelleen kirjaudu sillä sisään ja linkitä se uudelleen."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il est supprimé de vos appareils et de chaque discussion dont il peut être retiré, et ne reçoit plus de messages dans ces discussions. Un administrateur peut le retirer des discussions qui l’incluent encore. Si cet appareil a été perdu ou volé, la personne qui le détient possède peut-être encore votre clé. Pour le réutiliser, reconnectez-vous dessus et associez-le à nouveau."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Viene rimosso dai tuoi dispositivi e da ogni chat da cui può essere rimosso, e smette di ricevere messaggi in quelle chat. Un amministratore può rimuoverlo dalle chat che lo includono ancora. Se questo dispositivo è stato smarrito o rubato, chi lo possiede potrebbe avere ancora la tua chiave. Per usarlo di nuovo, accedi su di esso e collegalo nuovamente."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ele é removido dos seus dispositivos e de todas as conversas de onde puder ser removido, deixando de receber mensagens nessas conversas. Um administrador pode removê-lo de qualquer conversa em que ainda esteja. Se este dispositivo foi perdido ou roubado, quem está com ele ainda pode ter sua chave. Para usá-lo novamente, entre nele e vincule-o de novo."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Оно будет удалено из списка ваших устройств и из всех чатов, откуда его можно удалить, и перестанет получать там сообщения. Администратор чата может удалить его из оставшихся чатов. Если это устройство было потеряно или украдено, у того, кто им владеет, всё ещё может быть ваш ключ. Чтобы использовать его снова, войдите на нём и привяжите заново."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cihazlarınızdan ve çıkarılabileceği tüm sohbetlerden kaldırılır ve bu sohbetlerde artık mesaj almaz. Bir sohbet yöneticisi hâlâ bulunduğu sohbetlerden onu çıkarabilir. Bu cihaz kaybolduysa veya çalındıysa, elinde bulunduran kişi anahtarınıza hâlâ sahip olabilir. Yeniden kullanmak için cihazda oturum açıp tekrar bağlayın."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "该设备将从你的设备列表以及所有可移除它的聊天中移除，并不再接收这些聊天的消息。聊天管理员可以从仍包含它的聊天中将其移除。如果此设备丢失或被盗，持有者可能仍拥有你的密钥。如需再次使用，请在该设备上登录并重新关联。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "該裝置將從你的裝置列表以及所有可移除它的聊天中移除，並不再接收這些聊天的訊息。聊天管理員可以從仍包含它的聊天中將其移除。如果此裝置遺失或遭竊，持有者可能仍擁有你的金鑰。若要再次使用，請在該裝置上登入並重新連結。"
-          }
-        }
-      }
-    },
-    "New sign-in to review" : {
-      "comment" : "Title for a single unrecognized sign-in alert banner or notification.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Neue Anmeldung prüfen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nuevo inicio de sesión por revisar"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Uusi kirjautuminen tarkistettavana"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nouvelle connexion à vérifier"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nuovo accesso da verificare"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Novo acesso para revisar"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Новый вход для проверки"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "İncelenecek yeni oturum açma"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有新的登录需要检查"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有新的登入需要檢查"
-          }
-        }
-      }
-    },
-    "Open White Noise to see what happened and what to do." : {
-      "comment" : "Neutral notification body for a key-compromise warning.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öffne White Noise, um zu sehen, was passiert ist und was zu tun ist."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre White Noise para ver qué ocurrió y qué hacer."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avaa White Noise nähdäksesi, mitä tapahtui ja mitä tehdä."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrez White Noise pour voir ce qui s’est passé et quoi faire."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri White Noise per vedere cos’è successo e cosa fare."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abra o White Noise para ver o que aconteceu e o que fazer."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Откройте White Noise, чтобы узнать, что произошло и что делать."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ne olduğunu ve ne yapmanız gerektiğini görmek için White Noise’u açın."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开 White Noise 查看发生了什么以及如何处理。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "開啟 White Noise 查看發生了什麼以及如何處理。"
-          }
-        }
-      }
-    },
-    "Review Devices" : {
-      "comment" : "Primary action in compromise warning sheet to open Devices.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Geräte prüfen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisar dispositivos"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tarkista laitteet"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vérifier les appareils"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Controlla dispositivi"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisar dispositivos"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверить устройства"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cihazları İncele"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检查设备"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "檢查裝置"
-          }
-        }
-      }
-    },
-    "Says it’s: %@" : {
-      "comment" : "Frames a sign-in's untrusted self-reported client name as a claim.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gibt sich aus als: %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dice ser: %@"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Väittää olevansa: %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se présente comme : %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dichiara di essere: %@"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diz ser: %@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Называет себя: %@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kendini şöyle tanıtıyor: %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自称：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自稱：%@"
-          }
-        }
-      }
-    },
-    "Security Warning" : {
-      "comment" : "Navigation title of the compromise warning sheet.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sicherheitswarnung"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de seguridad"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Turvavaroitus"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avertissement de sécurité"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avviso di sicurezza"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de segurança"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Предупреждение безопасности"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Güvenlik Uyarısı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        }
-      }
-    },
-    "Security check needed" : {
-      "comment" : "Neutral notification title and lock-screen placeholder for a key-compromise warning.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sicherheitsprüfung erforderlich"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisión de seguridad necesaria"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Turvatarkistus tarvitaan"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vérification de sécurité nécessaire"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Controllo di sicurezza necessario"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verificação de segurança necessária"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Требуется проверка безопасности"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Güvenlik kontrolü gerekli"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要进行安全检查"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要進行安全檢查"
-          }
-        }
-      }
-    },
-    "Security warning" : {
-      "comment" : "Accessibility label for the compromise warning badge on Settings → Devices.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sicherheitswarnung"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de seguridad"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Turvavaroitus"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avertissement de sécurité"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avviso di sicurezza"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de segurança"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Предупреждение безопасности"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Güvenlik uyarısı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        }
-      }
-    },
-    "Sign-in to review" : {
-      "comment" : "Generic lock-screen placeholder and badge accessibility label for an unrecognized sign-in.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anmeldung prüfen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inicio de sesión por revisar"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kirjautuminen tarkistettavana"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connexion à vérifier"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Accesso da verificare"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Acesso para revisar"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вход для проверки"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "İncelenecek oturum açma"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "登录待检查"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "登入待檢查"
-          }
-        }
-      }
-    },
-    "What to do" : {
-      "comment" : "Section heading for compromise warning recovery steps.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Was du tun solltest"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Qué hacer"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mitä tehdä"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Marche à suivre"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cosa fare"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "O que fazer"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Что делать"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ne yapmalısınız"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "应对步骤"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "因應步驟"
-          }
-        }
-      }
-    },
-    "Your key can sign in anywhere and can’t be changed or cancelled. White Noise keeps unknown devices out of your linked devices, but it can’t lock them out." : {
-      "comment" : "Compromise warning explainer stating key limitations honestly without claiming the account is secured or blocked.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit deinem Schlüssel kann man sich überall anmelden, und er kann weder geändert noch widerrufen werden. White Noise hält unbekannte Geräte aus deinen verknüpften Geräten fern, kann sie aber nicht aussperren."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tu clave puede iniciar sesión en cualquier lugar y no se puede cambiar ni cancelar. White Noise mantiene los dispositivos desconocidos fuera de tus dispositivos vinculados, pero no puede expulsarlos."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avaimellasi voi kirjautua minne tahansa, eikä sitä voi vaihtaa tai peruuttaa. White Noise pitää tuntemattomat laitteet poissa linkitetyistä laitteistasi, mutta ei voi sulkea niitä ulos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Votre clé peut se connecter n’importe où et ne peut être ni modifiée ni annulée. White Noise tient les appareils inconnus à l’écart de vos appareils associés, mais ne peut pas les empêcher de se connecter."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La tua chiave può accedere ovunque e non può essere cambiata o annullata. White Noise tiene i dispositivi sconosciuti fuori dai tuoi dispositivi collegati, ma non può impedirne l’accesso."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sua chave pode entrar em qualquer lugar e não pode ser alterada ou cancelada. O White Noise mantém dispositivos desconhecidos fora dos seus dispositivos vinculados, mas não pode impedi-los de entrar."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "С вашим ключом можно войти где угодно, и его нельзя изменить или отозвать. White Noise не добавляет неизвестные устройства в список связанных, но не может закрыть им доступ."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anahtarınız her yerde oturum açabilir ve değiştirilemez ya da iptal edilemez. White Noise bilinmeyen cihazları bağlı cihazlarınızın dışında tutar ancak erişimlerini kesemez."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的密钥可以在任何地方登录，且无法更改或撤销。White Noise 会将未知设备排除在你的已关联设备之外，但无法阻止其登录。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的金鑰可以在任何地方登入，且無法變更或撤銷。White Noise 會將未知裝置排除在你的已連結裝置之外，但無法阻止其登入。"
+            "value" : "你是唯一剩下的成員。請使用上方的「刪除本機副本」從此裝置移除此群組。"
           }
         }
       }

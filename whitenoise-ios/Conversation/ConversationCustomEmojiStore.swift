@@ -1,3 +1,4 @@
+import Foundation
 import UIKit
 import MarmotKit
 
@@ -28,18 +29,57 @@ final class ConversationCustomEmojiStore {
     }
 
     static let imageLimit = 128
+    static let totalCostLimitBytes = 8 * 1024 * 1024
+
+    nonisolated private final class CacheKey: NSObject {
+        let key: CustomEmojiImageKey
+
+        init(_ key: CustomEmojiImageKey) {
+            self.key = key
+        }
+
+        override var hash: Int { key.hashValue }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? CacheKey else { return false }
+            return key == other.key
+        }
+    }
+
+    private struct InlineInFlightKey: Hashable {
+        let imageKey: CustomEmojiImageKey
+        let scale: CGFloat
+        let policyRevision: String
+    }
+
+    private struct ReactionInFlightKey: Hashable {
+        let scope: CustomEmojiScope
+        let emoji: String
+        let reactionID: String
+        let pixelSize: Int
+        let scale: CGFloat
+        let policyRevision: String
+    }
 
     private let scopeProvider: @MainActor () -> CustomEmojiScope?
     private let loadData: LoadData
     private let decode: Decode
     private let resolveReaction: ResolveReaction
     private let lockdownMode: LockdownModeStore
+    private let notificationCenter: NotificationCenter
+    private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
 
     private var scope: CustomEmojiScope?
-    private var images: [CustomEmojiImageKey: UIImage] = [:]
-    private var imageOrder: [CustomEmojiImageKey] = []
+    private let images: NSCache<CacheKey, UIImage> = {
+        let cache = NSCache<CacheKey, UIImage>()
+        cache.countLimit = ConversationCustomEmojiStore.imageLimit
+        cache.totalCostLimit = ConversationCustomEmojiStore.totalCostLimitBytes
+        return cache
+    }()
     /// Policy revision at which a load failed; retried after the policy changes.
     private var failures: [CustomEmojiImageKey: String] = [:]
+    private let inFlightInline = ImageLoadPool<InlineInFlightKey, UIImage>()
+    private let inFlightReactions = ImageLoadPool<ReactionInFlightKey, ReactionImage>()
 
     init(
         scopeProvider: @escaping @MainActor () -> CustomEmojiScope?,
@@ -48,13 +88,30 @@ final class ConversationCustomEmojiStore {
             await MessageMediaThumbnailDecoder.image(data: data, maxPixelSize: pixelSize, scale: scale)
         },
         resolveReaction: @escaping ResolveReaction = { _, _ in nil },
-        lockdownMode: LockdownModeStore? = nil
+        lockdownMode: LockdownModeStore? = nil,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.scopeProvider = scopeProvider
         self.loadData = loadData
         self.decode = decode
         self.resolveReaction = resolveReaction
         self.lockdownMode = lockdownMode ?? .shared
+        self.notificationCenter = notificationCenter
+        backgroundObserver = notificationCenter.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.images.removeAllObjects()
+            }
+        }
+    }
+
+    nonisolated deinit {
+        if let backgroundObserver {
+            notificationCenter.removeObserver(backgroundObserver)
+        }
     }
 
     /// The scope images are currently shown under. Reading it from a view body
@@ -65,35 +122,29 @@ final class ConversationCustomEmojiStore {
     /// it was decoded under.
     func inlineImage(for item: MessageMediaAttachment, pixelSize: Int, scale: CGFloat,
                      policyRevision: String) async -> (key: CustomEmojiImageKey, image: UIImage)? {
-        guard lockdownMode.attachmentScope != .off,
+        guard !Task.isCancelled, lockdownMode.attachmentScope != .off,
               item.isImage, item.rejectionKind == nil, let reference = item.reference,
               let scope = syncedScope() else { return nil }
         let key = CustomEmojiImageKey(scope: scope, itemID: item.id, pixelSize: pixelSize)
-        if let cached = images[key] { return (key, cached) }
+        if let cached = images.object(forKey: CacheKey(key)) { return (key, cached) }
         guard failures[key] != policyRevision else { return nil }
-        var requested = item
-        requested.demand = .automatic
-        do {
-            let data = try await loadData(requested)
-            try Task.checkCancellation()
-            guard await MediaPlaintextHash.matches(data, expectedSha256: reference.plaintextSha256),
-                  let image = await decode(data, pixelSize, scale) else {
-                guard CustomEmojiImageKey.accepts(key, currentScope: scopeProvider()) else { return nil }
-                failures[key] = policyRevision
-                return nil
-            }
-            guard !Task.isCancelled, CustomEmojiImageKey.accepts(key, currentScope: scopeProvider()) else { return nil }
-            let sized = Self.sizedToPoints(image, pixelSize: pixelSize, scale: scale)
-            store(sized, for: key)
-            return (key, sized)
-        } catch is CancellationError {
-            return nil
-        } catch {
-            if CustomEmojiImageKey.accepts(key, currentScope: scopeProvider()) {
-                failures[key] = policyRevision
-            }
-            return nil
+
+        let inFlightKey = InlineInFlightKey(imageKey: key, scale: scale, policyRevision: policyRevision)
+        let image = try? await inFlightInline.value(for: inFlightKey) { [weak self] in
+            guard let self, self.canLoadInline(key) else { return nil }
+            var requested = item
+            requested.demand = .automatic
+            return await self.performInlineLoad(
+                requested: requested,
+                expectedSha256: reference.plaintextSha256,
+                key: key,
+                pixelSize: pixelSize,
+                scale: scale,
+                policyRevision: policyRevision
+            )
         }
+        guard let image, canLoadInline(key) else { return nil }
+        return (key, image)
     }
 
     /// The image for a `:shortcode:` reaction, read from that reaction
@@ -103,19 +154,31 @@ final class ConversationCustomEmojiStore {
     /// shortcode text.
     func reactionImage(emoji: String, reactionMessageIdHex: String?, pixelSize: Int, scale: CGFloat,
                        policyRevision: String) async -> ReactionImage? {
-        guard CustomEmojiShortcode(reactionContent: emoji) != nil, let scope = syncedScope() else { return nil }
+        guard !Task.isCancelled, CustomEmojiShortcode(reactionContent: emoji) != nil, let scope = syncedScope() else { return nil }
         guard let reactionID = reactionMessageIdHex, !reactionID.isEmpty else { return .noArtwork }
-        let artwork: CustomEmojiReactionArtwork?
-        do {
-            artwork = try await resolveReaction(emoji, reactionID)
-        } catch {
-            return nil
+
+        let inFlightKey = ReactionInFlightKey(
+            scope: scope,
+            emoji: emoji,
+            reactionID: reactionID,
+            pixelSize: pixelSize,
+            scale: scale,
+            policyRevision: policyRevision
+        )
+        let result = try? await inFlightReactions.value(for: inFlightKey) { [weak self] in
+            guard let self, self.scopeProvider() == scope else { return nil }
+            return await self.performReactionLoad(
+                scope: scope,
+                emoji: emoji,
+                reactionID: reactionID,
+                pixelSize: pixelSize,
+                scale: scale,
+                policyRevision: policyRevision
+            )
         }
-        guard !Task.isCancelled, scopeProvider() == scope else { return nil }
-        guard let artwork else { return .noArtwork }
-        guard let loaded = await inlineImage(for: artwork.attachment, pixelSize: pixelSize, scale: scale,
-                                             policyRevision: policyRevision) else { return nil }
-        return .image(key: loaded.key, image: loaded.image)
+        guard let result, !Task.isCancelled, scopeProvider() == scope else { return nil }
+        if case .image = result, lockdownMode.attachmentScope == .off { return nil }
+        return result
     }
 
     /// Sets the image scale so its longest side spans the requested point
@@ -131,25 +194,86 @@ final class ConversationCustomEmojiStore {
 
     // MARK: Private
 
-    /// Drops every cached image and failure when the scope changes.
+    private func canLoadInline(_ key: CustomEmojiImageKey) -> Bool {
+        !Task.isCancelled && lockdownMode.attachmentScope != .off && CustomEmojiImageKey.accepts(key, currentScope: scopeProvider())
+    }
+
+    private func performInlineLoad(
+        requested: MessageMediaAttachment,
+        expectedSha256: String,
+        key: CustomEmojiImageKey,
+        pixelSize: Int,
+        scale: CGFloat,
+        policyRevision: String
+    ) async -> UIImage? {
+        do {
+            let data = try await loadData(requested)
+            guard canLoadInline(key) else { return nil }
+            guard await MediaPlaintextHash.matches(data, expectedSha256: expectedSha256),
+                  canLoadInline(key),
+                  let image = await decode(data, pixelSize, scale) else {
+                guard canLoadInline(key) else { return nil }
+                failures[key] = policyRevision
+                return nil
+            }
+            guard canLoadInline(key) else { return nil }
+            let sized = Self.sizedToPoints(image, pixelSize: pixelSize, scale: scale)
+            store(sized, for: key)
+            return sized
+        } catch is CancellationError {
+            return nil
+        } catch {
+            if canLoadInline(key) {
+                failures[key] = policyRevision
+            }
+            return nil
+        }
+    }
+
+    private func performReactionLoad(
+        scope: CustomEmojiScope,
+        emoji: String,
+        reactionID: String,
+        pixelSize: Int,
+        scale: CGFloat,
+        policyRevision: String
+    ) async -> ReactionImage? {
+        let artwork: CustomEmojiReactionArtwork?
+        do {
+            artwork = try await resolveReaction(emoji, reactionID)
+        } catch {
+            return nil
+        }
+        guard !Task.isCancelled, scopeProvider() == scope else { return nil }
+        guard let artwork else { return .noArtwork }
+        guard let loaded = await inlineImage(
+            for: artwork.attachment,
+            pixelSize: pixelSize,
+            scale: scale,
+            policyRevision: policyRevision
+        ) else { return nil }
+        return .image(key: loaded.key, image: loaded.image)
+    }
+
+    /// Drops every cached image, failure, and in-flight load when the scope changes.
     private func syncedScope() -> CustomEmojiScope? {
         let current = scopeProvider()
         if current != scope {
-            images.removeAll()
-            imageOrder.removeAll()
+            images.removeAllObjects()
             failures.removeAll()
+            inFlightInline.cancelAll()
+            inFlightReactions.cancelAll()
             scope = current
         }
         return current
     }
 
     private func store(_ image: UIImage, for key: CustomEmojiImageKey) {
-        if images.updateValue(image, forKey: key) == nil {
-            imageOrder.append(key)
-        }
+        images.setObject(
+            image,
+            forKey: CacheKey(key),
+            cost: DecodedImageCost.decodedBitmapByteCost(for: image)
+        )
         failures[key] = nil
-        while imageOrder.count > Self.imageLimit {
-            images[imageOrder.removeFirst()] = nil
-        }
     }
 }

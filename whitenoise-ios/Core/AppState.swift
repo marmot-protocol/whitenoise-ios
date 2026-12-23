@@ -1594,6 +1594,7 @@ final class AppState {
             pendingWipeReport = nil
             navigation.clearPendingProfile()
             navigation.clearPendingChat()
+            navigation.clearPendingDevicesRoute()
             accountUnreadStore.pruneToCurrentAccounts([])
             scheduleApplicationBadgeSynchronization()
             developerMode = false
