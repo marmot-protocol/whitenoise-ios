@@ -48,11 +48,17 @@ nonisolated final class BoundedFormatterCache<Key: Hashable & Sendable, Formatte
     }
 }
 
+extension Locale {
+    nonisolated var formatterSnapshot: Locale {
+        self == .autoupdatingCurrent ? .current : self
+    }
+}
+
 nonisolated enum RelativeDateLabel {
     private static let formatters = BoundedFormatterCache<Locale, RelativeDateTimeFormatter>()
 
     static func text(for date: Date, relativeTo now: Date, locale: Locale) -> String {
-        let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+        let locale = locale.formatterSnapshot
         return formatters.withFormatter(for: locale) {
             let formatter = RelativeDateTimeFormatter()
             formatter.locale = locale

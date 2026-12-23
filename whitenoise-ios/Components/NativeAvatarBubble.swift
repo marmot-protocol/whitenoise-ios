@@ -280,8 +280,8 @@ struct NativeAvatarBubble: View {
         cache: NativeAvatarImageCache? = nil,
         requestsAssets: Bool = true,
         requestAssets: (String, [String]) async throws -> [AvatarAssetFfi],
-        readAssets: (String, [String], UInt64) async throws -> [AvatarBytesFfi],
-        decodeImage: (Data, Int) async -> UIImage? = { data, maxPixelSize in
+        readAssets: @escaping @MainActor (String, [String], UInt64) async throws -> [AvatarBytesFfi],
+        decodeImage: @escaping @MainActor (Data, Int) async -> UIImage? = { data, maxPixelSize in
             await RemoteImageDecoder.downsampledImage(from: data, maxPixelSize: maxPixelSize, scale: 1)
         },
         isCurrent: () -> Bool = { true }
@@ -310,15 +310,18 @@ struct NativeAvatarBubble: View {
         generation: Int,
         maxPixelSize: Int,
         cache: NativeAvatarImageCache? = nil,
+        ownerAccountIdHex: String? = nil,
+        isManuallyRevealed: Bool = false,
         requestsAssets: Bool = true,
         requestAssets: (String, [String]) async throws -> [AvatarAssetFfi],
-        readAssets: (String, [String], UInt64) async throws -> [AvatarBytesFfi],
-        decodeImage: (Data, Int) async -> UIImage? = { data, maxPixelSize in
+        readAssets: @escaping @MainActor (String, [String], UInt64) async throws -> [AvatarBytesFfi],
+        decodeImage: @escaping @MainActor (Data, Int) async -> UIImage? = { data, maxPixelSize in
             await RemoteImageDecoder.downsampledImage(from: data, maxPixelSize: maxPixelSize, scale: 1)
         },
         isCurrent: () -> Bool = { true }
     ) async throws -> (result: LoadResult?, latestAsset: AvatarAssetFfi) {
         let cache = cache ?? .shared
+        guard !Task.isCancelled, cache.allowsLoading(), isCurrent() else { return (nil, asset) }
         if asset.availability == .ready,
            let reference = asset.reference,
            let image = cache.image(
@@ -335,7 +338,7 @@ struct NativeAvatarBubble: View {
             // Register visible demand only. Acquisition completes through projection updates.
             let assets = try await requestAssets(account, [asset.target])
             try Task.checkCancellation()
-            guard isCurrent(), let first = assets.first else { return (nil, available) }
+            guard cache.allowsLoading(), isCurrent(), let first = assets.first else { return (nil, available) }
             available = first
         }
         guard available.availability == .ready || available.availability == .stale,
@@ -350,21 +353,26 @@ struct NativeAvatarBubble: View {
         ) {
             return (LoadResult(reference: reference, revision: available.contentRevision, image: image), available)
         }
-        let bytes = try await readAssets(account, [reference], 16 * 1024 * 1024)
-        try Task.checkCancellation()
-        guard let result = bytes.first, !result.deferred, !result.bytes.isEmpty else { return (nil, available) }
-        let image = await decodeImage(result.bytes, maxPixelSize)
-        try Task.checkCancellation()
-        guard isCurrent(), let image else { return (nil, available) }
-        cache.insert(
-            image,
+        let resolved = try await cache.load(
             account: account,
             generation: generation,
-            reference: result.reference,
-            revision: result.contentRevision,
-            maxPixelSize: maxPixelSize
-        )
-        return (LoadResult(reference: result.reference, revision: result.contentRevision, image: image), available)
+            reference: reference,
+            revision: available.contentRevision,
+            maxPixelSize: maxPixelSize,
+            ownerAccountIdHex: ownerAccountIdHex,
+            isManuallyRevealed: isManuallyRevealed,
+            isCurrent: isCurrent
+        ) {
+            let bytes = try await readAssets(account, [reference], 16 * 1024 * 1024)
+            try Task.checkCancellation()
+            guard cache.allowsLoading(), let result = bytes.first, !result.deferred, !result.bytes.isEmpty else { return nil }
+            let image = await decodeImage(result.bytes, maxPixelSize)
+            try Task.checkCancellation()
+            guard let image else { return nil }
+            return LoadResult(reference: result.reference, revision: result.contentRevision, image: image)
+        }
+        try Task.checkCancellation()
+        return (isCurrent() ? resolved : nil, available)
     }
 
     @inline(never)
@@ -374,6 +382,7 @@ struct NativeAvatarBubble: View {
         generation: Int,
         maxPixelSize: Int,
         cache: NativeAvatarImageCache? = nil,
+        ownerAccountIdHex: String? = nil,
         allowsAvatar: Bool,
         requestsAssets: Bool,
         isManuallyRevealed: Bool,
@@ -383,8 +392,8 @@ struct NativeAvatarBubble: View {
         isPolicyReconciled: () -> Bool,
         isOnline: () -> Bool,
         requestAssets: (String, [String]) async throws -> [AvatarAssetFfi],
-        readAssets: (String, [String], UInt64) async throws -> [AvatarBytesFfi],
-        decodeImage: (Data, Int) async -> UIImage? = { data, maxPixelSize in
+        readAssets: @escaping @MainActor (String, [String], UInt64) async throws -> [AvatarBytesFfi],
+        decodeImage: @escaping @MainActor (Data, Int) async -> UIImage? = { data, maxPixelSize in
             await RemoteImageDecoder.downsampledImage(from: data, maxPixelSize: maxPixelSize, scale: 1)
         },
         fetchFallback: () async throws -> LoadResult?
@@ -397,6 +406,8 @@ struct NativeAvatarBubble: View {
                 generation: generation,
                 maxPixelSize: maxPixelSize,
                 cache: cache,
+                ownerAccountIdHex: ownerAccountIdHex,
+                isManuallyRevealed: isManuallyRevealed,
                 requestsAssets: requestsAssets,
                 requestAssets: requestAssets,
                 readAssets: readAssets,
@@ -441,6 +452,7 @@ struct NativeAvatarBubble: View {
                 account: account,
                 generation: current.generation,
                 maxPixelSize: current.maxPixelSize,
+                ownerAccountIdHex: current.ownerAccountIdHex,
                 allowsAvatar: current.allowsAvatar,
                 requestsAssets: current.requestsAssets,
                 isManuallyRevealed: current.isManuallyRevealed,
@@ -453,9 +465,27 @@ struct NativeAvatarBubble: View {
                     let client = try appState.currentMarmotClient()
                     return try await client.marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
                 },
-                readAssets: { accountRef, references, maxBytes in
+                readAssets: { [appState, lockdownMode] accountRef, references, maxBytes in
+                    // The first row can disappear while another waiter still needs these bytes.
+                    // Check the shared scope and permission independently of that row's lifetime.
+                    @MainActor func canRead() -> Bool {
+                        !Task.isCancelled && appState.activeAccountRef == accountRef &&
+                            appState.runtimeGeneration == current.generation &&
+                            appState.canUseRuntimeForLocalForegroundWork &&
+                            !appState.isErasingAppData && !AvatarCacheErasure.isInProgress &&
+                            AvatarCacheErasure.generation == current.erasureGeneration &&
+                            lockdownMode.allowsAvatar(
+                                viewerAccountKey: accountRef,
+                                viewerAccountIdHex: appState.activeAccount?.accountIdHex,
+                                ownerAccountIdHex: current.ownerAccountIdHex,
+                                isManuallyRevealed: current.isManuallyRevealed
+                            )
+                    }
+                    guard canRead() else { throw CancellationError() }
                     let client = try appState.currentMarmotClient()
-                    return try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
+                    let bytes = try await client.marmot.readAvatarAssets(accountRef: accountRef, references: references, maxBytes: maxBytes)
+                    guard canRead() else { throw CancellationError() }
+                    return bytes
                 },
                 fetchFallback: {
                     try await fetchFallbackAvatar(
@@ -465,7 +495,9 @@ struct NativeAvatarBubble: View {
                     )
                 }
             )
-            if let resolved {
+            if let resolved, !Task.isCancelled, request == current,
+               rendered?.request != current || rendered?.reference != resolved.reference
+                || rendered?.revision != resolved.revision || rendered?.image !== resolved.image {
                 rendered = Rendered(
                     request: current,
                     reference: resolved.reference,

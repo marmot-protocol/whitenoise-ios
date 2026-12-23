@@ -61,7 +61,7 @@ nonisolated enum DonatePresentation {
         locale: Locale = .autoupdatingCurrent
     ) -> String {
         let wholeDollars = cents.isMultiple(of: 100)
-        let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+        let locale = locale.formatterSnapshot
         let key = AmountFormatterKey(
             locale: locale,
             wholeDollars: wholeDollars

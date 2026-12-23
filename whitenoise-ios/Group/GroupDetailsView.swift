@@ -1150,8 +1150,7 @@ struct GroupDetailsView: View {
                 } else if let leaveFooter = GroupManagementPresentation.leaveFooter(
                     state: viewModel.managementState,
                     fallbackIsLastAdmin: viewModel.isLastAdmin,
-                    otherMemberCount: viewModel.otherActiveMemberCount,
-                    isArchived: viewModel.group.archived
+                    otherMemberCount: viewModel.otherActiveMemberCount
                 ), viewModel.isActiveParticipant {
                     Text(leaveFooter)
                 } else if viewModel.isGroupDisbanded {
@@ -1202,7 +1201,7 @@ struct GroupDetailsView: View {
                     Text(GroupManagementPresentation.leavingGroupComposerMessage)
                         .foregroundStyle(.secondary)
                 }
-            } else if viewModel.isActiveParticipant {
+            } else if viewModel.isActiveParticipant && !canDeleteSoloGroup {
                 Button(role: .destructive) {
                     model.pendingConfirmation = .leave
                 } label: {
@@ -1290,6 +1289,17 @@ struct GroupDetailsView: View {
     private var canSelfDemoteAction: Bool {
         if GroupManagementPresentation.canSelfDemote(state: viewModel.managementState) { return true }
         return viewModel.managementState == nil && isAdmin && !viewModel.isLastAdmin
+    }
+
+    private var canDeleteSoloGroup: Bool {
+        GroupManagementPresentation.canDeleteSoloGroup(
+            state: viewModel.managementState,
+            fallbackIsLastAdmin: viewModel.isLastAdmin,
+            isActiveParticipant: viewModel.isActiveParticipant,
+            departureStatus: viewModel.departureStatus,
+            isDisbanding: viewModel.isGroupDisbanding,
+            otherMemberCount: viewModel.otherActiveMemberCount
+        )
     }
 
     private func copyableDeveloperValueRow(title key: String.LocalizationValue, value: String) -> some View {

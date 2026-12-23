@@ -61,7 +61,7 @@ nonisolated enum SharedMediaLibraryPresentation {
         let calendar = calendar == .autoupdatingCurrent ? Calendar.current : calendar
         let formatterKey = MonthFormatterKey(
             calendar: calendar,
-            locale: locale == .autoupdatingCurrent ? .current : locale
+            locale: locale.formatterSnapshot
         )
         var sections: [MonthSection] = []
         var previousKey: String?
@@ -118,7 +118,7 @@ nonisolated enum SharedMediaLibraryPresentation {
             || (kind == MessageSemantics.kindComment && MessageSemantics.isChatActivity(kind: kind, tags: tags))
     }
 
-    struct LinkItem: Identifiable, Equatable {
+    struct LinkItem: Identifiable, Equatable, Sendable {
         let id: String
         let messageIdHex: String
         let urlString: String

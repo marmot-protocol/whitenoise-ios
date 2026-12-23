@@ -4297,6 +4297,7 @@ struct ConversationView: View {
             for byte in draft.utf8 where byte == 0x40 {
                 atCount += 1
             }
+            // Each @ may gain a 63-character npub when mentions are expanded.
             if atCount <= (ContentSanitizer.maxMessageLength - utf8Count) / 63 {
                 if composer.textOverage != nil {
                     composer.textOverage = nil
@@ -6635,6 +6636,10 @@ final class TimelineVisibilityStore {
 @Observable
 @MainActor
 private final class TimelinePositionRequest {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     var generation = 0
 }
 

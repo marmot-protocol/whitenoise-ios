@@ -395,20 +395,29 @@ struct MessageMediaGalleryTests {
         #expect(MessageMediaFullscreenPresentation.fullscreenMaxPixelSize(forLongestScreenEdge: 100.4) == 201)
     }
 
-    @Test func thumbnailCacheRetainsSourceDataForFullscreenReuse() async throws {
+    @Test func matchingTimelineThumbnailsRetainSourceDataForSharedMedia() async throws {
         let data = imageData()
         let itemID = "cache-warm-image-\(UUID().uuidString)"
+        let scale: CGFloat = 3
+        let gallerySize = MessageMediaThumbnailPresentation.sharedMediaPixelSize(scale: scale)
         let decoded = try #require(await MessageMediaThumbnailDecoder.image(
             data: data,
-            maxPixelSize: 32,
-            scale: 1
+            maxPixelSize: gallerySize,
+            scale: scale
         ))
 
-        MessageMediaThumbnailDecoder.store(decoded, sourceData: data, for: itemID, maxPixelSize: 32)
+        func source(for size: Int, needsSourceData: Bool = false) -> Data? {
+            MessageMediaThumbnailPresentation.cachedSource(
+                data, maxPixelSize: size, scale: scale, needsSourceData: needsSourceData
+            )
+        }
+        MessageMediaThumbnailDecoder.store(decoded, sourceData: source(for: gallerySize), for: itemID, maxPixelSize: gallerySize)
 
-        let cached = try #require(MessageMediaThumbnailDecoder.cachedThumbnail(for: itemID, maxPixelSize: 32))
+        let cached = try #require(MessageMediaThumbnailDecoder.cachedThumbnail(for: itemID, maxPixelSize: gallerySize))
         #expect(cached.sourceData == data)
         #expect(cached.image.size.width > 0)
+        #expect(source(for: gallerySize / 2) == nil)
+        #expect(source(for: gallerySize / 2, needsSourceData: true) == data)
     }
 
     private func attachment(

@@ -374,7 +374,7 @@ private struct ChatRowLine: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout AnyLayout.Cache) {
-        guard let line = measure(proposal.width, subviews: subviews) else {
+        guard let line = measure(bounds.width, subviews: subviews) else {
             stack.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &cache)
             return
         }

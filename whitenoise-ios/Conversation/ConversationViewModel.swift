@@ -1568,6 +1568,28 @@ final class ConversationViewModel {
         await stopLiveSubscriptions()
     }
 
+    /// Applies an authoritative management state read after a refused local delete
+    /// so Group Info immediately drops stale solo-group affordances even before a
+    /// full details snapshot finishes reloading.
+    func applyAuthoritativeManagementState(_ state: GroupManagementStateFfi) {
+        managementState = state
+        leaveRequestPending = state.leaveRequestPending
+        var updatedGroup = group
+        updatedGroup.leaveRequestPending = state.leaveRequestPending
+        updatedGroup.leaveRequestedAtMs = state.leaveRequestedAtMs
+        updatedGroup.disbanding = state.disbanding
+        updatedGroup.disbanded = state.lifecycleState == .disbanded
+        updatedGroup.disbandRequest = state.disbandRequest
+        updatedGroup.unrecoverable = updatedGroup.unrecoverable || state.lifecycleState == .unrecoverable
+        group = updatedGroup
+        let liveMemberIds = Set(state.memberActions.map { $0.memberIdHex.lowercased() })
+        let cachedDetailIds = Set(groupMemberDetails.map { $0.memberIdHex.lowercased() })
+        if liveMemberIds.isEmpty || cachedDetailIds != liveMemberIds {
+            groupMemberDetails = []
+            members = []
+        }
+    }
+
     func markLeaveRequested() {
         leaveRequestPending = true
         var updatedGroup = group
