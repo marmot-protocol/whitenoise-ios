@@ -719,8 +719,7 @@ final class GroupDetailsViewModel {
             actionError = GroupManagementPresentation.leaveFooter(
                 state: conversation.managementState,
                 fallbackIsLastAdmin: conversation.isLastAdmin,
-                otherMemberCount: conversation.otherActiveMemberCount,
-                isArchived: conversation.group.archived
+                otherMemberCount: conversation.otherActiveMemberCount
             )
             return
         }
@@ -934,24 +933,82 @@ final class GroupDetailsViewModel {
             actionError = GroupManagementPresentation.leavingGroupComposerMessage
             return
         }
-        guard !conversation.canSendMessages else {
-            actionError = L10n.string("Leave this group before deleting the local copy.")
+        guard !conversation.isGroupDisbanding else {
+            actionError = GroupManagementPresentation.disbandingComposerMessage
             return
+        }
+        let requiresSoloVerification = conversation.canSendMessages
+            || (
+                conversation.isActiveParticipant
+                    && !conversation.isGroupDisbanded
+                    && !conversation.isGroupReinitialized
+                    && !conversation.isGroupUnrecoverable
+                    && !conversation.group.pendingConfirmation
+            )
+        if requiresSoloVerification {
+            guard GroupManagementPresentation.canDeleteSoloGroup(
+                state: conversation.managementState,
+                fallbackIsLastAdmin: conversation.isLastAdmin,
+                isActiveParticipant: conversation.isActiveParticipant,
+                departureStatus: conversation.departureStatus,
+                isDisbanding: conversation.isGroupDisbanding,
+                otherMemberCount: conversation.otherActiveMemberCount
+            ) else {
+                actionError = L10n.string("Leave this group before deleting the local copy.")
+                return
+            }
         }
         guard !membershipActionInFlight else { return }
         let groupIdHex = conversation.group.groupIdHex
+        let runtimeGeneration = appState.runtimeGeneration
         membershipActionInFlight = true
         var preparedForRemoval = false
         defer { membershipActionInFlight = false }
         do {
             await conversation.prepareForLocalGroupRemoval()
             preparedForRemoval = true
+            guard appState.activeAccountRef == accountRef,
+                  appState.runtimeGeneration == runtimeGeneration
+            else {
+                if appState.activeAccountRef == accountRef {
+                    await conversation.start()
+                }
+                return
+            }
+            if requiresSoloVerification {
+                // Re-read authoritative membership after draining conversation
+                // subscriptions to narrow the host-side TOCTOU window as far as
+                // possible. MDK's `deleteGroupLocal` currently carries no atomic
+                // solo-membership precondition.
+                let liveState = try await marmotCalls.groupManagementState(appState, accountRef, groupIdHex)
+                guard appState.activeAccountRef == accountRef,
+                      appState.runtimeGeneration == runtimeGeneration
+                else {
+                    if appState.activeAccountRef == accountRef {
+                        await conversation.start()
+                    }
+                    return
+                }
+                if let refusal = GroupManagementPresentation.activeLocalDeleteRefusalMessage(
+                    liveState: liveState
+                ) {
+                    conversation.applyAuthoritativeManagementState(liveState)
+                    await conversation.start()
+                    await refreshAfterFailedMutation(using: appState)
+                    actionError = refusal
+                    return
+                }
+            }
             _ = try await marmotCalls.deleteGroupLocal(appState, accountRef, groupIdHex)
             appState.attachmentPolicyBridge.refreshContactsIfChanged()
+            // Once deletion has committed, complete UI dismissal for the same
+            // owning account even if a runtime resume advanced runtimeGeneration.
+            guard appState.activeAccountRef == accountRef else { return }
             Haptics.warning()
             dismiss()
             onGroupDeleted(groupIdHex)
         } catch {
+            guard appState.activeAccountRef == accountRef else { return }
             if preparedForRemoval {
                 await conversation.start()
             }
@@ -1022,8 +1079,7 @@ final class GroupDetailsViewModel {
             ) {
                 return GroupManagementPresentation.soloLeaveGuidance(
                     state: conversation?.managementState,
-                    inGroupDetails: true,
-                    isArchived: conversation?.group.archived ?? false
+                    inGroupDetails: true
                 )
             }
             return L10n.string("Make another member an admin before removing the last admin.")
