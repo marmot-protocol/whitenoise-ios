@@ -275,7 +275,7 @@ enum MarkdownMessageBuilder {
     /// schemes; explicit `[label](dest)` destinations arrive unfiltered, so
     /// this allowlist is the render-side gate against javascript:/data:/file:.
     private static let allowedLinkSchemes: Set<String> = [
-        "http", "https", "mailto", "tel",
+        "http", "https", "ws", "wss", "mailto", "tel",
         "marmot", "marmot-staging",
         "whitenoise", "whitenoise-staging",
         "nostr",
@@ -401,19 +401,34 @@ enum MarkdownMessageBuilder {
 
     /// Resolves MDK's single link-safety verdict (`MarkdownLinkVerdictFfi`) into
     /// a tappable URL, or `nil` when MDK judged the link inert. Preserves the
-    /// app's own staging interop scheme (`marmot-staging:`) when MDK returns
-    /// `.inert` for an unlisted app scheme.
-    static func allowedLinkURL(verdict: MarkdownLinkVerdictFfi, fallbackDest: String? = nil) -> URL? {
+    /// app's own staging interop scheme (`marmot-staging:`) and valid WebSocket
+    /// relay URLs (`ws://`, `wss://`) classified as `.web` while MDK returns
+    /// `.inert` for them.
+    static func allowedLinkURL(
+        verdict: MarkdownLinkVerdictFfi,
+        fallbackDest: String? = nil,
+        classification: MarkdownLinkDestinationKindFfi? = nil
+    ) -> URL? {
         switch verdict {
         case .inert:
-            if let fallbackDest,
-               let url = allowedLinkURL(fallbackDest),
-               DeepLink.isKnownInteropScheme(url.scheme) {
+            guard let fallbackDest, let url = allowedLinkURL(fallbackDest) else { return nil }
+            if DeepLink.isKnownInteropScheme(url.scheme) {
+                if let classification,
+                   classification == .dangerous || classification == .sensitive || classification == .relative {
+                    return nil
+                }
+                return url
+            }
+            if classification == .web, MessageLinkPolicy.isWebSocketScheme(url.scheme) {
                 return url
             }
             return nil
         case .inApp(let url), .external(let url, _, _):
-            return URL(string: url)
+            guard let parsed = URL(string: url) else { return nil }
+            if MessageLinkPolicy.isWebSocketScheme(parsed.scheme) {
+                return MessageLinkPolicy.isValidWebSocketURL(parsed) ? parsed : nil
+            }
+            return parsed
         }
     }
 
@@ -488,6 +503,9 @@ enum MarkdownMessageBuilder {
     /// children render as plain text) for anything refused or unparseable.
     static func allowedLinkURL(_ raw: String, classification: MarkdownLinkDestinationKindFfi) -> URL? {
         guard let url = allowedLinkURL(raw) else { return nil }
+        if MessageLinkPolicy.isWebSocketScheme(url.scheme) {
+            return classification == .web ? url : nil
+        }
         switch classification {
         case .web, .contact, .app, .nostr:
             return url
@@ -501,14 +519,18 @@ enum MarkdownMessageBuilder {
     /// Render-side scheme gate for link destinations. Returns nil (no link,
     /// children render as plain text) for disallowed or unparseable URLs.
     static func allowedLinkURL(_ raw: String) -> URL? {
-        let trimmed = boundedTextRun(raw, maxCharacters: ContentSanitizer.maxImageURLLength).text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let run = boundedTextRun(raw, maxCharacters: ContentSanitizer.maxImageURLLength)
+        let trimmed = run.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(),
-              allowedLinkSchemes.contains(scheme)
+              allowedLinkSchemes.contains(scheme),
+              let url = components.url
         else { return nil }
-        return components.url
+        if MessageLinkPolicy.isWebSocketScheme(scheme) {
+            guard !run.isTruncated, MessageLinkPolicy.isValidWebSocketURL(url) else { return nil }
+        }
+        return url
     }
 
     // MARK: - Block walk
@@ -819,9 +841,10 @@ enum MarkdownMessageBuilder {
                 nested.strikethrough = true
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted
 
-            case .link(let dest, _, let children, _, let verdict):
+            case .link(let dest, _, let children, let classification, let verdict):
                 var nested = context
-                if context.link == nil, let url = allowedLinkURL(verdict: verdict, fallbackDest: dest) {
+                if context.link == nil,
+                   let url = allowedLinkURL(verdict: verdict, fallbackDest: dest, classification: classification) {
                     nested.link = url
                 }
                 emitted = walkInlines(children, into: &out, context: nested, budget: &budget, depth: depth + 1) || emitted
@@ -830,8 +853,15 @@ enum MarkdownMessageBuilder {
                 emitted = appendImage(dest: dest, classification: classification, alt: alt, to: &out, context: context,
                                       budget: &budget, depth: depth) || emitted
 
-            case .autolink(let url, _, _, let verdict):
-                emitted = appendAutolink(url, verdict: verdict, to: &out, context: context, budget: &budget) || emitted
+            case .autolink(let url, _, let classification, let verdict):
+                emitted = appendAutolink(
+                    url,
+                    classification: classification,
+                    verdict: verdict,
+                    to: &out,
+                    context: context,
+                    budget: &budget
+                ) || emitted
 
             case .nostrMention(let entity):
                 emitted = appendNostrEntity(entity, prefix: "@", to: &out, context: context, budget: &budget) || emitted
@@ -874,6 +904,7 @@ enum MarkdownMessageBuilder {
     @discardableResult
     private static func appendAutolink(
         _ url: String,
+        classification: MarkdownLinkDestinationKindFfi,
         verdict: MarkdownLinkVerdictFfi,
         to out: inout AttributedString,
         context: InlineContext,
@@ -881,7 +912,7 @@ enum MarkdownMessageBuilder {
     ) -> Bool {
         var nested = context
         if context.link == nil {
-            nested.link = allowedLinkURL(verdict: verdict)
+            nested.link = allowedLinkURL(verdict: verdict, fallbackDest: url, classification: classification)
         }
         return append(url, to: &out, context: nested, budget: &budget)
     }

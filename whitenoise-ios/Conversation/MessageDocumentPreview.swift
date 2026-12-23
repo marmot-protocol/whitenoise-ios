@@ -393,6 +393,7 @@ private struct DocumentPDFView: UIViewRepresentable {
 
 private struct DocumentExternalLink: Identifiable, Equatable {
     let url: URL
+    var allowsExternalOpen = true
     var id: String { url.absoluteString }
 }
 
@@ -689,12 +690,18 @@ private struct DocumentTextView: UIViewRepresentable {
             defaultAction: UIAction
         ) -> UITextItem.MenuConfiguration? {
             guard case .link(let url) = textItem.content else { return nil }
-            guard MessageLinkPolicy.action(for: url) != .blocked else { return nil }
-            var actions: [UIAction] = [
-                UIAction(title: L10n.string("Open"), image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
-                    self?.onLinkTap(url)
-                },
-            ]
+            let action = MessageLinkPolicy.action(for: url)
+            guard action != .blocked else { return nil }
+            var actions: [UIAction] = []
+            if case .copyOnly = action {
+                // Copy-only links (such as ws:// and wss://) have no external handler.
+            } else {
+                actions.append(
+                    UIAction(title: L10n.string("Open"), image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
+                        self?.onLinkTap(url)
+                    }
+                )
+            }
             if MessageLinkPolicy.copyText(for: url) != nil {
                 actions.append(
                     UIAction(title: L10n.string("Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
@@ -702,6 +709,7 @@ private struct DocumentTextView: UIViewRepresentable {
                     }
                 )
             }
+            guard !actions.isEmpty else { return nil }
             // Explicit preview: nil prevents UIKit from fetching the external URL on long-press.
             return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: actions))
         }
@@ -786,10 +794,10 @@ struct MessageDocumentPreviewSheet: View {
             .sheet(item: $pendingExternalLink) { link in
                 MessageLinkActionSheet(
                     url: link.url,
-                    onOpen: {
+                    onOpen: link.allowsExternalOpen ? {
                         pendingExternalLink = nil
                         openURL(link.url)
-                    },
+                    } : nil,
                     onCopy: {
                         pendingExternalLink = nil
                         copyLink(link.url)
@@ -819,7 +827,9 @@ struct MessageDocumentPreviewSheet: View {
             dismiss()
             appState.presentChat(groupIdHex: groupIdHex)
         case .confirmExternal(let external):
-            pendingExternalLink = DocumentExternalLink(url: external)
+            pendingExternalLink = DocumentExternalLink(url: external, allowsExternalOpen: true)
+        case .copyOnly(let copyable):
+            pendingExternalLink = DocumentExternalLink(url: copyable, allowsExternalOpen: false)
         case .blocked:
             break
         }

@@ -83,6 +83,54 @@ struct MessageLinkCopyTests {
 
         #expect(MessageLinkPolicy.copyText(for: try url("ftp://host/x")) == nil)
         #expect(MessageLinkPolicy.copyText(for: try url("https://example.com")) == "https://example.com")
+        #expect(MessageLinkPolicy.copyText(for: try url("wss://")) == nil)
+        #expect(MessageLinkPolicy.copyText(for: try url("ws:relay.example.com")) == nil)
+    }
+
+    @Test func webSocketRelayLinksCopyCompleteURLIncludingSchemeAndExposeVoiceOverAction() throws {
+        let text = try paragraph([
+            .text(content: "Use "),
+            .autolink(url: "wss://relay.example.com/inbox", kind: .uri, classification: .web, verdict: .inert),
+            .text(content: " or "),
+            .link(
+                dest: "ws://localhost:8080/ws?v=1",
+                title: nil,
+                children: [.text(content: "local relay")],
+                classification: .web,
+                verdict: .inert
+            ),
+        ])
+
+        let segments = MessageLinkSegment.segments(of: text)
+        #expect(segments.map { String($0.text.characters) } == [
+            "Use ",
+            "wss://relay.example.com/inbox",
+            " or ",
+            "local relay",
+        ])
+        #expect(segments.map(\.target?.copyText) == [
+            nil,
+            "wss://relay.example.com/inbox",
+            nil,
+            "ws://localhost:8080/ws?v=1",
+        ])
+
+        let actions = MessageLinkCopyAccessibilityAction.actions(in: [.paragraph(text)])
+        #expect(actions.map(\.target.copyText) == [
+            "wss://relay.example.com/inbox",
+            "ws://localhost:8080/ws?v=1",
+        ])
+        #expect(actions.map(\.title) == [
+            L10n.formatted("Copy Link: %@", "relay.example.com/inbox"),
+            L10n.formatted("Copy Link: %@", "localhost/ws?v=1"),
+        ])
+
+        let singleBlock = try blocks([
+            .autolink(url: "wss://relay.example.com", kind: .uri, classification: .web, verdict: .inert),
+        ])
+        let singleActions = MessageLinkCopyAccessibilityAction.actions(in: singleBlock)
+        #expect(singleActions.map(\.title) == [L10n.string("Copy Link")])
+        #expect(singleActions.map(\.target.copyText) == ["wss://relay.example.com"])
     }
 
     @Test func noLinksMeansNoTargets() throws {

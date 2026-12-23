@@ -6,6 +6,7 @@ nonisolated enum MessageLinkAction: Equatable {
     case openProfile(npub: String)
     case openChat(groupIdHex: String)
     case confirmExternal(URL)
+    case copyOnly(URL)
     case blocked
 }
 
@@ -15,6 +16,11 @@ nonisolated enum MessageLinkVerdictAction: Equatable {
     case openChat(groupIdHex: String)
     case openExternalDirectly(URL)
     case confirmExternal(
+        URL,
+        displayHost: MarkdownLinkDisplayHostFfi?,
+        reasons: [MarkdownLinkConfirmationReasonFfi]
+    )
+    case copyOnly(
         URL,
         displayHost: MarkdownLinkDisplayHostFfi?,
         reasons: [MarkdownLinkConfirmationReasonFfi]
@@ -29,6 +35,33 @@ nonisolated enum MessageLinkPolicy {
     private static let externalSchemes: Set<String> = [
         "http", "https", "mailto", "tel",
     ]
+
+    private static let webSocketSchemes: Set<String> = [
+        "ws", "wss",
+    ]
+
+    static func isWebSocketScheme(_ scheme: String?) -> Bool {
+        guard let scheme = scheme?.lowercased() else { return false }
+        return webSocketSchemes.contains(scheme)
+    }
+
+    static func isValidWebSocketURL(_ url: URL) -> Bool {
+        guard url.absoluteString.utf8.count <= ContentSanitizer.maxImageURLLength,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              isWebSocketScheme(components.scheme),
+              let host = components.host,
+              !host.isEmpty
+        else { return false }
+        if !host.contains(":") {
+            if host == "." || host.hasPrefix(".") || host.contains("..") {
+                return false
+            }
+        }
+        if let port = components.port, !(1...65535).contains(port) {
+            return false
+        }
+        return true
+    }
 
     static func action(for url: URL) -> MessageLinkAction {
         guard let scheme = url.scheme?.lowercased() else { return .blocked }
@@ -48,6 +81,8 @@ nonisolated enum MessageLinkPolicy {
             }
         case _ where externalSchemes.contains(scheme):
             return .confirmExternal(url)
+        case _ where webSocketSchemes.contains(scheme):
+            return isValidWebSocketURL(url) ? .copyOnly(url) : .blocked
         default:
             return .blocked
         }
@@ -58,16 +93,23 @@ nonisolated extension MessageLinkPolicy {
     static func action(for url: URL, verdict: MarkdownLinkVerdictFfi) -> MessageLinkVerdictAction {
         switch verdict {
         case .inert:
+            if case .copyOnly(let target) = action(for: url) {
+                return .copyOnly(target, displayHost: nil, reasons: [])
+            }
             return .blocked
         case .inApp(let raw):
             let target = URL(string: raw) ?? url
             switch action(for: target) {
             case .openProfile(let npub): return .openProfile(npub: npub)
             case .openChat(let groupIdHex): return .openChat(groupIdHex: groupIdHex)
-            case .confirmExternal, .blocked: return .blocked
+            case .confirmExternal, .copyOnly, .blocked: return .blocked
             }
         case .external(let raw, let displayHost, let reasons):
             let target = URL(string: raw) ?? url
+            if isWebSocketScheme(target.scheme) {
+                guard isValidWebSocketURL(target) else { return .blocked }
+                return .copyOnly(target, displayHost: displayHost, reasons: reasons)
+            }
             if reasons.isEmpty {
                 return .openExternalDirectly(target)
             }
