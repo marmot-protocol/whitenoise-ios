@@ -163242,6 +163242,71 @@
         }
       }
     },
+    "This relay warning is critical and can’t be dismissed until it’s fixed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Relay-Warnung ist kritisch und kann erst verworfen werden, wenn sie behoben wurde."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta advertencia de relé es crítica y no se puede descartar hasta que se solucione."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämä relevaroitus on kriittinen eikä sitä voi ohittaa ennen kuin se on korjattu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet avertissement de relais est critique et ne peut pas être ignoré tant qu’il n’est pas corrigé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo avviso del relay è critico e non può essere ignorato finché non viene risolto."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este aviso de relay é crítico e não pode ser dispensado até ser corrigido."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это критическое предупреждение релея, его нельзя скрыть, пока проблема не устранена."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aktarıcı uyarısı kritiktir ve düzeltilmeden kapatılamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此中继警告非常严重，在修复之前无法忽略。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此中繼警告非常嚴重，在修復之前無法忽略。"
+          }
+        }
+      }
+    },
     "This account cannot export a private key." : {
       "localizations" : {
         "de" : {
@@ -193681,6 +193746,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "您最近的付款："
+          }
+        }
+      }
+    },
+    "Your relay settings changed before this fix could be applied. Review the updated suggestion and try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Relay-Einstellungen haben sich geändert, bevor diese Korrektur angewendet werden konnte. Prüfe den aktualisierten Vorschlag und versuche es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu configuración de relés cambió antes de poder aplicar esta corrección. Revisa la sugerencia actualizada e inténtalo de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Releasetuksesi muuttuivat ennen kuin tämä korjaus voitiin ottaa käyttöön. Tarkista päivitetty ehdotus ja yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tes réglages de relais ont changé avant que ce correctif puisse être appliqué. Vérifie la suggestion mise à jour et réessaie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le impostazioni dei relay sono cambiate prima che questa correzione potesse essere applicata. Controlla il suggerimento aggiornato e riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas configurações de relay mudaram antes que esta correção pudesse ser aplicada. Revise a sugestão atualizada e tente novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки релеев изменились до применения исправления. Проверьте обновлённое предложение и попробуйте снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu düzeltme uygulanmadan önce aktarıcı ayarlarınız değişti. Güncellenen öneriyi inceleyip yeniden deneyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在应用此修复之前，你的中继设置已更改。请查看更新后的建议并重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在套用此修復之前，你的中繼設定已變更。請檢視更新後的建議並重試。"
           }
         }
       }
