@@ -2594,7 +2594,7 @@ private struct PendingMessageExternalLink: Identifiable, Equatable {
     let url: URL
     var displayHost: MarkdownLinkDisplayHostFfi?
     var confirmationReasons: [MarkdownLinkConfirmationReasonFfi] = []
-    var allowsExternalOpen = true
+    let allowsExternalOpen: Bool
 
     var id: String { url.absoluteString }
 }

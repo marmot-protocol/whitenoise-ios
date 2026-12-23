@@ -202,15 +202,12 @@ struct MessageLinkPolicyTests {
             "ws://localhost:8080/ws",
             "ws://127.0.0.1:7777",
             "ws://[::1]:8080",
+            "wss://[2001:db8::1]/ws",
             "WSS://RELAY.EXAMPLE.COM/Path",
+            "wss://xn--bcher-kva.example/relay",
         ] {
             let url = try #require(URL(string: raw))
             #expect(MessageLinkPolicy.action(for: url) == .copyOnly(url), "url: \(raw)")
-            #expect(
-                MessageLinkPolicy.action(for: url, verdict: .inert)
-                    == .copyOnly(url, displayHost: nil, reasons: []),
-                "inert verdict for \(raw)"
-            )
             let host = MarkdownLinkDisplayHostFfi(ascii: "relay.example.com", unicode: "relay.example.com")
             #expect(
                 MessageLinkPolicy.action(
@@ -222,6 +219,10 @@ struct MessageLinkPolicyTests {
             #expect(
                 MessageLinkPolicy.action(for: url, verdict: .inApp(url: raw)) == .blocked,
                 "inApp verdict must stay blocked for \(raw)"
+            )
+            #expect(
+                MessageLinkPolicy.action(for: url, verdict: .inert) == .blocked,
+                "inert verdict stays blocked for \(raw)"
             )
         }
     }
@@ -236,12 +237,19 @@ struct MessageLinkPolicyTests {
             "wss://.",
             "wss://.example.com",
             "wss://relay..example.com",
+            "wss://[:::]",
+            "wss://[::1]junk",
+            "wss://[::1]:9999999999999999999999999999999/ws",
+            "wss://relay%2Fexample.com",
+            "wss://relay%20example.com",
+            "wss://relay.example:9999999999999999999999999999999",
+            "wss://relay.example:/path",
             "wss://relay.example.com:0",
+            "wss://relay.example.com:65536",
             "wss://relay.example.com/" + String(repeating: "x", count: ContentSanitizer.maxImageURLLength),
         ] {
             if let url = URL(string: raw) {
                 #expect(MessageLinkPolicy.action(for: url) == .blocked, "url: \(raw)")
-                #expect(MessageLinkPolicy.action(for: url, verdict: .inert) == .blocked, "inert: \(raw)")
                 #expect(
                     MessageLinkPolicy.action(
                         for: url,

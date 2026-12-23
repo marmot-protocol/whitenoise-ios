@@ -411,15 +411,14 @@ enum MarkdownMessageBuilder {
     ) -> URL? {
         switch verdict {
         case .inert:
-            guard let fallbackDest, let url = allowedLinkURL(fallbackDest) else { return nil }
-            if DeepLink.isKnownInteropScheme(url.scheme) {
-                if let classification,
-                   classification == .dangerous || classification == .sensitive || classification == .relative {
-                    return nil
-                }
+            guard let fallbackDest else { return nil }
+            if classification == .web,
+               let url = allowedLinkURL(fallbackDest, classification: .web),
+               MessageLinkPolicy.isWebSocketScheme(url.scheme) {
                 return url
             }
-            if classification == .web, MessageLinkPolicy.isWebSocketScheme(url.scheme) {
+            if let url = allowedLinkURL(fallbackDest),
+               DeepLink.isKnownInteropScheme(url.scheme) {
                 return url
             }
             return nil
@@ -503,9 +502,6 @@ enum MarkdownMessageBuilder {
     /// children render as plain text) for anything refused or unparseable.
     static func allowedLinkURL(_ raw: String, classification: MarkdownLinkDestinationKindFfi) -> URL? {
         guard let url = allowedLinkURL(raw) else { return nil }
-        if MessageLinkPolicy.isWebSocketScheme(url.scheme) {
-            return classification == .web ? url : nil
-        }
         switch classification {
         case .web, .contact, .app, .nostr:
             return url
@@ -912,7 +908,11 @@ enum MarkdownMessageBuilder {
     ) -> Bool {
         var nested = context
         if context.link == nil {
-            nested.link = allowedLinkURL(verdict: verdict, fallbackDest: url, classification: classification)
+            nested.link = allowedLinkURL(
+                verdict: verdict,
+                fallbackDest: classification == .web ? url : nil,
+                classification: classification
+            )
         }
         return append(url, to: &out, context: nested, budget: &budget)
     }

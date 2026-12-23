@@ -195,15 +195,24 @@ struct MessageLinkCopyTests {
 
     @Test func longPressRegionsCoverOnlyActionableLinkRuns() throws {
         let link = try url("https://example.com")
+        let relay = try url("wss://relay.example.com/inbox")
         let regions = MessageLinkHitRegion.regions(from: [
             (url: nil, rect: CGRect(x: 0, y: 0, width: 40, height: 20)),
             (url: link, rect: CGRect(x: 40, y: 0, width: 30, height: 20)),
             (url: try url("\(DeepLink.scheme)://chat/abc"), rect: CGRect(x: 70, y: 0, width: 30, height: 20)),
-            (url: nil, rect: CGRect(x: 100, y: 0, width: 40, height: 20)),
+            (url: relay, rect: CGRect(x: 100, y: 0, width: 35, height: 20)),
+            (url: try url("wss://[:::]"), rect: CGRect(x: 135, y: 0, width: 25, height: 20)),
+            (url: nil, rect: CGRect(x: 160, y: 0, width: 40, height: 20)),
         ])
 
-        #expect(regions.map(\.rect) == [CGRect(x: 40, y: 0, width: 30, height: 20)])
-        #expect(regions.map(\.target.copyText) == ["https://example.com"])
+        #expect(regions.map(\.rect) == [
+            CGRect(x: 40, y: 0, width: 30, height: 20),
+            CGRect(x: 100, y: 0, width: 35, height: 20),
+        ])
+        #expect(regions.map(\.target.copyText) == [
+            "https://example.com",
+            "wss://relay.example.com/inbox",
+        ])
     }
 
     @Test func longPressRegionsMergeStyledRunsAndSplitWrappedLines() throws {

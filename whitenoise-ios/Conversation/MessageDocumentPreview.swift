@@ -393,7 +393,7 @@ private struct DocumentPDFView: UIViewRepresentable {
 
 private struct DocumentExternalLink: Identifiable, Equatable {
     let url: URL
-    var allowsExternalOpen = true
+    let allowsExternalOpen: Bool
     var id: String { url.absoluteString }
 }
 
@@ -693,9 +693,7 @@ private struct DocumentTextView: UIViewRepresentable {
             let action = MessageLinkPolicy.action(for: url)
             guard action != .blocked else { return nil }
             var actions: [UIAction] = []
-            if case .copyOnly = action {
-                // Copy-only links (such as ws:// and wss://) have no external handler.
-            } else {
+            if action != .copyOnly(url) {
                 actions.append(
                     UIAction(title: L10n.string("Open"), image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
                         self?.onLinkTap(url)
@@ -709,7 +707,6 @@ private struct DocumentTextView: UIViewRepresentable {
                     }
                 )
             }
-            guard !actions.isEmpty else { return nil }
             // Explicit preview: nil prevents UIKit from fetching the external URL on long-press.
             return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: actions))
         }
