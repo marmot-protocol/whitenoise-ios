@@ -3,15 +3,17 @@ import SwiftUI
 
 /// Consent-gated confirmation sheet for MDK's `RelayRepairProposalFfi`.
 ///
-/// Never applies automatically: `.applicable` displays the exact lossless diff
-/// (`inboxChanges`, `nip65Changes`, and per-relay reasons) and requires an
-/// explicit tap on Apply Fix. `.manualReview` explains why manual editing is
-/// needed and routes back to `RelaysView` without calling `applyRelayRepair`.
+/// Never applies automatically: `.applicable` displays MDK's exact lossless
+/// per-list tag diff (`inboxChanges`, `nip65Changes`, raw fields, and
+/// per-relay reasons) and requires an explicit tap on Apply Fix. `.manualReview`
+/// explains why manual editing is needed and routes back to `RelaysView`
+/// without calling `applyRelayRepair`.
 struct RelayRepairConfirmationSheet: View {
     let presentation: RelayRepairProposalPresentation
     let staleNotice: String?
     let errorMessage: String?
     let isApplying: Bool
+    let isBusyWithSave: Bool
     let onApply: () -> Void
     let onEditManually: () -> Void
     let onCancel: () -> Void
@@ -32,10 +34,10 @@ struct RelayRepairConfirmationSheet: View {
                     }
                 }
 
-                if presentation.isManualReview {
-                    manualReviewSections
-                } else {
+                if presentation.canApply {
                     applicableSections
+                } else {
+                    manualReviewSections
                 }
 
                 if let errorMessage {
@@ -52,13 +54,13 @@ struct RelayRepairConfirmationSheet: View {
                 }
             }
             .localizedNavigationTitle(
-                presentation.isManualReview ? "Manual Review Needed" : "Suggested Relay Fix"
+                presentation.canApply ? "Suggested Relay Fix" : "Manual Review Needed"
             )
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(isApplying)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(presentation.isManualReview ? "Close" : "Cancel") {
+                    Button(presentation.canApply ? "Cancel" : "Close") {
                         onCancel()
                     }
                     .disabled(isApplying)
@@ -75,9 +77,9 @@ struct RelayRepairConfirmationSheet: View {
                         ) {
                             onApply()
                         }
-                        .disabled(isApplying)
+                        .disabled(isApplying || isBusyWithSave)
                         .accessibilityIdentifier("relays.repair.applyButton")
-                    } else if presentation.isManualReview {
+                    } else {
                         WNButton(
                             title: "Edit Relays Manually",
                             emphasis: .primary,
@@ -104,23 +106,11 @@ struct RelayRepairConfirmationSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
 
-        if presentation.hasPerListDiffs {
-            if !presentation.inboxRows.isEmpty {
-                diffSection(title: "Inbox Relays", rows: presentation.inboxRows)
-            }
-            if !presentation.nip65Rows.isEmpty {
-                diffSection(title: "Account Relays", rows: presentation.nip65Rows)
-            }
-        } else {
-            if !presentation.addedSummary.isEmpty {
-                diffSection(title: "Will be added", rows: presentation.addedSummary)
-            }
-            if !presentation.removedSummary.isEmpty {
-                diffSection(title: "Will be removed", rows: presentation.removedSummary)
-            }
-            if !presentation.retainedSummary.isEmpty {
-                diffSection(title: "Unchanged", rows: presentation.retainedSummary)
-            }
+        if !presentation.inboxRows.isEmpty {
+            diffSection(title: "Inbox Relays", rows: presentation.inboxRows)
+        }
+        if !presentation.nip65Rows.isEmpty {
+            diffSection(title: "Account Relays", rows: presentation.nip65Rows)
         }
     }
 
@@ -143,8 +133,6 @@ struct RelayRepairConfirmationSheet: View {
         }
         if !presentation.nip65Rows.isEmpty {
             diffSection(title: "Account Relays", rows: presentation.nip65Rows)
-        } else if !presentation.retainedSummary.isEmpty {
-            diffSection(title: "Current relays", rows: presentation.retainedSummary)
         }
     }
 
@@ -177,6 +165,12 @@ private struct RelayRepairDiffRowView: View {
                 if let detail = row.detail {
                     Text(verbatim: detail)
                         .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let rawTagDetail = row.rawTagDetail {
+                    Text(verbatim: rawTagDetail)
+                        .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

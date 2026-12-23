@@ -4,14 +4,33 @@ import MarmotKit
 /// Account relay configuration, per-relay health diagnostics (NIP-11 +
 /// reachability), warning dismissal, and consent-gated 1-tap repair.
 ///
-/// Marmot owns the account relay lists and health observations. This screen
-/// reads the current projection and sends edits/checks/repairs back through
-/// `RelaysViewModel`; this view is pure rendering.
+/// Marmot owns the account relay lists and health observations. `AppState.relayHealth`
+/// is the single source of truth for `AccountRelayHealthFfi`; `RelaysViewModel`
+/// manages editing and repair-sheet state.
 struct RelaysView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.editMode) private var editMode
     @State private var model = RelaysViewModel()
     @State private var addRelayTarget: RelayListTarget?
+
+    private var health: AccountRelayHealthFfi? {
+        appState.relayHealth.health
+    }
+
+    private var activeWarnings: [RelayHealthPresentation.WarningItem] {
+        guard let health else { return [] }
+        return RelayHealthPresentation.activeWarnings(from: health)
+    }
+
+    private var dismissedWarnings: [RelayHealthPresentation.WarningItem] {
+        guard let health else { return [] }
+        return RelayHealthPresentation.dismissedWarnings(from: health)
+    }
+
+    private var healthRows: [RelayHealthPresentation.RowPresentation] {
+        guard let health else { return [] }
+        return health.rows.map(RelayHealthPresentation.rowPresentation(for:))
+    }
 
     var body: some View {
         Form {
@@ -34,8 +53,11 @@ struct RelaysView: View {
         .onChange(of: appState.activeAccountRef) { _, newAccount in
             model.resetForAccountChangeIfNeeded(to: newAccount)
         }
-        .onChange(of: appState.relayHealth.externalChangeRevision) { _, _ in
-            Task { await model.reloadHealth(using: appState) }
+        .onChange(of: appState.relayHealth.relayHealthChangedRevision) { _, _ in
+            Task { await model.reloadLists(using: appState) }
+        }
+        .onChange(of: appState.relayHealth.health) { _, newHealth in
+            model.reconcileCheckStatus(with: newHealth)
         }
         .refreshable { await model.reload(using: appState) }
         .sheet(item: $addRelayTarget) { target in
@@ -62,6 +84,7 @@ struct RelaysView: View {
                     staleNotice: model.staleProposalNotice,
                     errorMessage: model.repairError,
                     isApplying: model.isApplyingRepair,
+                    isBusyWithSave: model.isSaving,
                     onApply: { model.triggerApplyConfirmedRepair(using: appState) },
                     onEditManually: {
                         model.dismissRepairProposal()
@@ -79,26 +102,30 @@ struct RelaysView: View {
     @ViewBuilder
     private var relayHealthSection: some View {
         if model.lists != nil {
+            let active = activeWarnings
+            let dismissed = dismissedWarnings
+            let fixFirst = !active.isEmpty
+
             Section {
                 if let outcome = model.repairOutcome {
                     repairOutcomeRow(outcome)
                 }
 
-                if model.activeWarnings.isEmpty {
+                if active.isEmpty {
                     Label {
                         Text(
-                            model.health == nil
+                            health == nil
                                 ? "Run a relay check to verify reachability and capabilities."
                                 : "No active relay warnings."
                         )
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     } icon: {
-                        Image(systemName: model.health == nil ? "antenna.radiowaves.left.and.right" : "checkmark.circle.fill")
-                            .foregroundStyle(model.health == nil ? Color.secondary : QuantumSafePalette.accent)
+                        Image(systemName: health == nil ? "antenna.radiowaves.left.and.right" : "checkmark.circle.fill")
+                            .foregroundStyle(health == nil ? Color.secondary : QuantumSafePalette.accent)
                     }
                 } else {
-                    ForEach(model.activeWarnings) { warning in
+                    ForEach(active) { warning in
                         RelayWarningRowView(
                             warning: warning,
                             isDismissing: model.dismissingWarningIDs.contains(warning.id),
@@ -134,59 +161,17 @@ struct RelaysView: View {
                 }
 
                 VStack(spacing: 10) {
-                    if !model.activeWarnings.isEmpty {
-                        WNButton(
-                            title: "Suggest a Fix",
-                            systemImage: "wand.and.stars",
-                            emphasis: .primary,
-                            size: .standard,
-                            isLoading: model.isProposingRepair
-                        ) {
-                            model.triggerProposeRepair(scope: .all, using: appState)
-                        }
-                        .disabled(!model.canSuggestFix)
-                        .accessibilityIdentifier("relays.suggestFixButton")
-
-                        WNButton(
-                            title: "Check Relays",
-                            systemImage: "arrow.clockwise",
-                            emphasis: .secondary,
-                            size: .standard,
-                            isLoading: model.isCheckingRelays
-                        ) {
-                            model.triggerCheckRelays(using: appState)
-                        }
-                        .disabled(!model.canCheckRelays)
-                        .accessibilityIdentifier("relays.checkRelaysButton")
+                    if fixFirst {
+                        suggestFixButton(emphasis: .primary)
+                        checkRelaysButton(emphasis: .secondary)
                     } else {
-                        WNButton(
-                            title: "Check Relays",
-                            systemImage: "arrow.clockwise",
-                            emphasis: .primary,
-                            size: .standard,
-                            isLoading: model.isCheckingRelays
-                        ) {
-                            model.triggerCheckRelays(using: appState)
-                        }
-                        .disabled(!model.canCheckRelays)
-                        .accessibilityIdentifier("relays.checkRelaysButton")
-
-                        WNButton(
-                            title: "Suggest a Fix",
-                            systemImage: "wand.and.stars",
-                            emphasis: .secondary,
-                            size: .standard,
-                            isLoading: model.isProposingRepair
-                        ) {
-                            model.triggerProposeRepair(scope: .all, using: appState)
-                        }
-                        .disabled(!model.canSuggestFix)
-                        .accessibilityIdentifier("relays.suggestFixButton")
+                        checkRelaysButton(emphasis: .primary)
+                        suggestFixButton(emphasis: .secondary)
                     }
                 }
                 .padding(.vertical, 4)
 
-                if !model.dismissedWarnings.isEmpty {
+                if !dismissed.isEmpty {
                     Button {
                         model.triggerClearDismissedWarnings(using: appState)
                     } label: {
@@ -194,7 +179,7 @@ struct RelaysView: View {
                             Label(
                                 L10n.plural(
                                     "Restore %lld Dismissed Warnings",
-                                    Int64(model.dismissedWarnings.count)
+                                    Int64(dismissed.count)
                                 ),
                                 systemImage: "arrow.uturn.backward.circle"
                             )
@@ -214,6 +199,34 @@ struct RelaysView: View {
                     .font(.footnote)
             }
         }
+    }
+
+    private func suggestFixButton(emphasis: WNButton.Emphasis) -> some View {
+        WNButton(
+            title: "Suggest a Fix",
+            systemImage: "wand.and.stars",
+            emphasis: emphasis,
+            size: .standard,
+            isLoading: model.isProposingRepair
+        ) {
+            model.triggerProposeRepair(scope: .all, using: appState)
+        }
+        .disabled(!model.canSuggestFix)
+        .accessibilityIdentifier("relays.suggestFixButton")
+    }
+
+    private func checkRelaysButton(emphasis: WNButton.Emphasis) -> some View {
+        WNButton(
+            title: "Check Relays",
+            systemImage: "arrow.clockwise",
+            emphasis: emphasis,
+            size: .standard,
+            isLoading: model.isCheckingRelays
+        ) {
+            model.triggerCheckRelays(using: appState)
+        }
+        .disabled(!model.canCheckRelays)
+        .accessibilityIdentifier("relays.checkRelaysButton")
     }
 
     private func repairOutcomeRow(_ outcome: RelayRepairApplyOutcomePresentation) -> some View {
@@ -260,9 +273,10 @@ struct RelaysView: View {
 
     @ViewBuilder
     private var relayStatusSection: some View {
-        if !model.healthRows.isEmpty {
+        let rows = healthRows
+        if !rows.isEmpty {
             Section {
-                ForEach(model.healthRows) { row in
+                ForEach(rows) { row in
                     RelayHealthRowView(row: row)
                 }
             } header: {

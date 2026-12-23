@@ -23,7 +23,7 @@ struct ChatsListView: View {
 
     private var canPresentDiagnostics: Bool {
         appState.diagnosticsConsent.canPresent(
-            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showDevices && !showRelays && !showMediaLibrary,
+            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showRelays && !showMediaLibrary,
             anotherSheetVisible: showNewChat || secondarySheetVisible || showBulkLeaveConfirmation
                 || appState.erasureState.shouldPresentRecovery(
                     runtimeReady: appState.canUseRuntimeForLocalForegroundWork

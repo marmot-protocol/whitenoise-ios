@@ -681,7 +681,7 @@ final class AppState {
             Task { await peerPqKeyAlerts.refresh(using: self) }
         }
         if case .relayHealthChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
-            Task { await relayHealth.refresh(using: self) }
+            Task { await relayHealth.handleRelayHealthChangedEvent(using: self) }
         }
         if case .deviceUnlinked(let accountID, let accountLabel) = event {
             markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)

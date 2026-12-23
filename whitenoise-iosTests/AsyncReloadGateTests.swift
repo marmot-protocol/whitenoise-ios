@@ -308,6 +308,7 @@ private final class RelaysViewModelDataSourceStub: RelaysViewModelDataSource {
     }
 
     var activeAccountRef: String? = "account-1"
+    var relayHealthSnapshot: AccountRelayHealthFfi?
     var loadResponses: [SuspendingResponse<AccountRelayListsFfi>] = []
     var saveResponses: [SuspendingResponse<AccountRelayListsFfi>] = []
     var classify: (([String]) -> [RelayEndpointClassificationFfi])?
@@ -380,31 +381,26 @@ private final class RelaysViewModelDataSourceStub: RelaysViewModelDataSource {
         resumeToastWaiters()
     }
 
-    func loadAccountRelayHealth(accountRef _: String) async throws -> AccountRelayHealthFfi {
-        AccountRelayHealthFfi(
-            inboxList: .unknown,
-            rows: [],
-            warnings: [],
-            highestSeverity: nil,
-            fallsBackToDefaults: false,
-            activeHighestSeverity: nil
-        )
+    func refreshRelayHealth(accountRef _: String) async {}
+
+    func commitRelayHealth(_ health: AccountRelayHealthFfi, forAccountRef _: String) {
+        relayHealthSnapshot = health
     }
 
-    func checkAccountRelays(accountRef: String) async throws -> AccountRelayHealthFfi {
-        try await loadAccountRelayHealth(accountRef: accountRef)
+    func checkAccountRelays(accountRef _: String) async throws -> AccountRelayHealthFfi {
+        emptyHealth()
     }
 
     func dismissRelayWarning(
-        accountRef: String,
+        accountRef _: String,
         kind _: RelayWarningKindFfi,
         affectedRelaysFingerprint _: String
     ) async throws -> AccountRelayHealthFfi {
-        try await loadAccountRelayHealth(accountRef: accountRef)
+        emptyHealth()
     }
 
-    func clearDismissedRelayWarnings(accountRef: String) async throws -> AccountRelayHealthFfi {
-        try await loadAccountRelayHealth(accountRef: accountRef)
+    func clearDismissedRelayWarnings(accountRef _: String) async throws -> AccountRelayHealthFfi {
+        emptyHealth()
     }
 
     func proposeRelayRepair(
@@ -428,7 +424,7 @@ private final class RelaysViewModelDataSourceStub: RelaysViewModelDataSource {
     }
 
     func applyRelayRepair(
-        accountRef: String,
+        accountRef _: String,
         proposal _: RelayRepairProposalFfi
     ) async throws -> RelayRepairApplyOutcomeFfi {
         RelayRepairApplyOutcomeFfi(
@@ -438,11 +434,20 @@ private final class RelaysViewModelDataSourceStub: RelaysViewModelDataSource {
             nip65EventId: nil,
             inboxError: nil,
             nip65Error: nil,
-            health: try await loadAccountRelayHealth(accountRef: accountRef)
+            health: emptyHealth()
         )
     }
 
-    func publishRelayHealth(_: AccountRelayHealthFfi, forAccountRef _: String) {}
+    private func emptyHealth() -> AccountRelayHealthFfi {
+        AccountRelayHealthFfi(
+            inboxList: .unknown,
+            rows: [],
+            warnings: [],
+            highestSeverity: nil,
+            fallsBackToDefaults: false,
+            activeHighestSeverity: nil
+        )
+    }
 
     func waitUntilLoadCallCount(_ count: Int) async {
         guard loadCallCount < count else { return }

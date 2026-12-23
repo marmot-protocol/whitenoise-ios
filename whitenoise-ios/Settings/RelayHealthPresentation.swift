@@ -23,21 +23,16 @@ nonisolated enum RelayHealthPresentation {
         guard let health, health.activeHighestSeverity == .critical else { return nil }
         let activeCritical = sortedWarnings(from: health.warnings)
             .first { !$0.dismissed && $0.severity == .critical }
-        let title: String
-        let message: String
-        switch activeCritical?.kind {
+        let title = warningTitle(for: activeCritical?.kind ?? .noAllowedInboxRelay)
+        let message: String = switch activeCritical?.kind {
         case .inboxListEmpty:
-            title = L10n.string("No inbox relays published")
-            message = L10n.string("Your published inbox relay list is empty, so people can’t send you new chat invitations.")
+            L10n.string("Your published inbox relay list is empty, so people can’t send you new chat invitations.")
         case .allInboxRelaysUnreachable:
-            title = L10n.string("Inbox relays unreachable")
-            message = L10n.string("None of your inbox relays can be reached right now, so new chat invitations may not arrive.")
-        case .noAllowedInboxRelay, .none:
-            title = L10n.string("No working inbox relay")
-            message = L10n.string("Your inbox relays need attention so people can send you new chat invitations.")
+            L10n.string("None of your inbox relays can be reached right now, so new chat invitations may not arrive.")
+        case .noAllowedInboxRelay:
+            L10n.string("Your inbox relays need attention so people can send you new chat invitations.")
         default:
-            title = warningTitle(for: activeCritical?.kind ?? .noAllowedInboxRelay)
-            message = L10n.string("Your relay settings need attention so new chat invitations can reach this device.")
+            L10n.string("Your relay settings need attention so new chat invitations can reach this device.")
         }
         return RelayHealthCriticalBannerPresentation(
             title: title,
@@ -464,6 +459,10 @@ nonisolated enum RelayHealthPresentation {
 
 /// Display model for MDK's `RelayRepairProposalFfi` returned by
 /// `proposeRelayRepair(accountRef:scope:)`.
+///
+/// Renders MDK's exact lossless per-list tag diffs (`inboxChanges`,
+/// `nip65Changes`) and refuses approval unless those per-list tag diffs are
+/// present.
 nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
     enum ChangeKind: Equatable, Sendable {
         case added
@@ -476,6 +475,9 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
         let kind: ChangeKind
         let title: String
         let detail: String?
+        /// Sanitized ordered raw tag representation when a tag carries extra
+        /// fields beyond a standard relay entry or is a preserved non-relay tag.
+        let rawTagDetail: String?
         let roleLabels: [String]
         let reasonText: String?
         let isOtherTag: Bool
@@ -485,22 +487,18 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
     let mode: RelayRepairModeFfi
     let inboxRows: [ChangeRow]
     let nip65Rows: [ChangeRow]
-    let addedSummary: [ChangeRow]
-    let removedSummary: [ChangeRow]
-    let retainedSummary: [ChangeRow]
 
     init(proposal: RelayRepairProposalFfi) {
         self.proposal = proposal
         self.mode = proposal.mode
         self.inboxRows = Self.tagRows(proposal.inboxChanges, prefix: "inbox")
         self.nip65Rows = Self.tagRows(proposal.nip65Changes, prefix: "nip65")
-        self.addedSummary = Self.entryRows(proposal.adding, kind: .added, prefix: "add")
-        self.removedSummary = Self.entryRows(proposal.removing, kind: .removed, prefix: "rem")
-        self.retainedSummary = Self.entryRows(proposal.retaining, kind: .retained, prefix: "keep")
     }
 
+    /// Approval requires `.applicable` AND a lossless per-list diff accounting
+    /// for published tags (never an incomplete URL-only summary).
     var canApply: Bool {
-        mode == .applicable
+        mode == .applicable && hasPerListDiffs
     }
 
     var isManualReview: Bool {
@@ -541,6 +539,50 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
         }
     }
 
+    private static let maxFieldDisplayLength = 160
+    private static let maxTagPreviewFields = 16
+
+    /// Renders raw Nostr tag fields in exact order with per-field sanitization
+    /// and explicit truncation notices when a field or field list exceeds the
+    /// display budget, so distinct tags never silently collapse.
+    static func formattedRawFields(_ rawFields: [String]) -> String? {
+        guard !rawFields.isEmpty else { return nil }
+        let shownFields = rawFields.prefix(maxTagPreviewFields)
+        var rendered: [String] = []
+        rendered.reserveCapacity(shownFields.count)
+        for field in shownFields {
+            let sanitized = ContentSanitizer.relayDisplayLine(field, maxLength: maxFieldDisplayLength + 1) ?? ""
+            if sanitized.count > maxFieldDisplayLength {
+                let truncated = String(sanitized.prefix(maxFieldDisplayLength))
+                rendered.append(L10n.formatted("%@… (truncated)", truncated))
+            } else {
+                rendered.append(sanitized)
+            }
+        }
+        let body = rendered.joined(separator: ", ")
+        let remaining = rawFields.count - shownFields.count
+        if remaining > 0 {
+            return L10n.formatted("[%@] (+%lld more)", body, Int64(remaining))
+        }
+        return "[\(body)]"
+    }
+
+    /// True when a recognized relay tag includes raw fields beyond the
+    /// standard `["r", url]`, `["relay", url]`, or `["r", url, "read"|"write"]`
+    /// form, so extra fields remain visible during repair confirmation.
+    private static func hasNonStandardRelayRawFields(_ change: RelayRepairTagChangeFfi) -> Bool {
+        let fields = change.rawFields
+        guard !fields.isEmpty else { return false }
+        let tagName = fields[0]
+        if fields.count == 2 && (tagName == "r" || tagName == "relay") {
+            return false
+        }
+        if fields.count == 3 && tagName == "r" && (fields[2] == "read" || fields[2] == "write") {
+            return false
+        }
+        return true
+    }
+
     private static func tagRows(
         _ changes: [RelayRepairTagChangeFfi],
         prefix: String
@@ -554,45 +596,29 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
             let isOther = change.url == nil
             let title: String
             let detail: String?
+            let rawTagDetail: String?
             if let url = change.url {
                 title = RelayHealthPresentation.relayDisplayHost(url)
                     ?? RelayHealthPresentation.relayDisplayLine(url)
                 let sanitized = ContentSanitizer.relayDisplayLine(url, maxLength: 512)
                 detail = sanitized != title ? sanitized : nil
+                rawTagDetail = hasNonStandardRelayRawFields(change)
+                    ? formattedRawFields(change.rawFields)
+                    : nil
             } else {
                 title = L10n.string("Other entry")
-                let bounded = change.rawFields.prefix(4).map { String($0.prefix(128)) }.joined(separator: " ")
-                detail = ContentSanitizer.relayDisplayLine(bounded, maxLength: 512)
+                detail = nil
+                rawTagDetail = formattedRawFields(change.rawFields)
             }
             return ChangeRow(
                 id: "\(prefix)-\(index)",
                 kind: kind,
                 title: title,
                 detail: detail,
+                rawTagDetail: rawTagDetail,
                 roleLabels: change.roles.map(RelayHealthPresentation.roleLabel(for:)),
                 reasonText: change.reason.map(reasonDescription(for:)),
                 isOtherTag: isOther
-            )
-        }
-    }
-
-    private static func entryRows(
-        _ entries: [RelayRepairEntryFfi],
-        kind: ChangeKind,
-        prefix: String
-    ) -> [ChangeRow] {
-        entries.enumerated().map { index, entry in
-            let title = RelayHealthPresentation.relayDisplayHost(entry.url)
-                ?? RelayHealthPresentation.relayDisplayLine(entry.url)
-            let sanitized = ContentSanitizer.relayDisplayLine(entry.url, maxLength: 512)
-            return ChangeRow(
-                id: "\(prefix)-\(index)",
-                kind: kind,
-                title: title,
-                detail: sanitized != title ? sanitized : nil,
-                roleLabels: entry.roles.map(RelayHealthPresentation.roleLabel(for:)),
-                reasonText: entry.reason.map(reasonDescription(for:)),
-                isOtherTag: false
             )
         }
     }
