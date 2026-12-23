@@ -190,6 +190,8 @@ final class RelaysViewModel {
     @ObservationIgnored private var actionTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var healthTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var checkObserveTask: Task<Void, Never>?
+    @ObservationIgnored private var isObservingRunningCheck = false
+    @ObservationIgnored private var listReadTicket = UUID()
     @ObservationIgnored private var boundAccountRef: String?
     @ObservationIgnored private var accountEpoch = 0
     @ObservationIgnored private let checkObservePollInterval: Duration
@@ -231,6 +233,7 @@ final class RelaysViewModel {
 
     private var actionGate = AsyncActionGate()
     private var reloadRequestedAfterSave = false
+    private var deferredReloadInvalidatesStaleOnFailure = false
     private var queuedRelayDeletes: [QueuedRelayDelete] = []
 
     var isSaving: Bool { actionGate.isRunning }
@@ -282,6 +285,9 @@ final class RelaysViewModel {
         healthTasks.removeAll()
         checkObserveTask?.cancel()
         checkObserveTask = nil
+        isObservingRunningCheck = false
+        listReadTicket = UUID()
+        deferredReloadInvalidatesStaleOnFailure = false
         lists = nil
         loadError = nil
         saveError = nil
@@ -303,11 +309,11 @@ final class RelaysViewModel {
     /// Clears a transient "relay check already running" status notice once
     /// health shows no active checking rows.
     func reconcileCheckStatus(with health: AccountRelayHealthFfi?) {
-        guard let message = checkStatusMessage,
-              message == UserFacingError.message(for: MarmotKitError.RelayCheckRunning),
-              let health,
-              !health.rows.contains(where: \.checking) else { return }
-        checkStatusMessage = nil
+        guard let health, !health.rows.contains(where: \.checking) else { return }
+        if isObservingRunningCheck {
+            checkStatusMessage = nil
+        }
+        isObservingRunningCheck = false
         checkObserveTask?.cancel()
         checkObserveTask = nil
     }
@@ -316,31 +322,41 @@ final class RelaysViewModel {
         accountEpoch == epoch && dataSource.activeAccountRef == accountRef
     }
 
-    private func requestReloadAfterSave() {
+    private func requestReloadAfterSave(invalidateStaleOnFailure: Bool = false) {
         reloadRequestedAfterSave = true
+        if invalidateStaleOnFailure {
+            deferredReloadInvalidatesStaleOnFailure = true
+        }
     }
 
     private func drainDeferredReload(using dataSource: any RelaysViewModelDataSource) async {
         guard reloadRequestedAfterSave else { return }
+        let invalidate = deferredReloadInvalidatesStaleOnFailure
         reloadRequestedAfterSave = false
-        await reloadLists(using: dataSource)
+        deferredReloadInvalidatesStaleOnFailure = false
+        await reloadLists(using: dataSource, invalidateStaleOnFailure: invalidate)
     }
 
-    private func deferOrReloadLists(using dataSource: any RelaysViewModelDataSource) async {
+    private func deferOrReloadLists(
+        using dataSource: any RelaysViewModelDataSource,
+        invalidateStaleOnFailure: Bool = false
+    ) async {
         if actionGate.isRunning {
-            requestReloadAfterSave()
+            requestReloadAfterSave(invalidateStaleOnFailure: invalidateStaleOnFailure)
         } else {
-            await reloadLists(using: dataSource)
+            await reloadLists(using: dataSource, invalidateStaleOnFailure: invalidateStaleOnFailure)
         }
     }
 
     private func canApplyReload(
         startedAt ticket: Int,
+        readTicket: UUID,
         accountRef: String?,
         epoch: Int,
         using dataSource: any RelaysViewModelDataSource
     ) -> Bool {
         actionGate.canApplyReload(startedAt: ticket)
+            && listReadTicket == readTicket
             && accountEpoch == epoch
             && dataSource.activeAccountRef == accountRef
     }
@@ -350,20 +366,30 @@ final class RelaysViewModel {
         await reloadLists(using: dataSource)
         let accountRef = dataSource.activeAccountRef
         guard let ref = accountRef else { return }
+        let epoch = accountEpoch
         await dataSource.refreshRelayHealth(accountRef: ref)
-        reconcileCheckStatus(with: dataSource.relayHealthSnapshot)
+        guard matchesAccount(ref, epoch: epoch, using: dataSource) else { return }
+        if dataSource.relayHealthSnapshot?.rows.contains(where: \.checking) == true {
+            startObservingRunningCheck(accountRef: ref, epoch: epoch, using: dataSource)
+        } else {
+            reconcileCheckStatus(with: dataSource.relayHealthSnapshot)
+        }
     }
 
-    /// Reloads only `AccountRelayListsFfi` through `actionGate` (used when
-    /// `MarmotEventFfi.relayHealthChanged` notifies of external list changes
-    /// while `RelayHealthStore` refreshes health itself, avoiding duplicate
-    /// health FFI reads).
-    func reloadLists(using dataSource: any RelaysViewModelDataSource) async {
+    /// Reloads only `AccountRelayListsFfi` through `actionGate` with a
+    /// latest-request ticket so overlapping reads never regress newer lists.
+    /// When `invalidateStaleOnFailure` is true (external `relayHealthChanged`),
+    /// a read failure clears stale editable lists instead of leaving them open
+    /// to an edit that could overwrite another device's change.
+    func reloadLists(
+        using dataSource: any RelaysViewModelDataSource,
+        invalidateStaleOnFailure: Bool = false
+    ) async {
         let accountRef = dataSource.activeAccountRef
         resetForAccountChangeIfNeeded(to: accountRef)
         let epoch = accountEpoch
         guard let reloadTicket = actionGate.reloadTicket() else {
-            requestReloadAfterSave()
+            requestReloadAfterSave(invalidateStaleOnFailure: invalidateStaleOnFailure)
             return
         }
         guard let ref = accountRef else {
@@ -371,22 +397,43 @@ final class RelaysViewModel {
             loadError = nil
             return
         }
+        let readTicket = UUID()
+        listReadTicket = readTicket
         do {
             let loadedLists = try await dataSource.loadAccountRelayLists(accountRef: ref)
-            guard canApplyReload(startedAt: reloadTicket, accountRef: accountRef, epoch: epoch, using: dataSource) else {
-                await deferOrReloadLists(using: dataSource)
+            guard listReadTicket == readTicket else { return }
+            guard canApplyReload(
+                startedAt: reloadTicket,
+                readTicket: readTicket,
+                accountRef: accountRef,
+                epoch: epoch,
+                using: dataSource
+            ) else {
+                await deferOrReloadLists(
+                    using: dataSource,
+                    invalidateStaleOnFailure: invalidateStaleOnFailure
+                )
                 return
             }
             lists = loadedLists
             loadError = nil
         } catch {
-            guard canApplyReload(startedAt: reloadTicket, accountRef: accountRef, epoch: epoch, using: dataSource) else {
-                await deferOrReloadLists(using: dataSource)
+            guard listReadTicket == readTicket else { return }
+            guard canApplyReload(
+                startedAt: reloadTicket,
+                readTicket: readTicket,
+                accountRef: accountRef,
+                epoch: epoch,
+                using: dataSource
+            ) else {
+                await deferOrReloadLists(
+                    using: dataSource,
+                    invalidateStaleOnFailure: invalidateStaleOnFailure
+                )
                 return
             }
-            // Keep the last-known list on a transient reload failure rather than
-            // blanking an already-loaded screen back to the loading state.
-            if lists == nil {
+            if invalidateStaleOnFailure || lists == nil {
+                lists = nil
                 loadError = UserFacingError.message(for: error)
             }
         }
@@ -408,6 +455,7 @@ final class RelaysViewModel {
         let epoch = accountEpoch
         isCheckingRelays = true
         checkStatusMessage = nil
+        isObservingRunningCheck = false
         checkObserveTask?.cancel()
         checkObserveTask = nil
 
@@ -423,11 +471,13 @@ final class RelaysViewModel {
             isCheckingRelays = false
             if let marmotError = error as? MarmotKitError, case .RelayCheckRunning = marmotError {
                 checkStatusMessage = UserFacingError.message(for: error)
+                isObservingRunningCheck = true
                 await dataSource.refreshRelayHealth(accountRef: ref)
                 guard matchesAccount(ref, epoch: epoch, using: dataSource) else { return }
                 if dataSource.relayHealthSnapshot?.rows.contains(where: \.checking) == true {
                     startObservingRunningCheck(accountRef: ref, epoch: epoch, using: dataSource)
                 } else {
+                    isObservingRunningCheck = false
                     checkStatusMessage = nil
                 }
                 return
@@ -460,13 +510,19 @@ final class RelaysViewModel {
                 guard !Task.isCancelled,
                       self.matchesAccount(ref, epoch: epoch, using: dataSource) else { return }
                 if dataSource.relayHealthSnapshot?.rows.contains(where: \.checking) != true {
-                    self.checkStatusMessage = nil
+                    if self.isObservingRunningCheck {
+                        self.checkStatusMessage = nil
+                    }
+                    self.isObservingRunningCheck = false
                     self.checkObserveTask = nil
                     return
                 }
             }
             if let self, self.accountEpoch == epoch {
-                self.checkStatusMessage = nil
+                if self.isObservingRunningCheck {
+                    self.checkStatusMessage = nil
+                }
+                self.isObservingRunningCheck = false
                 self.checkObserveTask = nil
             }
         }
@@ -871,6 +927,7 @@ final class RelaysViewModel {
             Haptics.success()
             dataSource.present(.success(L10n.string("Relay lists updated")))
             actionGate.end()
+            // Safety net for accounts without a running worker (which don't emit RelayHealthChanged).
             await dataSource.refreshRelayHealth(accountRef: accountRef)
             await drainQueuedRelayDeletes(using: dataSource)
             await drainDeferredReload(using: dataSource)

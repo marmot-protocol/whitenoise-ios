@@ -502,6 +502,27 @@ struct RelaySettingsTests {
                 ),
                 RelayRepairTagChangeFfi(
                     disposition: .retained,
+                    url: "wss://canon.example",
+                    rawFields: ["r", "WSS://Canon.Example/"],
+                    roles: [.read, .write],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
+                    rawFields: ["client", "a, b"],
+                    roles: [],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
+                    rawFields: ["client", "a", "b"],
+                    roles: [],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
                     url: nil,
                     rawFields: ["client", "a", "b", "c", "tail-one"],
                     roles: [],
@@ -514,6 +535,33 @@ struct RelaySettingsTests {
                     roles: [],
                     reason: nil
                 ),
+            ],
+            nip65Changes: []
+        )
+        let presentation = RelayRepairProposalPresentation(proposal: proposal)
+        #expect(presentation.canApply)
+        #expect(!presentation.hasTruncatedRawFields)
+        #expect(presentation.inboxRows.count == 7)
+        // Standard 2-field relay tag matching canonical URL needs no extra raw preview.
+        #expect(presentation.inboxRows[0].rawTagDetail == nil)
+        // Recognized relay tag with extra raw fields keeps them unambiguously quoted.
+        #expect(presentation.inboxRows[1].rawTagDetail == "[\"r\", \"wss://default.example\", \"write\", \"extra-marker\"]")
+        // Recognized relay tag whose raw URL differs from canonical URL shows raw fields.
+        #expect(presentation.inboxRows[2].rawTagDetail == "[\"r\", \"WSS://Canon.Example/\"]")
+        // Delimiter collisions stay unambiguous.
+        #expect(presentation.inboxRows[3].rawTagDetail == "[\"client\", \"a, b\"]")
+        #expect(presentation.inboxRows[4].rawTagDetail == "[\"client\", \"a\", \"b\"]")
+        #expect(presentation.inboxRows[3].rawTagDetail != presentation.inboxRows[4].rawTagDetail)
+        // Distinct >4-field unknown tags sharing the same 4-field prefix stay distinguishable.
+        #expect(presentation.inboxRows[5].rawTagDetail != presentation.inboxRows[6].rawTagDetail)
+        #expect(presentation.inboxRows[5].rawTagDetail?.contains("tail-one") == true)
+        #expect(presentation.inboxRows[6].rawTagDetail?.contains("tail-two") == true)
+
+        // >16 fields or oversized field flags truncation and blocks automatic Apply.
+        let manyFieldsProposal = makeProposal(
+            mode: .applicable,
+            proposalId: "prop-many-fields",
+            inboxChanges: [
                 RelayRepairTagChangeFfi(
                     disposition: .retained,
                     url: nil,
@@ -521,22 +569,29 @@ struct RelaySettingsTests {
                     roles: [],
                     reason: nil
                 ),
-            ],
-            nip65Changes: []
+            ]
         )
-        let presentation = RelayRepairProposalPresentation(proposal: proposal)
-        #expect(presentation.canApply)
-        #expect(presentation.inboxRows.count == 5)
-        // Standard 2-field relay tag needs no extra raw preview.
-        #expect(presentation.inboxRows[0].rawTagDetail == nil)
-        // Recognized relay tag with extra raw fields keeps them visible.
-        #expect(presentation.inboxRows[1].rawTagDetail == "[r, wss://default.example, write, extra-marker]")
-        // Distinct >4-field unknown tags sharing the same 4-field prefix stay distinguishable.
-        #expect(presentation.inboxRows[2].rawTagDetail != presentation.inboxRows[3].rawTagDetail)
-        #expect(presentation.inboxRows[2].rawTagDetail?.contains("tail-one") == true)
-        #expect(presentation.inboxRows[3].rawTagDetail?.contains("tail-two") == true)
-        // >16 fields explicitly indicate truncation.
-        #expect(presentation.inboxRows[4].rawTagDetail?.contains("+4") == true)
+        let manyFieldsPresentation = RelayRepairProposalPresentation(proposal: manyFieldsProposal)
+        #expect(manyFieldsPresentation.hasTruncatedRawFields)
+        #expect(!manyFieldsPresentation.canApply)
+        #expect(manyFieldsPresentation.inboxRows[0].rawTagDetail?.contains("+4") == true)
+
+        let oversizedFieldProposal = makeProposal(
+            mode: .applicable,
+            proposalId: "prop-long-field",
+            inboxChanges: [
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
+                    rawFields: ["note", String(repeating: "x", count: 220)],
+                    roles: [],
+                    reason: nil
+                ),
+            ]
+        )
+        let oversizedPresentation = RelayRepairProposalPresentation(proposal: oversizedFieldProposal)
+        #expect(oversizedPresentation.hasTruncatedRawFields)
+        #expect(!oversizedPresentation.canApply)
 
         // An `.applicable` proposal with empty per-list diffs must NOT be approvable.
         let incompleteProposal = makeProposal(
@@ -679,6 +734,89 @@ struct RelaySettingsTests {
         let saved = await model.save(model.currentRelays + ["wss://added-locally.example"], using: stub)
         #expect(saved)
         #expect(stub.lastSavedRelays == ["wss://remote-a.example", "wss://remote-b.example", "wss://added-locally.example"])
+    }
+
+    @Test func olderSuspendedListReloadDoesNotOverwriteNewerExternalReload() async throws {
+        let model = RelaysViewModel()
+        let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+
+        var firstContinuation: CheckedContinuation<AccountRelayListsFfi, Error>?
+        let firstStarted = TestLatch()
+        var callCount = 0
+        stub.loadListsHandler = { _ in
+            callCount += 1
+            if callCount == 1 {
+                firstStarted.signal()
+                return try await withCheckedThrowingContinuation { continuation in
+                    firstContinuation = continuation
+                }
+            }
+            return relayLists(["wss://newer-remote.example"])
+        }
+
+        let initialReload = Task { @MainActor in
+            await model.reloadLists(using: stub)
+        }
+        try await firstStarted.wait()
+
+        // Newer event-driven reload starts and completes before the older reload resolves.
+        await model.reloadLists(using: stub, invalidateStaleOnFailure: true)
+        #expect(model.currentRelays == ["wss://newer-remote.example"])
+
+        // Older suspended reload resolves late and MUST NOT regress the newer list.
+        firstContinuation?.resume(returning: relayLists(["wss://stale-initial.example"]))
+        await initialReload.value
+
+        #expect(model.currentRelays == ["wss://newer-remote.example"])
+    }
+
+    @Test func failedExternalListReloadClearsStaleEditableLists() async {
+        struct ExternalReloadFailure: LocalizedError {
+            var errorDescription: String? { "read failed" }
+        }
+
+        let model = RelaysViewModel()
+        let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+        stub.lists = relayLists(["wss://stale-local.example"])
+        await model.reload(using: stub)
+        #expect(model.currentRelays == ["wss://stale-local.example"])
+
+        stub.loadListsHandler = { _ in throw ExternalReloadFailure() }
+        await model.reloadLists(using: stub, invalidateStaleOnFailure: true)
+
+        #expect(model.lists == nil)
+        #expect(model.loadError == "Read failed")
+        #expect(!model.canAdd(to: .nip65))
+    }
+
+    @Test func initialReloadDuringRunningCheckObservesUntilCheckCompletes() async throws {
+        let model = RelaysViewModel(checkObservePollInterval: .milliseconds(5), checkObserveMaxPolls: 5)
+        let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+        let checkingHealth = makeHealth(
+            rows: [makeRow(url: "wss://a.example", roles: [.inbox], state: .unchecked, checking: true)],
+            warnings: [],
+            highestSeverity: nil,
+            activeHighestSeverity: nil
+        )
+        let finishedHealth = makeHealth(
+            rows: [makeRow(url: "wss://a.example", roles: [.inbox], state: .healthy, checking: false)],
+            warnings: [],
+            highestSeverity: nil,
+            activeHighestSeverity: nil
+        )
+        var refreshCount = 0
+        stub.refreshHealthHandler = { _ in
+            refreshCount += 1
+            return refreshCount == 1 ? checkingHealth : finishedHealth
+        }
+
+        // Open screen while an MDK check is already running (without submitting Check Relays).
+        await model.reload(using: stub)
+        #expect(stub.relayHealthSnapshot == checkingHealth)
+
+        try await eventually(timeout: .seconds(2)) {
+            stub.relayHealthSnapshot == finishedHealth
+        }
     }
 
     @Test func failedPostRepairListReloadClearsStaleEditableListsInsteadOfLeavingThemEditable() async {

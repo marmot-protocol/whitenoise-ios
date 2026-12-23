@@ -23,10 +23,6 @@ final class RelayHealthStore {
     @ObservationIgnored private var accountRef: String?
     @ObservationIgnored private var runtimeGeneration: Int?
     @ObservationIgnored private var readTicket = UUID()
-    /// Monotonic counter incremented on every authoritative mutation commit
-    /// (`apply`) or account/runtime reset, preventing older reads from
-    /// regressing newer state.
-    @ObservationIgnored private var commitGeneration = 0
 
     /// Highest severity among active (non-dismissed) warnings for the active account.
     var activeHighestSeverity: RelayWarningSeverityFfi? {
@@ -82,11 +78,9 @@ final class RelayHealthStore {
         }
         let ticket = UUID()
         readTicket = ticket
-        let startGeneration = commitGeneration
 
         guard let next = try? await fetch(),
               readTicket == ticket,
-              commitGeneration == startGeneration,
               accountRef == account,
               runtimeGeneration == generation,
               isStillCurrent() else { return }
@@ -115,7 +109,6 @@ final class RelayHealthStore {
     ) {
         accountRef = ref
         runtimeGeneration = generation
-        commitGeneration &+= 1
         readTicket = UUID()
         if health != next {
             health = next
@@ -128,7 +121,6 @@ final class RelayHealthStore {
         }
         accountRef = nil
         runtimeGeneration = nil
-        commitGeneration &+= 1
         readTicket = UUID()
     }
 }

@@ -54,7 +54,7 @@ struct RelaysView: View {
             model.resetForAccountChangeIfNeeded(to: newAccount)
         }
         .onChange(of: appState.relayHealth.relayHealthChangedRevision) { _, _ in
-            Task { await model.reloadLists(using: appState) }
+            Task { await model.reloadLists(using: appState, invalidateStaleOnFailure: true) }
         }
         .onChange(of: appState.relayHealth.health) { _, newHealth in
             model.reconcileCheckStatus(with: newHealth)

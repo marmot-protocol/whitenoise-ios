@@ -487,18 +487,25 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
     let mode: RelayRepairModeFfi
     let inboxRows: [ChangeRow]
     let nip65Rows: [ChangeRow]
+    /// True when any tag field or field list exceeded the display budget so the
+    /// complete tag could not be shown verbatim; requires manual review.
+    let hasTruncatedRawFields: Bool
 
     init(proposal: RelayRepairProposalFfi) {
         self.proposal = proposal
         self.mode = proposal.mode
-        self.inboxRows = Self.tagRows(proposal.inboxChanges, prefix: "inbox")
-        self.nip65Rows = Self.tagRows(proposal.nip65Changes, prefix: "nip65")
+        let inbox = Self.tagRows(proposal.inboxChanges, prefix: "inbox")
+        let nip65 = Self.tagRows(proposal.nip65Changes, prefix: "nip65")
+        self.inboxRows = inbox.rows
+        self.nip65Rows = nip65.rows
+        self.hasTruncatedRawFields = inbox.truncated || nip65.truncated
     }
 
-    /// Approval requires `.applicable` AND a lossless per-list diff accounting
-    /// for published tags (never an incomplete URL-only summary).
+    /// Approval requires `.applicable`, a lossless per-list diff accounting for
+    /// published tags, and no truncated raw fields (every changed/retained tag
+    /// must be completely inspectable before confirmation).
     var canApply: Bool {
-        mode == .applicable && hasPerListDiffs
+        mode == .applicable && hasPerListDiffs && !hasTruncatedRawFields
     }
 
     var isManualReview: Bool {
@@ -542,42 +549,62 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
     private static let maxFieldDisplayLength = 160
     private static let maxTagPreviewFields = 16
 
-    /// Renders raw Nostr tag fields in exact order with per-field sanitization
-    /// and explicit truncation notices when a field or field list exceeds the
-    /// display budget, so distinct tags never silently collapse.
-    static func formattedRawFields(_ rawFields: [String]) -> String? {
+    /// Escapes a single tag field inside double quotes so fields containing
+    /// commas, brackets, or quotes remain unambiguous (`["client", "a, b"]` vs
+    /// `["client", "a", "b"]`).
+    private static func quotedField(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
+    }
+
+    /// Renders raw Nostr tag fields in exact order with unambiguous quoting,
+    /// per-field sanitization, and explicit truncation flags when a field or
+    /// field list exceeds the display budget.
+    static func formattedRawFields(_ rawFields: [String]) -> (text: String, truncated: Bool)? {
         guard !rawFields.isEmpty else { return nil }
         let shownFields = rawFields.prefix(maxTagPreviewFields)
         var rendered: [String] = []
         rendered.reserveCapacity(shownFields.count)
+        var anyTruncated = false
         for field in shownFields {
             let sanitized = ContentSanitizer.relayDisplayLine(field, maxLength: maxFieldDisplayLength + 1) ?? ""
             if sanitized.count > maxFieldDisplayLength {
+                anyTruncated = true
                 let truncated = String(sanitized.prefix(maxFieldDisplayLength))
-                rendered.append(L10n.formatted("%@… (truncated)", truncated))
+                rendered.append(quotedField(L10n.formatted("%@… (truncated)", truncated)))
             } else {
-                rendered.append(sanitized)
+                rendered.append(quotedField(sanitized))
             }
         }
         let body = rendered.joined(separator: ", ")
         let remaining = rawFields.count - shownFields.count
         if remaining > 0 {
-            return L10n.formatted("[%@] (+%lld more)", body, Int64(remaining))
+            anyTruncated = true
+            return (L10n.formatted("[%@] (+%lld more)", body, Int64(remaining)), true)
         }
-        return "[\(body)]"
+        return ("[\(body)]", anyTruncated)
     }
 
-    /// True when a recognized relay tag includes raw fields beyond the
-    /// standard `["r", url]`, `["relay", url]`, or `["r", url, "read"|"write"]`
-    /// form, so extra fields remain visible during repair confirmation.
-    private static func hasNonStandardRelayRawFields(_ change: RelayRepairTagChangeFfi) -> Bool {
+    /// True when a recognized relay tag differs from the standard
+    /// `["r", canonicalURL]`, `["relay", canonicalURL]`, or
+    /// `["r", canonicalURL, "read"|"write"]` form — including when MDK
+    /// canonicalized the raw URL field — so raw fields stay inspectable.
+    private static func hasNonStandardRelayRawFields(
+        _ change: RelayRepairTagChangeFfi,
+        canonicalURL: String
+    ) -> Bool {
         let fields = change.rawFields
         guard !fields.isEmpty else { return false }
         let tagName = fields[0]
-        if fields.count == 2 && (tagName == "r" || tagName == "relay") {
+        if fields.count == 2 && (tagName == "r" || tagName == "relay") && fields[1] == canonicalURL {
             return false
         }
-        if fields.count == 3 && tagName == "r" && (fields[2] == "read" || fields[2] == "write") {
+        if fields.count == 3
+            && tagName == "r"
+            && fields[1] == canonicalURL
+            && (fields[2] == "read" || fields[2] == "write") {
             return false
         }
         return true
@@ -586,8 +613,9 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
     private static func tagRows(
         _ changes: [RelayRepairTagChangeFfi],
         prefix: String
-    ) -> [ChangeRow] {
-        changes.enumerated().map { index, change in
+    ) -> (rows: [ChangeRow], truncated: Bool) {
+        var anyTruncated = false
+        let rows: [ChangeRow] = changes.enumerated().map { index, change in
             let kind: ChangeKind = switch change.disposition {
             case .added: .added
             case .removed: .removed
@@ -602,13 +630,22 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
                     ?? RelayHealthPresentation.relayDisplayLine(url)
                 let sanitized = ContentSanitizer.relayDisplayLine(url, maxLength: 512)
                 detail = sanitized != title ? sanitized : nil
-                rawTagDetail = hasNonStandardRelayRawFields(change)
-                    ? formattedRawFields(change.rawFields)
-                    : nil
+                if hasNonStandardRelayRawFields(change, canonicalURL: url),
+                   let formatted = formattedRawFields(change.rawFields) {
+                    rawTagDetail = formatted.text
+                    anyTruncated = anyTruncated || formatted.truncated
+                } else {
+                    rawTagDetail = nil
+                }
             } else {
                 title = L10n.string("Other entry")
                 detail = nil
-                rawTagDetail = formattedRawFields(change.rawFields)
+                if let formatted = formattedRawFields(change.rawFields) {
+                    rawTagDetail = formatted.text
+                    anyTruncated = anyTruncated || formatted.truncated
+                } else {
+                    rawTagDetail = nil
+                }
             }
             return ChangeRow(
                 id: "\(prefix)-\(index)",
@@ -621,6 +658,7 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
                 isOtherTag: isOther
             )
         }
+        return (rows, anyTruncated)
     }
 }
 
