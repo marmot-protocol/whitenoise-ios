@@ -380,6 +380,70 @@ private final class RelaysViewModelDataSourceStub: RelaysViewModelDataSource {
         resumeToastWaiters()
     }
 
+    func loadAccountRelayHealth(accountRef _: String) async throws -> AccountRelayHealthFfi {
+        AccountRelayHealthFfi(
+            inboxList: .unknown,
+            rows: [],
+            warnings: [],
+            highestSeverity: nil,
+            fallsBackToDefaults: false,
+            activeHighestSeverity: nil
+        )
+    }
+
+    func checkAccountRelays(accountRef: String) async throws -> AccountRelayHealthFfi {
+        try await loadAccountRelayHealth(accountRef: accountRef)
+    }
+
+    func dismissRelayWarning(
+        accountRef: String,
+        kind _: RelayWarningKindFfi,
+        affectedRelaysFingerprint _: String
+    ) async throws -> AccountRelayHealthFfi {
+        try await loadAccountRelayHealth(accountRef: accountRef)
+    }
+
+    func clearDismissedRelayWarnings(accountRef: String) async throws -> AccountRelayHealthFfi {
+        try await loadAccountRelayHealth(accountRef: accountRef)
+    }
+
+    func proposeRelayRepair(
+        accountRef _: String,
+        scope: RelayRepairScopeFfi
+    ) async throws -> RelayRepairProposalFfi {
+        RelayRepairProposalFfi(
+            scope: scope,
+            mode: .noChanges,
+            proposalId: "",
+            baseInboxEventId: nil,
+            baseNip65EventId: nil,
+            baseInboxCreatedAt: nil,
+            baseNip65CreatedAt: nil,
+            inboxChanges: [],
+            nip65Changes: [],
+            adding: [],
+            removing: [],
+            retaining: []
+        )
+    }
+
+    func applyRelayRepair(
+        accountRef: String,
+        proposal _: RelayRepairProposalFfi
+    ) async throws -> RelayRepairApplyOutcomeFfi {
+        RelayRepairApplyOutcomeFfi(
+            inboxPublished: false,
+            nip65Published: false,
+            inboxEventId: nil,
+            nip65EventId: nil,
+            inboxError: nil,
+            nip65Error: nil,
+            health: try await loadAccountRelayHealth(accountRef: accountRef)
+        )
+    }
+
+    func publishRelayHealth(_: AccountRelayHealthFfi, forAccountRef _: String) {}
+
     func waitUntilLoadCallCount(_ count: Int) async {
         guard loadCallCount < count else { return }
         await withCheckedContinuation { continuation in
