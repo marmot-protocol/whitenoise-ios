@@ -297,6 +297,8 @@ final class ConversationViewModel {
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
     private var startRequest = UUID()
+    /// The profile whose local sends the timeline holds.
+    @ObservationIgnored private var sendsAccountRef: String?
     @ObservationIgnored private var windowCommandTask: Task<Void, Never>?
     private(set) var viewportIntent: ConversationViewportIntent = .followingLatest {
         didSet {
@@ -1420,6 +1422,7 @@ final class ConversationViewModel {
     ) {
         self.appState = appState
         self.moderationAccountRef = appState.activeAccountRef
+        self.sendsAccountRef = appState.activeAccountRef
         self.group = group
         self.leaveRequestPending = leaveRequestPending || group.leaveRequestPending
         self.initialTitle = initialTitle
@@ -1508,7 +1511,12 @@ final class ConversationViewModel {
         guard startDecision != .skipForegroundWork else {
             return
         }
-        resetOptimisticState()
+        if sendsAccountRef == accountRef {
+            timelineStore.resetOptimisticState(keepingSends: true)
+        } else {
+            sendsAccountRef = accountRef
+            resetOptimisticState()
+        }
         if error != nil { error = nil }
         if timeline.isEmpty {
             timelineStore.setLoading(true)

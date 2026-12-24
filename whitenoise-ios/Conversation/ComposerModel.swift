@@ -794,6 +794,9 @@ final class ComposerModel {
     }
 
     private func recoverSubmission(_ staged: StagedOutgoingSend, appState: AppState, error: Error) async -> RecoveryOutcome {
+        // Leaving the app closes the runtime under a send. Only the next one
+        // can say whether MDK admitted it.
+        await appState.runtimeLifecycle.waitForBackgroundSuspensionToEnd()
         do {
             let status = try await marmotCalls.localSendStatus(
                 appState, staged.accountRef, groupIdHex, staged.clientToken)
