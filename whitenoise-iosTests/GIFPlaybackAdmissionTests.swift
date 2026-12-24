@@ -63,6 +63,22 @@ struct GIFPlaybackAdmissionTests {
         #expect(try GiphyRemoteMediaLoader.animatedImageAspectRatio(from: data) == 1.5)
     }
 
+    @Test func zeroCopyInspectHandlesSlicedDataAndGIF87aSignature() {
+        let raw = Self.container(width: 3, height: 2, frames: [Self.frame(), Self.frame(left: 2, top: 1)])
+        let padded = Data([0xAA, 0xBB, 0xCC]) + raw + Data([0xDD, 0xEE])
+        let sliced = padded[3..<(3 + raw.count)]
+        #expect(sliced.startIndex == 3)
+        #expect(GIFPlaybackAdmission.inspect(sliced) == .init(width: 3, height: 2, frameCount: 2))
+
+        var gif87a = raw
+        gif87a[4] = UInt8(ascii: "7")
+        #expect(GIFPlaybackAdmission.inspect(gif87a) == .init(width: 3, height: 2, frameCount: 2))
+
+        var badVersion = raw
+        badVersion[4] = UInt8(ascii: "8")
+        #expect(GIFPlaybackAdmission.inspect(badVersion) == nil)
+    }
+
     @Test func rejectsLargeCanvasWithTinyPartialFramesBeforeNativeInspection() {
         #expect(GIFPlaybackAdmission.inspect(Self.container(width: 4_097, height: 1)) == nil)
         #expect(GIFPlaybackAdmission.inspect(Self.container(width: 65_535, height: 65_535)) == nil)

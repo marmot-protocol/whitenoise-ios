@@ -105,11 +105,9 @@ struct ShareAndConnectView: View {
                 qrResult = nil
                 return
             }
-            guard currentQR?.image == nil else { return }
+            guard qrResult?.link != link || qrResult?.image == nil else { return }
             qrResult = nil
-            let image = await Task.detached(priority: .userInitiated) {
-                QRCode.image(from: link)
-            }.value
+            let image = await QRCode.render(from: link)
             guard !Task.isCancelled, deepLink == link else { return }
             qrResult = (link, image)
         }

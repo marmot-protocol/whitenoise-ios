@@ -10,10 +10,13 @@ struct AttachmentShareSheet: View {
     @State private var confirmed = false
 
     var body: some View {
+        let effectiveWarning = file.applyingLockdownModePolicy(
+            isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+        ).warning
         // A ZStack, not a Group: a Group's modifiers apply to each child, so the
         // warning leaving for the share sheet would release the file mid-share.
         ZStack {
-            if let warning = file.warning, !confirmed {
+            if let warning = effectiveWarning, !confirmed {
                 warningView(warning)
                     .presentationDetents([.medium, .large])
             } else {

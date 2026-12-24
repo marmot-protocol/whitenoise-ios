@@ -474,6 +474,72 @@
         }
       }
     },
+    "In-app PDF preview is disabled while Lockdown Mode is on. Continue only if you trust the sender and want to open or save this file in another app." : {
+      "comment" : "Confirmation message explaining why a tapped PDF requires external handoff under Lockdown Mode.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die PDF-Vorschau in der App ist deaktiviert, solange der Blockierungsmodus eingeschaltet ist. Fahre nur fort, wenn du dem Absender vertraust und diese Datei in einer anderen App öffnen oder speichern möchtest."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La vista previa de PDF en la app está desactivada mientras el modo de aislamiento está activado. Continúa solo si confías en el remitente y quieres abrir o guardar este archivo en otra app."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sovelluksen sisäinen PDF-esikatselu on pois käytöstä sulkutilan ollessa päällä. Jatka vain, jos luotat lähettäjään ja haluat avata tai tallentaa tiedoston toisessa sovelluksessa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’aperçu PDF intégré est désactivé lorsque le mode Isolement est activé. Continuez uniquement si vous faites confiance à l’expéditeur et souhaitez ouvrir ou enregistrer ce fichier dans une autre app."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’anteprima PDF nell’app è disattivata quando la modalità Isolamento è attiva. Continua solo se ti fidi del mittente e vuoi aprire o salvare questo file in un’altra app."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pré-visualização de PDF no app fica desativada enquanto o Modo de Bloqueio está ativo. Continue apenas se confiar no remetente e quiser abrir ou salvar este arquivo em outro app."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Встроенный просмотр PDF отключён при включённом режиме блокировки. Продолжайте, только если вы доверяете отправителю и хотите открыть или сохранить этот файл в другом приложении."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kilitleme Modu açıkken uygulama içi PDF önizlemesi devre dışıdır. Yalnızca gönderene güveniyorsanız ve bu dosyayı başka bir uygulamada açmak veya kaydetmek istiyorsanız devam edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启锁定模式时已停用应用内 PDF 预览。仅在你信任发送者并希望在其他应用中打开或保存此文件时才继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟鎖定模式時已停用應用程式內 PDF 預覽。僅在你信任傳送者並希望在其他應用程式中開啟或儲存此檔案時才繼續。"
+          }
+        }
+      }
+    },
     "Invited admins can manage members, edit group info, and change group settings." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1302,6 +1368,72 @@
         }
       }
     },
+    "PDF Preview Disabled in Lockdown Mode" : {
+      "comment" : "Heading on the attachment handoff confirmation sheet when a PDF is tapped while Lockdown Mode is active.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF-Vorschau im Blockierungsmodus deaktiviert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vista previa de PDF desactivada en modo de aislamiento"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF-esikatselu pois käytöstä sulkutilassa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aperçu PDF désactivé en mode Isolement"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anteprima PDF disattivata in modalità Isolamento"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pré-visualização de PDF desativada no Modo de Bloqueio"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Просмотр PDF отключён в режиме блокировки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kilitleme Modunda PDF Önizlemesi Devre Dışı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定模式下已停用 PDF 预览"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "鎖定模式下已停用 PDF 預覽"
+          }
+        }
+      }
+    },
     "React with %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1567,331 +1699,6 @@
           }
         }
       }
-    },
-    "You're the only member left, so no one else can be made an admin. Open Group Info and tap Archive to hide this group." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Öffne „Gruppeninfo“ und tippe auf „Archivieren“, um diese Gruppe auszublenden."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Abre Información del grupo y toca Archivar para ocultar este grupo."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Avaa Ryhmän tiedot ja piilota tämä ryhmä napauttamalla Arkistoi."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Ouvrez Infos du groupe et appuyez sur Archiver pour masquer ce groupe."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Apri Info gruppo e tocca Archivia per nascondere questo gruppo."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Abra Dados do grupo e toque em Arquivar para ocultar este grupo."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Откройте «Данные группы» и нажмите «Архивировать», чтобы скрыть эту группу."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grubu gizlemek için Grup bilgisi bölümünü açıp Arşivle'ye dokunun."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。请打开“群组信息”并轻点“归档”来隐藏此群组。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。請開啟「群組資訊」並點一下「封存」來隱藏此群組。"
-          }
-        }
-      }
-    },
-    "You're the only member left, so no one else can be made an admin. This group is already archived." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Diese Gruppe ist bereits archiviert."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Este grupo ya está archivado."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Tämä ryhmä on jo arkistoitu."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Ce groupe est déjà archivé."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Questo gruppo è già archiviato."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Este grupo já está arquivado."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Эта группа уже в архиве."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grup zaten arşivlendi."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。此群组已归档。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。此群組已封存。"
-          }
-        }
-      }
-    },
-    "You're the only member left, so no one else can be made an admin. Use Archive above to hide this group." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied, daher kann niemand sonst zum Admin gemacht werden. Nutze oben „Archivieren“, um diese Gruppe auszublenden."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eres el único miembro que queda, así que no se puede nombrar administrador a nadie más. Usa Archivar arriba para ocultar este grupo."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen, joten ketään muuta ei voi tehdä ylläpitäjäksi. Piilota tämä ryhmä käyttämällä yllä olevaa Arkistoi-toimintoa."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous êtes le dernier membre, personne d'autre ne peut donc devenir administrateur. Utilisez Archiver ci-dessus pour masquer ce groupe."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sei l'unico membro rimasto, quindi nessun altro può essere nominato amministratore. Usa Archivia qui sopra per nascondere questo gruppo."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você é o único membro restante, então ninguém mais pode ser tornado administrador. Use Arquivar acima para ocultar este grupo."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы единственный оставшийся участник, поэтому больше никого нельзя сделать администратором. Используйте «Архивировать» выше, чтобы скрыть эту группу."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Grupta kalan tek üye sizsiniz, bu nedenle başka kimse yönetici yapılamaz. Bu grubu gizlemek için yukarıdaki Arşivle seçeneğini kullanın."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成员，因此无法将其他人设为管理员。请使用上方的“归档”来隐藏此群组。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成員，因此無法將其他人設為管理員。請使用上方的「封存」來隱藏此群組。"
-          }
-        }
-      }
-    },
-    "You're the only member left. Open Group Info and tap End Group to disband this group, then Delete Local Copy to remove local history." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied. Öffne Gruppeninfo und tippe auf „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend auf „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eres el único miembro que queda. Abre Información del grupo y toca Finalizar grupo para disolver este grupo, y luego Eliminar copia local para borrar el historial local."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja napauta Lopeta ryhmä purkaaksesi tämän ryhmän, ja valitse sitten Poista paikallinen kopio poistaaksesi paikallisen historian."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Mettre fin au groupe pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Termina gruppo per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Finalizar grupo para dissolver este grupo, e depois em Excluir cópia local para remover o histórico local."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы единственный оставшийся участник. Откройте «Данные группы» и нажмите «Завершить группу», чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kalan tek üye sensin. Grup bilgisi ekranını açıp bu grubu dağıtmak için Grubu Sonlandır seçeneğine dokun, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğini kullan."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
-          }
-        }
-      },
-      "extractionState" : "manual"
-    },
-    "You're the only member left. Use End Group above to disband this group, then Delete Local Copy to remove local history." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Gruppe beenden“, um diese Gruppe aufzulösen, und anschließend „Lokale Kopie löschen“, um den lokalen Verlauf zu entfernen."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eres el único miembro que queda. Usa Finalizar grupo arriba para disolver este grupo y luego Eliminar copia local para borrar el historial local."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Olet ainoa jäljellä oleva jäsen. Pura tämä ryhmä yllä olevalla Lopeta ryhmä -toiminnolla ja poista sitten paikallinen historia valitsemalla Poista paikallinen kopio."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous êtes le seul membre restant. Utilisez Mettre fin au groupe ci-dessus pour dissoudre ce groupe, puis Supprimer la copie locale pour effacer l'historique local."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sei l'unico membro rimasto. Usa Termina gruppo qui sopra per sciogliere questo gruppo, poi Elimina copia locale per rimuovere la cronologia locale."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você é o único membro restante. Use Finalizar grupo acima para dissolver este grupo e depois Excluir cópia local para remover o histórico local."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы единственный оставшийся участник. Используйте «Завершить группу» выше, чтобы распустить группу, а затем «Удалить локальную копию», чтобы удалить локальную историю."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kalan tek üye sensin. Bu grubu dağıtmak için yukarıdaki Grubu Sonlandır seçeneğini kullan, ardından yerel geçmişi kaldırmak için Yerel kopyayı sil seçeneğine dokun."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成员。请使用上方的“结束群组”解散此群组，然后选择“删除本地副本”以移除本地历史记录。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你是唯一剩下的成員。請使用上方的「結束群組」解散此群組，然後選擇「刪除本機副本」以移除本機歷史記錄。"
-          }
-        }
-      },
-      "extractionState" : "manual"
     },
     "·" : {
       "comment" : "A period.",
@@ -215336,134 +215143,144 @@
         }
       }
     },
-    "In-app PDF preview is disabled while Lockdown Mode is on. Continue only if you trust the sender and want to open or save this file in another app." : {
-      "comment" : "Confirmation message explaining why a tapped PDF requires external handoff under Lockdown Mode.",
+    "You're the only member left. Open Group Info and tap Delete Local Copy to remove this group from this device." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die PDF-Vorschau in der App ist deaktiviert, solange der Blockierungsmodus eingeschaltet ist. Fahre nur fort, wenn du dem Absender vertraust und diese Datei in einer anderen App öffnen oder speichern möchtest."
+            "value" : "Du bist das einzige verbleibende Mitglied. Öffne Gruppeninfo und tippe auf „Lokale Kopie löschen“, um diese Gruppe von diesem Gerät zu entfernen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're the only member left. Open Group Info and tap Delete Local Copy to remove this group from this device."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La vista previa de PDF en la app está desactivada mientras el modo de aislamiento está activado. Continúa solo si confías en el remitente y quieres abrir o guardar este archivo en otra app."
+            "value" : "Eres el único miembro que queda. Abre Información del grupo y toca Eliminar copia local para eliminar este grupo de este dispositivo."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sovelluksen sisäinen PDF-esikatselu on pois käytöstä sulkutilan ollessa päällä. Jatka vain, jos luotat lähettäjään ja haluat avata tai tallentaa tiedoston toisessa sovelluksessa."
+            "value" : "Olet ainoa jäljellä oleva jäsen. Avaa Ryhmän tiedot ja napauta Poista paikallinen kopio poistaaksesi tämän ryhmän tästä laitteesta."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’aperçu PDF intégré est désactivé lorsque le mode Isolement est activé. Continuez uniquement si vous faites confiance à l’expéditeur et souhaitez ouvrir ou enregistrer ce fichier dans une autre app."
+            "value" : "Vous êtes le seul membre restant. Ouvrez Infos du groupe et touchez Supprimer la copie locale pour supprimer ce groupe de cet appareil."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’anteprima PDF nell’app è disattivata quando la modalità Isolamento è attiva. Continua solo se ti fidi del mittente e vuoi aprire o salvare questo file in un’altra app."
+            "value" : "Sei l'unico membro rimasto. Apri Info gruppo e tocca Elimina copia locale per rimuovere questo gruppo da questo dispositivo."
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A pré-visualização de PDF no app fica desativada enquanto o Modo de Bloqueio está ativo. Continue apenas se confiar no remetente e quiser abrir ou salvar este arquivo em outro app."
+            "value" : "Você é o único membro restante. Abra Dados do grupo e toque em Excluir cópia local para remover este grupo deste dispositivo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Встроенный просмотр PDF отключён при включённом режиме блокировки. Продолжайте, только если вы доверяете отправителю и хотите открыть или сохранить этот файл в другом приложении."
+            "value" : "Вы единственный оставшийся участник. Откройте «Данные группы» и нажмите «Удалить локальную копию», чтобы удалить эту группу с этого устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kilitleme Modu açıkken uygulama içi PDF önizlemesi devre dışıdır. Yalnızca gönderene güveniyorsanız ve bu dosyayı başka bir uygulamada açmak veya kaydetmek istiyorsanız devam edin."
+            "value" : "Kalan tek üye sensin. Bu grubu bu cihazdan kaldırmak için Grup bilgisi ekranını açıp Yerel kopyayı sil seçeneğine dokun."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "开启锁定模式时已停用应用内 PDF 预览。仅在你信任发送者并希望在其他应用中打开或保存此文件时才继续。"
+            "value" : "你是唯一剩下的成员。请打开群组信息并轻点“删除本地副本”从此设备移除此群组。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟鎖定模式時已停用應用程式內 PDF 預覽。僅在你信任傳送者並希望在其他應用程式中開啟或儲存此檔案時才繼續。"
+            "value" : "你是唯一剩下的成員。請開啟群組資訊並點一下「刪除本機副本」從此裝置移除此群組。"
           }
         }
       }
     },
-    "PDF Preview Disabled in Lockdown Mode" : {
-      "comment" : "Heading on the attachment handoff confirmation sheet when a PDF is tapped while Lockdown Mode is active.",
+    "You're the only member left. Use Delete Local Copy above to remove this group from this device." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "PDF-Vorschau im Blockierungsmodus deaktiviert"
+            "value" : "Du bist das einzige verbleibende Mitglied. Verwende oben „Lokale Kopie löschen“, um diese Gruppe von diesem Gerät zu entfernen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're the only member left. Use Delete Local Copy above to remove this group from this device."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vista previa de PDF desactivada en modo de aislamiento"
+            "value" : "Eres el único miembro que queda. Usa Eliminar copia local arriba para eliminar este grupo de este dispositivo."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "PDF-esikatselu pois käytöstä sulkutilassa"
+            "value" : "Olet ainoa jäljellä oleva jäsen. Poista tämä ryhmä tästä laitteesta valitsemalla yltä Poista paikallinen kopio."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aperçu PDF désactivé en mode Isolement"
+            "value" : "Vous êtes le seul membre restant. Utilisez Supprimer la copie locale ci-dessus pour supprimer ce groupe de cet appareil."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Anteprima PDF disattivata in modalità Isolamento"
+            "value" : "Sei l'unico membro rimasto. Usa Elimina copia locale qui sopra per rimuovere questo gruppo da questo dispositivo."
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pré-visualização de PDF desativada no Modo de Bloqueio"
+            "value" : "Você é o único membro restante. Use Excluir cópia local acima para remover este grupo deste dispositivo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Просмотр PDF отключён в режиме блокировки"
+            "value" : "Вы единственный оставшийся участник. Используйте «Удалить локальную копию» выше, чтобы удалить эту группу с этого устройства."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kilitleme Modunda PDF Önizlemesi Devre Dışı"
+            "value" : "Kalan tek üye sensin. Bu grubu bu cihazdan kaldırmak için yukarıdaki Yerel kopyayı sil seçeneğini kullan."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "锁定模式下已停用 PDF 预览"
+            "value" : "你是唯一剩下的成员。请使用上方的“删除本地副本”从此设备移除此群组。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "鎖定模式下已停用 PDF 預覽"
+            "value" : "你是唯一剩下的成員。請使用上方的「刪除本機副本」從此裝置移除此群組。"
           }
         }
       }

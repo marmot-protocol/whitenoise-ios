@@ -384,7 +384,7 @@ struct MessageDocumentPreviewTests {
         try Data("# Full file".utf8).write(to: shareURL)
         defer { try? FileManager.default.removeItem(at: shareURL) }
 
-        let releaser = NoopHandoffReleaser()
+        let releaser = RecordingHandoffReleaser()
         let lease = AttachmentHandoffLease(
             lease: String(repeating: "a", count: 32),
             path: shareURL.path,
@@ -486,7 +486,7 @@ struct MessageDocumentPreviewTests {
         let pdfItem = MessageMediaAttachment(
             id: "pdf-lockdown", reference: nil, fileName: "report.pdf", mediaType: "application/pdf", dim: nil, localData: nil
         )
-        let releaser = NoopHandoffReleaser()
+        let releaser = RecordingHandoffReleaser()
         let lease = AttachmentHandoffLease(
             lease: String(repeating: "b", count: 32),
             path: pdfURL.path,
@@ -495,17 +495,17 @@ struct MessageDocumentPreviewTests {
         )
 
         // 1. Under Lockdown Mode, tapping a PDF never reads preview bytes into memory or calls PDFDocument(data:),
-        //    and instead hands off via AttachmentShareSheet with the .lockdownModePDF confirmation warning.
+        //    preserves the original `.retry` demand, and hands off with `.lockdownModePDF`.
         let presentation = DocumentSharePresentation()
         var previewDataReads = 0
-        var handoffCalls = 0
+        var handoffDemands: [AttachmentDemand] = []
         let lockdownLoader = ConversationMediaLoader(
             { _ in
                 previewDataReads += 1
                 return Self.makePDF()
             },
-            openHandoff: { _, _ in
-                handoffCalls += 1
+            openHandoff: { requested, _ in
+                handoffDemands.append(requested.demand)
                 return lease
             },
             canShareDocument: { _, _ in true }
@@ -521,7 +521,7 @@ struct MessageDocumentPreviewTests {
         )
         #expect(pdfPreview == nil)
         #expect(previewDataReads == 0)
-        #expect(handoffCalls == 1)
+        #expect(handoffDemands == [.retry])
         #expect(presentation.file?.url == pdfURL)
         #expect(presentation.file?.warning == .lockdownModePDF)
         presentation.close()
@@ -662,8 +662,9 @@ struct MessageDocumentPreviewTests {
 
         // 4. Cancellation during Lockdown Mode PDF handoff drops the result and releases the lease cleanly.
         var stillCurrent = true
+        let cancelledLeaseID = String(repeating: "e", count: 32)
         let cancelledLease = AttachmentHandoffLease(
-            lease: String(repeating: "e", count: 32),
+            lease: cancelledLeaseID,
             path: pdfURL.path,
             declaredMediaType: "application/pdf",
             releaser: releaser
@@ -688,6 +689,89 @@ struct MessageDocumentPreviewTests {
             )
         }
         #expect(presentation.file == nil)
+        try await eventually { await releaser.releasedLeases.contains(cancelledLeaseID) }
+
+        // 4b. Non-standard PDF MIME (`application/x-pdf`) with `.pdf` extension and
+        //     extensionless `application/octet-stream` verified by MDK as `.pdf` both
+        //     receive `.lockdownModePDF` through the centralized policy across all handoff surfaces.
+        let nonStandardItem = MessageMediaAttachment(
+            id: "xpdf-lockdown", reference: nil, fileName: "invoice.pdf", mediaType: "application/x-pdf", dim: nil, localData: nil
+        )
+        let nonStandardLease = AttachmentHandoffLease(
+            lease: String(repeating: "h", count: 32),
+            path: pdfURL.path,
+            declaredMediaType: "application/x-pdf",
+            verification: AttachmentVerificationFfi(
+                kind: .pdf,
+                declaredMediaType: "application/x-pdf",
+                declaredMatch: .unrecognized,
+                openClass: .document,
+                fileName: "invoice.pdf"
+            ),
+            releaser: releaser
+        )
+        let nonStandardShare = AttachmentShareFile(lease: nonStandardLease)
+        #expect(nonStandardShare.warning == nil)
+        #expect(nonStandardShare.applyingLockdownModePolicy(isLockdownModeEnabled: true).warning == .lockdownModePDF)
+        #expect(nonStandardShare.applyingLockdownModePolicy(isLockdownModeEnabled: false).warning == nil)
+        let nonStandardLoader = ConversationMediaLoader(
+            { _ in Self.makePDF() },
+            openHandoff: { _, _ in nonStandardLease },
+            canShareDocument: { _, _ in true }
+        )
+        _ = try await presentation.openDocument(
+            nonStandardItem,
+            using: nonStandardLoader,
+            demand: .explicit,
+            allowsInAppPDFPreview: { false },
+            isCurrent: { true },
+            handoffItem: { nonStandardItem },
+            didReadSize: { _ in }
+        )
+        #expect(presentation.file?.warning == .lockdownModePDF)
+        presentation.close()
+
+        let extensionlessURL = FileManager.default.temporaryDirectory.appendingPathComponent("report-\(UUID().uuidString)")
+        try Self.makePDF().write(to: extensionlessURL)
+        defer { try? FileManager.default.removeItem(at: extensionlessURL) }
+        let verifiedPDFItem = MessageMediaAttachment(
+            id: "verified-pdf-lockdown", reference: nil, fileName: "report", mediaType: "application/octet-stream", dim: nil, localData: nil
+        )
+        let verifiedPDFLease = AttachmentHandoffLease(
+            lease: String(repeating: "i", count: 32),
+            path: extensionlessURL.path,
+            declaredMediaType: "application/octet-stream",
+            verification: AttachmentVerificationFfi(
+                kind: .pdf,
+                declaredMediaType: "application/octet-stream",
+                declaredMatch: .unrecognized,
+                openClass: .document,
+                fileName: "report"
+            ),
+            releaser: releaser
+        )
+        let verifiedPDFShare = AttachmentShareFile(lease: verifiedPDFLease)
+        #expect(verifiedPDFShare.warning == nil)
+        #expect(verifiedPDFShare.applyingLockdownModePolicy(isLockdownModeEnabled: true).warning == .lockdownModePDF)
+        let verifiedPDFLoader = ConversationMediaLoader(
+            { _ in Self.makePDF() },
+            openHandoff: { _, _ in verifiedPDFLease },
+            canShareDocument: { _, _ in true }
+        )
+        _ = try await presentation.openDocument(
+            verifiedPDFItem,
+            using: verifiedPDFLoader,
+            demand: .explicit,
+            allowsInAppPDFPreview: { false },
+            isCurrent: { true },
+            handoffItem: { verifiedPDFItem },
+            didReadSize: { _ in }
+        )
+        #expect(presentation.file?.warning == .lockdownModePDF)
+        presentation.close()
+
+        // Host-only exports (unsent drafts without a lease) never receive a received-file warning.
+        #expect(AttachmentShareFile(hostURL: pdfURL).applyingLockdownModePolicy(isLockdownModeEnabled: true).warning == nil)
 
         // 5. Non-PDF previews (text, Markdown, contact cards) continue opening inline under Lockdown Mode.
         let markdownItem = MessageMediaAttachment(
@@ -753,6 +837,10 @@ struct MessageDocumentPreviewTests {
     }
 }
 
-private actor NoopHandoffReleaser: AttachmentHandoffReleasing {
-    func releaseAttachmentHandoff(lease: String) async throws {}
+private actor RecordingHandoffReleaser: AttachmentHandoffReleasing {
+    private(set) var releasedLeases: [String] = []
+
+    func releaseAttachmentHandoff(lease: String) async throws {
+        releasedLeases.append(lease)
+    }
 }

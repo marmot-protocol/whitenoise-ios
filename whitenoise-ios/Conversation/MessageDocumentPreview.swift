@@ -330,10 +330,15 @@ final class DocumentSharePresentation {
         handoffItem: () -> MessageMediaAttachment,
         didReadSize: (Int?) -> Void
     ) async throws -> MessageDocumentPreview? {
-        // Capture `LockdownModeStore.shared` on MainActor so its lazy
-        // `WKWebpagePreferences()` probe never initializes on a background thread.
-        let lockdownStore = LockdownModeStore.shared
-        let allowsPDF: @Sendable () -> Bool = allowsInAppPDFPreview ?? { !lockdownStore.isEnabledSnapshot }
+        // Defer `LockdownModeStore.shared` to the default branch so callers and
+        // tests injecting `allowsInAppPDFPreview` never initialize WebKit state.
+        let allowsPDF: @Sendable () -> Bool
+        if let allowsInAppPDFPreview {
+            allowsPDF = allowsInAppPDFPreview
+        } else {
+            let lockdownStore = LockdownModeStore.shared
+            allowsPDF = { !lockdownStore.isEnabledSnapshot }
+        }
         let format = DocumentPreviewFormat(for: item)
         let skippedPDFForLockdown = format == .pdf && !allowsPDF()
         var attemptedBoundedRead = false
@@ -371,7 +376,8 @@ final class DocumentSharePresentation {
             handoffItem(),
             using: loader,
             demand: attemptedBoundedRead ? .explicit : demand,
-            fallbackWarning: { (format == .pdf && !allowsPDF()) ? .lockdownModePDF : nil },
+            additionalHintIsPDF: format == .pdf,
+            isLockdownModeEnabled: { !allowsPDF() },
             isCurrent: isCurrent
         )
         return nil
@@ -381,7 +387,8 @@ final class DocumentSharePresentation {
         _ item: MessageMediaAttachment,
         using loader: ConversationMediaLoader,
         demand: AttachmentDemand,
-        fallbackWarning: @MainActor () -> AttachmentHandoffWarning? = { nil },
+        additionalHintIsPDF: Bool = false,
+        isLockdownModeEnabled: @MainActor () -> Bool = { LockdownModeStore.shared.isEnabled },
         isCurrent: () -> Bool = { true }
     ) async throws {
         guard control == nil else { return }
@@ -395,9 +402,13 @@ final class DocumentSharePresentation {
             guard control === request, !request.isCancelled(), isCurrent() else { throw CancellationError() }
             guard try await loader.canShareDocument(item, opened.lease?.target) else { throw AttachmentReadError.unavailable }
             guard control === request, !request.isCancelled(), !Task.isCancelled, isCurrent() else { throw CancellationError() }
-            // Re-evaluate fallback warning after the final async retention check
-            // so a Lockdown Mode toggle during handoff still requires confirmation.
-            file = fallbackWarning().map { opened.withFallbackWarning($0) } ?? opened
+            // Re-evaluate Lockdown Mode PDF handoff policy after the final async
+            // retention check so a toggle during handoff or any PDF shape still
+            // requires confirmation.
+            file = opened.applyingLockdownModePolicy(
+                isLockdownModeEnabled: isLockdownModeEnabled(),
+                additionalHintIsPDF: additionalHintIsPDF || DocumentPreviewFormat(for: item) == .pdf
+            )
         } catch {
             opened.finish()
             throw error
@@ -768,7 +779,9 @@ struct MessageDocumentPreviewSheet: View {
             Group {
                 switch preview.content {
                 case .pdf(let document):
-                    DocumentPDFView(document: document)
+                    if !LockdownModeStore.shared.isEnabled {
+                        DocumentPDFView(document: document)
+                    }
                 case .text(let text):
                     DocumentTextView(
                         content: .text(text),
@@ -827,7 +840,7 @@ struct MessageDocumentPreviewSheet: View {
             .sheet(item: $share.file) { file in
                 AttachmentShareSheet(file: file)
             }
-            .onChange(of: LockdownModeStore.shared.isEnabled) { _, isEnabled in
+            .onChange(of: LockdownModeStore.shared.isEnabled, initial: true) { _, isEnabled in
                 if isEnabled, case .pdf = preview.content {
                     dismiss()
                 }

@@ -3147,25 +3147,46 @@ nonisolated enum MessageVisualMediaBubblePresentation {
     }
 }
 
+nonisolated private func normalizedSHA256CacheKey(for item: MessageMediaAttachment) -> String {
+    if let raw = item.reference?.plaintextSha256, raw.utf8.count == 64 {
+        var hasUppercase = false
+        var isValid = true
+        for byte in raw.utf8 {
+            if (0x30...0x39).contains(byte) || (0x61...0x66).contains(byte) {
+                continue
+            } else if (0x41...0x46).contains(byte) {
+                hasUppercase = true
+            } else {
+                isValid = false
+                break
+            }
+        }
+        if isValid {
+            return "sha256:\(hasUppercase ? raw.lowercased() : raw)"
+        }
+    }
+    return "item:\(item.id)"
+}
+
 nonisolated enum MessageVideoThumbnailPresentation {
     static func cacheKey(for item: MessageMediaAttachment) -> String {
-        if let hash = item.reference?.plaintextSha256.lowercased(),
-           hash.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
-        {
-            return "sha256:\(hash)"
-        }
-        return "item:\(item.id)"
+        normalizedSHA256CacheKey(for: item)
     }
 }
 
 nonisolated enum MessageMediaThumbnailPresentation {
     static func cacheKey(for item: MessageMediaAttachment) -> String {
-        if let hash = item.reference?.plaintextSha256.lowercased(),
-           hash.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
-        {
-            return "sha256:\(hash)"
-        }
-        return "item:\(item.id)"
+        normalizedSHA256CacheKey(for: item)
+    }
+
+    static func sharedMediaPixelSize(scale: CGFloat) -> Int {
+        max(1, Int(ceil(120 * scale)))
+    }
+
+    /// Shared Media can open its gallery from a matching timeline thumbnail.
+    /// Keep the original bytes for that size even when the tile only needs pixels.
+    static func cachedSource(_ data: Data, maxPixelSize: Int, scale: CGFloat, needsSourceData: Bool) -> Data? {
+        needsSourceData || maxPixelSize == sharedMediaPixelSize(scale: scale) ? data : nil
     }
 }
 
@@ -3177,12 +3198,7 @@ nonisolated enum MessageAudioBubblePresentation {
     }
 
     static func cacheKey(for item: MessageMediaAttachment) -> String {
-        if let hash = item.reference?.plaintextSha256.lowercased(),
-           hash.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
-        {
-            return "sha256:\(hash)"
-        }
-        return "item:\(item.id)"
+        normalizedSHA256CacheKey(for: item)
     }
 
     static func durationLabel(_ duration: Double?) -> String? {
@@ -3221,15 +3237,45 @@ private struct MessageMediaTile: View {
         MessageMediaThumbnailPresentation.cacheKey(for: item)
     }
 
+    private var maxThumbnailPixelSize: Int {
+        max(1, Int(ceil(max(size.width, size.height) * displayScale)))
+    }
+
+    private var canReplayGIF: Bool {
+        item.isGIF && loadedImageID == item.id && gifData != nil
+    }
+
+    private var hasUsableThumbnail: Bool {
+        guard let cached = MessageMediaThumbnailDecoder.cachedThumbnail(
+            for: thumbnailCacheKey, maxPixelSize: maxThumbnailPixelSize
+        ) else { return false }
+        return !needsSourceData || cached.sourceData != nil
+    }
+
+    private var needsSourceData: Bool { item.supportsAnimatedPlayback || item.reference == nil }
+
+    private var displayedImage: UIImage? {
+        guard item.isImage else { return nil }
+        if loadedImageID == item.id {
+            if let image { return image }
+            if didFail { return nil }
+        }
+        return MessageMediaThumbnailDecoder.cachedThumbnail(
+            for: thumbnailCacheKey,
+            maxPixelSize: maxThumbnailPixelSize
+        )?.image
+    }
+
     var body: some View {
+        let currentImage = displayedImage
         ZStack {
-            if item.isImage, loadedImageID == item.id, let image {
-                AttachmentGIFPlayback(contentID: item.id, data: gifData, activity: isTimelineRowVisible ? .active : .inactive) { playback in
+            if item.isImage, let currentImage {
+                AttachmentGIFPlayback(contentID: item.id, data: loadedImageID == item.id ? gifData : nil, activity: isTimelineRowVisible ? .active : .inactive) { playback in
                     if let playback {
                         AttachmentGIFImage(data: playback.data, playbackID: playback.id, contentMode: .scaleAspectFill,
-                            onCompletion: playback.finish)
+                            remainingFrames: .some(playback.remainingFrames), onCompletion: playback.finish)
                     } else {
-                        Image(uiImage: image).resizable().scaledToFill()
+                        Image(uiImage: currentImage).resizable().scaledToFill()
                     }
                 }
                 .id(gifReplay)
@@ -3270,7 +3316,7 @@ private struct MessageMediaTile: View {
                     .font(.title2.weight(.medium))
                     .foregroundStyle(.white)
                     .allowsHitTesting(false)
-            } else if item.isGIF, loadedImageID == item.id, image != nil {
+            } else if item.isGIF, currentImage != nil {
                 Text("GIF")
                     .font(.caption)
                     .padding(.horizontal, 7)
@@ -3282,7 +3328,7 @@ private struct MessageMediaTile: View {
                     .allowsHitTesting(false)
             }
 
-            if awaitingManualDownload, !(item.isGIF && loadedImageID == item.id && image != nil) {
+            if awaitingManualDownload && !canReplayGIF {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.title)
                     .symbolRenderingMode(.palette)
@@ -3296,11 +3342,12 @@ private struct MessageMediaTile: View {
         .task(id: TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
             policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads))) {
             guard isTimelineRowVisible else { return }
-            // The auto-download policy gates only the automatic fetch: a
-            // cached thumbnail always renders, and a tap always downloads.
-            let maxPixelSize = max(1, Int(ceil(max(size.width, size.height) * displayScale)))
-            if item.isImage,
-               MessageMediaThumbnailDecoder.cachedThumbnail(for: thumbnailCacheKey, maxPixelSize: maxPixelSize) == nil,
+            if explicitReadInFlight || canReplayGIF {
+                awaitingManualDownload = false
+                return
+            }
+            // A still thumbnail cannot authorize a fetch for missing animation bytes.
+            if item.isImage, !hasUsableThumbnail,
                !(allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
                    .image,
                    senderAccountIdHex: mediaSenderAccountIdHex,
@@ -3317,7 +3364,7 @@ private struct MessageMediaTile: View {
         }
         .onTapGesture {
             let request = openIntent?.begin()
-            if item.isGIF, loadedImageID == item.id, gifData != nil {
+            if canReplayGIF {
                 gifReplay &+= 1
                 return
             }
@@ -3395,10 +3442,12 @@ private struct MessageMediaTile: View {
         let cached = demand == .retry ? nil : MessageMediaThumbnailDecoder.cachedThumbnail(for: thumbnailCacheKey, maxPixelSize: maxPixelSize)
         // Identical photos share decoded thumbnails. An explicit open still needs
         // the tapped slot's own bytes and acquisition state.
-        if let cached, demand == .automatic || item.reference == nil {
+        if let cached, demand == .automatic || item.reference == nil,
+           !needsSourceData || cached.sourceData != nil {
             image = cached.image
             gifData = item.supportsAnimatedPlayback ? cached.sourceData : nil
             loadedImageID = item.id
+            awaitingManualDownload = false
             didFail = false
             return cached.sourceData
         }
@@ -3440,8 +3489,17 @@ private struct MessageMediaTile: View {
             image = decoded
             gifData = item.supportsAnimatedPlayback ? data : nil
             loadedImageID = item.id
-            if cached == nil {
-                MessageMediaThumbnailDecoder.store(decoded, sourceData: data, for: thumbnailCacheKey, maxPixelSize: maxPixelSize)
+            awaitingManualDownload = false
+            let storedSourceData = MessageMediaThumbnailPresentation.cachedSource(
+                data, maxPixelSize: maxPixelSize, scale: scale, needsSourceData: needsSourceData
+            )
+            if cached == nil || (storedSourceData != nil && cached?.sourceData == nil) {
+                MessageMediaThumbnailDecoder.store(
+                    decoded,
+                    sourceData: storedSourceData,
+                    for: thumbnailCacheKey,
+                    maxPixelSize: maxPixelSize
+                )
             }
             return data
         } catch {
@@ -3466,17 +3524,20 @@ struct MessageMediaPlaceholderBackground: View {
     let height: CGFloat
     var usesSentBubbleColors = false
 
+    @State private var loadedThumbhash: String?
     @State private var image: UIImage?
     @Environment(\.timelineRowVisibility) private var rowVisibility
     private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
     var body: some View {
+        let displayedImage = (loadedThumbhash == thumbhash ? image : nil)
+            ?? thumbhash.flatMap(ThumbHashImageCache.shared.cachedImage(for:))
         ZStack {
             (usesSentBubbleColors
                 ? MessageBubblePalette.sentForeground.opacity(MessageBubbleReplyLayout.sentCardOpacity)
                 : Color(.tertiarySystemFill))
-            if let image {
-                Image(uiImage: image)
+            if let displayedImage {
+                Image(uiImage: displayedImage)
                     .resizable()
                     .scaledToFill()
                     .frame(width: width, height: height)
@@ -3494,11 +3555,22 @@ struct MessageMediaPlaceholderBackground: View {
             contentID: thumbhash ?? "",
             isVisible: isTimelineRowVisible
         )) {
+            guard isTimelineRowVisible, let thumbhash else {
+                image = nil
+                loadedThumbhash = nil
+                return
+            }
+            if let cached = ThumbHashImageCache.shared.cachedImage(for: thumbhash) {
+                image = cached
+                loadedThumbhash = thumbhash
+                return
+            }
             image = nil
-            guard isTimelineRowVisible, let thumbhash else { return }
+            loadedThumbhash = nil
             let decoded = await ThumbHashImageCache.shared.image(for: thumbhash)
             guard !Task.isCancelled else { return }
             image = decoded
+            loadedThumbhash = thumbhash
         }
     }
 }
@@ -3607,7 +3679,9 @@ private struct MessageReplyMediaThumbnail: View {
             ), !Task.isCancelled else { return }
             MessageMediaThumbnailDecoder.store(
                 thumbnail,
-                sourceData: data,
+                sourceData: MessageMediaThumbnailPresentation.cachedSource(
+                    data, maxPixelSize: maxPixelSize, scale: displayScale, needsSourceData: item.supportsAnimatedPlayback
+                ),
                 for: cacheKey,
                 maxPixelSize: maxPixelSize
             )
@@ -4567,6 +4641,7 @@ private struct MessageDocumentAttachmentView: View {
 }
 
 enum MessageVideoThumbnailDecoder {
+    private static let loadLimiter = CancellableLoadLimiter(maximumConcurrentLoads: 2)
     static let playedPosterPixelSize = 768
     static let playedPreviewDidChange = Notification.Name("MessageVideoPlayedPreviewDidChange")
 
@@ -4618,30 +4693,30 @@ enum MessageVideoThumbnailDecoder {
     }
 
     static func store(_ image: UIImage, for itemID: String, maxPixelSize: Int) {
-        let pixelCost = max(1, Int(image.size.width * image.scale * image.size.height * image.scale * 4))
         cache.setObject(
             image,
             forKey: cacheKey(for: itemID, maxPixelSize: maxPixelSize),
-            cost: pixelCost
+            cost: DecodedImageCost.decodedBitmapByteCost(for: image)
         )
     }
 
     static func thumbnail(url: URL, maxPixelSize: Int, scale: CGFloat) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        guard let reservation = await loadLimiter.acquire() else { return nil }
+        guard !Task.isCancelled else {
+            await loadLimiter.release(reservation)
+            return nil
+        }
         let asset = AVURLAsset(url: url)
         let boundedSize = max(1, maxPixelSize)
         let imageScale = max(1, scale)
-        return await withCheckedContinuation { continuation in
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: boundedSize, height: boundedSize)
-            generator.generateCGImageAsynchronously(for: .zero) { image, _, error in
-                guard let image, error == nil else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                continuation.resume(returning: UIImage(cgImage: image, scale: imageScale, orientation: .up))
-            }
-        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: boundedSize, height: boundedSize)
+        let cgImage = (try? await generator.image(at: .zero))?.image
+        await loadLimiter.release(reservation)
+        guard !Task.isCancelled, let cgImage else { return nil }
+        return UIImage(cgImage: cgImage, scale: imageScale, orientation: .up)
     }
 
     private static func cacheKey(for itemID: String, maxPixelSize: Int) -> NSString {
@@ -4653,9 +4728,9 @@ enum MessageMediaThumbnailDecoder {
     static func clear() { cache.removeAllObjects() }
     private final class CachedThumbnail: NSObject {
         let image: UIImage
-        let sourceData: Data
+        let sourceData: Data?
 
-        init(image: UIImage, sourceData: Data) {
+        init(image: UIImage, sourceData: Data?) {
             self.image = image
             self.sourceData = sourceData
         }
@@ -4668,14 +4743,14 @@ enum MessageMediaThumbnailDecoder {
         return cache
     }()
 
-    static func cachedThumbnail(for itemID: String, maxPixelSize: Int) -> (image: UIImage, sourceData: Data)? {
+    static func cachedThumbnail(for itemID: String, maxPixelSize: Int) -> (image: UIImage, sourceData: Data?)? {
         guard let cached = cache.object(forKey: cacheKey(for: itemID, maxPixelSize: maxPixelSize)) else {
             return nil
         }
         return (cached.image, cached.sourceData)
     }
 
-    static func store(_ image: UIImage, sourceData: Data, for itemID: String, maxPixelSize: Int) {
+    static func store(_ image: UIImage, sourceData: Data?, for itemID: String, maxPixelSize: Int) {
         cache.setObject(
             CachedThumbnail(image: image, sourceData: sourceData),
             forKey: cacheKey(for: itemID, maxPixelSize: maxPixelSize),
@@ -4683,10 +4758,11 @@ enum MessageMediaThumbnailDecoder {
         )
     }
 
-    static func thumbnailCacheCost(for image: UIImage, sourceData: Data) -> Int {
+    static func thumbnailCacheCost(for image: UIImage, sourceData: Data?) -> Int {
         let bitmapCost = DecodedImageCost.decodedBitmapByteCost(for: image)
-        guard Int.max - bitmapCost >= sourceData.count else { return Int.max }
-        return max(1, bitmapCost + sourceData.count)
+        let sourceBytes = sourceData?.count ?? 0
+        guard Int.max - bitmapCost >= sourceBytes else { return Int.max }
+        return max(1, bitmapCost + sourceBytes)
     }
 
     static func image(
@@ -5782,7 +5858,9 @@ private struct MessageMediaFullscreenImagePage: View {
                         activity: isSelected ? .active : .inactive) { playback in
                         ZoomableMediaImage(image: image, isSelected: isSelected,
                             onTap: onToggleChrome, onZoomChanged: onZoomChanged,
-                            gifData: playback?.data, playbackID: playback?.id, onGIFCompletion: playback?.finish)
+                            gifData: playback?.data, playbackID: playback?.id,
+                            gifRemainingFrames: playback.map(\.remainingFrames),
+                            onGIFCompletion: playback?.finish)
                     }
                 } else if isLoading, waitingForTap {
                     Button { loadRequest += 1 } label: { ProgressView().padding(8) }

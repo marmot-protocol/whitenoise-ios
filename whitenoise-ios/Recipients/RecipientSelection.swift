@@ -13,24 +13,20 @@ final class RecipientSelection {
     nonisolated deinit {}
 
     private(set) var members: [MemberRefFfi] = []
-    private var selectedNormalizedAccountIds: Set<String> = []
-    var selectedAccountIds: Set<String> { selectedNormalizedAccountIds }
+    private(set) var selectedAccountIds: Set<String> = []
     var count: Int { members.count }
     var isEmpty: Bool { members.isEmpty }
     var memberRefs: [String] { members.map(\.memberRef) }
 
     func isSelected(accountIdHex: String) -> Bool {
-        selectedNormalizedAccountIds.contains(Self.normalized(accountIdHex))
+        selectedAccountIds.contains(Self.normalized(accountIdHex))
     }
 
     /// Adds or removes a person. Returns `false` when the person is excluded
     /// (self, or already in the group being extended).
     @discardableResult
     func toggle(_ member: MemberRefFfi, excludedAccountIds: Set<String> = []) -> Bool {
-        if isSelected(accountIdHex: member.accountIdHex) {
-            remove(accountIdHex: member.accountIdHex)
-            return true
-        }
+        if remove(accountIdHex: member.accountIdHex) { return true }
         return add(member, excludedAccountIds: excludedAccountIds)
     }
 
@@ -43,7 +39,7 @@ final class RecipientSelection {
         ) {
         case .added(let updated, let staged):
             members = updated
-            selectedNormalizedAccountIds.insert(Self.normalized(staged.accountIdHex))
+            selectedAccountIds.insert(Self.normalized(staged.accountIdHex))
             return true
         case .duplicate:
             return true
@@ -52,16 +48,19 @@ final class RecipientSelection {
         }
     }
 
-    func remove(accountIdHex: String) {
+    @discardableResult
+    func remove(accountIdHex: String) -> Bool {
         let normalized = Self.normalized(accountIdHex)
-        guard selectedNormalizedAccountIds.remove(normalized) != nil else { return }
+        guard selectedAccountIds.contains(normalized) else { return false }
+        selectedAccountIds.remove(normalized)
         members.removeAll { Self.normalized($0.accountIdHex) == normalized }
+        return true
     }
 
     func removeAll() {
-        guard !members.isEmpty || !selectedNormalizedAccountIds.isEmpty else { return }
+        guard !members.isEmpty || !selectedAccountIds.isEmpty else { return }
         members = []
-        selectedNormalizedAccountIds = []
+        selectedAccountIds = []
     }
 
     static func member(for candidate: RecipientCandidate) -> MemberRefFfi {
