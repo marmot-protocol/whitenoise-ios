@@ -43,7 +43,7 @@ struct RelaysView: View {
         .localizedNavigationTitle("Relays")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.isSaving {
+            if model.isSaving || model.listsStale {
                 ProgressView().controlSize(.small)
             } else {
                 EditButton()
@@ -54,7 +54,7 @@ struct RelaysView: View {
             model.resetForAccountChangeIfNeeded(to: newAccount)
         }
         .onChange(of: appState.relayHealth.relayHealthChangedRevision) { _, _ in
-            Task { await model.reloadLists(using: appState, invalidateStaleOnFailure: true) }
+            Task { await model.handleExternalListChange(using: appState) }
         }
         .onChange(of: appState.relayHealth.health) { _, newHealth in
             model.reconcileCheckStatus(with: newHealth)
@@ -358,7 +358,7 @@ struct RelaysView: View {
         } label: {
             Label("Add Relay", systemImage: "plus.circle")
         }
-        .disabled(model.isSaving || model.lists == nil)
+        .disabled(model.isSaving || model.lists == nil || model.listsStale)
     }
 
     @ViewBuilder

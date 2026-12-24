@@ -458,7 +458,7 @@ struct RelaySettingsTests {
         #expect(model.checkStatusMessage == UserFacingError.message(for: MarmotKitError.RelayCheckRunning))
 
         // Bounded observation clears the stale notice once MDK finishes checking.
-        try await eventually(timeout: .seconds(2)) {
+        try await eventually {
             model.checkStatusMessage == nil && stub.relayHealthSnapshot == finishedHealth
         }
     }
@@ -524,6 +524,34 @@ struct RelaySettingsTests {
                 RelayRepairTagChangeFfi(
                     disposition: .retained,
                     url: nil,
+                    rawFields: ["note", "a  b"],
+                    roles: [],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
+                    rawFields: ["note", "a b"],
+                    roles: [],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
+                    rawFields: ["note", "foo\u{202E}bar"],
+                    roles: [],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
+                    rawFields: ["note", "foobar"],
+                    roles: [],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
                     rawFields: ["client", "a", "b", "c", "tail-one"],
                     roles: [],
                     reason: nil
@@ -541,7 +569,7 @@ struct RelaySettingsTests {
         let presentation = RelayRepairProposalPresentation(proposal: proposal)
         #expect(presentation.canApply)
         #expect(!presentation.hasTruncatedRawFields)
-        #expect(presentation.inboxRows.count == 7)
+        #expect(presentation.inboxRows.count == 11)
         // Standard 2-field relay tag matching canonical URL needs no extra raw preview.
         #expect(presentation.inboxRows[0].rawTagDetail == nil)
         // Recognized relay tag with extra raw fields keeps them unambiguously quoted.
@@ -552,10 +580,56 @@ struct RelaySettingsTests {
         #expect(presentation.inboxRows[3].rawTagDetail == "[\"client\", \"a, b\"]")
         #expect(presentation.inboxRows[4].rawTagDetail == "[\"client\", \"a\", \"b\"]")
         #expect(presentation.inboxRows[3].rawTagDetail != presentation.inboxRows[4].rawTagDetail)
-        // Distinct >4-field unknown tags sharing the same 4-field prefix stay distinguishable.
+        // Whitespace and invisible/bidi characters stay visibly distinct and safely escaped.
+        #expect(presentation.inboxRows[5].rawTagDetail == "[\"note\", \"a  b\"]")
+        #expect(presentation.inboxRows[6].rawTagDetail == "[\"note\", \"a b\"]")
         #expect(presentation.inboxRows[5].rawTagDetail != presentation.inboxRows[6].rawTagDetail)
-        #expect(presentation.inboxRows[5].rawTagDetail?.contains("tail-one") == true)
-        #expect(presentation.inboxRows[6].rawTagDetail?.contains("tail-two") == true)
+        #expect(presentation.inboxRows[7].rawTagDetail == "[\"note\", \"foo\\u{202E}bar\"]")
+        #expect(presentation.inboxRows[7].rawTagDetail?.contains("\u{202E}") == false)
+        #expect(presentation.inboxRows[7].rawTagDetail != presentation.inboxRows[8].rawTagDetail)
+        // Distinct >4-field unknown tags sharing the same 4-field prefix stay distinguishable.
+        #expect(presentation.inboxRows[9].rawTagDetail != presentation.inboxRows[10].rawTagDetail)
+        #expect(presentation.inboxRows[9].rawTagDetail?.contains("tail-one") == true)
+        #expect(presentation.inboxRows[10].rawTagDetail?.contains("tail-two") == true)
+
+        // Standard relay URLs up to 2,048 chars stay fully inspectable and approvable,
+        // while URLs over 2,048 chars flag truncation and block automatic Apply.
+        let longValidURL = "wss://relay.example/" + String(repeating: "a", count: 700)
+        let longValidProposal = makeProposal(
+            mode: .applicable,
+            proposalId: "prop-long-valid-url",
+            inboxChanges: [
+                RelayRepairTagChangeFfi(
+                    disposition: .added,
+                    url: longValidURL,
+                    rawFields: ["relay", longValidURL],
+                    roles: [.inbox],
+                    reason: .restoresMinimumRedundancy
+                ),
+            ]
+        )
+        let longValidPresentation = RelayRepairProposalPresentation(proposal: longValidProposal)
+        #expect(!longValidPresentation.hasTruncatedRawFields)
+        #expect(longValidPresentation.canApply)
+        #expect(longValidPresentation.inboxRows[0].detail == longValidURL)
+
+        let oversizedURL = "wss://relay.example/" + String(repeating: "b", count: 2_100)
+        let oversizedURLProposal = makeProposal(
+            mode: .applicable,
+            proposalId: "prop-oversized-url",
+            inboxChanges: [
+                RelayRepairTagChangeFfi(
+                    disposition: .added,
+                    url: oversizedURL,
+                    rawFields: ["relay", oversizedURL],
+                    roles: [.inbox],
+                    reason: .restoresMinimumRedundancy
+                ),
+            ]
+        )
+        let oversizedURLPresentation = RelayRepairProposalPresentation(proposal: oversizedURLProposal)
+        #expect(oversizedURLPresentation.hasTruncatedRawFields)
+        #expect(!oversizedURLPresentation.canApply)
 
         // >16 fields or oversized field flags truncation and blocks automatic Apply.
         let manyFieldsProposal = makeProposal(
@@ -583,7 +657,7 @@ struct RelaySettingsTests {
                 RelayRepairTagChangeFfi(
                     disposition: .retained,
                     url: nil,
-                    rawFields: ["note", String(repeating: "x", count: 220)],
+                    rawFields: ["note", String(repeating: "x", count: 2_100)],
                     roles: [],
                     reason: nil
                 ),
@@ -726,7 +800,8 @@ struct RelaySettingsTests {
 
         // Remote device updates relay list and MDK emits relayHealthChanged.
         stub.lists = relayLists(["wss://remote-a.example", "wss://remote-b.example"])
-        await model.reloadLists(using: stub)
+        await model.handleExternalListChange(using: stub)
+        #expect(!model.listsStale)
         #expect(model.currentRelays == ["wss://remote-a.example", "wss://remote-b.example"])
 
         // Subsequent manual edit builds on the refreshed remote list, not the stale one.
@@ -734,6 +809,66 @@ struct RelaySettingsTests {
         let saved = await model.save(model.currentRelays + ["wss://added-locally.example"], using: stub)
         #expect(saved)
         #expect(stub.lastSavedRelays == ["wss://remote-a.example", "wss://remote-b.example", "wss://added-locally.example"])
+    }
+
+    @Test func suspendedExternalListRefreshBlocksManualEditAndPreservesStalenessAcrossSupersedingReload() async throws {
+        struct SupersedingFailure: LocalizedError {
+            var errorDescription: String? { "read failed" }
+        }
+
+        let model = RelaysViewModel()
+        let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+        stub.lists = relayLists(["wss://a.example"])
+        await model.reload(using: stub)
+        #expect(model.currentRelays == ["wss://a.example"])
+
+        var externalContinuation: CheckedContinuation<AccountRelayListsFfi, Error>?
+        let externalStarted = TestLatch()
+        var callCount = 0
+        stub.loadListsHandler = { _ in
+            callCount += 1
+            if callCount == 1 {
+                externalStarted.signal()
+                return try await withCheckedThrowingContinuation { continuation in
+                    externalContinuation = continuation
+                }
+            }
+            if callCount == 2 {
+                throw SupersedingFailure()
+            }
+            return relayLists(["wss://a.example", "wss://b.example"])
+        }
+
+        // External change starts refreshing lists while suspended.
+        let externalTask = Task { @MainActor in
+            await model.handleExternalListChange(using: stub)
+        }
+        try await externalStarted.wait()
+
+        // While suspended, lists are stale and manual edits must be refused.
+        #expect(model.listsStale)
+        model.pendingUrl = "wss://c.example"
+        #expect(!model.canAdd(to: .nip65))
+        let blockedSave = await model.save(["wss://a.example", "wss://c.example"], using: stub)
+        #expect(!blockedSave)
+        #expect(stub.lastSavedRelays == nil)
+
+        // A superseding ordinary reload that fails preserves sticky staleness and clears lists.
+        await model.reloadLists(using: stub)
+        #expect(model.listsStale)
+        #expect(model.lists == nil)
+        #expect(model.loadError == "Read failed")
+
+        externalContinuation?.resume(returning: relayLists(["wss://stale-discarded.example"]))
+        await externalTask.value
+        #expect(model.listsStale)
+        #expect(model.lists == nil)
+
+        // A subsequent successful authoritative read clears staleness and re-enables editing.
+        await model.reloadLists(using: stub)
+        #expect(!model.listsStale)
+        #expect(model.currentRelays == ["wss://a.example", "wss://b.example"])
+        #expect(model.canAdd(to: .nip65))
     }
 
     @Test func olderSuspendedListReloadDoesNotOverwriteNewerExternalReload() async throws {
@@ -760,7 +895,8 @@ struct RelaySettingsTests {
         try await firstStarted.wait()
 
         // Newer event-driven reload starts and completes before the older reload resolves.
-        await model.reloadLists(using: stub, invalidateStaleOnFailure: true)
+        await model.handleExternalListChange(using: stub)
+        #expect(!model.listsStale)
         #expect(model.currentRelays == ["wss://newer-remote.example"])
 
         // Older suspended reload resolves late and MUST NOT regress the newer list.
@@ -782,8 +918,9 @@ struct RelaySettingsTests {
         #expect(model.currentRelays == ["wss://stale-local.example"])
 
         stub.loadListsHandler = { _ in throw ExternalReloadFailure() }
-        await model.reloadLists(using: stub, invalidateStaleOnFailure: true)
+        await model.handleExternalListChange(using: stub)
 
+        #expect(model.listsStale)
         #expect(model.lists == nil)
         #expect(model.loadError == "Read failed")
         #expect(!model.canAdd(to: .nip65))
@@ -814,7 +951,7 @@ struct RelaySettingsTests {
         await model.reload(using: stub)
         #expect(stub.relayHealthSnapshot == checkingHealth)
 
-        try await eventually(timeout: .seconds(2)) {
+        try await eventually {
             stub.relayHealthSnapshot == finishedHealth
         }
     }

@@ -546,22 +546,53 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
         }
     }
 
-    private static let maxFieldDisplayLength = 160
+    private static let maxFieldDisplayLength = 2_048
     private static let maxTagPreviewFields = 16
 
-    /// Escapes a single tag field inside double quotes so fields containing
-    /// commas, brackets, or quotes remain unambiguous (`["client", "a, b"]` vs
-    /// `["client", "a", "b"]`).
-    private static func quotedField(_ value: String) -> String {
-        let escaped = value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
+    /// Escapes a single tag field inside double quotes while preserving exact
+    /// spacing and converting control, newline, tab, and invisible/bidi format
+    /// scalars to visible `\u{XXXX}` escapes. Keeps hostile Unicode safe to
+    /// render without collapsing distinct values like `"a  b"` vs `"a b"`.
+    private static func escapedVisibleScalars(_ value: String) -> String {
+        var result = String()
+        result.reserveCapacity(value.count)
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "\\":
+                result.append("\\\\")
+            case "\"":
+                result.append("\\\"")
+            case "\n":
+                result.append("\\n")
+            case "\r":
+                result.append("\\r")
+            case "\t":
+                result.append("\\t")
+            case " ":
+                result.append(" ")
+            default:
+                let category = scalar.properties.generalCategory
+                let isUnsafeOrInvisible = category == .control
+                    || category == .format
+                    || category == .lineSeparator
+                    || category == .paragraphSeparator
+                    || category == .privateUse
+                    || category == .surrogate
+                    || category == .unassigned
+                    || (category == .spaceSeparator && scalar != " ")
+                if isUnsafeOrInvisible {
+                    result.append(String(format: "\\u{%04X}", scalar.value))
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return result
     }
 
     /// Renders raw Nostr tag fields in exact order with unambiguous quoting,
-    /// per-field sanitization, and explicit truncation flags when a field or
-    /// field list exceeds the display budget.
+    /// visible escapes for control/invisible characters, and explicit
+    /// truncation flags when a field or field list exceeds the display budget.
     static func formattedRawFields(_ rawFields: [String]) -> (text: String, truncated: Bool)? {
         guard !rawFields.isEmpty else { return nil }
         let shownFields = rawFields.prefix(maxTagPreviewFields)
@@ -569,13 +600,13 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
         rendered.reserveCapacity(shownFields.count)
         var anyTruncated = false
         for field in shownFields {
-            let sanitized = ContentSanitizer.relayDisplayLine(field, maxLength: maxFieldDisplayLength + 1) ?? ""
-            if sanitized.count > maxFieldDisplayLength {
+            let escaped = escapedVisibleScalars(field)
+            if escaped.count > maxFieldDisplayLength {
                 anyTruncated = true
-                let truncated = String(sanitized.prefix(maxFieldDisplayLength))
-                rendered.append(quotedField(L10n.formatted("%@… (truncated)", truncated)))
+                let truncated = String(escaped.prefix(maxFieldDisplayLength))
+                rendered.append("\"\(L10n.formatted("%@… (truncated)", truncated))\"")
             } else {
-                rendered.append(quotedField(sanitized))
+                rendered.append("\"\(escaped)\"")
             }
         }
         let body = rendered.joined(separator: ", ")
@@ -628,13 +659,17 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
             if let url = change.url {
                 title = RelayHealthPresentation.relayDisplayHost(url)
                     ?? RelayHealthPresentation.relayDisplayLine(url)
-                let sanitized = ContentSanitizer.relayDisplayLine(url, maxLength: 512)
+                let sanitized = ContentSanitizer.relayDisplayLine(url, maxLength: maxFieldDisplayLength)
+                let urlLossyOrTruncated = sanitized != url
                 detail = sanitized != title ? sanitized : nil
-                if hasNonStandardRelayRawFields(change, canonicalURL: url),
+                if (urlLossyOrTruncated || hasNonStandardRelayRawFields(change, canonicalURL: url)),
                    let formatted = formattedRawFields(change.rawFields) {
                     rawTagDetail = formatted.text
                     anyTruncated = anyTruncated || formatted.truncated
                 } else {
+                    if urlLossyOrTruncated {
+                        anyTruncated = true
+                    }
                     rawTagDetail = nil
                 }
             } else {

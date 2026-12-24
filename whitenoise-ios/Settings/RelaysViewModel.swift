@@ -216,6 +216,10 @@ final class RelaysViewModel {
     var saveErrorTarget: RelayListTarget?
     var savedAt: Date?
     var loadError: String?
+    /// Sticky staleness flag set when MDK notifies of an external relay change
+    /// (`relayHealthChanged`); blocks manual edits and clears only once an
+    /// authoritative list read succeeds.
+    var listsStale = false
 
     var isCheckingRelays = false
     var checkStatusMessage: String?
@@ -233,7 +237,6 @@ final class RelaysViewModel {
 
     private var actionGate = AsyncActionGate()
     private var reloadRequestedAfterSave = false
-    private var deferredReloadInvalidatesStaleOnFailure = false
     private var queuedRelayDeletes: [QueuedRelayDelete] = []
 
     var isSaving: Bool { actionGate.isRunning }
@@ -253,7 +256,7 @@ final class RelaysViewModel {
     }
 
     var canSuggestFix: Bool {
-        lists != nil && !isSaving && !isProposingRepair && !isApplyingRepair
+        lists != nil && !listsStale && !isSaving && !isProposingRepair && !isApplyingRepair
     }
 
     func relays(for target: RelayListTarget) -> [String] {
@@ -267,6 +270,7 @@ final class RelaysViewModel {
 
     func canAdd(to target: RelayListTarget) -> Bool {
         guard lists != nil,
+              !listsStale,
               !isSaving,
               let normalized = RelaySettings.normalizedRelayURL(pendingUrl)
         else { return false }
@@ -287,7 +291,7 @@ final class RelaysViewModel {
         checkObserveTask = nil
         isObservingRunningCheck = false
         listReadTicket = UUID()
-        deferredReloadInvalidatesStaleOnFailure = false
+        listsStale = false
         lists = nil
         loadError = nil
         saveError = nil
@@ -322,29 +326,21 @@ final class RelaysViewModel {
         accountEpoch == epoch && dataSource.activeAccountRef == accountRef
     }
 
-    private func requestReloadAfterSave(invalidateStaleOnFailure: Bool = false) {
+    private func requestReloadAfterSave() {
         reloadRequestedAfterSave = true
-        if invalidateStaleOnFailure {
-            deferredReloadInvalidatesStaleOnFailure = true
-        }
     }
 
     private func drainDeferredReload(using dataSource: any RelaysViewModelDataSource) async {
         guard reloadRequestedAfterSave else { return }
-        let invalidate = deferredReloadInvalidatesStaleOnFailure
         reloadRequestedAfterSave = false
-        deferredReloadInvalidatesStaleOnFailure = false
-        await reloadLists(using: dataSource, invalidateStaleOnFailure: invalidate)
+        await reloadLists(using: dataSource)
     }
 
-    private func deferOrReloadLists(
-        using dataSource: any RelaysViewModelDataSource,
-        invalidateStaleOnFailure: Bool = false
-    ) async {
+    private func deferOrReloadLists(using dataSource: any RelaysViewModelDataSource) async {
         if actionGate.isRunning {
-            requestReloadAfterSave(invalidateStaleOnFailure: invalidateStaleOnFailure)
+            requestReloadAfterSave()
         } else {
-            await reloadLists(using: dataSource, invalidateStaleOnFailure: invalidateStaleOnFailure)
+            await reloadLists(using: dataSource)
         }
     }
 
@@ -376,25 +372,33 @@ final class RelaysViewModel {
         }
     }
 
+    /// Marks the currently displayed lists stale before starting an external
+    /// `relayHealthChanged` refresh, preventing manual edits from publishing
+    /// pre-event lists while the read is in flight or after a failed read.
+    func handleExternalListChange(using dataSource: any RelaysViewModelDataSource) async {
+        let accountRef = dataSource.activeAccountRef
+        resetForAccountChangeIfNeeded(to: accountRef)
+        guard accountRef != nil else { return }
+        listsStale = true
+        await reloadLists(using: dataSource)
+    }
+
     /// Reloads only `AccountRelayListsFfi` through `actionGate` with a
     /// latest-request ticket so overlapping reads never regress newer lists.
-    /// When `invalidateStaleOnFailure` is true (external `relayHealthChanged`),
-    /// a read failure clears stale editable lists instead of leaving them open
-    /// to an edit that could overwrite another device's change.
-    func reloadLists(
-        using dataSource: any RelaysViewModelDataSource,
-        invalidateStaleOnFailure: Bool = false
-    ) async {
+    /// Sticky `listsStale` clears only when an authoritative read succeeds, and
+    /// persists across any superseding read.
+    func reloadLists(using dataSource: any RelaysViewModelDataSource) async {
         let accountRef = dataSource.activeAccountRef
         resetForAccountChangeIfNeeded(to: accountRef)
         let epoch = accountEpoch
         guard let reloadTicket = actionGate.reloadTicket() else {
-            requestReloadAfterSave(invalidateStaleOnFailure: invalidateStaleOnFailure)
+            requestReloadAfterSave()
             return
         }
         guard let ref = accountRef else {
             lists = nil
             loadError = nil
+            listsStale = false
             return
         }
         let readTicket = UUID()
@@ -409,14 +413,12 @@ final class RelaysViewModel {
                 epoch: epoch,
                 using: dataSource
             ) else {
-                await deferOrReloadLists(
-                    using: dataSource,
-                    invalidateStaleOnFailure: invalidateStaleOnFailure
-                )
+                await deferOrReloadLists(using: dataSource)
                 return
             }
             lists = loadedLists
             loadError = nil
+            listsStale = false
         } catch {
             guard listReadTicket == readTicket else { return }
             guard canApplyReload(
@@ -426,13 +428,10 @@ final class RelaysViewModel {
                 epoch: epoch,
                 using: dataSource
             ) else {
-                await deferOrReloadLists(
-                    using: dataSource,
-                    invalidateStaleOnFailure: invalidateStaleOnFailure
-                )
+                await deferOrReloadLists(using: dataSource)
                 return
             }
-            if invalidateStaleOnFailure || lists == nil {
+            if listsStale || lists == nil {
                 lists = nil
                 loadError = UserFacingError.message(for: error)
             }
@@ -711,6 +710,7 @@ final class RelaysViewModel {
                 }
                 lists = reloadedLists
                 loadError = nil
+                listsStale = false
             } catch {
                 guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
                     await finishGate()
@@ -720,6 +720,7 @@ final class RelaysViewModel {
                     // Never leave pre-repair lists editable after a confirmed
                     // publish when the authoritative reload failed.
                     lists = nil
+                    listsStale = true
                     loadError = UserFacingError.message(for: error)
                 }
             }
@@ -832,6 +833,7 @@ final class RelaysViewModel {
         from target: RelayListTarget = .nip65,
         using dataSource: any RelaysViewModelDataSource
     ) {
+        guard !listsStale else { return }
         let relays = self.relays(for: target)
         let urls = indexSet.compactMap { index in
             relays.indices.contains(index) ? relays[index] : nil
@@ -872,6 +874,9 @@ final class RelaysViewModel {
         to target: RelayListTarget = .nip65,
         using dataSource: any RelaysViewModelDataSource
     ) async -> Bool {
+        // Never publish edits computed from lists marked stale by an external
+        // change until an authoritative reload succeeds.
+        guard !listsStale else { return false }
         // Serialize saves: an overlapping save would compute its next list from
         // stale `lists`/`currentRelays` and clobber the in-flight write.
         guard actionGate.tryBegin() else { return false }

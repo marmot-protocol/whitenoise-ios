@@ -6,9 +6,9 @@ import Observation
 /// `AppState`.
 ///
 /// MDK owns persisted reachability observations, NIP-11 cache, and warning
-/// dismissals. This store serializes snapshots with a monotonic commit counter
-/// so an older in-flight read can never overwrite a newer check, dismissal,
-/// restore, or repair result.
+/// dismissals. This store guards snapshots with a per-read `readTicket` reset
+/// on every mutation commit or reset so an older in-flight read can never
+/// overwrite a newer check, dismissal, restore, or repair result.
 @MainActor @Observable
 final class RelayHealthStore {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
