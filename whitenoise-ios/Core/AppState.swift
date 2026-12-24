@@ -548,6 +548,16 @@ final class AppState {
         }
     }
 
+    /// Points the user to a chat that needs a repair. MDK also sets aside chats
+    /// the user deleted, which leave nothing to open.
+    func announceChatToRepair(accountID: String, groupID: String, generation: Int) async {
+        guard let client = try? currentMarmotClient(),
+              let row = try? await client.chatListRow(accountRef: accountID, groupIdHex: groupID),
+              runtimeEventsGeneration == generation else { return }
+        toastState.enqueue(GroupChangeNotice.repairToast(chatName: ContentSanitizer.groupName(row.groupName)),
+                           accountID: accountID)
+    }
+
     /// A change MDK gave up while no subscription was listening (before
     /// launch) only notifies once, so read MDK's retained records, once per
     /// launch, and raise the newest; once its toast is seen it is acknowledged,
@@ -707,6 +717,11 @@ final class AppState {
               accounts.contains(where: { $0.accountIdHex == noticeAccountID && !$0.signedOut }),
               let notice = GroupChangeNotice.toast(for: event),
               refusedIntentAnnouncements.admit(event) else { return }
+        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined(let reason)) = event,
+           QuarantinedGroupPresentation.reason(reason).allowsRetry {
+            Task { await announceChatToRepair(accountID: accountID, groupID: groupID, generation: generation) }
+            return
+        }
         // MDK keeps a given-up change until the user has seen it.
         guard case .groupEvent(let accountID, _, let groupID, .groupChangeNotDelivered(let commitID, _, _)) = event
         else {

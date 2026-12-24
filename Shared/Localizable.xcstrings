@@ -66,6 +66,72 @@
         }
       }
     },
+    "“%@” can’t show new messages. Open the chat and tap Retry." : {
+      "comment" : "Toast message under 'A chat needs a repair', with the chat's name. Retry is the button label in that chat's banner.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ kann keine neuen Nachrichten anzeigen. Öffne den Chat und tippe auf „Erneut versuchen“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” no puede mostrar mensajes nuevos. Abre el chat y toca Reintentar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "”%@” ei voi näyttää uusia viestejä. Avaa keskustelu ja napauta Yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %@ » ne peut pas afficher les nouveaux messages. Ouvrez la discussion et touchez Réessayer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” non può mostrare i nuovi messaggi. Apri la chat e tocca Riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” não consegue mostrar novas mensagens. Abra o chat e toque em Tentar novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» не может показать новые сообщения. Откройте чат и нажмите «Повторить»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” yeni mesajları gösteremiyor. Sohbeti açın ve Yeniden dene’ye dokunun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”无法显示新消息。请打开该聊天并点按“重试”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」無法顯示新訊息。請打開該聊天並點一下「重試」。"
+          }
+        }
+      }
+    },
     "A chat needs a repair" : {
       "comment" : "Toast title when this device couldn't load one of the user's chats.",
       "extractionState" : "manual",

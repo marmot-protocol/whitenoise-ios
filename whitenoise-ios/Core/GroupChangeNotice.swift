@@ -10,20 +10,14 @@ enum GroupChangeNotice {
             return refusedIntentToast(intentKind: intentKind, reason: reason)
         }
         if case .groupEvent(_, _, _, .groupHydrationQuarantined(let reason)) = event {
-            // Retry and rejoin can't clear a failed rewind restore; MDK restores
-            // the live state at the next account open.
-            guard reason != .rewindRestoreFailed else {
+            guard QuarantinedGroupPresentation.reason(reason).allowsRetry else {
                 return .warning(
                     L10n.string("Restart White Noise"),
                     message: L10n.string("A chat couldn't return to its latest state. Restart the app to restore it."),
                     duration: 8
                 )
             }
-            return .warning(
-                L10n.string("A chat needs a repair"),
-                message: L10n.string("One of your chats can’t show new messages. Open the chat and tap Retry."),
-                duration: 8
-            )
+            return repairToast(chatName: nil)
         }
         guard case .groupChangeSuperseded(_, _, _, _, let kind, let outcome, _) = event,
               outcome != "reissued" else { return nil }
@@ -45,6 +39,15 @@ enum GroupChangeNotice {
             }
         }
         return .warning(L10n.string("Review group changes"), message: message, duration: 6)
+    }
+
+    static func repairToast(chatName: String?) -> Toast {
+        .warning(
+            L10n.string("A chat needs a repair"),
+            message: chatName.map { L10n.formatted("“%@” can’t show new messages. Open the chat and tap Retry.", $0) }
+                ?? L10n.string("One of your chats can’t show new messages. Open the chat and tap Retry."),
+            duration: 8
+        )
     }
 
     /// The quarantine events for the chats of `account` that MDK has already
@@ -146,7 +149,8 @@ struct RefusedIntentAnnouncements {
         case .groupEvent(_, _, _, .groupChangeNotDelivered(let commitIdHex, _, _)):
             key = "commit:" + commitIdHex
         case .groupEvent(let accountIdHex, _, let groupIdHex, .groupHydrationQuarantined(let reason)):
-            key = (reason == .rewindRestoreFailed ? "rewind:" : "repair:") + accountIdHex + ":" + groupIdHex
+            let advice = QuarantinedGroupPresentation.reason(reason).allowsRetry ? "repair:" : "restart:"
+            key = advice + accountIdHex + ":" + groupIdHex
         default:
             return true
         }

@@ -145,7 +145,7 @@ final class GroupRecoveryModel {
             repairError = L10n.string("The repair didn’t work. New messages are still being kept.")
         }
         await refresh(using: appState, groupID: groupID)
-        return repaired
+        return repaired && generation == context && matches(appState)
     }
 
     /// Grants MDK one more sync attempt for a parked chat, then re-reads.
