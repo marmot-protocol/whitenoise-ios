@@ -89,6 +89,7 @@ struct ChatsListView: View {
     /// An admin's step-down before leaving is a group change MDK can refuse.
     @State private var leaveAdvisoryPrompter = GroupChangeAdvisoryPrompter()
     @State private var bulkDeleteInProgress = false
+    @State private var bulkArchiveInProgress = false
     @State private var bulkLeave = ChatListBulkLeaveState()
     @State private var showBulkLeaveConfirmation = false
     @State private var bulkLeaveRequest: BulkLeaveRequest?
@@ -1260,7 +1261,7 @@ struct ChatsListView: View {
     private var selectionMode: Bool { chatListEditMode.isEditing }
 
     private var selectionMutationInProgress: Bool {
-        bulkDeleteInProgress || bulkLeave.isBusy
+        bulkDeleteInProgress || bulkArchiveInProgress || bulkLeave.isBusy
     }
 
     private var selectionAnimation: Animation? {
@@ -1329,6 +1330,8 @@ struct ChatsListView: View {
                 systemImage: archiveAction == .unarchive ? "tray.and.arrow.up" : "archivebox"
             ) {
                 guard let context else { return }
+                bulkArchiveInProgress = true
+                defer { bulkArchiveInProgress = false }
                 await runBulkAction(items, in: context, failureTitle: L10n.string("Some chats couldn’t be updated")) {
                     await setArchived(groupIdHex: $0, archived: archiveAction == .archive, context: context,
                                       presentsFailure: false)
@@ -1982,6 +1985,12 @@ struct ChatsListView: View {
         }
     }
 
+    /// Whether the list on screen is still the one an action started from. It
+    /// binds to a new profile a moment after that profile becomes active.
+    private func showsList(of context: ChatLeaveOperation.Context) -> Bool {
+        appState.activeAccountRef == context.accountRef && viewModel?.currentAccount == context.accountRef
+    }
+
     @MainActor
     private func startBulkDelete(_ items: [ChatsListViewModel.Item], in context: ChatLeaveOperation.Context) {
         guard !bulkDeleteInProgress else { return }
@@ -2035,8 +2044,7 @@ struct ChatsListView: View {
                 groupIdHex: groupIdHex
             )
             appState.attachmentPolicyBridge.refreshContactsIfChanged()
-            // The list on screen may be another profile's by now.
-            guard appState.activeAccountRef == context.accountRef else { return true }
+            guard showsList(of: context) else { return true }
             viewModel?.removeChatListRow(groupIdHex: groupIdHex)
             path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
             Haptics.warning()
@@ -2316,8 +2324,7 @@ struct ChatsListView: View {
                 groupIdHex: groupIdHex,
                 archived: archived
             )
-            // The list on screen may be another profile's by now.
-            guard appState.activeAccountRef == context.accountRef else { return true }
+            guard showsList(of: context) else { return true }
             // The chats subscription only fires on transport events, not local
             // projection writes, so reflect the archive change immediately.
             viewModel?.applyLocalGroupChange(updated)
