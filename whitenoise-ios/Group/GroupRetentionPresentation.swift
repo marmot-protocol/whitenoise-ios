@@ -17,6 +17,18 @@ nonisolated enum GroupRetentionPresentation {
         30 * 24 * 60 * 60,
     ]
 
+    /// Shown wherever a timer is set or read. Relay expiry counts from send time, so someone who
+    /// stays offline through it never receives the message. One string, not two joined, because the
+    /// space between sentences is not the same in every language.
+    static var timerNotice: String {
+        L10n.string("Messages are deleted for everyone after this time. Anyone offline until then may miss them.")
+    }
+
+    /// Footer under the timer choices.
+    static func timerFooter(isOff: Bool) -> String {
+        isOff ? L10n.string("Messages are kept until you delete them.") : timerNotice
+    }
+
     static let minCustomSeconds: UInt64 = 30
     static let maxCustomSeconds: UInt64 = 365 * 24 * 60 * 60
 
@@ -124,7 +136,7 @@ nonisolated enum GroupRetentionPresentation {
         let week = CustomUnit.weeks.secondsPerUnit
         if seconds > 0, seconds.isMultiple(of: week) {
             let calendar = Calendar.autoupdatingCurrent
-            let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+            let locale = locale.formatterSnapshot
             let key = CompactWeekFormatterKey(
                 locale: locale,
                 calendarIdentifier: calendar.identifier
@@ -169,6 +181,8 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
     let header: HeaderPresentation
     let durationLabel: String
     let readOnlyReason: String?
+    /// Only on the read-only row, and only while a timer is running.
+    let timerNotice: String?
 
     static func resolve(
         canEditGroup: Bool,
@@ -205,7 +219,10 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
             canEdit: canEdit,
             header: header,
             durationLabel: durationLabel,
-            readOnlyReason: readOnlyReason
+            readOnlyReason: readOnlyReason,
+            timerNotice: !canEdit && disappearingMessageSecs > 0
+                ? GroupRetentionPresentation.timerNotice
+                : nil
         )
     }
 }

@@ -89,7 +89,7 @@ final class ChatsListViewModel {
         let row: ChatListRowFfi
         let avatarURL: URL?
         let selectedAvatar: SelectedAvatarFfi?
-        let avatarAsset: AvatarAssetFfi?
+        private(set) var avatarAsset: AvatarAssetFfi?
         let avatarSeed: String
         let title: String
         let isTitlePending: Bool
@@ -192,32 +192,10 @@ final class ChatsListViewModel {
             )
         }
 
-        private init(copying item: Item, avatarAsset: AvatarAssetFfi?) {
-            self.row = item.row
-            self.avatarURL = item.avatarURL
-            self.selectedAvatar = item.selectedAvatar
-            self.avatarAsset = avatarAsset
-            self.avatarSeed = item.avatarSeed
-            self.title = item.title
-            self.isTitlePending = item.isTitlePending
-            self.isDirectMessage = item.isDirectMessage
-            self.directPeerAccountIdHex = item.directPeerAccountIdHex
-            self.inviterAccountIdHex = item.inviterAccountIdHex
-            self.isMuted = item.isMuted
-            self.previewText = item.previewText
-            self.previewSymbolName = item.previewSymbolName
-            self.previewExpired = item.previewExpired
-            self.draftPreview = item.draftPreview
-            self.pendingSendPreview = item.pendingSendPreview
-            self.selectedPreview = item.selectedPreview
-            self.actions = item.actions
-            self.searchHaystack = item.searchHaystack
-            self.leaveRequestPending = item.leaveRequestPending
-            self.avatarsHeld = item.avatarsHeld
-        }
-
         func withAvatarAsset(_ avatarAsset: AvatarAssetFfi?) -> Item {
-            Item(copying: self, avatarAsset: avatarAsset)
+            var copy = self
+            copy.avatarAsset = avatarAsset
+            return copy
         }
 
         var id: String { row.groupIdHex }
@@ -913,6 +891,22 @@ final class ChatsListViewModel {
                 from: snapshot.rows.map { makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0) }
             )
         )
+    }
+
+    func allChatFilterItems() async -> [Item] {
+        guard let currentAccount, let appState, appState.canUseLiveRuntimeWork else { return items }
+        let generation = appState.runtimeGeneration
+        guard let snapshot = try? await appState.currentMarmotClient().presentedChatList(
+            accountRef: currentAccount, includeArchived: true
+        ) else {
+            guard self.currentAccount == currentAccount, generation == appState.runtimeGeneration else { return [] }
+            return items
+        }
+        guard self.currentAccount == currentAccount, generation == appState.runtimeGeneration else { return [] }
+        let muteLookup = currentMuteLookup()
+        return snapshot.rows.map {
+            makeItem(for: $0.row, muteLookup: muteLookup, selected: $0.presentation, prepared: $0)
+        }
     }
 
     func applyPresentedSnapshot(_ snapshot: PresentedChatListSnapshotFfi) {

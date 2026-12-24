@@ -43,6 +43,27 @@ struct ContentHardeningTests {
         return try #require(image.pngData())
     }
 
+    private static func validHEICData() -> Data? {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
+        let image = renderer.image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        guard let cgImage = image.cgImage else { return nil }
+        let mutableData = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.heic.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return mutableData as Data
+    }
+
     private static func validTIFFData() throws -> Data {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
         let image = renderer.image { context in
@@ -179,8 +200,14 @@ struct ContentHardeningTests {
         // Outgoing user-picked photos still support HEIC/HEIF input and transcode to JPEG.
         #expect(MediaAttachmentPolicy.isSupported(mediaType: "image/heic"))
         #expect(MediaAttachmentPolicy.isSupported(mediaType: "image/heif"))
-        let png = try Self.validPNGData()
-        let outgoing = try MediaDraftProcessor.imageAttachment(from: png, fileName: "IMG_0001.HEIC")
+        let heicInput: Data
+        if let realHEIC = Self.validHEICData() {
+            #expect(AllowedImageFormat.sniff(realHEIC) == nil)
+            heicInput = realHEIC
+        } else {
+            heicInput = try Self.validPNGData()
+        }
+        let outgoing = try MediaDraftProcessor.imageAttachment(from: heicInput, fileName: "IMG_0001.HEIC")
         #expect(outgoing.mediaType == "image/jpeg")
         #expect(AllowedImageFormat.sniff(outgoing.data) == .jpeg)
     }

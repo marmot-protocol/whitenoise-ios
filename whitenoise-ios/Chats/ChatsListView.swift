@@ -23,7 +23,7 @@ struct ChatsListView: View {
 
     private var canPresentDiagnostics: Bool {
         appState.diagnosticsConsent.canPresent(
-            chatsVisible: chatsVisible && path.isEmpty && !showSettings,
+            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showMediaLibrary,
             anotherSheetVisible: showNewChat || secondarySheetVisible || showBulkLeaveConfirmation
                 || appState.erasureState.shouldPresentRecovery(
                     runtimeReady: appState.canUseRuntimeForLocalForegroundWork
@@ -49,6 +49,8 @@ struct ChatsListView: View {
     @State private var showNewChat = false
     @State private var showSettings = false
     @State private var showDevices = false
+    @State private var showMediaLibrary = false
+    @State private var mediaLibrarySelectedTarget: ChatNavigationTarget?
     /// Regular width: Settings' Share and Connect, shown in the detail column.
     @State private var showShareInDetail = false
     /// Increments on each Settings detail selection so re-tapping Share & Connect or Devices resets its stack.
@@ -151,6 +153,10 @@ struct ChatsListView: View {
     }
 
     private final class ReaderPlaceBox {
+        // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+        // https://github.com/swiftlang/swift/issues/88036
+        nonisolated deinit {}
+
         var current: ReaderPlace?
     }
 
@@ -195,8 +201,9 @@ struct ChatsListView: View {
 
 
     var body: some View {
+        let activeSpeechChat = showMediaLibrary ? mediaLibrarySelectedTarget : path.last
         liveList.modifier(ConversationSpeechSession(speech: conversationSpeech,
-            route: SpeechRoute(chat: path.last, settings: showSettings, account: appState.activeAccountRef,
+            route: SpeechRoute(chat: activeSpeechChat, settings: showSettings, account: appState.activeAccountRef,
                                generation: appState.runtimeGeneration)))
     }
 
@@ -239,6 +246,12 @@ struct ChatsListView: View {
                         .navigationDestination(isPresented: $showDevices) {
                             LinkedDevicesView()
                         }
+                        .navigationDestination(isPresented: $showMediaLibrary) {
+                            AccountMediaLibraryView(
+                                chatsViewModel: viewModel,
+                                selectedMessageTarget: $mediaLibrarySelectedTarget
+                            )
+                        }
                         .navigationDestination(isPresented: $showSettings) {
                             settingsScreen
                         }
@@ -254,7 +267,13 @@ struct ChatsListView: View {
             endSelectionMode()
             // A conversation from the previous account must not stay in the detail column.
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
+            mediaLibrarySelectedTarget = nil
             readerPlaceBox.current = nil
+        }
+        .onChange(of: showMediaLibrary) { _, isOpen in
+            if !isOpen {
+                mediaLibrarySelectedTarget = nil
+            }
         }
         .onChange(of: sizeClass) { _, _ in
             // Width changes can make the stored chat restorable (e.g. after a compact start).
@@ -456,7 +475,10 @@ struct ChatsListView: View {
                 ChatsListTopBannersView(
                     isConnectivityCatchUpInProgress: appState.isConnectivityCatchUpInProgress,
                     hasVisibleChats: !visibleRows.isEmpty,
-                    onOpenDevices: { showDevices = true },
+                    onOpenDevices: {
+                        showMediaLibrary = false
+                        showDevices = true
+                    },
                     onShowChatSyncInfo: { showChatSyncInfo = true }
                 )
             }
@@ -655,6 +677,7 @@ struct ChatsListView: View {
         showAddProfile = false
         showSettings = false
         showDevices = false
+        showMediaLibrary = false
         showChatSyncInfo = false
         exitSearch()
         scope = .active
@@ -868,6 +891,15 @@ struct ChatsListView: View {
                     Label(scope.title, systemImage: scope.systemImage)
                         .tag(scope)
                 }
+            }
+            Divider()
+            Button {
+                showDevices = false
+                showShareInDetail = false
+                mediaLibrarySelectedTarget = nil
+                showMediaLibrary = true
+            } label: {
+                Label("Media & Files", systemImage: "photo.on.rectangle.angled")
             }
         } label: {
             if scope == .active {
@@ -1187,7 +1219,10 @@ struct ChatsListView: View {
                 }
             } actions: {
                 WNButton(title: "Why Aren’t My Chats Here?", size: .compact) { showChatSyncInfo = true }
-                Button("Devices") { showDevices = true }
+                Button("Devices") {
+                    showMediaLibrary = false
+                    showDevices = true
+                }
                     .buttonStyle(.bordered)
             }
         } else {
@@ -1456,6 +1491,7 @@ struct ChatsListView: View {
         exitSearch()
         // Replace rather than append: one selected chat, and the split detail shows it.
         showDevices = false
+        showMediaLibrary = false
         showShareInDetail = false
         path = [
             ChatNavigationTarget(
@@ -1527,6 +1563,7 @@ struct ChatsListView: View {
 
     /// Regular width: Settings' Devices and Share and Connect open in the detail column.
     private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
+        showMediaLibrary = false
         settingsDetailResetGeneration += 1
         switch destination {
         case .shareAndConnect:
@@ -1547,6 +1584,7 @@ struct ChatsListView: View {
     private var splitDetailIdentity: ChatSplitDetailIdentity {
         ChatSplitSelection.detailIdentity(
             showDevices: showDevices,
+            showMediaLibrary: showMediaLibrary,
             showSettings: showSettings,
             showShareInDetail: showShareInDetail,
             activeAccountIdHex: appState.activeAccount?.accountIdHex,
@@ -1561,6 +1599,11 @@ struct ChatsListView: View {
     @ViewBuilder private var splitDetail: some View {
         if showDevices {
             LinkedDevicesView()
+        } else if showMediaLibrary {
+            AccountMediaLibraryView(
+                chatsViewModel: viewModel,
+                selectedMessageTarget: $mediaLibrarySelectedTarget
+            )
         } else if showSettings, showShareInDetail, let active = appState.activeAccount {
             ShareAndConnectView(accountIdHex: active.accountIdHex)
         } else if !showSettings, let target = path.last {
@@ -1726,6 +1769,7 @@ struct ChatsListView: View {
         if viewModel == nil {
             viewModel = ChatsListViewModel(appState: appState)
         }
+        showMediaLibrary = false
         showSettings = true
     }
 
@@ -2040,8 +2084,7 @@ struct ChatsListView: View {
             requiresSelfDemotion: GroupManagementPresentation.shouldSelfDemoteBeforeLeave(state: state),
             blockedMessage: GroupManagementPresentation.leaveHelpMessage(
                 state: state,
-                fallbackIsLastAdmin: false,
-                isArchived: row.archived
+                fallbackIsLastAdmin: false
             )
         )
     }

@@ -135,7 +135,7 @@ nonisolated enum GroupSystemEventPresentation {
         calendar: Calendar = .autoupdatingCurrent,
         unitsStyle: DateComponentsFormatter.UnitsStyle = .full
     ) -> String {
-        let locale = locale == .autoupdatingCurrent ? Locale.current : locale
+        let locale = locale.formatterSnapshot
         let key = RetentionDurationFormatterKey(
             locale: locale,
             calendarIdentifier: calendar.identifier,

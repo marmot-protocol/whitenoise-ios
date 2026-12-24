@@ -420,11 +420,19 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         isGIF || isWebP
     }
 
+    /// True when this attachment renders as visual gallery media (an
+    /// automatically decodable image or a video). Non-automatic raster images
+    /// (such as HEIC/HEIF or AVIF) stay off visual grids and galleries so they
+    /// remain accessible via explicit tap-to-open file rows.
+    var isVisualGalleryMedia: Bool {
+        (isImage && allowsAutomaticImageDecoding) || isVideo
+    }
+
     /// GIFs play inline. Non-automatic image formats (HEIC/HEIF, AVIF) render as
     /// explicit tap-to-open rows rather than auto-decoded gallery tiles.
     /// Rejected slots retain their original unavailable row.
     var isTranscriptGalleryMedia: Bool {
-        rejectionKind == nil && !isGIF && ((isImage && allowsAutomaticImageDecoding) || isVideo)
+        rejectionKind == nil && !isGIF && isVisualGalleryMedia
     }
 
     var isVideo: Bool {
