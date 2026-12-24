@@ -40,7 +40,16 @@ struct LockdownModeTests {
         enabled = false
         store.refresh()
         #expect(!store.isEnabled)
+        #expect(!store.isEnabledSnapshot)
         #expect(notifications == 2)
+
+        store.setSimulated(true)
+        #expect(store.isEnabled)
+        #expect(store.isEnabledSnapshot)
+
+        store.resetOverrides()
+        #expect(!store.isEnabled)
+        #expect(!store.isEnabledSnapshot)
     }
 
     @Test func mediaAutoDownloadStoreDeniesAllAutomaticDownloadsUnderLockdownAndRestoresAfter() throws {

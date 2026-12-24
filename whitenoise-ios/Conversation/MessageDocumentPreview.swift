@@ -286,10 +286,15 @@ nonisolated struct MessageDocumentPreview: Identifiable {
     let content: Content
 
     @concurrent
-    static func parse(data: Data, format: DocumentPreviewFormat) async -> sending Self? {
+    static func parse(
+        data: Data,
+        format: DocumentPreviewFormat,
+        allowsPDFPreview: @Sendable () -> Bool = { true }
+    ) async -> sending Self? {
         guard !Task.isCancelled, data.count <= format.byteLimit else { return nil }
         switch format {
         case .pdf:
+            guard !Task.isCancelled, allowsPDFPreview() else { return nil }
             guard let document = PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else { return nil }
             return Self(content: .pdf(document))
         case .text:
@@ -313,10 +318,32 @@ final class DocumentSharePresentation {
     private(set) var control: MediaFileTransferControlFfi?
 
     /// Prefer an in-app preview and hand off the original slot when it cannot be displayed.
-    func openDocument(_ item: MessageMediaAttachment, using loader: ConversationMediaLoader, demand: AttachmentDemand,
-                      isCurrent: () -> Bool, handoffItem: () -> MessageMediaAttachment, didReadSize: (Int?) -> Void) async throws -> MessageDocumentPreview? {
+    /// When `allowsInAppPDFPreview` returns `false` (such as under iOS Lockdown Mode),
+    /// in-process `PDFDocument(data:)` parsing is skipped and tapped PDFs route through
+    /// the confirmation warning and external file handoff instead.
+    func openDocument(
+        _ item: MessageMediaAttachment,
+        using loader: ConversationMediaLoader,
+        demand: AttachmentDemand,
+        allowsInAppPDFPreview: (@Sendable () -> Bool)? = nil,
+        isCurrent: () -> Bool,
+        handoffItem: () -> MessageMediaAttachment,
+        didReadSize: (Int?) -> Void
+    ) async throws -> MessageDocumentPreview? {
+        // Defer `LockdownModeStore.shared` to the default branch so callers and
+        // tests injecting `allowsInAppPDFPreview` never initialize WebKit state.
+        let allowsPDF: @Sendable () -> Bool
+        if let allowsInAppPDFPreview {
+            allowsPDF = allowsInAppPDFPreview
+        } else {
+            let lockdownStore = LockdownModeStore.shared
+            allowsPDF = { !lockdownStore.isEnabledSnapshot }
+        }
         let format = DocumentPreviewFormat(for: item)
-        if let format {
+        let skippedPDFForLockdown = format == .pdf && !allowsPDF()
+        var attemptedBoundedRead = false
+        if let format, !skippedPDFForLockdown {
+            attemptedBoundedRead = true
             var requested = try await loader.documentSource(for: item)
             guard isCurrent() else { throw CancellationError() }
             requested.previewByteLimit = format.byteLimit
@@ -324,9 +351,18 @@ final class DocumentSharePresentation {
                 let data = try await loader.data(for: requested, demand: demand)
                 guard isCurrent() else { throw CancellationError() }
                 didReadSize(data.count)
-                if let preview = await MessageDocumentPreview.parse(data: data, format: format) {
+                // Re-check Lockdown Mode right before and inside `@concurrent parse`
+                // so a toggle mid-read or across the executor hop skips `PDFDocument(data:)`.
+                if format != .pdf || allowsPDF(),
+                   let preview = await MessageDocumentPreview.parse(
+                       data: data,
+                       format: format,
+                       allowsPDFPreview: allowsPDF
+                   ) {
                     guard isCurrent() else { throw CancellationError() }
-                    return preview
+                    if format != .pdf || allowsPDF() {
+                        return preview
+                    }
                 }
             } catch AttachmentReadError.previewLimitExceeded(let size) {
                 guard isCurrent() else { throw CancellationError() }
@@ -335,13 +371,26 @@ final class DocumentSharePresentation {
         }
         guard isCurrent() else { throw CancellationError() }
         // The bounded read already used this tap’s retry for a missing original slot.
-        // A rejected or oversized preview hands off with ordinary open semantics.
-        try await present(handoffItem(), using: loader, demand: format == nil ? demand : .explicit, isCurrent: isCurrent)
+        // A skipped Lockdown Mode PDF or non-previewable file keeps the tap's original demand.
+        try await present(
+            handoffItem(),
+            using: loader,
+            demand: attemptedBoundedRead ? .explicit : demand,
+            additionalHintIsPDF: format == .pdf,
+            isLockdownModeEnabled: { !allowsPDF() },
+            isCurrent: isCurrent
+        )
         return nil
     }
 
-    func present(_ item: MessageMediaAttachment, using loader: ConversationMediaLoader, demand: AttachmentDemand,
-                 isCurrent: () -> Bool = { true }) async throws {
+    func present(
+        _ item: MessageMediaAttachment,
+        using loader: ConversationMediaLoader,
+        demand: AttachmentDemand,
+        additionalHintIsPDF: Bool = false,
+        isLockdownModeEnabled: @MainActor () -> Bool = { LockdownModeStore.shared.isEnabled },
+        isCurrent: () -> Bool = { true }
+    ) async throws {
         guard control == nil else { return }
         let request = MediaFileTransferControlFfi()
         control = request
@@ -353,7 +402,13 @@ final class DocumentSharePresentation {
             guard control === request, !request.isCancelled(), isCurrent() else { throw CancellationError() }
             guard try await loader.canShareDocument(item, opened.lease?.target) else { throw AttachmentReadError.unavailable }
             guard control === request, !request.isCancelled(), !Task.isCancelled, isCurrent() else { throw CancellationError() }
-            file = opened
+            // Re-evaluate Lockdown Mode PDF handoff policy after the final async
+            // retention check so a toggle during handoff or any PDF shape still
+            // requires confirmation.
+            file = opened.applyingLockdownModePolicy(
+                isLockdownModeEnabled: isLockdownModeEnabled(),
+                additionalHintIsPDF: additionalHintIsPDF || DocumentPreviewFormat(for: item) == .pdf
+            )
         } catch {
             opened.finish()
             throw error
@@ -393,6 +448,7 @@ private struct DocumentPDFView: UIViewRepresentable {
 
 private struct DocumentExternalLink: Identifiable, Equatable {
     let url: URL
+    let allowsExternalOpen: Bool
     var id: String { url.absoluteString }
 }
 
@@ -689,12 +745,16 @@ private struct DocumentTextView: UIViewRepresentable {
             defaultAction: UIAction
         ) -> UITextItem.MenuConfiguration? {
             guard case .link(let url) = textItem.content else { return nil }
-            guard MessageLinkPolicy.action(for: url) != .blocked else { return nil }
-            var actions: [UIAction] = [
-                UIAction(title: L10n.string("Open"), image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
-                    self?.onLinkTap(url)
-                },
-            ]
+            let action = MessageLinkPolicy.action(for: url)
+            guard action != .blocked else { return nil }
+            var actions: [UIAction] = []
+            if action != .copyOnly(url) {
+                actions.append(
+                    UIAction(title: L10n.string("Open"), image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
+                        self?.onLinkTap(url)
+                    }
+                )
+            }
             if MessageLinkPolicy.copyText(for: url) != nil {
                 actions.append(
                     UIAction(title: L10n.string("Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
@@ -724,7 +784,9 @@ struct MessageDocumentPreviewSheet: View {
             Group {
                 switch preview.content {
                 case .pdf(let document):
-                    DocumentPDFView(document: document)
+                    if !LockdownModeStore.shared.isEnabled {
+                        DocumentPDFView(document: document)
+                    }
                 case .text(let text):
                     DocumentTextView(
                         content: .text(text),
@@ -783,13 +845,18 @@ struct MessageDocumentPreviewSheet: View {
             .sheet(item: $share.file) { file in
                 AttachmentShareSheet(file: file)
             }
+            .onChange(of: LockdownModeStore.shared.isEnabled, initial: true) { _, isEnabled in
+                if isEnabled, case .pdf = preview.content {
+                    dismiss()
+                }
+            }
             .sheet(item: $pendingExternalLink) { link in
                 MessageLinkActionSheet(
                     url: link.url,
-                    onOpen: {
+                    onOpen: link.allowsExternalOpen ? {
                         pendingExternalLink = nil
                         openURL(link.url)
-                    },
+                    } : nil,
                     onCopy: {
                         pendingExternalLink = nil
                         copyLink(link.url)
@@ -819,7 +886,9 @@ struct MessageDocumentPreviewSheet: View {
             dismiss()
             appState.presentChat(groupIdHex: groupIdHex)
         case .confirmExternal(let external):
-            pendingExternalLink = DocumentExternalLink(url: external)
+            pendingExternalLink = DocumentExternalLink(url: external, allowsExternalOpen: true)
+        case .copyOnly(let copyable):
+            pendingExternalLink = DocumentExternalLink(url: copyable, allowsExternalOpen: false)
         case .blocked:
             break
         }

@@ -13,7 +13,7 @@ import Testing
 @Suite(.serialized, .marmotRuntimeConcurrencyLimit)
 struct CancellableSubscriptionAdapterTests {
     enum Adapter: String, CaseIterable, Sendable, CustomTestStringConvertible {
-        case conversationWindow, accountAttention, blockList, chatListWindow
+        case conversationWindow, accountAttention, blockList, chatListWindow, notificationEvents
         var testDescription: String { rawValue }
     }
 
@@ -53,6 +53,9 @@ struct CancellableSubscriptionAdapterTests {
                     accountRef: account.label, view: .chats, initialRows: 1)
                 _ = try #require(window.snapshot())
                 wait = { while try await window.nextCancellable() != nil {} }
+            case .notificationEvents:
+                let notifications = try await client.marmot.subscribeNotificationEvents()
+                wait = { while try await notifications.nextEventCancellable() != nil {} }
             }
 
             for _ in 0..<8 {

@@ -313,6 +313,7 @@ final class AppState {
             if previous != newValue {
                 productAccountChanged()
                 releaseIncomingFiles(outside: newValue)
+                relayHealth.clear()
             }
         }
     }
@@ -612,6 +613,8 @@ final class AppState {
     let historyNotices = HistoryNoticeStore()
     /// Open peer post-quantum key-change alerts for the active account.
     let peerPqKeyAlerts = PeerPqKeyAlertStore()
+    /// Active account relay health projection (warnings, NIP-11, critical Chats banner).
+    let relayHealth = RelayHealthStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
@@ -700,6 +703,9 @@ final class AppState {
         }
         if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await peerPqKeyAlerts.refresh(using: self) }
+        }
+        if case .relayHealthChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await relayHealth.handleRelayHealthChangedEvent(using: self) }
         }
         if case .deviceUnlinked(let accountID, let accountLabel) = event {
             markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)
@@ -1665,6 +1671,7 @@ final class AppState {
         unlinkedNotificationAccountRefsById.removeAll()
         historyNotices.clear()
         peerPqKeyAlerts.clear()
+        relayHealth.clear()
         recentDirectChatPeers = RecentDirectChatPeerStore()
         recentCreatedChatRows = RecentCreatedChatRowStore()
         pendingAccountSetupReadiness.removeAll()

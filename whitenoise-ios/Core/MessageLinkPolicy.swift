@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MarmotKit
 
@@ -6,6 +7,7 @@ nonisolated enum MessageLinkAction: Equatable {
     case openProfile(npub: String)
     case openChat(groupIdHex: String)
     case confirmExternal(URL)
+    case copyOnly(URL)
     case blocked
 }
 
@@ -15,6 +17,11 @@ nonisolated enum MessageLinkVerdictAction: Equatable {
     case openChat(groupIdHex: String)
     case openExternalDirectly(URL)
     case confirmExternal(
+        URL,
+        displayHost: MarkdownLinkDisplayHostFfi?,
+        reasons: [MarkdownLinkConfirmationReasonFfi]
+    )
+    case copyOnly(
         URL,
         displayHost: MarkdownLinkDisplayHostFfi?,
         reasons: [MarkdownLinkConfirmationReasonFfi]
@@ -29,6 +36,88 @@ nonisolated enum MessageLinkPolicy {
     private static let externalSchemes: Set<String> = [
         "http", "https", "mailto", "tel",
     ]
+
+    private static let webSocketSchemes: Set<String> = [
+        "ws", "wss",
+    ]
+
+    static func isWebSocketScheme(_ scheme: String?) -> Bool {
+        guard let scheme = scheme?.lowercased() else { return false }
+        return webSocketSchemes.contains(scheme)
+    }
+
+    static func isValidWebSocketURL(_ url: URL) -> Bool {
+        let raw = url.absoluteString
+        guard raw.utf8.count <= ContentSanitizer.maxImageURLLength,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              isWebSocketScheme(components.scheme),
+              components.user == nil,
+              components.password == nil,
+              components.fragment == nil,
+              let host = components.host,
+              !host.isEmpty,
+              let schemeEnd = raw.range(of: "://")?.upperBound
+        else { return false }
+
+        let rest = raw[schemeEnd...]
+        let authorityEnd = rest.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? rest.endIndex
+        let hostPort = rest[..<authorityEnd]
+        guard !hostPort.isEmpty, !hostPort.contains("@") else { return false }
+
+        let rawPort: Substring?
+        if hostPort.hasPrefix("[") {
+            guard let closeBracket = hostPort.firstIndex(of: "]") else { return false }
+            let ipv6 = hostPort[hostPort.index(after: hostPort.startIndex)..<closeBracket]
+            guard isValidIPv6Literal(ipv6) else { return false }
+            let trailing = hostPort[hostPort.index(after: closeBracket)...]
+            if trailing.isEmpty {
+                rawPort = nil
+            } else if trailing.hasPrefix(":") {
+                rawPort = trailing.dropFirst()
+            } else {
+                return false
+            }
+        } else {
+            rawPort = hostPort.firstIndex(of: ":").map { hostPort[hostPort.index(after: $0)...] }
+            guard host != ".",
+                  !host.hasPrefix("."),
+                  !host.contains(".."),
+                  host.unicodeScalars.allSatisfy(isValidHostScalar)
+            else { return false }
+        }
+
+        if let rawPort {
+            guard !rawPort.isEmpty,
+                  rawPort.count <= 5,
+                  rawPort.unicodeScalars.allSatisfy({ (48...57).contains($0.value) }),
+                  let port = Int(rawPort),
+                  (1...65535).contains(port),
+                  components.port == port
+            else { return false }
+        } else if components.port != nil {
+            return false
+        }
+        return true
+    }
+
+    private static func isValidIPv6Literal(_ literal: Substring) -> Bool {
+        guard !literal.isEmpty else { return false }
+        var address = in6_addr()
+        return String(literal).withCString { inet_pton(AF_INET6, $0, &address) == 1 }
+    }
+
+    private static func isValidHostScalar(_ scalar: UnicodeScalar) -> Bool {
+        let value = scalar.value
+        if value < 0x80 {
+            return (0x30...0x39).contains(value)
+                || (0x41...0x5A).contains(value)
+                || (0x61...0x7A).contains(value)
+                || value == 0x2D
+                || value == 0x2E
+        }
+        let category = scalar.properties.generalCategory
+        return !scalar.properties.isWhitespace && category != .control && category != .format
+    }
 
     static func action(for url: URL) -> MessageLinkAction {
         guard let scheme = url.scheme?.lowercased() else { return .blocked }
@@ -48,6 +137,8 @@ nonisolated enum MessageLinkPolicy {
             }
         case _ where externalSchemes.contains(scheme):
             return .confirmExternal(url)
+        case _ where webSocketSchemes.contains(scheme):
+            return isValidWebSocketURL(url) ? .copyOnly(url) : .blocked
         default:
             return .blocked
         }
@@ -64,10 +155,14 @@ nonisolated extension MessageLinkPolicy {
             switch action(for: target) {
             case .openProfile(let npub): return .openProfile(npub: npub)
             case .openChat(let groupIdHex): return .openChat(groupIdHex: groupIdHex)
-            case .confirmExternal, .blocked: return .blocked
+            case .confirmExternal, .copyOnly, .blocked: return .blocked
             }
         case .external(let raw, let displayHost, let reasons):
             let target = URL(string: raw) ?? url
+            if isWebSocketScheme(target.scheme) {
+                guard isValidWebSocketURL(target) else { return .blocked }
+                return .copyOnly(target, displayHost: displayHost, reasons: reasons)
+            }
             if reasons.isEmpty {
                 return .openExternalDirectly(target)
             }
