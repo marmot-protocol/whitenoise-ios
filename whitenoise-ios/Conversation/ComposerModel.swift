@@ -794,12 +794,8 @@ final class ComposerModel {
     }
 
     private func recoverSubmission(_ staged: StagedOutgoingSend, appState: AppState, error: Error) async -> RecoveryOutcome {
-        // Leaving the app closes the runtime under a send. Only the next one
-        // can say whether MDK admitted it.
-        await appState.runtimeLifecycle.waitForBackgroundSuspensionToEnd()
         do {
-            let status = try await marmotCalls.localSendStatus(
-                appState, staged.accountRef, groupIdHex, staged.clientToken)
+            let status = try await sendStatus(of: staged, appState: appState)
             guard timelineStore.outgoingLifetime == staged.lifetime,
                   appState.activeAccountRef == staged.accountRef else { return .ambiguous }
             switch status {
@@ -825,6 +821,23 @@ final class ComposerModel {
         } catch {
             // A failed status read is not evidence that admission failed.
             return .ambiguous
+        }
+    }
+
+    /// Whether MDK admitted a send. Leaving the app closes the runtime under
+    /// the send or under this read, and then only the next one can answer.
+    private func sendStatus(of staged: StagedOutgoingSend, appState: AppState) async throws -> LocalSendStatusFfi? {
+        let lifecycle = appState.runtimeLifecycle
+        while true {
+            await lifecycle.waitForBackgroundSuspensionToEnd()
+            let generation = lifecycle.runtimeGeneration
+            do {
+                return try await marmotCalls.localSendStatus(
+                    appState, staged.accountRef, groupIdHex, staged.clientToken)
+            } catch {
+                await lifecycle.waitForBackgroundSuspensionToEnd()
+                guard lifecycle.runtimeGeneration != generation else { throw error }
+            }
         }
     }
 

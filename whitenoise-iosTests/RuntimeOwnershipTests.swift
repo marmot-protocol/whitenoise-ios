@@ -408,7 +408,10 @@ struct RuntimeOwnershipTests {
         await appState.startRuntimeSuspension().value
     }
 
-    @Test func aSendCutOffBySuspensionIsSettledByTheRebuiltRuntime() async throws {
+    /// Suspension can close the runtime under the send itself, or under the
+    /// question of what became of a send that had just failed.
+    @Test(arguments: [false, true])
+    func aSendCutOffBySuspensionIsSettledByTheRebuiltRuntime(whileAsking: Bool) async throws {
         let appState = try TestRuntimeScope.own(AppState.test(
             client: TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true),
             notifications: runtimeOwnershipDeniedNotifications(),
@@ -422,13 +425,17 @@ struct RuntimeOwnershipTests {
             appState: appState, groupIdHex: hex("aa"), timelineStore: timeline, marmotCalls: marmot.calls)
         composer.canSendMessages = { true }
         let cutOff = TestLatch()
-        marmot.sendText = { _, _, _, _ in
+        func suspend() async {
             await appState.startRuntimeSuspension().value
             cutOff.signal()
+        }
+        marmot.sendText = { _, _, _, _ in
+            if !whileAsking { await suspend() }
             throw ForegroundRuntimeMutationError.runtimeUnavailable
         }
         // Like the live read: no runtime, no answer. MDK never admitted the send.
         marmot.localSendStatus = { _, _, _ in
+            if !cutOff.isSignalled { await suspend() }
             _ = try appState.currentMarmotClient()
             return nil
         }
