@@ -84,7 +84,8 @@ struct GroupDetailsArchiveActionTests {
             ownAccountBlocksDisbanding: false,
             disbandingBlockers: [],
             disbandRequest: nil,
-            convergenceParked: false
+            convergenceParked: false,
+            encryptionStatus: .postQuantum
         )
         model.conversation = conversation
         model.mlsState = cachedMlsState
@@ -122,7 +123,8 @@ struct GroupDetailsArchiveActionTests {
                 ownAccountBlocksDisbanding: false,
                 disbandingBlockers: [],
                 disbandRequest: nil,
-                convergenceParked: false
+                convergenceParked: false,
+                encryptionStatus: .postQuantum
             )
             model.conversation = conversation
             model.mlsState = cachedMlsState
