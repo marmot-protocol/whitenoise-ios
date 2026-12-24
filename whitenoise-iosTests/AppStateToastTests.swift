@@ -123,6 +123,24 @@ struct AppStateToastTests {
         #expect(state.activeToast == nil)
     }
 
+    /// A launch can find several chats to repair next to one that needs a restart.
+    @Test func noticesWithNothingToAcknowledgeStillShowInTurn() {
+        let state = ToastState()
+        let restart = Toast.warning("Restart White Noise", duration: .infinity)
+        let first = Toast.warning("A chat needs a repair", message: "First", duration: .infinity)
+        let second = Toast.warning("A chat needs a repair", message: "Second", duration: .infinity)
+
+        state.present(restart)
+        state.enqueue(first, accountID: hex("a1"))
+        state.enqueue(second, accountID: hex("a1"))
+        #expect(state.activeToast?.id == restart.id)
+
+        state.dismiss()
+        #expect(state.activeToast?.id == first.id)
+        #expect(state.discardQueued(forAccount: hex("a1")).isEmpty)
+        #expect(state.activeToast == nil)
+    }
+
     @Test func erasingDropsEveryQueuedToastWithoutCountingThemSeen() {
         let state = ToastState()
         let first = Toast.warning("Invitation not sent", duration: .infinity)

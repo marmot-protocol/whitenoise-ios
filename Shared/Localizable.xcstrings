@@ -66,6 +66,138 @@
         }
       }
     },
+    "“%@” can’t show new messages. Open the chat and tap Retry." : {
+      "comment" : "Toast message under 'A chat needs a repair', with the chat's name. Retry is the button label in that chat's banner.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ kann keine neuen Nachrichten anzeigen. Öffne den Chat und tippe auf „Erneut versuchen“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” no puede mostrar mensajes nuevos. Abre el chat y toca Reintentar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "”%@” ei voi näyttää uusia viestejä. Avaa keskustelu ja napauta Yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %@ » ne peut pas afficher les nouveaux messages. Ouvrez la discussion et touchez Réessayer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” non può mostrare i nuovi messaggi. Apri la chat e tocca Riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” não consegue mostrar novas mensagens. Abra o chat e toque em Tentar novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» не может показать новые сообщения. Откройте чат и нажмите «Повторить»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” yeni mesajları gösteremiyor. Sohbeti açın ve Yeniden dene’ye dokunun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”无法显示新消息。请打开该聊天并点按“重试”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」無法顯示新訊息。請打開該聊天並點一下「重試」。"
+          }
+        }
+      }
+    },
+    "A chat needs a repair" : {
+      "comment" : "Toast title when this device couldn't load one of the user's chats.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Chat muss repariert werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un chat necesita una reparación"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelu on korjattava"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une discussion doit être réparée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una chat deve essere riparata"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um chat precisa de reparo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чат нужно восстановить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir sohbetin onarılması gerekiyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一个聊天需要修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一個聊天需要修復"
+          }
+        }
+      }
+    },
     "All Chats" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1084,6 +1216,72 @@
         }
       }
     },
+    "New messages can’t be shown yet" : {
+      "comment" : "Banner title in a chat this device couldn't load. New messages are stored but not shown until the chat is repaired.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Nachrichten können noch nicht angezeigt werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aún no se pueden mostrar los mensajes nuevos"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uusia viestejä ei voi vielä näyttää"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’afficher les nouveaux messages pour l’instant"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I nuovi messaggi non possono ancora essere mostrati"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda não é possível mostrar as novas mensagens"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новые сообщения пока нельзя показать"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni mesajlar henüz gösterilemiyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时无法显示新消息"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫時無法顯示新訊息"
+          }
+        }
+      }
+    },
     "No matching items in loaded history" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1364,6 +1562,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "沒有媒體或檔案"
+          }
+        }
+      }
+    },
+    "One of your chats can’t show new messages. Open the chat and tap Retry." : {
+      "comment" : "Toast message under 'A chat needs a repair'. Retry is the button label in that chat's banner.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einer deiner Chats kann keine neuen Nachrichten anzeigen. Öffne den Chat und tippe auf „Erneut versuchen“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uno de tus chats no puede mostrar mensajes nuevos. Abre el chat y toca Reintentar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yksi keskusteluistasi ei voi näyttää uusia viestejä. Avaa keskustelu ja napauta Yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’une de vos discussions ne peut pas afficher les nouveaux messages. Ouvrez-la et touchez Réessayer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una delle tue chat non può mostrare i nuovi messaggi. Apri la chat e tocca Riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um dos seus chats não consegue mostrar novas mensagens. Abra o chat e toque em Tentar novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Один из ваших чатов не может показать новые сообщения. Откройте чат и нажмите «Повторить»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbetlerinizden biri yeni mesajları gösteremiyor. Sohbeti açın ve Yeniden dene’ye dokunun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的一个聊天无法显示新消息。请打开该聊天并点按“重试”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的一個聊天無法顯示新訊息。請打開該聊天並點一下「重試」。"
           }
         }
       }
@@ -161528,6 +161792,72 @@
         }
       }
     },
+    "The repair didn’t work. New messages are still being kept." : {
+      "comment" : "Banner body after Retry could not repair a chat this device couldn't load.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Reparatur hat nicht funktioniert. Neue Nachrichten werden weiterhin aufbewahrt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La reparación no funcionó. Los mensajes nuevos se siguen conservando."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Korjaus ei onnistunut. Uudet viestit säilytetään edelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La réparation n’a pas fonctionné. Les nouveaux messages sont toujours conservés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La riparazione non è riuscita. I nuovi messaggi vengono ancora conservati."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O reparo não funcionou. As novas mensagens continuam sendo guardadas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Восстановить чат не удалось. Новые сообщения по-прежнему сохраняются."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onarım işe yaramadı. Yeni mesajlar saklanmaya devam ediyor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复未成功。新消息仍会保留。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修復未成功。新訊息仍會保留。"
+          }
+        }
+      }
+    },
     "The runtime isn't running." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -163436,6 +163766,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在思考"
+          }
+        }
+      }
+    },
+    "This device couldn’t load the chat. New messages are being kept and will appear once it’s repaired." : {
+      "comment" : "Banner body under 'New messages can’t be shown yet', next to a Retry button that repairs the chat.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Gerät konnte den Chat nicht laden. Neue Nachrichten werden aufbewahrt und erscheinen, sobald er repariert ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo no pudo cargar el chat. Los mensajes nuevos se conservan y aparecerán cuando se repare."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämä laite ei voinut ladata keskustelua. Uudet viestit säilytetään, ja ne tulevat näkyviin, kun keskustelu on korjattu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil n’a pas pu charger la discussion. Les nouveaux messages sont conservés et s’afficheront une fois la discussion réparée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo dispositivo non è riuscito a caricare la chat. I nuovi messaggi vengono conservati e appariranno quando sarà riparata."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo não conseguiu carregar o chat. As novas mensagens estão sendo guardadas e aparecerão quando ele for reparado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось загрузить чат на этом устройстве. Новые сообщения сохраняются и появятся, когда чат будет восстановлен."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu cihaz sohbeti yükleyemedi. Yeni mesajlar saklanıyor ve sohbet onarılınca görünecek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备无法载入该聊天。新消息会保留，修复后即会显示。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置無法載入該聊天。新訊息會保留，修復後即會顯示。"
           }
         }
       }

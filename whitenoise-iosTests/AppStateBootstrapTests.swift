@@ -4275,6 +4275,30 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    /// MDK keeps the encryption state of chats the user deleted, and can set
+    /// those aside too. The notice tells the user to open the chat.
+    @Test func theRepairNoticeNamesTheChatAndSkipsDeletedOnes() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities()
+        let appState = seeded.appState
+        let account = try #require(appState.activeAccount)
+        let generation = try #require(appState.runtimeEventsGeneration)
+        let client = try appState.currentMarmotClient()
+        let chat = try await client.createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Listed", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated()
+        appState.dismissToast()
+
+        await appState.announceChatToRepair(
+            accountID: account.accountIdHex, groupID: hex("99"), generation: generation)
+        #expect(appState.activeToast == nil)
+
+        await appState.announceChatToRepair(
+            accountID: account.accountIdHex, groupID: chat.groupIdHex, generation: generation)
+        #expect(appState.activeToast?.message?.contains("Listed") == true)
+        await stopReadyRuntime(appState)
+    }
+
     @Test func auditLogSettingChangeHotSwapsWithoutRestartingRuntime() async throws {
         let seeded = try await readyAppStateWithCreatedIdentities()
         let appState = seeded.appState
