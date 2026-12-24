@@ -9,12 +9,19 @@ enum GroupChangeNotice {
         if case .groupEvent(_, _, _, .groupChangeNotDelivered(_, let intentKind, let reason)) = event {
             return refusedIntentToast(intentKind: intentKind, reason: reason)
         }
-        // Retry and rejoin can't clear this; MDK restores the live state at
-        // the next account open, and Quarantined Groups is Developer Tools only.
-        if case .groupEvent(_, _, _, .groupHydrationQuarantined(.rewindRestoreFailed)) = event {
+        if case .groupEvent(_, _, _, .groupHydrationQuarantined(let reason)) = event {
+            // Retry and rejoin can't clear a failed rewind restore; MDK restores
+            // the live state at the next account open.
+            guard reason != .rewindRestoreFailed else {
+                return .warning(
+                    L10n.string("Restart White Noise"),
+                    message: L10n.string("A chat couldn't return to its latest state. Restart the app to restore it."),
+                    duration: 8
+                )
+            }
             return .warning(
-                L10n.string("Restart White Noise"),
-                message: L10n.string("A chat couldn't return to its latest state. Restart the app to restore it."),
+                L10n.string("A chat needs a repair"),
+                message: L10n.string("One of your chats can’t show new messages. Open the chat and tap Retry."),
                 duration: 8
             )
         }
@@ -40,16 +47,16 @@ enum GroupChangeNotice {
         return .warning(L10n.string("Review group changes"), message: message, duration: 6)
     }
 
-    /// The quarantine events for `account`'s groups whose rewind restore
-    /// failed, so failures from before the event subscription get the same
+    /// The quarantine events for the chats of `account` that MDK has already
+    /// set aside, so failures from before the event subscription get the same
     /// notice and dedupe as live ones.
-    static func rewindRestoreEvents(
+    static func setAsideEvents(
         account: AccountSummaryFfi,
         quarantined: [AppQuarantinedGroupFfi]
     ) -> [MarmotEventFfi] {
-        quarantined.filter { $0.reason == .rewindRestoreFailed }.map {
+        quarantined.map {
             .groupEvent(accountIdHex: account.accountIdHex, accountLabel: account.label, groupIdHex: $0.groupIdHex,
-                        event: .groupHydrationQuarantined(reason: .rewindRestoreFailed))
+                        event: .groupHydrationQuarantined(reason: $0.reason))
         }
     }
 
@@ -123,8 +130,8 @@ enum GroupChangeNotice {
 }
 
 /// MDK may deliver the same refusal more than once; announce each dropped
-/// send once, and each account's failed rewind restore of a group once per
-/// session (quarantine is per account's local state, and accounts can share a
+/// send once, and each account's set-aside chat once per session and kind of
+/// advice (quarantine is per account's local state, and accounts can share a
 /// group). Bounded, so a long session cannot grow it without limit.
 struct RefusedIntentAnnouncements {
     private var seen: [String] = []
@@ -138,8 +145,8 @@ struct RefusedIntentAnnouncements {
             key = "intent:" + intentIdHex
         case .groupEvent(_, _, _, .groupChangeNotDelivered(let commitIdHex, _, _)):
             key = "commit:" + commitIdHex
-        case .groupEvent(let accountIdHex, _, let groupIdHex, .groupHydrationQuarantined(.rewindRestoreFailed)):
-            key = "rewind:" + accountIdHex + ":" + groupIdHex
+        case .groupEvent(let accountIdHex, _, let groupIdHex, .groupHydrationQuarantined(let reason)):
+            key = (reason == .rewindRestoreFailed ? "rewind:" : "repair:") + accountIdHex + ":" + groupIdHex
         default:
             return true
         }

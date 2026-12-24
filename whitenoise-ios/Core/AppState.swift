@@ -527,14 +527,14 @@ final class AppState {
     func observeRuntimeEvents() async {
         guard let generation = runtimeEventsGeneration, let client else { return }
         let events = SubscriptionDriver.events(client.subscribeEvents())
-        // A rewind restore can fail while accounts open, before this subscription
+        // A chat can fail to load while accounts open, before this subscription
         // exists, and events don't replay; MDK's quarantine list still has it.
         // Read it in this task (the stream buffers meanwhile), so the reads stop
         // with the runtime instead of overlapping its storage closure.
         for account in accounts where !account.signedOut {
             guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
             guard let groups = try? await client.quarantinedGroups(accountRef: account.accountIdHex) else { continue }
-            for event in GroupChangeNotice.rewindRestoreEvents(account: account, quarantined: groups) {
+            for event in GroupChangeNotice.setAsideEvents(account: account, quarantined: groups) {
                 handleRuntimeEvent(event, generation: generation)
             }
         }
@@ -674,6 +674,11 @@ final class AppState {
                 groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
         }
+        // The open chat offers the repair in its recovery area.
+        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined) = event,
+           activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
+            groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+        }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
         }
@@ -693,7 +698,7 @@ final class AppState {
             noticeAccountID = accountID
         case .groupEvent(let accountID, _, _, .queuedIntentRefused),
              .groupEvent(let accountID, _, _, .groupChangeNotDelivered),
-             .groupEvent(let accountID, _, _, .groupHydrationQuarantined(.rewindRestoreFailed)):
+             .groupEvent(let accountID, _, _, .groupHydrationQuarantined):
             noticeAccountID = accountID
         default:
             return

@@ -1,9 +1,28 @@
 import Foundation
 import MarmotKit
 
+/// The MDK calls behind a chat's recovery status, and behind the repair of a
+/// chat MDK set aside because it couldn't load it.
+nonisolated struct GroupRecoveryCalls: Sendable {
+    var status: @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi
+    var setAsideChats: @MainActor (MarmotClient, _ accountRef: String) async throws -> [AppQuarantinedGroupFfi]
+    var repair: @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> Bool
+
+    static let live = GroupRecoveryCalls(
+        status: { try await $0.groupRecoveryStatus(accountRef: $1, groupIdHex: $2) },
+        setAsideChats: { try await $0.quarantinedGroups(accountRef: $1) },
+        repair: { try await $0.retryHydrateQuarantinedGroup(accountRef: $1, groupIdHex: $2) }
+    )
+}
+
 @MainActor @Observable
 final class GroupRecoveryModel {
     private(set) var status: GroupRecoveryStatusFfi?
+    /// Set while MDK can't load this chat. It keeps new messages without
+    /// showing them until a repair, or for some reasons a restart, succeeds.
+    private(set) var setAsideReason: AppGroupHydrationQuarantineReasonFfi?
+    private(set) var isRepairing = false
+    private(set) var repairError: String?
     private(set) var isBusy = false
     var errorMessage: String?
     /// MDK stopped retrying this chat's sync after repeated failures; sends
@@ -24,11 +43,19 @@ final class GroupRecoveryModel {
     private var readTicket = UUID()
     private var accountRef: String?
     private var runtimeGeneration: Int?
+    private let calls: GroupRecoveryCalls
+
+    init(calls: GroupRecoveryCalls = .live) {
+        self.calls = calls
+    }
 
     func invalidate() {
         generation = UUID()
         readTicket = UUID()
         status = nil
+        setAsideReason = nil
+        isRepairing = false
+        repairError = nil
         accountRef = nil
         runtimeGeneration = nil
         isBusy = false
@@ -56,10 +83,13 @@ final class GroupRecoveryModel {
         let ticket = UUID()
         readTicket = ticket
         let recovery: Result<GroupRecoveryStatusFfi, Error>
+        var setAside: AppGroupHydrationQuarantineReasonFfi?
         do {
-            recovery = .success(try await client.groupRecoveryStatus(accountRef: account, groupIdHex: groupID))
+            recovery = .success(try await calls.status(client, account, groupID))
         } catch {
             recovery = .failure(error)
+            // MDK answers for a chat it set aside as if it didn't know it.
+            setAside = (try? await calls.setAsideChats(client, account))?.first { $0.groupIdHex == groupID }?.reason
         }
         // A failed read keeps the last answer; the next group-state event re-reads it.
         let parked = try? await client.groupMlsState(accountRef: account, groupIdHex: groupID).convergenceParked
@@ -80,6 +110,8 @@ final class GroupRecoveryModel {
             syncParked = parked
             if !parked { syncRetryError = nil }
         }
+        setAsideReason = setAside
+        if setAside == nil { repairError = nil }
         switch recovery {
         case .success(let next):
             guard next.groupIdHex == groupID else { return }
@@ -87,8 +119,33 @@ final class GroupRecoveryModel {
             errorMessage = nil
         case .failure:
             // Keep an existing offer for inspection, but let MDK revalidate every decision.
-            errorMessage = L10n.string("Couldn’t check group recovery. Try again.")
+            errorMessage = setAside == nil ? L10n.string("Couldn’t check group recovery. Try again.") : nil
         }
+    }
+
+    /// Asks MDK to load a chat it set aside again. It validates the chat as
+    /// always and deletes nothing. Returns whether the chat is live again.
+    func repair(using appState: AppState, groupID: String) async -> Bool {
+        guard !isRepairing, setAsideReason != nil, matches(appState), let accountRef else { return false }
+        let context = generation
+        isRepairing = true
+        repairError = nil
+        readTicket = UUID()
+        defer { if generation == context { isRepairing = false } }
+        var repaired = false
+        do {
+            let lease = try appState.runtimeLifecycle.beginForegroundRuntimeMutation()
+            defer { appState.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
+            repaired = try await calls.repair(lease.client, accountRef, groupID)
+        } catch {
+            // The status read below says whether the chat is still set aside.
+        }
+        guard generation == context, matches(appState) else { return false }
+        if !repaired {
+            repairError = L10n.string("The repair didn’t work. New messages are still being kept.")
+        }
+        await refresh(using: appState, groupID: groupID)
+        return repaired
     }
 
     /// Grants MDK one more sync attempt for a parked chat, then re-reads.
@@ -199,7 +256,7 @@ final class GroupRecoveryModel {
 
     /// Whether the recovery area currently has anything to show.
     var hasContent: Bool {
-        Self.hasContent(
+        setAsideReason != nil || Self.hasContent(
             status: status,
             errorMessage: errorMessage,
             syncParked: syncParked,
