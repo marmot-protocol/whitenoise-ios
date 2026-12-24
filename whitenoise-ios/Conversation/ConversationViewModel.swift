@@ -295,6 +295,7 @@ final class ConversationViewModel {
     private(set) var lastLiveCanSend: Bool?
     private var windowSubscription: ConversationWindowSubscription?
     private var hasInstalledActiveWindow = false
+    private var forceLatestOnNextOpen = false
     var hasActiveWindowSubscription: Bool { windowSubscription != nil && hasInstalledActiveWindow }
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
@@ -2086,6 +2087,7 @@ final class ConversationViewModel {
                     openTiming = .some(appState.productAnalytics.beginTiming())
                     self?.hasInstalledActiveWindow = false
                     let target: String?
+                    var forceLatest = false
                     let window: ConversationWindowSubscription
                     var targetUnavailable = false
                     do {
@@ -2093,11 +2095,13 @@ final class ConversationViewModel {
                             if case .history(let anchor) = self?.viewportIntent { target = anchor }
                             else { target = nil }
                         } else { target = self?.openingMessageId }
-                        let mode: ConversationOpenModeFfi = target != nil ? .message : (self?.conversationWindow == nil ? .automatic : .latest)
+                        forceLatest = self?.forceLatestOnNextOpen == true
+                        let mode: ConversationOpenModeFfi = target != nil ? .message : ((self?.conversationWindow == nil && !forceLatest) ? .automatic : .latest)
                         window = try await client.openConversationWindow(accountRef: accountRef, groupIdHex: groupIdHex,
                             mode: mode, messageIdHex: target)
                     } catch MarmotKitError.ConversationWindowMessageNotRetained {
                         targetUnavailable = true
+                        forceLatest = false
                         window = try await client.openConversationWindow(accountRef: accountRef, groupIdHex: groupIdHex, mode: .latest)
                     }
                     guard !Task.isCancelled, self?.windowLifetime == lifetime,
@@ -2112,10 +2116,12 @@ final class ConversationViewModel {
                     } else {
                         currentTarget = self?.openingMessageId
                     }
-                    if !targetUnavailable, currentTarget != target {
+                    let currentForceLatest = self?.forceLatestOnNextOpen == true
+                    if !targetUnavailable, currentTarget != target || (!forceLatest && currentForceLatest) {
                         await window.cancel()
                         continue
                     }
+                    self?.forceLatestOnNextOpen = false
                     self?.windowSubscription = window
                     self?.pageAdmission = ConversationPageAdmission()
                     if targetUnavailable {
@@ -2370,6 +2376,9 @@ final class ConversationViewModel {
         // A redundant `returnToLatest` contends with the same window handle the
         // subscription delivers through, which delays the projection carrying a
         // row we may have just staged. See `ConversationLatestIntent`.
+        if windowSubscription == nil {
+            forceLatestOnNextOpen = true
+        }
         guard !isFollowingConversationLatest else { return }
         navigationFailure = nil
         viewportIntent = .followingLatest
@@ -2390,6 +2399,7 @@ final class ConversationViewModel {
     }
 
     func jumpToConversationMessage(_ messageId: String) async {
+        forceLatestOnNextOpen = false
         navigationFailure = nil
         viewportIntent = .history(messageId)
         navigationIntentRevision &+= 1
@@ -2399,6 +2409,7 @@ final class ConversationViewModel {
     }
 
     func prepareForInPlaceJump(to messageId: String) {
+        forceLatestOnNextOpen = false
         navigationFailure = nil
         viewportIntent = .history(messageId)
         openingMessageId = messageId

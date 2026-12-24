@@ -4096,8 +4096,12 @@ struct ConversationView: View {
         guard TimelineInitialTargetScrollPolicy.isTargetInTimeline(
             target, timelineIDs: viewModel.timeline.lazy.map(\.id)
         ) else {
-            didRequestInitialTimelinePosition = false
-            _ = performInitialScrollIfNeeded(viewModel: viewModel)
+            if let openingMessageId = viewModel.openingMessageId {
+                redirectInitialTimelinePosition(toMessageIdHex: openingMessageId, viewModel: viewModel)
+            } else {
+                didRequestInitialTimelinePosition = false
+                _ = performInitialScrollIfNeeded(viewModel: viewModel)
+            }
             return
         }
         if TimelineInitialTargetScrollPolicy.shouldSettle(
@@ -5690,6 +5694,10 @@ struct ConversationView: View {
             )
         }
         guard let messageIdHex = jump.messageIdHex else {
+            messageNavigationTask?.cancel()
+            messageNavigationTask = nil
+            viewModel.supersedePendingConversationNavigation()
+            messageNavigationGeneration &+= 1
             pendingInPlaceJumpMessageId = nil
             viewModel.openingMessageId = nil
             viewModel.followConversationLatest()
@@ -5732,6 +5740,7 @@ struct ConversationView: View {
         viewModel.supersedePendingConversationNavigation()
         messageNavigationGeneration &+= 1
         if let itemId = timelineItemId(forMessageIdHex: messageIdHex, viewModel: viewModel) {
+            viewModel.openingMessageId = messageIdHex
             requestInitialTimelinePosition(.item(id: itemId, anchor: .center), viewModel: viewModel)
             return
         }
@@ -5747,7 +5756,7 @@ struct ConversationView: View {
                 }
             }
             await viewModel.jumpToConversationMessage(messageIdHex)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, messageNavigationGeneration == generation else { return }
             if let itemId = timelineItemId(forMessageIdHex: messageIdHex, viewModel: viewModel) {
                 if !isInitialTimelinePositionSettled {
                     requestInitialTimelinePosition(.item(id: itemId, anchor: .center), viewModel: viewModel)
