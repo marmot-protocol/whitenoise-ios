@@ -94,16 +94,8 @@ nonisolated enum RelayHealthPresentation {
         "\(warningKindKey(warning.kind)):\(severityRank(warning.severity)):\(warning.affectedRelaysFingerprint)"
     }
 
-    static func warningItems(from health: AccountRelayHealthFfi) -> [WarningItem] {
-        sortedWarnings(from: health.warnings).map(warningItem(for:))
-    }
-
     static func activeWarnings(from health: AccountRelayHealthFfi) -> [WarningItem] {
         sortedWarnings(from: health.warnings.filter { !$0.dismissed }).map(warningItem(for:))
-    }
-
-    static func dismissedWarnings(from health: AccountRelayHealthFfi) -> [WarningItem] {
-        sortedWarnings(from: health.warnings.filter(\.dismissed)).map(warningItem(for:))
     }
 
     static func dismissedWarningCount(from health: AccountRelayHealthFfi) -> Int {
@@ -421,13 +413,13 @@ nonisolated enum RelayHealthPresentation {
 
         let statusLabel: String? = switch capabilities.nip11Status {
         case .available:
-            nil
+            L10n.string("NIP-11 available")
         case .unavailable:
             L10n.string("NIP-11 unavailable")
         case .malformed:
             L10n.string("Invalid NIP-11 info")
         case .unknown:
-            nil
+            L10n.string("NIP-11 not fetched")
         }
 
         return (statusLabel, badges)
@@ -507,10 +499,6 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
     /// must be completely inspectable before confirmation).
     var canApply: Bool {
         mode == .applicable && hasPerListDiffs && !hasTruncatedRawFields
-    }
-
-    var isManualReview: Bool {
-        mode == .manualReview
     }
 
     var isNoChanges: Bool {

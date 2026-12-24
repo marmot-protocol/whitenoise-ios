@@ -148,6 +148,49 @@ struct AsyncReloadGateTests {
         #expect(model.currentRelays == ["wss://c.example"])
     }
 
+    @Test func relaySwipeDeleteDrainsAfterInterveningExternalHealthChangeDuringSave() async {
+        let model = RelaysViewModel()
+        let dataSource = RelaysViewModelDataSourceStub()
+        model.lists = relayLists([
+            "wss://a.example",
+            "wss://b.example",
+            "wss://c.example",
+        ])
+        dataSource.saveResponses = [.suspended, .suspended]
+        dataSource.loadResponses = [.immediate(relayLists([
+            "wss://b.example",
+            "wss://c.example",
+        ]))]
+
+        model.deleteRelays(at: IndexSet(integer: 0), using: dataSource)
+        await dataSource.waitUntilSaveCallCount(1)
+
+        // Queue a second swipe delete while the first save is in flight.
+        model.deleteRelays(at: IndexSet(integer: 1), using: dataSource)
+
+        // MDK emits RelayHealthChanged during the first save, marking lists stale
+        // and scheduling a deferred reload behind actionGate.
+        await model.handleExternalListChange(using: dataSource)
+        #expect(model.listsStale)
+
+        // Completing the first save runs the deferred reload first, clearing
+        // listsStale, and then drains the queued second delete cleanly.
+        dataSource.completeNextSave(with: relayLists(["wss://b.example", "wss://c.example"]))
+        await dataSource.waitUntilSaveCallCount(2)
+
+        #expect(dataSource.loadCallCount == 1)
+        #expect(dataSource.saveRequests == [
+            ["wss://b.example", "wss://c.example"],
+            ["wss://c.example"],
+        ])
+
+        dataSource.completeNextSave(with: relayLists(["wss://c.example"]))
+        await dataSource.waitUntilPresentedToastCount(2)
+
+        #expect(!model.listsStale)
+        #expect(model.currentRelays == ["wss://c.example"])
+    }
+
     @Test func failedQueuedRelayDeleteRetriesAfterNextSuccessfulSave() async {
         let model = RelaysViewModel()
         let dataSource = RelaysViewModelDataSourceStub()

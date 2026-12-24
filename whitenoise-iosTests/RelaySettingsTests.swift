@@ -206,7 +206,7 @@ struct RelaySettingsTests {
             .tooManyInboxRelays,
             .singleInboxRelay,
         ])
-        #expect(RelayHealthPresentation.dismissedWarnings(from: health).map(\.kind) == [.nip65RelayUnreachable])
+        #expect(RelayHealthPresentation.dismissedWarningCount(from: health) == 1)
     }
 
     @Test func perRelayHealthAndNip11CapabilitiesPresentationHandlesAllStatesAndSanitizesMetadata() {
@@ -233,6 +233,7 @@ struct RelaySettingsTests {
         #expect(presented.statusLabel == L10n.string("Couldn’t verify"))
         #expect(presented.statusTone == .warning)
         #expect(presented.faultDetail == L10n.string("Timed out"))
+        #expect(presented.nip11StatusLabel == L10n.string("NIP-11 available"))
         #expect(presented.roleLabels == [L10n.string("Inbox"), L10n.string("Write")])
         #expect(presented.operatorName?.contains("\u{202E}") == false)
         #expect(presented.capabilityBadges.map(\.id) == [
@@ -289,6 +290,15 @@ struct RelaySettingsTests {
         let malformedPresented = RelayHealthPresentation.rowPresentation(for: malformedRow)
         #expect(malformedPresented.statusTone == .healthy)
         #expect(malformedPresented.nip11StatusLabel == L10n.string("Invalid NIP-11 info"))
+
+        let unknownNip11Row = makeRow(
+            url: "wss://unknown-nip11.example.com",
+            roles: [.inbox],
+            state: .healthy
+        )
+        let unknownPresented = RelayHealthPresentation.rowPresentation(for: unknownNip11Row)
+        #expect(unknownPresented.nip11StatusLabel == L10n.string("NIP-11 not fetched"))
+        #expect(unknownPresented.nip11StatusLabel != presented.nip11StatusLabel)
     }
 
     @Test func criticalBannerShowsOnlyWhenActiveHighestSeverityIsCritical() {
@@ -416,7 +426,7 @@ struct RelaySettingsTests {
         #expect(stub.dismissCalls[0].fingerprint == "fp-warn")
         let afterDismiss = try #require(stub.relayHealthSnapshot)
         #expect(RelayHealthPresentation.activeWarnings(from: afterDismiss).count == 1)
-        #expect(RelayHealthPresentation.dismissedWarnings(from: afterDismiss).count == 1)
+        #expect(RelayHealthPresentation.dismissedWarningCount(from: afterDismiss) == 1)
 
         // Restore dismissed warnings clears snoozes.
         let restored = await model.clearDismissedWarnings(using: stub)
@@ -424,7 +434,7 @@ struct RelaySettingsTests {
         #expect(stub.clearDismissedCallCount == 1)
         let afterRestore = try #require(stub.relayHealthSnapshot)
         #expect(RelayHealthPresentation.activeWarnings(from: afterRestore).count == 2)
-        #expect(RelayHealthPresentation.dismissedWarnings(from: afterRestore).isEmpty)
+        #expect(RelayHealthPresentation.dismissedWarningCount(from: afterRestore) == 0)
     }
 
     // MARK: - Explicit Check Relays & RelayCheckRunning
@@ -734,7 +744,7 @@ struct RelaySettingsTests {
         }
 
         await model.proposeRepair(scope: .all, using: stub)
-        #expect(model.repairProposal?.isManualReview == true)
+        #expect(model.repairProposal?.mode == .manualReview)
         #expect(model.repairProposal?.canApply == false)
 
         let applied = await model.applyConfirmedRepair(using: stub)
@@ -965,6 +975,65 @@ struct RelaySettingsTests {
         #expect(model2.lists == nil)
         #expect(model2.loadError == "Reload failed")
         #expect(model2.repairProposal == nil)
+    }
+
+    @Test func externalChangeDuringPostRepairReloadPreservesStalenessAcrossFailedDeferredReload() async throws {
+        struct DeferredReloadFailure: LocalizedError {
+            var errorDescription: String? { "deferred reload failed" }
+        }
+
+        let model = RelaysViewModel()
+        let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+        stub.lists = relayLists(["wss://pre-repair.example"])
+        await model.reload(using: stub)
+        stub.proposeHandler = { _, _ in makeApplicableProposal(proposalId: "prop-external-mid-reload") }
+        await model.proposeRepair(scope: .all, using: stub)
+
+        var firstReloadContinuation: CheckedContinuation<AccountRelayListsFfi, Error>?
+        let firstReloadStarted = TestLatch()
+        var reloadCalls = 0
+        stub.loadListsHandler = { _ in
+            reloadCalls += 1
+            if reloadCalls == 1 {
+                firstReloadStarted.signal()
+                return try await withCheckedThrowingContinuation { continuation in
+                    firstReloadContinuation = continuation
+                }
+            }
+            throw DeferredReloadFailure()
+        }
+        stub.applyHandler = { _, _ in
+            RelayRepairApplyOutcomeFfi(
+                inboxPublished: true,
+                nip65Published: true,
+                inboxEventId: "evt-1",
+                nip65EventId: "evt-2",
+                inboxError: nil,
+                nip65Error: nil,
+                health: makeHealth(warnings: [], highestSeverity: nil, activeHighestSeverity: nil)
+            )
+        }
+
+        let applyTask = Task { @MainActor in
+            await model.applyConfirmedRepair(using: stub)
+        }
+        try await firstReloadStarted.wait()
+
+        // Remote device changes lists while post-repair reload is suspended.
+        await model.handleExternalListChange(using: stub)
+        #expect(model.listsStale)
+
+        // First repair read returns pre-external lists; deferred reload then fails.
+        firstReloadContinuation?.resume(returning: relayLists(["wss://pre-external.example"]))
+        let applied = await applyTask.value
+        #expect(applied)
+        #expect(reloadCalls == 2)
+        // Staleness must have been preserved across the first read so the failed
+        // deferred reload clears lists and keeps manual editing disabled.
+        #expect(model.listsStale)
+        #expect(model.lists == nil)
+        #expect(model.loadError == "Deferred reload failed")
+        #expect(!model.canAdd(to: .nip65))
     }
 
     @Test func olderSuspendedListReloadDoesNotOverwriteNewerExternalReload() async throws {

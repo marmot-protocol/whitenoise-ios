@@ -710,7 +710,7 @@ final class RelaysViewModel {
                 }
                 lists = reloadedLists
                 loadError = nil
-                listsStale = false
+                listsStale = reloadRequestedAfterSave
             } catch {
                 guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
                     await finishGate()
@@ -794,7 +794,7 @@ final class RelaysViewModel {
                 }
                 lists = reloadedLists
                 loadError = nil
-                listsStale = false
+                listsStale = reloadRequestedAfterSave
             } catch {
                 guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
                     await finishGate()
@@ -948,8 +948,8 @@ final class RelaysViewModel {
             actionGate.end()
             // Safety net for accounts without a running worker (which don't emit RelayHealthChanged).
             await dataSource.refreshRelayHealth(accountRef: accountRef)
-            await drainQueuedRelayDeletes(using: dataSource)
             await drainDeferredReload(using: dataSource)
+            await drainQueuedRelayDeletes(using: dataSource)
             return true
         } catch {
             if let failure = error as? RelaySettingsSaveFailure,
