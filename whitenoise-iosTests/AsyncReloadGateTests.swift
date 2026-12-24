@@ -148,6 +148,213 @@ struct AsyncReloadGateTests {
         #expect(model.currentRelays == ["wss://c.example"])
     }
 
+    @Test func relaySwipeDeleteDrainsAfterInterveningExternalHealthChangeDuringSave() async {
+        let model = RelaysViewModel()
+        let dataSource = RelaysViewModelDataSourceStub()
+        model.lists = relayLists([
+            "wss://a.example",
+            "wss://b.example",
+            "wss://c.example",
+        ])
+        dataSource.saveResponses = [.suspended, .suspended]
+        dataSource.loadResponses = [.immediate(relayLists([
+            "wss://b.example",
+            "wss://c.example",
+        ]))]
+
+        model.deleteRelays(at: IndexSet(integer: 0), using: dataSource)
+        await dataSource.waitUntilSaveCallCount(1)
+
+        // Queue a second swipe delete while the first save is in flight.
+        model.deleteRelays(at: IndexSet(integer: 1), using: dataSource)
+
+        // MDK emits RelayHealthChanged during the first save, marking lists stale
+        // and scheduling a deferred reload behind actionGate.
+        await model.handleExternalListChange(using: dataSource)
+        #expect(model.listsStale)
+
+        // Completing the first save runs the deferred reload first, clearing
+        // listsStale, and then drains the queued second delete cleanly.
+        dataSource.completeNextSave(with: relayLists(["wss://b.example", "wss://c.example"]))
+        await dataSource.waitUntilSaveCallCount(2)
+
+        #expect(dataSource.loadCallCount == 1)
+        #expect(dataSource.saveRequests == [
+            ["wss://b.example", "wss://c.example"],
+            ["wss://c.example"],
+        ])
+
+        dataSource.completeNextSave(with: relayLists(["wss://c.example"]))
+        await dataSource.waitUntilPresentedToastCount(2)
+
+        #expect(!model.listsStale)
+        #expect(model.currentRelays == ["wss://c.example"])
+    }
+
+    @Test func relaySwipeDeleteCompletesWhenExternalHealthChangeArrivesDuringHealthRefresh() async throws {
+        let model = RelaysViewModel()
+        let dataSource = RelaysViewModelDataSourceStub()
+        model.lists = relayLists([
+            "wss://a.example",
+            "wss://b.example",
+            "wss://c.example",
+        ])
+        dataSource.saveResponses = [.suspended, .suspended]
+        dataSource.loadResponses = [.suspended]
+
+        var healthRefreshContinuation: CheckedContinuation<Void, Never>?
+        defer {
+            healthRefreshContinuation?.resume()
+            healthRefreshContinuation = nil
+        }
+        let healthRefreshStarted = TestLatch()
+        var refreshCalls = 0
+        dataSource.onRefreshRelayHealth = {
+            refreshCalls += 1
+            if refreshCalls == 1 {
+                healthRefreshStarted.signal()
+                await withCheckedContinuation { continuation in
+                    healthRefreshContinuation = continuation
+                }
+            }
+        }
+
+        model.deleteRelays(at: IndexSet(integer: 0), using: dataSource)
+        await dataSource.waitUntilSaveCallCount(1)
+
+        // Queue a second swipe delete while the first save is in flight.
+        model.deleteRelays(at: IndexSet(integer: 1), using: dataSource)
+
+        // Complete the first save so it suspends on refreshRelayHealth while
+        // actionGate is still held.
+        dataSource.completeNextSave(with: relayLists(["wss://b.example", "wss://c.example"]))
+        try await healthRefreshStarted.wait()
+
+        // RelayHealthChanged arrives during refreshRelayHealth. Run in a
+        // separate task so an early actionGate release fails the assertion
+        // instead of hanging on the suspended load continuation.
+        let externalChangeTask = Task { @MainActor in
+            await model.handleExternalListChange(using: dataSource)
+        }
+        try await eventually {
+            model.listsStale
+        }
+        #expect(dataSource.loadCallCount == 0)
+
+        // Resuming refreshRelayHealth releases actionGate and starts the deferred reload.
+        healthRefreshContinuation?.resume()
+        healthRefreshContinuation = nil
+        try await eventually {
+            dataSource.loadCallCount == 1
+        }
+        dataSource.completeNextLoad(with: relayLists(["wss://b.example", "wss://c.example"]))
+        await externalChangeTask.value
+
+        // Deferred reload clears staleness and drains the second queued swipe delete
+        // without requiring another user action.
+        try await eventually {
+            dataSource.saveCallCount == 2
+        }
+        #expect(dataSource.saveRequests == [
+            ["wss://b.example", "wss://c.example"],
+            ["wss://c.example"],
+        ])
+
+        dataSource.completeNextSave(with: relayLists(["wss://c.example"]))
+        try await eventually {
+            dataSource.presentedToasts.count == 2
+        }
+
+        #expect(!model.listsStale)
+        #expect(model.currentRelays == ["wss://c.example"])
+    }
+
+    @Test func failedQueuedRelayDeleteDoesNotRetryImmediatelyAfterExternalHealthChange() async throws {
+        let model = RelaysViewModel()
+        let dataSource = RelaysViewModelDataSourceStub()
+        model.lists = relayLists([
+            "wss://a.example",
+            "wss://b.example",
+            "wss://c.example",
+        ])
+        dataSource.saveResponses = [
+            .suspended,
+            .suspended,
+            .immediate(relayLists([
+                "wss://b.example",
+                "wss://c.example",
+            ])),
+            .immediate(relayLists([
+                "wss://c.example",
+            ])),
+        ]
+        dataSource.loadResponses = [
+            .immediate(relayLists([
+                "wss://b.example",
+                "wss://c.example",
+            ])),
+            .immediate(relayLists([
+                "wss://b.example",
+                "wss://c.example",
+            ])),
+        ]
+
+        let firstSaveTask = Task { @MainActor in
+            await model.save(["wss://b.example", "wss://c.example"], using: dataSource)
+        }
+        try await eventually {
+            dataSource.saveCallCount == 1
+        }
+
+        // Queue a second swipe delete while the first save is in flight.
+        model.deleteRelays(at: IndexSet(integer: 1), using: dataSource)
+
+        // Intervening RelayHealthChanged marks lists stale and defers reload behind actionGate.
+        await model.handleExternalListChange(using: dataSource)
+        #expect(model.listsStale)
+
+        // Completing the first save runs the deferred reload once, then drains the queued delete once.
+        dataSource.completeNextSave(with: relayLists([
+            "wss://b.example",
+            "wss://c.example",
+        ]))
+        try await eventually {
+            dataSource.saveCallCount == 2
+        }
+        #expect(dataSource.loadCallCount == 1)
+
+        // Failing the queued delete must NOT trigger an immediate third publish.
+        dataSource.failNextSave(with: RelaysViewModelDataSourceStub.SaveError())
+        let firstSaved = await firstSaveTask.value
+        #expect(firstSaved)
+        #expect(dataSource.saveCallCount == 2)
+        #expect(dataSource.saveRequests == [
+            ["wss://b.example", "wss://c.example"],
+            ["wss://c.example"],
+        ])
+        #expect(model.saveError == "Save failed")
+
+        // An unrelated external health event reloads lists without retrying the failed deletion.
+        await model.handleExternalListChange(using: dataSource)
+        #expect(dataSource.loadCallCount == 2)
+        #expect(dataSource.saveCallCount == 2)
+
+        // Only the next successful manual save retries the failed queued deletion.
+        let manualSaved = await model.save([
+            "wss://b.example",
+            "wss://c.example",
+        ], using: dataSource)
+        #expect(manualSaved)
+        #expect(dataSource.saveCallCount == 4)
+        #expect(dataSource.saveRequests == [
+            ["wss://b.example", "wss://c.example"],
+            ["wss://c.example"],
+            ["wss://b.example", "wss://c.example"],
+            ["wss://c.example"],
+        ])
+        #expect(model.currentRelays == ["wss://c.example"])
+    }
+
     @Test func failedQueuedRelayDeleteRetriesAfterNextSuccessfulSave() async {
         let model = RelaysViewModel()
         let dataSource = RelaysViewModelDataSourceStub()
@@ -308,9 +515,11 @@ private final class RelaysViewModelDataSourceStub: RelaysViewModelDataSource {
     }
 
     var activeAccountRef: String? = "account-1"
+    var relayHealthSnapshot: AccountRelayHealthFfi?
     var loadResponses: [SuspendingResponse<AccountRelayListsFfi>] = []
     var saveResponses: [SuspendingResponse<AccountRelayListsFfi>] = []
     var classify: (([String]) -> [RelayEndpointClassificationFfi])?
+    var onRefreshRelayHealth: (() async -> Void)?
     private(set) var loadCallCount = 0
     private(set) var saveCallCount = 0
     private(set) var classificationRequests: [[String]] = []
@@ -378,6 +587,76 @@ private final class RelaysViewModelDataSourceStub: RelaysViewModelDataSource {
     func present(_ toast: Toast) {
         presentedToasts.append(toast)
         resumeToastWaiters()
+    }
+
+    func refreshRelayHealth(accountRef _: String) async {
+        await onRefreshRelayHealth?()
+    }
+
+    func commitRelayHealth(_ health: AccountRelayHealthFfi, forAccountRef _: String) {
+        relayHealthSnapshot = health
+    }
+
+    func checkAccountRelays(accountRef _: String) async throws -> AccountRelayHealthFfi {
+        emptyHealth()
+    }
+
+    func dismissRelayWarning(
+        accountRef _: String,
+        kind _: RelayWarningKindFfi,
+        affectedRelaysFingerprint _: String
+    ) async throws -> AccountRelayHealthFfi {
+        emptyHealth()
+    }
+
+    func clearDismissedRelayWarnings(accountRef _: String) async throws -> AccountRelayHealthFfi {
+        emptyHealth()
+    }
+
+    func proposeRelayRepair(
+        accountRef _: String,
+        scope: RelayRepairScopeFfi
+    ) async throws -> RelayRepairProposalFfi {
+        RelayRepairProposalFfi(
+            scope: scope,
+            mode: .noChanges,
+            proposalId: "",
+            baseInboxEventId: nil,
+            baseNip65EventId: nil,
+            baseInboxCreatedAt: nil,
+            baseNip65CreatedAt: nil,
+            inboxChanges: [],
+            nip65Changes: [],
+            adding: [],
+            removing: [],
+            retaining: []
+        )
+    }
+
+    func applyRelayRepair(
+        accountRef _: String,
+        proposal _: RelayRepairProposalFfi
+    ) async throws -> RelayRepairApplyOutcomeFfi {
+        RelayRepairApplyOutcomeFfi(
+            inboxPublished: false,
+            nip65Published: false,
+            inboxEventId: nil,
+            nip65EventId: nil,
+            inboxError: nil,
+            nip65Error: nil,
+            health: emptyHealth()
+        )
+    }
+
+    private func emptyHealth() -> AccountRelayHealthFfi {
+        AccountRelayHealthFfi(
+            inboxList: .unknown,
+            rows: [],
+            warnings: [],
+            highestSeverity: nil,
+            fallsBackToDefaults: false,
+            activeHighestSeverity: nil
+        )
     }
 
     func waitUntilLoadCallCount(_ count: Int) async {
