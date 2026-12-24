@@ -502,6 +502,78 @@ struct OutgoingSendResponsivenessTests {
 
         #expect(submitAccepted == false)
     }
+
+    // MARK: - Reconnecting the open chat
+
+    @Test func aPhotoStillUploadingWhenTheChatReconnectsIsSent() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let uploading = TestLatch()
+        let uploaded = TestLatch()
+        harness.marmot.uploadMedia = { _, _, _, _ in
+            uploading.signal()
+            try await uploaded.wait()
+            return MediaUploadSubmissionFfi(
+                upload: MediaUploadResultFfi(attachments: [MediaUploadAttachmentResultFfi(
+                    reference: mediaReference(plaintextSha256: hexId(41)), encryptedSizeBytes: 64)], sent: nil),
+                acceptance: nil
+            )
+        }
+        var sentTokens: [String] = []
+        harness.marmot.sendDraft = { _, _, _, token in
+            sentTokens.append(token)
+            return accepted(hexId(40), token: token)
+        }
+        let photo = MediaDraftAttachment(fileName: "photo.jpg", mediaType: "image/jpeg", data: Data([1, 2, 3]), dim: nil)
+        let staged = try #require(harness.composer.stage(text: "", attachments: [photo]))
+        let send = Task {
+            await harness.composer.submit(staged, draftRevision: MessageDraftRevisionFfi(noPointer: .init()))
+        }
+        try await uploading.wait()
+
+        // What the screen does on the way back from Chat Info or the Home Screen.
+        await harness.viewModel.start()
+        uploaded.signal()
+        _ = await send.value
+
+        #expect(sentTokens == [staged.clientToken])
+        #expect(harness.rowIDs == ["msg:\(staged.tempId)"])
+    }
+
+    @Test func aFailedBubbleKeepsItsRetryWhenTheChatReconnects() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        var tokens: [String] = []
+        harness.marmot.sendText = { _, _, _, token in
+            tokens.append(token)
+            guard tokens.count > 1 else { throw MarmotKitError.Runtime(details: "relay disconnected") }
+            return accepted(hexId(42), token: token)
+        }
+        let staged = try #require(harness.composer.stage(text: "try again"))
+        await harness.composer.submit(staged)
+
+        await harness.viewModel.start()
+
+        #expect(harness.statuses == [.failed])
+        #expect(await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+        #expect(tokens == [staged.clientToken, staged.clientToken])
+    }
+
+    @Test func startingTheChatForAnotherProfileRetiresTheFirstOnesSends() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let staged = try #require(harness.composer.stage(text: "first profile"))
+
+        harness.appState.activeAccountRef = "another-account"
+        await harness.viewModel.start()
+        #expect(harness.rowIDs.isEmpty)
+
+        harness.appState.activeAccountRef = "account-ref"
+        await harness.viewModel.start()
+        // The double records an issue if this reaches the SDK.
+        await harness.composer.submit(staged)
+        #expect(harness.rowIDs.isEmpty)
+    }
 }
 
 // MARK: - Helpers

@@ -885,6 +885,7 @@ final class RuntimeLifecycle {
         appState?.isAppSceneActive = true
         appState?.sceneHasReportedPhase = true
         backgroundSuspensionRequested = false
+        resumeRuntimeSuspensionWaitersIfReady()
         // Time passed and settings may have changed while in the background.
         appState?.markdownTimestampClock.invalidate()
         guard appState?.isErasingAppData != true else { return Task {} }
@@ -1763,6 +1764,15 @@ final class RuntimeLifecycle {
         runtimeSuspendedForBackground = false
         finishRuntimeSuspensionWait()
         runtimeGeneration += 1
+    }
+
+    /// Returns once no background suspension is pending, closing the runtime or
+    /// holding it closed, so work it cut off can ask what became of it.
+    func waitForBackgroundSuspensionToEnd() async {
+        await waitWhile(
+            { self.backgroundSuspensionRequested || self.runtimeWorkIsSuspending || self.runtimeSuspendedForBackground },
+            in: \.runtimeSuspensionWaiters
+        )
     }
 
     private func waitForRuntimeSuspensionToFinish() async {

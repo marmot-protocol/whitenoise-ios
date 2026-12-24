@@ -408,6 +408,49 @@ struct RuntimeOwnershipTests {
         await appState.startRuntimeSuspension().value
     }
 
+    /// Suspension can close the runtime under the send itself, or under the
+    /// question of what became of a send that had just failed.
+    @Test(arguments: [false, true])
+    func aSendCutOffBySuspensionIsSettledByTheRebuiltRuntime(whileAsking: Bool) async throws {
+        let appState = try TestRuntimeScope.own(AppState.test(
+            client: TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true),
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        ))
+        await appState.bootstrap()
+        _ = try await appState.createIdentity()
+        let timeline = TimelineStore(appState: appState, groupIdHex: hex("aa"))
+        let marmot = ComposerMarmotDouble()
+        let composer = ComposerModel(
+            appState: appState, groupIdHex: hex("aa"), timelineStore: timeline, marmotCalls: marmot.calls)
+        composer.canSendMessages = { true }
+        let cutOff = TestLatch()
+        func suspend() async {
+            await appState.startRuntimeSuspension().value
+            cutOff.signal()
+        }
+        marmot.sendText = { _, _, _, _ in
+            if !whileAsking { await suspend() }
+            throw ForegroundRuntimeMutationError.runtimeUnavailable
+        }
+        // Like the live read: no runtime, no answer. MDK never admitted the send.
+        marmot.localSendStatus = { _, _, _ in
+            if !cutOff.isSignalled { await suspend() }
+            _ = try appState.currentMarmotClient()
+            return nil
+        }
+
+        let send = Task { await composer.send("cut off") }
+        try await cutOff.wait()
+        await appState.startForegroundActivation().value
+        await send.value
+
+        let row = try #require(timeline.timeline.first)
+        #expect(timeline.failedTransientRecord(rowId: row.id) != nil)
+
+        await appState.startRuntimeSuspension().value
+    }
+
     @Test func runtimeLeaseRejectsASecondOwnerUntilTheFinalHandleDrops() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("MarmotLeaseTests-\(UUID().uuidString)", isDirectory: true)
