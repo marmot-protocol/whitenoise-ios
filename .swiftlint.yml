@@ -18,6 +18,7 @@ included:
   - whitenoise-iosTests
   - Shared
   - NotificationServiceExtension
+  - ShareExtension
 
 excluded:
   # Standard build noise (Airbnb upstream also lists Carthage / Pods / .build).

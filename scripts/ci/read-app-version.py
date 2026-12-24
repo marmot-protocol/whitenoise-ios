@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read and validate MARKETING_VERSION and CURRENT_PROJECT_VERSION from Xcode pbxproj.
 
-Verifies that all specified native targets (by default the iOS app and
-NotificationServiceExtension) agree on both MARKETING_VERSION and
+Verifies that all specified native targets (by default the iOS app,
+NotificationServiceExtension and ShareExtension) agree on both MARKETING_VERSION and
 CURRENT_PROJECT_VERSION for the requested build configuration.
 """
 
@@ -122,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    targets = args.targets or ["whitenoise-ios", "NotificationServiceExtension"]
+    targets = args.targets or ["whitenoise-ios", "NotificationServiceExtension", "ShareExtension"]
     text = pathlib.Path(args.pbxproj).read_text(encoding="utf-8")
     try:
         marketing_version, build_number = parse_pbxproj_versions(

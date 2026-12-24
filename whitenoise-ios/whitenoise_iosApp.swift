@@ -189,6 +189,7 @@ struct whitenoise_iosApp: App {
         case .activate:
             appState.appLock.handleScenePhaseActive()
             Task { await appState.appLock.requestUnlock() }
+            appState.receiveSharedItems()
             if isInitial {
                 appState.setAppSceneActive(true)
             } else {

@@ -46,6 +46,7 @@ nonisolated enum AppDataErasure {
         // Clears shared extension caches (such as NotificationAvatars) without
         // touching `White Noise/Marmot/.marmot-runtime.lock`.
         urlsToClear.append(sharedBase.appendingPathComponent("Library/Caches", isDirectory: true))
+        urlsToClear.append(IncomingShareHandoff.directory(inContainer: sharedBase))
         for url in urlsToClear {
             let children: [URL]
             do {
@@ -54,7 +55,11 @@ nonisolated enum AppDataErasure {
                 continue
             }
             for child in children {
-                try fileManager.removeItem(at: child)
+                do {
+                    try fileManager.removeItem(at: child)
+                } catch let error as NSError where isNotFoundError(error) {
+                    continue
+                }
             }
         }
     }
