@@ -582,7 +582,10 @@ struct AccountMediaLibraryView: View {
                 share.finish()
                 return
             }
-            fileShare = share
+            fileShare = share.applyingLockdownModePolicy(
+                isLockdownModeEnabled: LockdownModeStore.shared.isEnabled,
+                additionalHintIsPDF: DocumentPreviewFormat(for: item.attachment) == .pdf
+            )
         } catch is CancellationError {
             return
         } catch AttachmentHandoffFailure.storageFull {

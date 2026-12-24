@@ -369,6 +369,118 @@ struct MarkdownMessageBuilderTests {
         #expect(try #require(www.runs.first).link == URL(string: "https://www.example.com/path"))
     }
 
+    @Test func validWebSocketLinksHighlightAndMalformedOrUnsafeOnesStayInert() throws {
+        let bareSecure = try firstParagraph(doc([para([
+            .autolink(url: "wss://relay.example.com/inbox", kind: .uri, classification: .web, verdict: .inert),
+        ])]))
+        let bareSecureRun = try #require(bareSecure.runs.first)
+        #expect(String(bareSecure.characters) == "wss://relay.example.com/inbox")
+        #expect(bareSecureRun.link == URL(string: "wss://relay.example.com/inbox"))
+        #expect(bareSecureRun.underlineStyle == .single)
+
+        let barePlain = try firstParagraph(doc([para([
+            .autolink(url: "ws://localhost:8080/ws", kind: .uri, classification: .web, verdict: .inert),
+        ])]))
+        let barePlainRun = try #require(barePlain.runs.first)
+        #expect(barePlainRun.link == URL(string: "ws://localhost:8080/ws"))
+        #expect(barePlainRun.underlineStyle == .single)
+
+        let labeled = try firstParagraph(doc([para([
+            .link(
+                dest: "wss://relay.example.com:8443/v1?token=1",
+                title: nil,
+                children: [.text(content: "Primary relay")],
+                classification: .web,
+                verdict: .inert
+            ),
+        ])]))
+        let labeledRun = try #require(labeled.runs.first)
+        #expect(String(labeled.characters) == "Primary relay")
+        #expect(labeledRun.link == URL(string: "wss://relay.example.com:8443/v1?token=1"))
+        #expect(labeledRun.underlineStyle == .single)
+
+        let malformedDestinations = [
+            "ws://",
+            "wss://",
+            "wss:///path",
+            "wss:relay.example.com",
+            "wss://:443",
+            "wss://.",
+            "wss://.. ",
+            "wss://.example.com",
+            "wss://relay..example.com",
+            "wss://[:::]",
+            "wss://relay%2Fexample.com",
+            "wss://relay.example:9999999999999999999999999999999",
+            "wss://relay.example:/path",
+            "wss://relay.example.com:0",
+            "wss://relay.example.com:70000",
+            "wss://user:password@relay.example.com",
+            "wss://relay.example.com/inbox#fragment",
+            "wss://relay.example.com/" + String(repeating: "a", count: ContentSanitizer.maxImageURLLength),
+        ]
+        for dest in malformedDestinations {
+            let link = try firstParagraph(doc([para([
+                .link(dest: dest, title: nil, children: [.text(content: "label")], classification: .web, verdict: .inert),
+            ])]))
+            #expect(link.runs.allSatisfy { $0.link == nil }, "malformed link: \(dest)")
+
+            let autolink = try firstParagraph(doc([para([
+                .autolink(url: dest, kind: .uri, classification: .web, verdict: .inert),
+            ])]))
+            #expect(autolink.runs.allSatisfy { $0.link == nil }, "malformed autolink: \(dest)")
+        }
+
+        let sensitive = "wss://relay.example.com/?key=nsec1" + String(repeating: "q", count: 58)
+        for classification in [MarkdownLinkDestinationKindFfi.sensitive, .dangerous, .relative, .unknown, .contact] {
+            let link = try firstParagraph(doc([para([
+                .link(dest: sensitive, title: nil, children: [.text(content: "relay")], classification: classification, verdict: .inert),
+            ])]))
+            #expect(link.runs.allSatisfy { $0.link == nil }, "classification: \(classification)")
+
+            let autolink = try firstParagraph(doc([para([
+                .autolink(url: sensitive, kind: .uri, classification: classification, verdict: .inert),
+            ])]))
+            #expect(autolink.runs.allSatisfy { $0.link == nil }, "autolink classification: \(classification)")
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func marmotParseMarkdownHighlightsBareWrappedAndLabeledWebSocketRelayLinks() async throws {
+        try await withTestClient { client in
+            let bareDoc = await client.parseMarkdown(
+                text: "Use wss://relay.example.com/inbox and ws://localhost:8080/ws"
+            )
+            let bare = try firstParagraph(bareDoc)
+            let bareLinks = bare.runs.compactMap(\.link)
+            #expect(bareLinks == [
+                URL(string: "wss://relay.example.com/inbox")!,
+                URL(string: "ws://localhost:8080/ws")!,
+            ])
+
+            let wrappedDoc = await client.parseMarkdown(text: "Connect via <wss://wrapped.example.com/relay>")
+            let wrapped = try firstParagraph(wrappedDoc)
+            #expect(wrapped.runs.compactMap(\.link) == [URL(string: "wss://wrapped.example.com/relay")!])
+
+            let labeledDoc = await client.parseMarkdown(text: "See [Primary Relay](wss://relay.example.com:8443/v1)")
+            let labeled = try firstParagraph(labeledDoc)
+            #expect(String(labeled.characters) == "See Primary Relay")
+            #expect(labeled.runs.compactMap(\.link) == [URL(string: "wss://relay.example.com:8443/v1")!])
+
+            let malformedDoc = await client.parseMarkdown(
+                text: "Bad [empty](wss://) and [noslash](wss:relay.example.com) and wss://"
+            )
+            let malformed = try firstParagraph(malformedDoc)
+            #expect(malformed.runs.allSatisfy { $0.link == nil })
+
+            let disallowedDoc = await client.parseMarkdown(
+                text: "[js](javascript:alert(1)) and [rel](/relay) and [nsec](nostr:nsec1\(String(repeating: "q", count: 58)))"
+            )
+            let disallowed = try firstParagraph(disallowedDoc)
+            #expect(disallowed.runs.allSatisfy { $0.link == nil })
+        }
+    }
+
     @Test func linkVerdictsAreCollectedAndConfirmationShowsHostAndReasons() throws {
         let urlString = "https://xn--bcher-kva.example/path"
         let document = doc([para([

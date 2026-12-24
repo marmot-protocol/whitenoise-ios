@@ -1034,10 +1034,10 @@ struct MessageBubble: View {
                 url: link.url,
                 displayHost: link.displayHost,
                 confirmationReasons: link.confirmationReasons,
-                onOpen: {
+                onOpen: link.allowsExternalOpen ? {
                     pendingExternalLink = nil
                     openURL(link.url)
-                },
+                } : nil,
                 onCopy: {
                     pendingExternalLink = nil
                     if let target = MessageLinkTarget(url: link.url) {
@@ -2002,7 +2002,16 @@ struct MessageBubble: View {
                 pendingExternalLink = PendingMessageExternalLink(
                     url: target,
                     displayHost: displayHost,
-                    confirmationReasons: reasons
+                    confirmationReasons: reasons,
+                    allowsExternalOpen: true
+                )
+                return .handled
+            case .copyOnly(let target, let displayHost, let reasons):
+                pendingExternalLink = PendingMessageExternalLink(
+                    url: target,
+                    displayHost: displayHost,
+                    confirmationReasons: reasons,
+                    allowsExternalOpen: false
                 )
                 return .handled
             case .blocked:
@@ -2017,7 +2026,10 @@ struct MessageBubble: View {
             appState.presentChat(groupIdHex: groupIdHex)
             return .handled
         case .confirmExternal(let external):
-            pendingExternalLink = PendingMessageExternalLink(url: external)
+            pendingExternalLink = PendingMessageExternalLink(url: external, allowsExternalOpen: true)
+            return .handled
+        case .copyOnly(let copyable):
+            pendingExternalLink = PendingMessageExternalLink(url: copyable, allowsExternalOpen: false)
             return .handled
         case .blocked:
             return .discarded
@@ -2582,6 +2594,7 @@ private struct PendingMessageExternalLink: Identifiable, Equatable {
     let url: URL
     var displayHost: MarkdownLinkDisplayHostFfi?
     var confirmationReasons: [MarkdownLinkConfirmationReasonFfi] = []
+    let allowsExternalOpen: Bool
 
     var id: String { url.absoluteString }
 }
@@ -2593,7 +2606,8 @@ nonisolated enum MessageExternalLinkConfirmation {
     static func displayText(
         for url: URL,
         displayHost: MarkdownLinkDisplayHostFfi?,
-        reasons: [MarkdownLinkConfirmationReasonFfi]
+        reasons: [MarkdownLinkConfirmationReasonFfi],
+        allowsExternalOpen: Bool = true
     ) -> String {
         let base: String
         let displayedURL = elided(ContentSanitizer.textRun(url.absoluteString), maxCharacters: maxDisplayedURLCharacters)
@@ -2607,11 +2621,13 @@ nonisolated enum MessageExternalLinkConfirmation {
             } else {
                 unicode
             }
-            base = hostText.isEmpty
-                ? L10n.formatted("This link opens:\n%@", displayedURL)
-                : L10n.formatted("This link opens %@:\n%@", hostText, displayedURL)
+            base = headerText(
+                host: hostText.isEmpty ? nil : hostText,
+                displayedURL: displayedURL,
+                allowsExternalOpen: allowsExternalOpen
+            )
         } else {
-            base = displayText(for: url)
+            base = displayText(for: url, allowsExternalOpen: allowsExternalOpen)
         }
         let notes = reasons.map(reasonDescription)
         guard !notes.isEmpty else { return base }
@@ -2637,12 +2653,22 @@ nonisolated enum MessageExternalLinkConfirmation {
         }
     }
 
-    static func displayText(for url: URL) -> String {
+    static func displayText(for url: URL, allowsExternalOpen: Bool = true) -> String {
         let displayedURL = elided(ContentSanitizer.textRun(url.absoluteString), maxCharacters: maxDisplayedURLCharacters)
-        if let host = hostDisplay(for: url) {
-            return L10n.formatted("This link opens %@:\n%@", host, displayedURL)
+        return headerText(host: hostDisplay(for: url), displayedURL: displayedURL, allowsExternalOpen: allowsExternalOpen)
+    }
+
+    private static func headerText(host: String?, displayedURL: String, allowsExternalOpen: Bool) -> String {
+        if allowsExternalOpen {
+            if let host {
+                return L10n.formatted("This link opens %@:\n%@", host, displayedURL)
+            }
+            return L10n.formatted("This link opens:\n%@", displayedURL)
         }
-        return L10n.formatted("This link opens:\n%@", displayedURL)
+        if let host {
+            return L10n.formatted("This link points to %@:\n%@", host, displayedURL)
+        }
+        return L10n.formatted("This link points to:\n%@", displayedURL)
     }
 
     private static func hostDisplay(for url: URL) -> String? {
@@ -3428,7 +3454,7 @@ private struct MessageMediaTile: View {
     }
 
     private func loadImageIfNeeded(scale: CGFloat, demand: AttachmentDemand = .automatic) async -> Data? {
-        guard item.isImage, demand != .automatic || (!explicitReadInFlight && !didFail) else { return nil }
+        guard item.isImage, item.allowsAutomaticImageDecoding, demand != .automatic || (!explicitReadInFlight && !didFail) else { return nil }
         let request = UUID()
         imageRequest = request
         explicitReadInFlight = demand != .automatic
@@ -3650,7 +3676,7 @@ private struct MessageReplyMediaThumbnail: View {
         }
 
         let maxPixelSize = max(1, Int(ceil(side * displayScale)))
-        if item.isImage {
+        if item.isImage, item.allowsAutomaticImageDecoding {
             let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)
             if let cached = MessageMediaThumbnailDecoder.cachedThumbnail(
                 for: cacheKey,
@@ -4546,13 +4572,19 @@ private struct MessageDocumentAttachmentView: View {
     }
 
     private var fileDetail: String {
-        let type = fileExtension.isEmpty ? MediaAttachmentPolicy.canonicalMediaType(item.mediaType) : fileExtension.uppercased()
-        guard let count = item.localData?.count ?? liftedDetails?.size ?? byteCount else { return type }
-        return "\(type) • \(count.formatted(.byteCount(style: .file).locale(locale)))"
+        let type = fileExtension.isEmpty ? MediaAttachmentPolicy.canonicalMediaType(item.effectiveMediaType) : fileExtension.uppercased()
+        var parts = [type]
+        if let count = item.localData?.count ?? liftedDetails?.size ?? byteCount {
+            parts.append(count.formatted(.byteCount(style: .file).locale(locale)))
+        }
+        if item.isImage && !item.allowsAutomaticImageDecoding {
+            parts.append(L10n.string("Tap to open"))
+        }
+        return parts.joined(separator: " • ")
     }
 
     private var fileExtension: String {
-        MediaAttachmentPolicy.fileExtension(for: item.mediaType, fileName: item.fileName).lowercased()
+        MediaAttachmentPolicy.fileExtension(for: item.effectiveMediaType, fileName: item.fileName).lowercased()
     }
 
     private var fileSymbol: String {
@@ -4562,7 +4594,8 @@ private struct MessageDocumentAttachmentView: View {
         case "xls", "xlsx": "tablecells"
         case "zip": "archivebox"
         case "vcf", "vcard": "person.crop.circle"
-        default: "doc"
+        case "heic", "heif", "avif": "photo"
+        default: item.isImage ? "photo" : "doc"
         }
     }
 
@@ -4906,8 +4939,8 @@ struct MessageMediaGallery: Identifiable {
         initialMediaData: Data? = nil,
         messageIdByItemID: [String: String] = [:]
     ) {
-        guard initialItem.isImage || initialItem.isVideo else { return nil }
-        let visualItems = items.filter { $0.isImage || $0.isVideo }
+        guard initialItem.isVisualGalleryMedia else { return nil }
+        let visualItems = items.filter(\.isVisualGalleryMedia)
         if visualItems.contains(where: { $0.id == initialItem.id }) {
             self.items = visualItems
         } else {

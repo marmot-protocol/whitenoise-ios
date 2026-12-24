@@ -1421,15 +1421,10 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
 
     /// GroupReInitOriginV1 (`0x8010`). MDK's `is_allowed_reinit_upgrade`
     /// only allows strictly upward ciphersuite upgrades (`0x0001 -> 0x0020`),
-    /// so an active group carrying `0x8010` is a quantum-safe upgrade successor.
+    /// so an active post-quantum group carrying `0x8010` is a quantum-safe
+    /// upgrade successor rather than a chat created directly on a post-quantum
+    /// ciphersuite.
     static let groupReInitComponentID: UInt16 = 0x8010
-
-    /// Identity Proof v3 (`0x8011`). Temporary parity with `whitenoise-mac`
-    /// for chats created directly on a post-quantum suite (without ReInit).
-    /// Note: `0x8011` can also be required on classical `0x0001` groups;
-    /// replace this heuristic once marmot-protocol/mdk#4504 exposes the
-    /// active chat ciphersuite / post-quantum status on `AppGroupMlsStateFfi`.
-    static let pqIdentityProofComponentID: UInt16 = 0x8011
 
     static func resolve(
         isReinitialized: Bool,
@@ -1448,13 +1443,17 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
             }
         }
         guard isActiveGroup, let mlsState else { return nil }
-        if mlsState.requiredAppComponents.contains(groupReInitComponentID) {
-            return .upgradedToQuantumSafe
-        }
-        if mlsState.requiredAppComponents.contains(pqIdentityProofComponentID) {
+        switch mlsState.encryptionStatus {
+        case .postQuantum:
+            if mlsState.requiredAppComponents.contains(groupReInitComponentID) {
+                return .upgradedToQuantumSafe
+            }
             return .quantumSafe
+        case .classical:
+            return .standard
+        case .unavailable:
+            return nil
         }
-        return .standard
     }
 
     var symbolName: String {

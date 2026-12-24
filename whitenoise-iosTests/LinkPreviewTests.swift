@@ -139,13 +139,66 @@ struct LinkPreviewTests {
     }
 
     @Test func fetchNeverContactsUnsafeHosts() async throws {
-        for raw in ["http://example.com", "https://localhost/page", "https://192.168.1.1/"] {
+        for raw in [
+            "http://example.com",
+            "https://localhost/page",
+            "https://192.168.1.1/",
+            "ws://relay.example.com",
+            "wss://relay.example.com/inbox",
+        ] {
             let result = try await LinkPreviewLoader.fetchMetadata(for: URL(string: raw)!) { _ in
                 Issue.record("fetched \(raw)")
                 throw URLError(.badURL)
             }
             #expect(result == nil)
         }
+    }
+
+    @MainActor
+    @Test func webSocketLinksNeverTriggerLinkPreviews() throws {
+        let wsOnly = try #require(MarkdownMessageBuilder.displayBlocks(
+            for: MarkdownDocumentFfi(
+                blocks: [.paragraph(inlines: [
+                    .autolink(url: "wss://relay.example.com/inbox", kind: .uri, classification: .web, verdict: .inert),
+                    .text(content: " "),
+                    .link(
+                        dest: "ws://relay.example.com:8080",
+                        title: nil,
+                        children: [.text(content: "plain relay")],
+                        classification: .web,
+                        verdict: .inert
+                    ),
+                ])],
+                truncated: false
+            )
+        ))
+        #expect(MessageLinkTarget.targets(in: wsOnly).map(\.copyText) == [
+            "wss://relay.example.com/inbox",
+            "ws://relay.example.com:8080",
+        ])
+        #expect(LinkPreviewMetadata.previewURL(in: wsOnly) == nil)
+        #expect(MessageBubble.resolvedLinkPreviewURL(
+            markdownBlocks: wsOnly,
+            allowsLinkPreviews: true,
+            showsLinkPreviews: true
+        ) == nil)
+
+        let wsThenHTTPS = try #require(MarkdownMessageBuilder.displayBlocks(
+            for: MarkdownDocumentFfi(
+                blocks: [.paragraph(inlines: [
+                    .autolink(url: "wss://relay.example.com", kind: .uri, classification: .web, verdict: .inert),
+                    .text(content: " "),
+                    .autolink(
+                        url: "https://article.example/post",
+                        kind: .uri,
+                        classification: .web,
+                        verdict: externalLinkVerdict("https://article.example/post")
+                    ),
+                ])],
+                truncated: false
+            )
+        ))
+        #expect(LinkPreviewMetadata.previewURL(in: wsThenHTTPS) == URL(string: "https://article.example/post"))
     }
 
     @MainActor
