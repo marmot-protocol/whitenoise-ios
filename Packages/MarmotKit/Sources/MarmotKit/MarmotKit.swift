@@ -3729,6 +3729,26 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func accountRelayLiveness(accountRef: String) async throws  -> [RelayLivenessFfi]
 
     /**
+     * Whether the account's setup and public records stay off the
+     * deployment's public indexers. No network I/O.
+     */
+    func accountSelectedRelaysOnly(accountRef: String) throws  -> Bool
+
+    /**
+     * Every relay account setup may contact for these choices, without any
+     * network I/O, so a host can show them before the first request. Pass the
+     * `default_relays` and `inbox_relays` setup will use as `declared_relays`,
+     * and its bootstrap or onboarding discovery relays as `selected_relays`.
+     *
+     * For an account that already exists, pass `account_ref`: a resumed setup
+     * uses the relays and restriction its earlier call saved, so they are
+     * added. Relays the safety policy refuses are left out. An imported
+     * account's own published relay lists can add relays once setup has found
+     * them.
+     */
+    func accountSetupDestinations(accountRef: String?, declaredRelays: [String], selectedRelays: [String], selectedRelaysOnly: Bool) throws  -> [AccountSetupDestinationFfi]
+
+    /**
      * Read setup readiness without performing network I/O.
      */
     func accountSetupReadiness(accountRef: String) throws  -> AccountSetupReadinessFfi
@@ -4301,8 +4321,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-    func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Create a generated identity whose first public kind-0 is `profile`,
@@ -4313,8 +4338,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-    func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> IdentityCreationResultFfi
+    func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> IdentityCreationResultFfi
 
     /**
      * Create a generated identity and return at durable local readiness with
@@ -4325,8 +4355,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-    func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> IdentityCreationResultFfi
+    func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> IdentityCreationResultFfi
 
     /**
      * Create an encrypted NIP-88 poll in a direct or group conversation. Option ids use
@@ -5051,8 +5086,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-    func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Log in with an external account signer such as Amber/NIP-55.
@@ -5069,8 +5111,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back. It can then still ask the signer to sign;
      * declining rolls the setup back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-    func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Consent-gated one-call recovery for installations stranded before MDK
@@ -5083,8 +5132,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-    func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Mark a kind-9 timeline message visible/read. Own kind-9 messages can
@@ -5166,8 +5222,11 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Await successful connect first. Other states are rejected without connecting,
      * discovering relays, or creating an account. Admitted adoption is runtime-owned;
      * dropping this wait does not cancel it.
+     *
+     * `selected_relays_only` (default `false`) works as in
+     * [`login_external_signer`](Marmot::login_external_signer).
      */
-    func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Create an offline session; review and approve permissions before pairing.
@@ -5297,6 +5356,14 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func parseMarkdown(text: String)  -> MarkdownDocumentFfi
 
+    /**
+     * Pause background maintenance for an account (periodic maintenance,
+     * quiet history-recovery sweeps and rechecks, content-report backfill,
+     * legacy message-row promotion, and periodic compaction). Live delivery,
+     * held-frame fence unblocking, and explicit foreground repair passes stay
+     * active. Hosts should pause only while backgrounded and call
+     * `resume_maintenance` upon returning to the foreground.
+     */
     func pauseMaintenance(accountRef: String) async throws
 
     /**
@@ -5763,6 +5830,9 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func resolvePublicEventPreview(accountRef: String, reference: String) async throws  -> PublicEventPreviewFfi
 
+    /**
+     * Resume background maintenance paused by `pause_maintenance`.
+     */
     func resumeMaintenance(accountRef: String) async throws
 
     /**
@@ -6045,14 +6115,25 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func sendThreadMessage(accountRef: String, groupIdHex: String, parentMessageId: String, text: String, attachments: [MediaAttachmentReferenceFfi], tags: [[String]]) async throws  -> SendSummaryFfi
 
     /**
-     * Publish the new inbox list to the account relays and public indexers.
+     * Publish the new inbox list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
     func setAccountInboxRelays(accountRef: String, relays: [String], bootstrapRelays: [String]) async throws  -> AccountRelayListsFfi
 
     /**
-     * Publish the new NIP-65 list to the account relays and public indexers.
+     * Publish the new NIP-65 list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
     func setAccountNip65Relays(accountRef: String, relays: [String], bootstrapRelays: [String]) async throws  -> AccountRelayListsFfi
+
+    /**
+     * Restrict the account to its selected and declared relays, or let it use
+     * public indexers again. Saved with the account on this device; it covers
+     * later setup retries, relay-list and profile edits, and relay repair. It
+     * contacts nothing and withdraws nothing already published. A lookup, copy
+     * or one-shot setup call already under way may still finish.
+     */
+    func setAccountSelectedRelaysOnly(accountRef: String, selectedRelaysOnly: Bool) throws
 
     /**
      * Apply a single-use generation; false means stale, foreign, or already used.
@@ -7354,6 +7435,41 @@ open func accountRelayLiveness(accountRef: String)async throws  -> [RelayLivenes
             liftFunc: FfiConverterSequenceTypeRelayLivenessFfi.lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
+}
+
+    /**
+     * Whether the account's setup and public records stay off the
+     * deployment's public indexers. No network I/O.
+     */
+open func accountSelectedRelaysOnly(accountRef: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_account_selected_relays_only(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),$0
+    )
+})
+}
+
+    /**
+     * Every relay account setup may contact for these choices, without any
+     * network I/O, so a host can show them before the first request. Pass the
+     * `default_relays` and `inbox_relays` setup will use as `declared_relays`,
+     * and its bootstrap or onboarding discovery relays as `selected_relays`.
+     *
+     * For an account that already exists, pass `account_ref`: a resumed setup
+     * uses the relays and restriction its earlier call saved, so they are
+     * added. Relays the safety policy refuses are left out. An imported
+     * account's own published relay lists can add relays once setup has found
+     * them.
+     */
+open func accountSetupDestinations(accountRef: String?, declaredRelays: [String], selectedRelays: [String], selectedRelaysOnly: Bool)throws  -> [AccountSetupDestinationFfi]  {
+    return try  FfiConverterSequenceTypeAccountSetupDestinationFfi.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_account_setup_destinations(self.uniffiClonePointer(),
+        FfiConverterOptionString.lower(accountRef),
+        FfiConverterSequenceString.lower(declaredRelays),
+        FfiConverterSequenceString.lower(selectedRelays),
+        FfiConverterBool.lower(selectedRelaysOnly),$0
+    )
+})
 }
 
     /**
@@ -9111,14 +9227,19 @@ open func createGroupWithPreparedInitialImage(accountRef: String, name: String, 
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-open func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_create_identity(
                     self.uniffiClonePointer(),
-                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -9139,14 +9260,19 @@ open func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inb
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-open func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> IdentityCreationResultFfi  {
+open func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> IdentityCreationResultFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_create_identity_with_initial_profile(
                     self.uniffiClonePointer(),
-                    FfiConverterTypeUserProfileMetadataFfi_lower(profile),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterTypeUserProfileMetadataFfi_lower(profile),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -9167,14 +9293,19 @@ open func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defa
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-open func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> IdentityCreationResultFfi  {
+open func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> IdentityCreationResultFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_create_identity_with_profile(
                     self.uniffiClonePointer(),
-                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11266,14 +11397,21 @@ open func localSendStatus(accountRef: String, groupIdHex: String, clientToken: S
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-open func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_login(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(identity),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterString.lower(identity),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11299,14 +11437,21 @@ open func login(identity: String, defaultRelays: [String], bootstrapRelays: [Str
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back. It can then still ask the signer to sign;
      * declining rolls the setup back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-open func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_login_external_signer(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(publicKey),FfiConverterTypeExternalAccountSignerFfi_lower(signer),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterString.lower(publicKey),FfiConverterTypeExternalAccountSignerFfi_lower(signer),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11328,14 +11473,21 @@ open func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFf
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-open func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_login_recovering_incomplete_setup(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(nsec),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterBool.lower(acknowledgePossibleKeyPackageOrphan),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterString.lower(nsec),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterBool.lower(acknowledgePossibleKeyPackageOrphan),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11504,14 +11656,17 @@ open func nextRetentionSweepDue(accountRef: String, nowMs: UInt64)async throws  
      * Await successful connect first. Other states are rejected without connecting,
      * discovering relays, or creating an account. Admitted adoption is runtime-owned;
      * dropping this wait does not cancel it.
+     *
+     * `selected_relays_only` (default `false`) works as in
+     * [`login_external_signer`](Marmot::login_external_signer).
      */
-open func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String])async throws  -> AccountSummaryFfi  {
+open func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_nip46_login(
                     self.uniffiClonePointer(),
-                    FfiConverterTypeNip46SessionFfi_lower(session),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterTypeNip46SessionFfi_lower(session),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11868,6 +12023,14 @@ open func parseMarkdown(text: String) -> MarkdownDocumentFfi  {
 })
 }
 
+    /**
+     * Pause background maintenance for an account (periodic maintenance,
+     * quiet history-recovery sweeps and rechecks, content-report backfill,
+     * legacy message-row promotion, and periodic compaction). Live delivery,
+     * held-frame fence unblocking, and explicit foreground repair passes stay
+     * active. Hosts should pause only while backgrounded and call
+     * `resume_maintenance` upon returning to the foreground.
+     */
 open func pauseMaintenance(accountRef: String)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -13365,6 +13528,9 @@ open func resolvePublicEventPreview(accountRef: String, reference: String)async 
         )
 }
 
+    /**
+     * Resume background maintenance paused by `pause_maintenance`.
+     */
 open func resumeMaintenance(accountRef: String)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -14199,7 +14365,8 @@ open func sendThreadMessage(accountRef: String, groupIdHex: String, parentMessag
 }
 
     /**
-     * Publish the new inbox list to the account relays and public indexers.
+     * Publish the new inbox list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
 open func setAccountInboxRelays(accountRef: String, relays: [String], bootstrapRelays: [String])async throws  -> AccountRelayListsFfi  {
     return
@@ -14220,7 +14387,8 @@ open func setAccountInboxRelays(accountRef: String, relays: [String], bootstrapR
 }
 
     /**
-     * Publish the new NIP-65 list to the account relays and public indexers.
+     * Publish the new NIP-65 list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
 open func setAccountNip65Relays(accountRef: String, relays: [String], bootstrapRelays: [String])async throws  -> AccountRelayListsFfi  {
     return
@@ -14238,6 +14406,21 @@ open func setAccountNip65Relays(accountRef: String, relays: [String], bootstrapR
             liftFunc: FfiConverterTypeAccountRelayListsFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
+}
+
+    /**
+     * Restrict the account to its selected and declared relays, or let it use
+     * public indexers again. Saved with the account on this device; it covers
+     * later setup retries, relay-list and profile edits, and relay repair. It
+     * contacts nothing and withdraws nothing already published. A lookup, copy
+     * or one-shot setup call already under way may still finish.
+     */
+open func setAccountSelectedRelaysOnly(accountRef: String, selectedRelaysOnly: Bool)throws   {try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_set_account_selected_relays_only(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),
+        FfiConverterBool.lower(selectedRelaysOnly),$0
+    )
+}
 }
 
     /**
@@ -20425,6 +20608,117 @@ public func FfiConverterTypeAccountRelayWarningFfi_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypeAccountRelayWarningFfi_lower(_ value: AccountRelayWarningFfi) -> RustBuffer {
     return FfiConverterTypeAccountRelayWarningFfi.lower(value)
+}
+
+
+/**
+ * One relay account setup may contact, with every reason it may do so.
+ */
+public struct AccountSetupDestinationFfi {
+    public var endpoint: String
+    /**
+     * The account's published relay lists will name this relay.
+     */
+    public var declared: Bool
+    /**
+     * The host chose this relay for lookup or for the first publication.
+     */
+    public var selected: Bool
+    /**
+     * The deployment lists this relay as a public indexer, or did when an
+     * unfinished setup saved its relays. Without
+     * `declared` or `selected`, setup contacts it only for that reason.
+     */
+    public var publicIndexer: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(endpoint: String,
+        /**
+         * The account's published relay lists will name this relay.
+         */declared: Bool,
+        /**
+         * The host chose this relay for lookup or for the first publication.
+         */selected: Bool,
+        /**
+         * The deployment lists this relay as a public indexer, or did when an
+         * unfinished setup saved its relays. Without
+         * `declared` or `selected`, setup contacts it only for that reason.
+         */publicIndexer: Bool) {
+        self.endpoint = endpoint
+        self.declared = declared
+        self.selected = selected
+        self.publicIndexer = publicIndexer
+    }
+}
+
+#if compiler(>=6)
+extension AccountSetupDestinationFfi: Sendable {}
+#endif
+
+
+extension AccountSetupDestinationFfi: Equatable, Hashable {
+    public static func ==(lhs: AccountSetupDestinationFfi, rhs: AccountSetupDestinationFfi) -> Bool {
+        if lhs.endpoint != rhs.endpoint {
+            return false
+        }
+        if lhs.declared != rhs.declared {
+            return false
+        }
+        if lhs.selected != rhs.selected {
+            return false
+        }
+        if lhs.publicIndexer != rhs.publicIndexer {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(endpoint)
+        hasher.combine(declared)
+        hasher.combine(selected)
+        hasher.combine(publicIndexer)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccountSetupDestinationFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountSetupDestinationFfi {
+        return
+            try AccountSetupDestinationFfi(
+                endpoint: FfiConverterString.read(from: &buf),
+                declared: FfiConverterBool.read(from: &buf),
+                selected: FfiConverterBool.read(from: &buf),
+                publicIndexer: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AccountSetupDestinationFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.endpoint, into: &buf)
+        FfiConverterBool.write(value.declared, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.publicIndexer, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountSetupDestinationFfi_lift(_ buf: RustBuffer) throws -> AccountSetupDestinationFfi {
+    return try FfiConverterTypeAccountSetupDestinationFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountSetupDestinationFfi_lower(_ value: AccountSetupDestinationFfi) -> RustBuffer {
+    return FfiConverterTypeAccountSetupDestinationFfi.lower(value)
 }
 
 
@@ -42533,6 +42827,14 @@ public struct OnboardingOptionsFfi {
      * `NoneFound`, while keeping `single_device_notice` in the snapshot.
      */
     public var passDeviceNoticeWhenNoneFound: Bool
+    /**
+     * Keep the account off the deployment's public indexers, now and until
+     * `set_account_selected_relays_only` changes it. Onboarding then asks
+     * only `discovery_relays` and relays the account declares, and never
+     * creates an inbox list without approval. `false` does not lift a saved
+     * restriction.
+     */
+    public var selectedRelaysOnly: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -42547,12 +42849,20 @@ public struct OnboardingOptionsFfi {
         /**
          * Pass `SingleDevice` automatically when complete discovery finds
          * `NoneFound`, while keeping `single_device_notice` in the snapshot.
-         */passDeviceNoticeWhenNoneFound: Bool = false) {
+         */passDeviceNoticeWhenNoneFound: Bool = false,
+        /**
+         * Keep the account off the deployment's public indexers, now and until
+         * `set_account_selected_relays_only` changes it. Onboarding then asks
+         * only `discovery_relays` and relays the account declares, and never
+         * creates an inbox list without approval. `false` does not lift a saved
+         * restriction.
+         */selectedRelaysOnly: Bool = false) {
         self.defaultRelays = defaultRelays
         self.discoveryRelays = discoveryRelays
         self.inboxRelays = inboxRelays
         self.createMissingInboxList = createMissingInboxList
         self.passDeviceNoticeWhenNoneFound = passDeviceNoticeWhenNoneFound
+        self.selectedRelaysOnly = selectedRelaysOnly
     }
 }
 
@@ -42578,6 +42888,9 @@ extension OnboardingOptionsFfi: Equatable, Hashable {
         if lhs.passDeviceNoticeWhenNoneFound != rhs.passDeviceNoticeWhenNoneFound {
             return false
         }
+        if lhs.selectedRelaysOnly != rhs.selectedRelaysOnly {
+            return false
+        }
         return true
     }
 
@@ -42587,6 +42900,7 @@ extension OnboardingOptionsFfi: Equatable, Hashable {
         hasher.combine(inboxRelays)
         hasher.combine(createMissingInboxList)
         hasher.combine(passDeviceNoticeWhenNoneFound)
+        hasher.combine(selectedRelaysOnly)
     }
 }
 
@@ -42603,7 +42917,8 @@ public struct FfiConverterTypeOnboardingOptionsFfi: FfiConverterRustBuffer {
                 discoveryRelays: FfiConverterSequenceString.read(from: &buf),
                 inboxRelays: FfiConverterSequenceString.read(from: &buf),
                 createMissingInboxList: FfiConverterBool.read(from: &buf),
-                passDeviceNoticeWhenNoneFound: FfiConverterBool.read(from: &buf)
+                passDeviceNoticeWhenNoneFound: FfiConverterBool.read(from: &buf),
+                selectedRelaysOnly: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -42613,6 +42928,7 @@ public struct FfiConverterTypeOnboardingOptionsFfi: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.inboxRelays, into: &buf)
         FfiConverterBool.write(value.createMissingInboxList, into: &buf)
         FfiConverterBool.write(value.passDeviceNoticeWhenNoneFound, into: &buf)
+        FfiConverterBool.write(value.selectedRelaysOnly, into: &buf)
     }
 }
 
@@ -76683,6 +76999,31 @@ fileprivate struct FfiConverterSequenceTypeAccountRelayWarningFfi: FfiConverterR
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAccountSetupDestinationFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AccountSetupDestinationFfi]
+
+    public static func write(_ value: [AccountSetupDestinationFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAccountSetupDestinationFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AccountSetupDestinationFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AccountSetupDestinationFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAccountSetupDestinationFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAccountSummaryFfi: FfiConverterRustBuffer {
     typealias SwiftType = [AccountSummaryFfi]
 
@@ -80265,6 +80606,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_account_relay_liveness() != 13574) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_account_selected_relays_only() != 23056) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_account_setup_destinations() != 55651) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_account_setup_readiness() != 47822) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -80520,13 +80867,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_create_group_with_prepared_initial_image() != 59171) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity() != 12514) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity() != 64663) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_initial_profile() != 22601) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_initial_profile() != 19550) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_profile() != 65394) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_profile() != 53861) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_create_poll() != 31740) {
@@ -80814,13 +81161,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_local_send_status() != 62132) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_login() != 50281) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_login() != 24537) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_login_external_signer() != 48873) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_login_external_signer() != 54250) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_login_recovering_incomplete_setup() != 30731) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_login_recovering_incomplete_setup() != 949) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_mark_timeline_message_read() != 32522) {
@@ -80850,7 +81197,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_next_retention_sweep_due() != 10877) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_login() != 6198) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_login() != 50444) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_new() != 40422) {
@@ -80907,7 +81254,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_parse_markdown() != 44161) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_pause_maintenance() != 32058) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_pause_maintenance() != 52660) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 32158) {
@@ -81117,7 +81464,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_resolve_public_event_preview() != 17479) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_resume_maintenance() != 1654) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_resume_maintenance() != 20632) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_retired_relay_hosts() != 13548) {
@@ -81231,10 +81578,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_thread_message() != 1696) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_inbox_relays() != 59864) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_inbox_relays() != 8756) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_nip65_relays() != 29827) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_nip65_relays() != 15242) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_selected_relays_only() != 5545) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_attachment_automatic_permission() != 64043) {
