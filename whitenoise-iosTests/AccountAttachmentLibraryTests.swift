@@ -144,6 +144,90 @@ struct AccountAttachmentLibraryTests {
         #expect(model.items.isEmpty)
         #expect(model.filteredItems.isEmpty)
         #expect(model.scope == nil)
+
+        // Reset clears filterOwnerAccount so a subsequent search under account B preserves its searchText.
+        let accountBEntry = makeEntry(
+            groupID: "b-chat",
+            messageID: "m-b-1",
+            slot: 0,
+            fileName: "contract.pdf",
+            mediaType: "application/pdf",
+            category: .file,
+            timestamp: 300
+        )
+        let accountBUnmatched = makeEntry(
+            groupID: "b-chat",
+            messageID: "m-b-2",
+            slot: 0,
+            fileName: "unrelated.png",
+            mediaType: "image/png",
+            category: .image,
+            timestamp: 250
+        )
+        let recorderB = PageRecorder(responses: [
+            .page(entries: [accountBEntry, accountBUnmatched], version: version(1), nextCursor: nil, nextExpiry: nil),
+        ])
+        let scopeB = AccountAttachmentScope(account: "acc-2", accountID: "id-2", runtimeGeneration: 2)
+        model.searchText = "contract"
+        model.allowedGroupIds = ["b-chat"]
+        await model.load(scope: scopeB, ownerScope: scopeB, hasActiveAccount: true, clientProvider: { recorderB.client })
+        #expect(model.searchText == "contract")
+        #expect(model.filteredItems.map(\.messageIdHex) == ["m-b-1"])
+
+        // Rejected slots remain visible unfiltered, but never match category/filename queries.
+        let rejectedEntry = AccountAttachmentEntryFfi(
+            metadataLimited: false,
+            groupIdHex: "b-chat",
+            entry: AttachmentEntryFfi(
+                messageIdHex: "m-rejected",
+                sourceMessageIdHex: "src-m-rejected",
+                sender: String(repeating: "aa", count: 32),
+                timelineAt: 100,
+                receivedAt: 100,
+                sourceEpoch: 1,
+                category: .file,
+                role: .shared,
+                attachment: .rejected(
+                    attachmentIndex: 0,
+                    rejection: MediaAttachmentRejectionFfi(kind: .unsupportedFormat, detail: "bad")
+                )
+            )
+        )
+        let rejectedItems = AccountAttachmentLibraryPresentation.items(from: [rejectedEntry])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(rejectedItems, category: .all, searchText: "").count == 1)
+        for query in ["document", "file", "attachment"] {
+            #expect(AccountAttachmentLibraryPresentation.filteredItems(rejectedItems, category: .all, searchText: query).isEmpty)
+        }
+    }
+
+    @Test func updatingSearchTextWhileFirstPageIsInFlightFiltersAndContinuesWithoutStranding() async throws {
+        let page0 = [makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "apple.png", mediaType: "image/png", category: .image, timestamp: 300)]
+        let page1 = [makeEntry(groupID: "g1", messageID: "m2", slot: 0, fileName: "annual-report.pdf", mediaType: "application/pdf", category: .file, timestamp: 200)]
+        let entered = TestLatch()
+        let release = TestLatch()
+        let recorder = PageRecorder(
+            responses: [
+                .page(entries: page0, version: version(1), nextCursor: cursor("c1"), nextExpiry: nil),
+                .page(entries: page1, version: version(1), nextCursor: nil, nextExpiry: nil),
+            ],
+            pauseFirstPage: (entered, release)
+        )
+        let model = AccountAttachmentLibraryModel(pageLimit: 1, maxFilteredPageHops: 2)
+        let scope = AccountAttachmentScope(account: "acc-1", accountID: "id-1", runtimeGeneration: 1)
+        model.searchText = "a"
+        model.allowedGroupIds = ["g1"]
+
+        let loadTask = Task { @MainActor in
+            await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        }
+        try await entered.wait()
+        // User refines query while page 1 is still in flight; load continues against live searchText.
+        model.searchText = "annual"
+        release.signal()
+        await loadTask.value
+
+        #expect(recorder.pageReadCount == 2)
+        #expect(model.filteredItems.map(\.messageIdHex) == ["m2"])
     }
 
     @Test func paginatesAcrossMultiplePagesAndRespectsBoundedFilteredHops() async {

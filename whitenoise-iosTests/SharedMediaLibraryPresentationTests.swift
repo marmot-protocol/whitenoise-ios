@@ -401,6 +401,44 @@ extension SharedMediaLibraryPresentationTests {
         #expect(links.map(\.hasInternationalizedHost) == [false, true, false, false])
     }
 
+    @Test func markdownLinkExtractionBoundsHostileEmptyCellTablesWithSharedNodeBudget() {
+        let emptyCell = MarkdownTableCellFfi(inlines: [])
+        let emptyRow = Array(repeating: emptyCell, count: 10)
+        // 250 rows * 10 empty cells + row nodes = 2,750+ nodes > maxMarkdownNodes (2,000),
+        // so the shared node budget stops traversal before reaching the trailing link.
+        let hostileTable = MarkdownBlockFfi.table(
+            alignments: Array(repeating: .none, count: 10),
+            header: emptyRow,
+            rows: Array(repeating: emptyRow, count: 250)
+        )
+        let trailingLink = MarkdownBlockFfi.paragraph(inlines: [
+            .autolink(
+                url: "https://past-budget.example",
+                kind: .uri,
+                classification: .web,
+                verdict: .external(url: "https://past-budget.example", displayHost: nil, confirmationReasons: [])
+            ),
+        ])
+        let leadingLink = MarkdownBlockFfi.paragraph(inlines: [
+            .autolink(
+                url: "https://within-budget.example",
+                kind: .uri,
+                classification: .web,
+                verdict: .external(url: "https://within-budget.example", displayHost: nil, confirmationReasons: [])
+            ),
+        ])
+        let record = SharedMediaLibraryPresentation.LinkScanRecord(
+            messageIdHex: "m-hostile-table",
+            kind: 9,
+            content: "table",
+            timelineAt: 30,
+            markdown: MarkdownDocumentFfi(blocks: [leadingLink, hostileTable, trailingLink], truncated: false)
+        )
+
+        let links = SharedMediaLibraryPresentation.linkItems(from: [record])
+        #expect(links.map(\.urlString) == ["https://within-budget.example"])
+    }
+
     @Test func scanLinksReturnsContinuationCursorPastMessageLimitAndFindsSoleLinkBeyond2000Messages() async throws {
         // 2,050 messages: newest 2,000 have no links; sole link lives at message #2,020.
         let total = 2050

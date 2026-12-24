@@ -271,18 +271,31 @@ struct ChatsListView: View {
             mediaLibrarySelectedTarget = nil
             readerPlaceBox.current = nil
         }
-        .task(id: attachmentSearchTaskID) {
-            await syncAttachmentSearch()
+        .task(id: attachmentSearchLoadID) {
+            await loadAttachmentSearchIfNeeded()
+        }
+        .onChange(of: attachmentSearchFilterID) { _, _ in
+            applyAttachmentSearchFilter()
         }
         .onReceive(appState.attachmentProjectionUpdates) { update in
             guard search.isFiltering,
                   update.accountLabel == appState.activeAccountRef || update.accountIdHex == appState.activeAccount?.accountIdHex
             else { return }
-            Task { await attachmentSearchModel.refreshVersion(using: appState) }
+            Task {
+                await attachmentSearchModel.refreshVersion(using: appState)
+                if search.isFiltering, attachmentSearchModel.hasNewAttachments {
+                    await attachmentSearchModel.load(using: appState, force: true)
+                }
+            }
         }
         .onChange(of: appState.retentionSweepGeneration) { _, _ in
             guard search.isFiltering else { return }
-            Task { await attachmentSearchModel.refreshVersion(using: appState) }
+            Task {
+                await attachmentSearchModel.refreshVersion(using: appState)
+                if search.isFiltering, attachmentSearchModel.hasNewAttachments {
+                    await attachmentSearchModel.load(using: appState, force: true)
+                }
+            }
         }
         .onChange(of: showMediaLibrary) { _, isOpen in
             if !isOpen {
@@ -851,8 +864,13 @@ struct ChatsListView: View {
         attachmentSearchModel.reset()
     }
 
-    private struct AttachmentSearchTaskID: Equatable {
+    private struct AttachmentSearchLoadID: Equatable {
         let availability: AccountAttachmentScope.Availability
+        let isFiltering: Bool
+        let hasScopedChats: Bool
+    }
+
+    private struct AttachmentSearchFilterID: Equatable {
         let isFiltering: Bool
         let query: String
         let scope: ChatScope
@@ -864,9 +882,16 @@ struct ChatsListView: View {
         return Set(scopedRows(viewModel).map(\.id))
     }
 
-    private var attachmentSearchTaskID: AttachmentSearchTaskID {
-        AttachmentSearchTaskID(
+    private var attachmentSearchLoadID: AttachmentSearchLoadID {
+        AttachmentSearchLoadID(
             availability: AccountAttachmentScope.Availability(appState),
+            isFiltering: search.isFiltering,
+            hasScopedChats: !scopedSearchGroupIds.isEmpty
+        )
+    }
+
+    private var attachmentSearchFilterID: AttachmentSearchFilterID {
+        AttachmentSearchFilterID(
             isFiltering: search.isFiltering,
             query: search.trimmedQuery,
             scope: scope,
@@ -874,7 +899,18 @@ struct ChatsListView: View {
         )
     }
 
-    private func syncAttachmentSearch() async {
+    private func loadAttachmentSearchIfNeeded() async {
+        let scopedIds = scopedSearchGroupIds
+        guard search.isFiltering, !scopedIds.isEmpty else {
+            attachmentSearchModel.reset()
+            return
+        }
+        attachmentSearchModel.searchText = search.trimmedQuery
+        attachmentSearchModel.allowedGroupIds = scopedIds
+        await attachmentSearchModel.load(using: appState)
+    }
+
+    private func applyAttachmentSearchFilter() {
         let scopedIds = scopedSearchGroupIds
         guard search.isFiltering, !scopedIds.isEmpty else {
             attachmentSearchModel.reset()
@@ -883,13 +919,12 @@ struct ChatsListView: View {
         attachmentSearchModel.searchText = search.trimmedQuery
         attachmentSearchModel.allowedGroupIds = scopedIds
         let currentScope = AccountAttachmentScope(appState: appState)
-        if attachmentSearchModel.scope == currentScope,
+        if !attachmentSearchModel.isLoading,
+           attachmentSearchModel.scope == currentScope,
            attachmentSearchModel.hasMore,
            attachmentSearchModel.filteredItems.isEmpty
         {
-            await attachmentSearchModel.load(using: appState, nextPage: true)
-        } else {
-            await attachmentSearchModel.load(using: appState)
+            Task { await attachmentSearchModel.load(using: appState, nextPage: true) }
         }
     }
 

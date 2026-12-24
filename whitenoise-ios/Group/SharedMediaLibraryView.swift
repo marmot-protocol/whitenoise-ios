@@ -818,7 +818,9 @@ struct SharedMediaLibraryView: View {
                 if model.hasMoreLinks || model.linksTruncated {
                     Text(L10n.formatted(
                         "Links come from the most recent %lld messages.",
-                        Int64(max(model.scannedLinksMessageCount, SharedMediaLibraryViewModel.linkScanMessageLimit))
+                        Int64(model.scannedLinksMessageCount > 0
+                            ? model.scannedLinksMessageCount
+                            : SharedMediaLibraryViewModel.linkScanMessageLimit)
                     ))
                 }
             }

@@ -376,6 +376,7 @@ final class AccountAttachmentLibraryModel {
     private var canLoadMore = true
     private var didLoad = false
     private var loadedQuery: AccountAttachmentQueryFfi?
+    private var inFlightQuery: AccountAttachmentQueryFfi?
     private var generation = 0
     private var filterOwnerAccount: String?
     private let pageLimit: UInt32
@@ -408,6 +409,8 @@ final class AccountAttachmentLibraryModel {
     func reset() {
         generation &+= 1
         scope = nil
+        filterOwnerAccount = nil
+        inFlightQuery = nil
         isLoading = false
         loadError = nil
         resetPages()
@@ -503,19 +506,27 @@ final class AccountAttachmentLibraryModel {
             resetPages()
         }
 
-        let queryChanged = loadedQuery != nil && loadedQuery != currentQuery
+        let queryChanged = (loadedQuery != nil && loadedQuery != currentQuery)
+            || (inFlightQuery != nil && inFlightQuery != currentQuery)
         guard !isLoading || force || queryChanged, force || nextPage || !didLoad || queryChanged else { return }
         guard !nextPage || hasMore else { return }
         if force || queryChanged {
             generation &+= 1
+            inFlightQuery = nil
             resetPages()
         }
 
         let requestGeneration = generation
         let query = currentQuery
+        inFlightQuery = query
         isLoading = true
         loadError = nil
-        defer { if generation == requestGeneration { isLoading = false } }
+        defer {
+            if generation == requestGeneration {
+                isLoading = false
+                inFlightQuery = nil
+            }
+        }
 
         do {
             var hops = 0
@@ -655,7 +666,7 @@ final class AccountAttachmentLibraryModel {
     ) {
         for attempt in 0...1 {
             try Task.checkCancellation()
-            guard generation == requestGeneration, scope == activeScope else {
+            guard generation == requestGeneration, scope == activeScope, inFlightQuery == query else {
                 throw CancellationError()
             }
             let client = try clientProvider()
@@ -666,7 +677,7 @@ final class AccountAttachmentLibraryModel {
                 cursor
             )
             _ = try clientProvider()
-            guard generation == requestGeneration, scope == activeScope else {
+            guard generation == requestGeneration, scope == activeScope, inFlightQuery == query else {
                 throw CancellationError()
             }
 

@@ -64,6 +64,7 @@ nonisolated enum AttachmentSearchMetadata {
     static func matches(query: String, attachment: MessageMediaAttachment) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
+        guard attachment.rejectionKind == nil else { return false }
         return searchableLabels(for: attachment).contains { $0.localizedStandardContains(trimmed) }
     }
 }

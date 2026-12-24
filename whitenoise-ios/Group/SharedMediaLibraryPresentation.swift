@@ -267,6 +267,7 @@ nonisolated enum SharedMediaLibraryPresentation {
     static let chatMessageKind: UInt64 = 9
     static let maxLinkLength = 2048
     private static let maxMarkdownDepth = 32
+    static let maxMarkdownNodes = 2000
     private static let trailingTrim = CharacterSet(charactersIn: ").,;:!?]}\"'>")
     private static let leadingTrim = CharacterSet(charactersIn: "([{<\"'")
 
@@ -329,65 +330,91 @@ nonisolated enum SharedMediaLibraryPresentation {
         ))
     }
 
+    private struct MarkdownWalkBudget {
+        var remainingNodes = SharedMediaLibraryPresentation.maxMarkdownNodes
+
+        mutating func consumeNode() -> Bool {
+            guard remainingNodes > 0 else { return false }
+            remainingNodes -= 1
+            return true
+        }
+    }
+
     private static func markdownWebURLs(in document: MarkdownDocumentFfi) -> [String] {
         var urls: [String] = []
-        collectMarkdownWebURLs(in: document.blocks, depth: 0, into: &urls)
+        var budget = MarkdownWalkBudget()
+        collectMarkdownWebURLs(in: document.blocks, depth: 0, budget: &budget, into: &urls)
         return urls
     }
 
     private static func collectMarkdownWebURLs(
         in blocks: [MarkdownBlockFfi],
         depth: Int,
+        budget: inout MarkdownWalkBudget,
         into urls: inout [String]
     ) {
         guard depth < maxMarkdownDepth else { return }
         for block in blocks {
+            guard budget.consumeNode() else { return }
             switch block {
             case .paragraph(let inlines), .heading(_, let inlines):
-                collectMarkdownWebURLs(in: inlines, depth: depth + 1, into: &urls)
+                collectMarkdownWebURLs(in: inlines, depth: depth + 1, budget: &budget, into: &urls)
             case .blockQuote(let nested, _):
-                collectMarkdownWebURLs(in: nested, depth: depth + 1, into: &urls)
+                collectMarkdownWebURLs(in: nested, depth: depth + 1, budget: &budget, into: &urls)
             case .listBlock(_, _, let items):
                 for item in items {
-                    collectMarkdownWebURLs(in: item.blocks, depth: depth + 1, into: &urls)
+                    guard budget.consumeNode() else { return }
+                    collectMarkdownWebURLs(in: item.blocks, depth: depth + 1, budget: &budget, into: &urls)
                 }
             case .table(_, let header, let rows):
-                for cell in header {
-                    collectMarkdownWebURLs(in: cell.inlines, depth: depth + 1, into: &urls)
-                }
+                collectMarkdownTableRow(header, depth: depth + 1, budget: &budget, into: &urls)
                 for row in rows {
-                    for cell in row {
-                        collectMarkdownWebURLs(in: cell.inlines, depth: depth + 1, into: &urls)
-                    }
+                    guard budget.remainingNodes > 0 else { return }
+                    collectMarkdownTableRow(row, depth: depth + 1, budget: &budget, into: &urls)
                 }
             case .details(let summary, _, let body, _):
-                collectMarkdownWebURLs(in: summary, depth: depth + 1, into: &urls)
-                collectMarkdownWebURLs(in: body, depth: depth + 1, into: &urls)
+                collectMarkdownWebURLs(in: summary, depth: depth + 1, budget: &budget, into: &urls)
+                collectMarkdownWebURLs(in: body, depth: depth + 1, budget: &budget, into: &urls)
             case .codeBlock, .thematicBreak, .mathBlock:
                 break
             }
         }
     }
 
+    private static func collectMarkdownTableRow(
+        _ cells: [MarkdownTableCellFfi],
+        depth: Int,
+        budget: inout MarkdownWalkBudget,
+        into urls: inout [String]
+    ) {
+        guard depth < maxMarkdownDepth, budget.consumeNode() else { return }
+        for cell in cells {
+            guard budget.consumeNode() else { return }
+            collectMarkdownWebURLs(in: cell.inlines, depth: depth + 1, budget: &budget, into: &urls)
+        }
+    }
+
     private static func collectMarkdownWebURLs(
         in inlines: [MarkdownInlineFfi],
         depth: Int,
+        budget: inout MarkdownWalkBudget,
         into urls: inout [String]
     ) {
         guard depth < maxMarkdownDepth else { return }
         for inline in inlines {
+            guard budget.consumeNode() else { return }
             switch inline {
             case .link(_, _, let children, _, let verdict):
                 if case .external(let raw, _, _) = verdict, let normalized = normalizedLink(raw) {
                     urls.append(normalized)
                 }
-                collectMarkdownWebURLs(in: children, depth: depth + 1, into: &urls)
+                collectMarkdownWebURLs(in: children, depth: depth + 1, budget: &budget, into: &urls)
             case .autolink(_, _, _, let verdict):
                 if case .external(let raw, _, _) = verdict, let normalized = normalizedLink(raw) {
                     urls.append(normalized)
                 }
             case .emph(let children), .strong(let children), .strikethrough(let children):
-                collectMarkdownWebURLs(in: children, depth: depth + 1, into: &urls)
+                collectMarkdownWebURLs(in: children, depth: depth + 1, budget: &budget, into: &urls)
             case .text, .softBreak, .hardBreak, .code, .image, .math, .nostrMention, .nostrUri, .timestamp:
                 break
             }
