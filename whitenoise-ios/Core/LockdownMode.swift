@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import WebKit
 
 /// Who may trigger automatic loading for avatars, chat attachments, link previews,
@@ -134,6 +135,10 @@ final class LockdownModeStore {
     private(set) var systemIsEnabled: Bool
     private(set) var isSimulated: Bool
     var isEnabled: Bool { systemIsEnabled || isSimulated }
+    /// Thread-safe mirror of `isEnabled` for nonisolated `@concurrent` checks
+    /// (such as re-checking Lockdown Mode immediately before `PDFDocument(data:)`).
+    @ObservationIgnored private let liveEnabled: Mutex<Bool>
+    nonisolated var isEnabledSnapshot: Bool { liveEnabled.withLock { $0 } }
 
     /// Mode-aware default for automatic media and external-content loading.
     var defaultScope: MediaAutoLoadScope { isEnabled ? .off : .acceptedChats }
@@ -160,8 +165,11 @@ final class LockdownModeStore {
         self.defaults = defaults
         self.detect = detect
         self.onChange = onChange
-        self.systemIsEnabled = detect()
-        self.isSimulated = defaults.bool(forKey: Self.simulatedKey)
+        let initialSystem = detect()
+        let initialSimulated = defaults.bool(forKey: Self.simulatedKey)
+        self.systemIsEnabled = initialSystem
+        self.isSimulated = initialSimulated
+        self.liveEnabled = Mutex(initialSystem || initialSimulated)
         self.storedAvatarScope = (defaults.string(forKey: Self.avatarScopeKey)
             ?? defaults.string(forKey: Self.legacyAvatarScopeKey))
             .flatMap(MediaAutoLoadScope.init(rawValue:))
@@ -175,6 +183,7 @@ final class LockdownModeStore {
         let next = detect()
         guard next != systemIsEnabled else { return }
         systemIsEnabled = next
+        syncLiveEnabled()
         if isEnabled != wasEnabled {
             onChange()
         }
@@ -184,6 +193,7 @@ final class LockdownModeStore {
         guard simulated != isSimulated else { return }
         let wasEnabled = isEnabled
         isSimulated = simulated
+        syncLiveEnabled()
         if simulated {
             defaults.set(true, forKey: Self.simulatedKey)
         } else {
@@ -192,6 +202,11 @@ final class LockdownModeStore {
         if isEnabled != wasEnabled {
             onChange()
         }
+    }
+
+    private func syncLiveEnabled() {
+        let enabled = isEnabled
+        liveEnabled.withLock { $0 = enabled }
     }
 
     func setAvatarScope(_ scope: MediaAutoLoadScope) {
@@ -242,6 +257,7 @@ final class LockdownModeStore {
         storedAvatarScope = nil
         storedAttachmentScope = nil
         isSimulated = false
+        syncLiveEnabled()
         contactsByAccountKey.removeAll()
         defaults.removeObject(forKey: Self.avatarScopeKey)
         defaults.removeObject(forKey: Self.attachmentScopeKey)

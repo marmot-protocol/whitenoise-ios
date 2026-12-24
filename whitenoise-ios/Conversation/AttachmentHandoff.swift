@@ -263,6 +263,35 @@ struct AttachmentShareFile: Identifiable {
         warning = nil
     }
 
+    private init(url: URL, lease: AttachmentHandoffLease?, warning: AttachmentHandoffWarning?) {
+        self.url = url
+        self.lease = lease
+        self.warning = warning
+    }
+
+    /// Attaches a fallback confirmation warning (such as Lockdown Mode PDF
+    /// handoff) when no higher-severity file or mismatch warning is already present.
+    func withFallbackWarning(_ fallback: AttachmentHandoffWarning) -> AttachmentShareFile {
+        guard warning == nil else { return self }
+        return AttachmentShareFile(url: url, lease: lease, warning: fallback)
+    }
+
+    /// Applies the Lockdown Mode PDF confirmation policy to leased received
+    /// attachments without replacing any higher-severity warning. Host-only
+    /// exports (unsent own drafts without a lease) carry no warning.
+    func applyingLockdownModePolicy(
+        isLockdownModeEnabled: Bool,
+        additionalHintIsPDF: Bool = false
+    ) -> AttachmentShareFile {
+        guard isLockdownModeEnabled, warning == nil, let lease else { return self }
+        let isPDF = additionalHintIsPDF || AttachmentHandoffWarning.isPDF(
+            fileURL: url,
+            declaredMediaType: lease.declaredMediaType,
+            verification: lease.verification
+        )
+        return isPDF ? withFallbackWarning(.lockdownModePDF) : self
+    }
+
     /// Call when the share sheet completes or dismisses.
     func finish() { lease?.release() }
 }
@@ -278,6 +307,9 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
     /// MDK inspected the decrypted bytes and found a different kind than the
     /// sender declared.
     case contentMismatch(verifiedKind: AttachmentKindFfi)
+    /// In-process PDFKit parsing is disabled while iOS Lockdown Mode is active;
+    /// require explicit confirmation before handing the file to another app.
+    case lockdownModePDF
 
     /// Extensions whose files install, run or configure something when opened on
     /// iOS, or on a Mac, PC or Android device the file is passed on to.
@@ -323,6 +355,25 @@ nonisolated enum AttachmentHandoffWarning: Equatable {
               !opensAs.conforms(to: family)
         else { return nil }
         self = .typeMismatch(fileExtension: fileExtension)
+    }
+
+    /// True when the attachment may be opened or parsed as a PDF based on MDK's
+    /// byte-verified kind, the handed-off filename extension, or declared PDF
+    /// MIME types (including non-standard `application/x-pdf`).
+    static func isPDF(
+        fileURL: URL,
+        declaredMediaType: String?,
+        verification: AttachmentVerificationFfi? = nil
+    ) -> Bool {
+        if verification?.kind == .pdf {
+            return true
+        }
+        if fileURL.pathExtension.lowercased() == "pdf" {
+            return true
+        }
+        guard let declaredMediaType else { return false }
+        let canonical = MediaAttachmentPolicy.canonicalMediaType(declaredMediaType)
+        return canonical == "application/pdf" || canonical == "application/x-pdf"
     }
 
     /// The kind of file a declared type promises, for the types the app presents
