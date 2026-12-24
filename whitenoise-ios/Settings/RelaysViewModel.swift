@@ -422,13 +422,9 @@ final class RelaysViewModel {
                 await deferOrReloadLists(using: dataSource)
                 return
             }
-            let wasStale = listsStale
             lists = loadedLists
             loadError = nil
             listsStale = false
-            if wasStale {
-                await drainQueuedRelayDeletes(using: dataSource)
-            }
         } catch {
             guard listReadTicket == readTicket else { return }
             guard canApplyReload(
@@ -817,6 +813,7 @@ final class RelaysViewModel {
             }
 
             isApplyingRepair = false
+            queuedRelayDeletes.removeAll()
             await dataSource.refreshRelayHealth(accountRef: ref)
             await finishGate()
             return false
