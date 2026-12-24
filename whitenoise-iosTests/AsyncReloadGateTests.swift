@@ -269,7 +269,7 @@ struct AsyncReloadGateTests {
         #expect(model.currentRelays == ["wss://c.example"])
     }
 
-    @Test func failedQueuedRelayDeleteDoesNotRetryImmediatelyAfterExternalHealthChange() async {
+    @Test func failedQueuedRelayDeleteDoesNotRetryImmediatelyAfterExternalHealthChange() async throws {
         let model = RelaysViewModel()
         let dataSource = RelaysViewModelDataSourceStub()
         model.lists = relayLists([
@@ -302,7 +302,9 @@ struct AsyncReloadGateTests {
         let firstSaveTask = Task { @MainActor in
             await model.save(["wss://b.example", "wss://c.example"], using: dataSource)
         }
-        await dataSource.waitUntilSaveCallCount(1)
+        try await eventually {
+            dataSource.saveCallCount == 1
+        }
 
         // Queue a second swipe delete while the first save is in flight.
         model.deleteRelays(at: IndexSet(integer: 1), using: dataSource)
@@ -316,7 +318,9 @@ struct AsyncReloadGateTests {
             "wss://b.example",
             "wss://c.example",
         ]))
-        await dataSource.waitUntilSaveCallCount(2)
+        try await eventually {
+            dataSource.saveCallCount == 2
+        }
         #expect(dataSource.loadCallCount == 1)
 
         // Failing the queued delete must NOT trigger an immediate third publish.

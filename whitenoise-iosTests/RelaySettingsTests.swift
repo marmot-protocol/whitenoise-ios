@@ -1200,6 +1200,72 @@ struct RelaySettingsTests {
         #expect(stub.presentedToasts.isEmpty)
     }
 
+    @Test func accountSwitchBeforeScheduledHealthTriggersStartDoesNotMutateNewAccount() async throws {
+        let model = RelaysViewModel()
+        let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-a")
+        await model.reload(using: stub)
+
+        var checkAccounts: [String] = []
+        var dismissAccounts: [String] = []
+        var clearAccounts: [String] = []
+        var proposeAccounts: [String] = []
+        stub.checkHandler = { ref in
+            checkAccounts.append(ref)
+            return makeHealth(warnings: [], highestSeverity: nil, activeHighestSeverity: nil)
+        }
+        stub.dismissHandler = { ref, _, _ in
+            dismissAccounts.append(ref)
+            return makeHealth(warnings: [], highestSeverity: nil, activeHighestSeverity: nil)
+        }
+        stub.clearDismissedHandler = { ref in
+            clearAccounts.append(ref)
+            return makeHealth(warnings: [], highestSeverity: nil, activeHighestSeverity: nil)
+        }
+        stub.proposeHandler = { ref, _ in
+            proposeAccounts.append(ref)
+            return makeApplicableProposal(proposalId: "prop-unexpected")
+        }
+
+        let warning = try #require(
+            RelayHealthPresentation.activeWarnings(
+                from: makeHealth(
+                    warnings: [makeWarning(kind: .tooManyRelays, severity: .warning, fingerprint: "fp-a")],
+                    highestSeverity: .warning,
+                    activeHighestSeverity: .warning
+                )
+            ).first
+        )
+
+        // Schedule health actions on acct-a, then switch to acct-b synchronously
+        // before any of the queued MainActor tasks begin executing.
+        model.triggerCheckRelays(using: stub)
+        model.triggerDismissWarning(warning, using: stub)
+        model.triggerClearDismissedWarnings(using: stub)
+        model.triggerProposeRepair(scope: .all, using: stub)
+
+        stub.activeAccountRef = "acct-b"
+        model.resetForAccountChangeIfNeeded(to: "acct-b")
+
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        #expect(checkAccounts.isEmpty)
+        #expect(dismissAccounts.isEmpty)
+        #expect(clearAccounts.isEmpty)
+        #expect(proposeAccounts.isEmpty)
+
+        // Also verify raw activeAccountRef change before task start (prior to reset).
+        model.triggerClearDismissedWarnings(using: stub)
+        stub.activeAccountRef = "acct-c"
+
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        #expect(clearAccounts.isEmpty)
+    }
+
     @Test func accountSwitchDiscardsInFlightChecksAndStaleProposals() async throws {
         let model = RelaysViewModel()
         let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-a")

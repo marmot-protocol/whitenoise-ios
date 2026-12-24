@@ -448,7 +448,7 @@ final class RelaysViewModel {
     // MARK: - Explicit Check Relays
 
     func triggerCheckRelays(using dataSource: any RelaysViewModelDataSource) {
-        trackHealthTask { [weak self] in
+        trackHealthTask(using: dataSource) { [weak self] in
             guard let self else { return }
             await self.checkRelays(using: dataSource)
         }
@@ -540,7 +540,7 @@ final class RelaysViewModel {
         _ warning: RelayHealthPresentation.WarningItem,
         using dataSource: any RelaysViewModelDataSource
     ) {
-        trackHealthTask { [weak self] in
+        trackHealthTask(using: dataSource) { [weak self] in
             guard let self else { return }
             _ = await self.dismissWarning(warning, using: dataSource)
         }
@@ -579,7 +579,7 @@ final class RelaysViewModel {
     }
 
     func triggerClearDismissedWarnings(using dataSource: any RelaysViewModelDataSource) {
-        trackHealthTask { [weak self] in
+        trackHealthTask(using: dataSource) { [weak self] in
             guard let self else { return }
             _ = await self.clearDismissedWarnings(using: dataSource)
         }
@@ -614,7 +614,7 @@ final class RelaysViewModel {
         scope: RelayRepairScopeFfi = .all,
         using dataSource: any RelaysViewModelDataSource
     ) {
-        trackHealthTask { [weak self] in
+        trackHealthTask(using: dataSource) { [weak self] in
             guard let self else { return }
             await self.proposeRepair(scope: scope, using: dataSource)
         }
@@ -665,7 +665,7 @@ final class RelaysViewModel {
     }
 
     func triggerApplyConfirmedRepair(using dataSource: any RelaysViewModelDataSource) {
-        trackHealthTask { [weak self] in
+        trackHealthTask(using: dataSource) { [weak self] in
             guard let self else { return }
             _ = await self.applyConfirmedRepair(using: dataSource)
         }
@@ -842,7 +842,7 @@ final class RelaysViewModel {
 
     func addPending(to target: RelayListTarget = .nip65, using dataSource: any RelaysViewModelDataSource) {
         guard let normalized = RelaySettings.normalizedRelayURL(pendingUrl), canAdd(to: target) else { return }
-        trackActionTask { [weak self] in
+        trackActionTask(using: dataSource) { [weak self] in
             guard let self else { return }
             if await self.save(self.relays(for: target) + [normalized], to: target, using: dataSource) {
                 self.pendingUrl = ""
@@ -865,28 +865,48 @@ final class RelaysViewModel {
             queueRelayDeletes(urls, from: target, using: dataSource)
             return
         }
-        trackActionTask { [weak self] in
+        trackActionTask(using: dataSource) { [weak self] in
             guard let self else { return }
             _ = await self.deleteRelayURLs(urls, from: target, using: dataSource)
         }
     }
 
-    /// Fire-and-forget UI actions get tracked, weakly-capturing tasks so a
-    /// dismissed screen doesn't stay alive issuing relay-save FFI; `deinit`
-    /// cancels whatever is still in flight.
-    private func trackActionTask(_ operation: @escaping @MainActor () async -> Void) {
+    /// Fire-and-forget UI actions get tracked, weakly-capturing tasks bound
+    /// synchronously to the tapped account and epoch so an account switch or
+    /// screen dismissal before the task starts cannot run against another account.
+    private func trackActionTask(
+        using dataSource: any RelaysViewModelDataSource,
+        _ operation: @escaping @MainActor () async -> Void
+    ) {
+        let accountRef = dataSource.activeAccountRef
+        resetForAccountChangeIfNeeded(to: accountRef)
+        guard let ref = accountRef else { return }
+        let epoch = accountEpoch
         let id = UUID()
         actionTasks[id] = Task { @MainActor [weak self] in
+            defer { self?.actionTasks[id] = nil }
+            guard !Task.isCancelled,
+                  let self,
+                  self.matchesAccount(ref, epoch: epoch, using: dataSource) else { return }
             await operation()
-            self?.actionTasks[id] = nil
         }
     }
 
-    private func trackHealthTask(_ operation: @escaping @MainActor () async -> Void) {
+    private func trackHealthTask(
+        using dataSource: any RelaysViewModelDataSource,
+        _ operation: @escaping @MainActor () async -> Void
+    ) {
+        let accountRef = dataSource.activeAccountRef
+        resetForAccountChangeIfNeeded(to: accountRef)
+        guard let ref = accountRef else { return }
+        let epoch = accountEpoch
         let id = UUID()
         healthTasks[id] = Task { @MainActor [weak self] in
+            defer { self?.healthTasks[id] = nil }
+            guard !Task.isCancelled,
+                  let self,
+                  self.matchesAccount(ref, epoch: epoch, using: dataSource) else { return }
             await operation()
-            self?.healthTasks[id] = nil
         }
     }
 
