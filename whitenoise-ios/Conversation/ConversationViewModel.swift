@@ -2119,10 +2119,12 @@ final class ConversationViewModel {
                     let currentForceLatest = self?.forceLatestOnNextOpen == true
                     if targetUnavailable {
                         if let currentTarget, currentTarget != target {
+                            finishOpen(.cancelled)
                             await window.cancel()
                             continue
                         }
                     } else if currentTarget != target || (!forceLatest && currentForceLatest) {
+                        finishOpen(.cancelled)
                         await window.cancel()
                         continue
                     }
