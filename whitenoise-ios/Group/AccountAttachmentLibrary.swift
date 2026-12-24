@@ -374,9 +374,10 @@ final class AccountAttachmentLibraryModel {
     private var baseline: AccountAttachmentHistoryClient.VersionBox?
     private var cursor: AccountAttachmentHistoryClient.CursorBox?
     private var canLoadMore = true
-    private var didLoad = false
+    private(set) var didLoad = false
     private var loadedQuery: AccountAttachmentQueryFfi?
     private var inFlightQuery: AccountAttachmentQueryFfi?
+    private var pendingVersionRefreshNowSeconds: UInt64?
     private var generation = 0
     private var filterOwnerAccount: String?
     private let pageLimit: UInt32
@@ -414,6 +415,9 @@ final class AccountAttachmentLibraryModel {
         isLoading = false
         loadError = nil
         resetPages()
+        selectedGroupIdHex = nil
+        searchText = ""
+        allowedGroupIds = nil
     }
 
     func load(using appState: AppState, force: Bool = false, nextPage: Bool = false) async {
@@ -473,21 +477,26 @@ final class AccountAttachmentLibraryModel {
                 if force || loadedQuery != currentQuery {
                     generation &+= 1
                     isLoading = false
+                    inFlightQuery = nil
                     resetPages()
                 } else if isLoading {
                     generation &+= 1
                     isLoading = false
+                    inFlightQuery = nil
+                    pendingVersionRefreshNowSeconds = nil
                 }
                 return
             }
             generation &+= 1
             scope = nil
+            inFlightQuery = nil
+            resetPages()
             if !hasActiveAccount {
                 filterOwnerAccount = nil
                 selectedGroupIdHex = nil
                 searchText = ""
+                allowedGroupIds = nil
             }
-            resetPages()
             loadError = hasActiveAccount ? nil : L10n.string("Couldn't load media and files.")
             isLoading = hasActiveAccount
             return
@@ -498,12 +507,14 @@ final class AccountAttachmentLibraryModel {
             generation &+= 1
             scope = newScope
             filterOwnerAccount = newScope.account
+            isLoading = false
+            inFlightQuery = nil
+            resetPages()
             if accountChanged {
                 selectedGroupIdHex = nil
                 searchText = ""
+                allowedGroupIds = nil
             }
-            isLoading = false
-            resetPages()
         }
 
         let queryChanged = (loadedQuery != nil && loadedQuery != currentQuery)
@@ -577,10 +588,30 @@ final class AccountAttachmentLibraryModel {
                 break
             }
         } catch is CancellationError {
+            if generation == requestGeneration {
+                pendingVersionRefreshNowSeconds = nil
+            }
             return
         } catch {
             guard generation == requestGeneration else { return }
+            pendingVersionRefreshNowSeconds = nil
             loadError = L10n.string("Couldn't load media and files.")
+            return
+        }
+
+        guard generation == requestGeneration, scope == newScope else { return }
+        isLoading = false
+        inFlightQuery = nil
+        if let pendingNowSeconds = pendingVersionRefreshNowSeconds {
+            pendingVersionRefreshNowSeconds = nil
+            guard !Task.isCancelled else { return }
+            await refreshVersion(
+                scope: newScope,
+                ownerScope: ownerScope,
+                hasActiveAccount: hasActiveAccount,
+                clientProvider: clientProvider,
+                nowSeconds: pendingNowSeconds
+            )
         }
     }
 
@@ -612,8 +643,13 @@ final class AccountAttachmentLibraryModel {
         clientProvider: @MainActor () throws -> AccountAttachmentHistoryClient,
         nowSeconds: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) async {
-        guard !isLoading,
-              let previous = baseline,
+        if isLoading {
+            if let activeScope = scope, currentScope == activeScope {
+                pendingVersionRefreshNowSeconds = max(pendingVersionRefreshNowSeconds ?? nowSeconds, nowSeconds)
+            }
+            return
+        }
+        guard let previous = baseline,
               let activeScope = scope,
               currentScope == activeScope else { return }
 
@@ -713,6 +749,7 @@ final class AccountAttachmentLibraryModel {
         nextExpiry = nil
         hasNewAttachments = false
         loadedQuery = nil
+        pendingVersionRefreshNowSeconds = nil
         didLoad = false
     }
 

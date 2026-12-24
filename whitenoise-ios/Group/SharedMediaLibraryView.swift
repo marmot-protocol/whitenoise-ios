@@ -39,6 +39,8 @@ final class SharedMediaLibraryViewModel {
     private var pager = AttachmentHistoryPager()
     var hasMore: Bool { didLoad && pager.canLoadMore }
     var hasMoreLinks: Bool { didLoadLinks && linksCursor != nil }
+    var showsLoadMoreAttachments: Bool { hasMore && loadError == nil }
+    var showsLoadMoreLinks: Bool { hasMoreLinks && linksError == nil }
     var showsDefinitiveEmptyLinks: Bool {
         didLoadLinks && links.isEmpty && !hasMoreLinks && !linksTruncated && linksError == nil
     }
@@ -390,7 +392,7 @@ struct SharedMediaLibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
             }
-            if category != .links, model.hasMore {
+            if category != .links, model.showsLoadMoreAttachments {
                 Button("Load more") {
                     Task { await model.load(groupIdHex: conversation.group.groupIdHex,
                         using: appState, nextPage: model.hasMore) }
@@ -398,7 +400,7 @@ struct SharedMediaLibraryView: View {
                 .disabled(model.isLoading)
                 .padding(12)
             }
-            if category == .links, model.hasMoreLinks {
+            if category == .links, model.showsLoadMoreLinks {
                 Button {
                     Task {
                         await model.loadLinks(

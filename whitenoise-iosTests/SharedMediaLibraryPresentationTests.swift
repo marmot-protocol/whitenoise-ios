@@ -439,6 +439,70 @@ extension SharedMediaLibraryPresentationTests {
         #expect(links.map(\.urlString) == ["https://within-budget.example"])
     }
 
+    @Test func truncatedMarkdownFallbackExcludesFencedAndInlineCodeWhilePreservingValidLinks() {
+        let content = """
+        Read https://outside-before.example and `https://inline-single.example`
+        plus `` `https://inline-double.example` `` and ```https://inline-triple.example```
+        Unmatched ` backtick before www.valid-after-tick.example/docs
+
+        ```swift
+        let url = "https://fenced-backtick.example/secret"
+        ```
+
+        ~~~
+        https://fenced-tilde.example/ignored
+        ~~~
+
+        > ```
+        > https://quoted-fenced.example/ignored
+        > ```
+
+        Check [Guide](https://outside-after.example/guide)
+
+        ```
+        https://unclosed-fence.example/ignored
+        """
+        let truncatedAst = MarkdownDocumentFfi(
+            blocks: [
+                .paragraph(inlines: [
+                    .autolink(
+                        url: "https://outside-before.example",
+                        kind: .uri,
+                        classification: .web,
+                        verdict: .external(url: "https://outside-before.example", displayHost: nil, confirmationReasons: [])
+                    ),
+                ]),
+            ],
+            truncated: true
+        )
+        let record = SharedMediaLibraryPresentation.LinkScanRecord(
+            messageIdHex: "m-truncated-code",
+            kind: 9,
+            content: content,
+            timelineAt: 40,
+            markdown: truncatedAst
+        )
+
+        let links = SharedMediaLibraryPresentation.linkItems(from: [record])
+        #expect(links.map(\.urlString) == [
+            "https://outside-before.example",
+            "https://www.valid-after-tick.example/docs",
+            "https://outside-after.example/guide",
+        ])
+
+        // Adversarial unmatched backticks remain bounded and linear.
+        let hostileTicks = String(repeating: "` `` ``` ", count: 2_000) + " https://after-hostile.example"
+        let hostileRecord = SharedMediaLibraryPresentation.LinkScanRecord(
+            messageIdHex: "m-hostile-ticks",
+            kind: 9,
+            content: hostileTicks,
+            timelineAt: 41,
+            markdown: MarkdownDocumentFfi(blocks: [], truncated: true)
+        )
+        let hostileLinks = SharedMediaLibraryPresentation.linkItems(from: [hostileRecord])
+        #expect(hostileLinks.map(\.urlString) == ["https://after-hostile.example"])
+    }
+
     @Test func scanLinksReturnsContinuationCursorPastMessageLimitAndFindsSoleLinkBeyond2000Messages() async throws {
         // 2,050 messages: newest 2,000 have no links; sole link lives at message #2,020.
         let total = 2050
@@ -604,13 +668,15 @@ extension SharedMediaLibraryPresentationTests {
             await model.loadLinks(groupIdHex: groupID, using: state, enteringTab: true)
             #expect(model.links.isEmpty)
             #expect(model.hasMoreLinks)
+            #expect(model.showsLoadMoreLinks)
             #expect(!model.showsDefinitiveEmptyLinks)
             #expect(model.linksError == nil)
 
-            // 2. Failed continuation keeps cursor and surfaces retryable error.
+            // 2. Failed continuation keeps cursor, surfaces retryable error, and hides duplicate Load More.
             await model.loadLinks(groupIdHex: groupID, using: state, nextPage: true)
             #expect(model.linksError != nil)
             #expect(model.hasMoreLinks)
+            #expect(!model.showsLoadMoreLinks)
             #expect(model.linksCursor == batch1Cursor)
             #expect(!model.showsDefinitiveEmptyLinks)
 
@@ -619,6 +685,7 @@ extension SharedMediaLibraryPresentationTests {
             #expect(model.linksError == nil)
             #expect(model.links == [oldLink])
             #expect(!model.hasMoreLinks)
+            #expect(!model.showsLoadMoreLinks)
             #expect(model.scannedLinksMessageCount == 2050)
 
             // 4. Edit projection update refreshes visible Links tab and replaces old link.

@@ -266,6 +266,7 @@ nonisolated enum SharedMediaLibraryPresentation {
 
     static let chatMessageKind: UInt64 = 9
     static let maxLinkLength = 2048
+    static let maxFallbackScanCharacters = 131_072
     private static let maxMarkdownDepth = 32
     static let maxMarkdownNodes = 2000
     private static let trailingTrim = CharacterSet(charactersIn: ").,;:!?]}\"'>")
@@ -298,12 +299,166 @@ nonisolated enum SharedMediaLibraryPresentation {
             }
         }
         guard record.content.contains("://") || record.content.localizedCaseInsensitiveContains("www.") else { return }
-        for token in record.content.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
+        let scannable = stripMarkdownCode(from: record.content)
+        guard scannable.contains("://") || scannable.localizedCaseInsensitiveContains("www.") else { return }
+        for token in scannable.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
             guard token.contains("://") || token.localizedCaseInsensitiveContains("www."),
                   let urlString = normalizedLink(String(token))
             else { continue }
             appendLink(urlString, from: record, into: &results, seen: &seen)
         }
+    }
+
+    /// Removes CommonMark fenced code blocks (`` ``` `` / `~~~`) and inline
+    /// code spans in a single O(n) pass bounded by `maxFallbackScanCharacters`,
+    /// so plain-text fallback extraction for truncated Markdown never lifts
+    /// URLs out of code.
+    private static func stripMarkdownCode(from content: String) -> String {
+        let bounded = content.count > maxFallbackScanCharacters
+            ? String(content.prefix(maxFallbackScanCharacters))
+            : content
+        guard bounded.contains("`") || bounded.contains("~") else { return bounded }
+
+        var openFence: (char: Character, length: Int)?
+        var paragraphs: [String] = []
+        var currentParagraph: [Substring] = []
+
+        func flushParagraph() {
+            guard !currentParagraph.isEmpty else { return }
+            paragraphs.append(currentParagraph.joined(separator: "\n"))
+            currentParagraph.removeAll(keepingCapacity: true)
+        }
+
+        for rawLine in bounded.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.last == "\r" ? rawLine.dropLast() : rawLine
+            let trimmedForFence = stripFencePrefix(line)
+
+            if let fence = openFence {
+                if isClosingFence(trimmedForFence, char: fence.char, minLength: fence.length) {
+                    openFence = nil
+                }
+                continue
+            }
+
+            if let opening = openingFence(in: trimmedForFence) {
+                flushParagraph()
+                openFence = opening
+                continue
+            }
+
+            if line.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                flushParagraph()
+            } else {
+                currentParagraph.append(line)
+            }
+        }
+        flushParagraph()
+
+        return paragraphs.map(stripInlineCodeSpans).joined(separator: "\n")
+    }
+
+    /// Skips optional CommonMark blockquote markers and up to 3 leading spaces
+    /// before checking for a code fence delimiter.
+    private static func stripFencePrefix(_ line: Substring) -> Substring {
+        var index = line.startIndex
+        while index < line.endIndex {
+            var cursor = index
+            var spaces = 0
+            while cursor < line.endIndex, line[cursor] == " ", spaces < 3 {
+                cursor = line.index(after: cursor)
+                spaces += 1
+            }
+            if cursor < line.endIndex, line[cursor] == ">" {
+                cursor = line.index(after: cursor)
+                if cursor < line.endIndex, line[cursor] == " " {
+                    cursor = line.index(after: cursor)
+                }
+                index = cursor
+            } else {
+                return line[cursor...]
+            }
+        }
+        return line[index...]
+    }
+
+    private static func openingFence(in slice: Substring) -> (char: Character, length: Int)? {
+        guard let first = slice.first, first == "`" || first == "~" else { return nil }
+        var cursor = slice.startIndex
+        var count = 0
+        while cursor < slice.endIndex, slice[cursor] == first {
+            cursor = slice.index(after: cursor)
+            count += 1
+        }
+        guard count >= 3 else { return nil }
+        if first == "`", slice[cursor...].contains("`") {
+            return nil
+        }
+        return (first, count)
+    }
+
+    private static func isClosingFence(_ slice: Substring, char: Character, minLength: Int) -> Bool {
+        var cursor = slice.startIndex
+        var count = 0
+        while cursor < slice.endIndex, slice[cursor] == char {
+            cursor = slice.index(after: cursor)
+            count += 1
+        }
+        guard count >= minLength else { return false }
+        return slice[cursor...].allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func stripInlineCodeSpans(in paragraph: String) -> String {
+        guard paragraph.contains("`") else { return paragraph }
+        var runs: [(start: String.Index, end: String.Index, length: Int)] = []
+        var positionsByLength: [Int: [Int]] = [:]
+
+        var index = paragraph.startIndex
+        while index < paragraph.endIndex {
+            if paragraph[index] == "`" {
+                let start = index
+                var length = 0
+                while index < paragraph.endIndex, paragraph[index] == "`" {
+                    index = paragraph.index(after: index)
+                    length += 1
+                }
+                let runIndex = runs.count
+                runs.append((start: start, end: index, length: length))
+                positionsByLength[length, default: []].append(runIndex)
+            } else {
+                index = paragraph.index(after: index)
+            }
+        }
+
+        guard runs.count >= 2 else { return paragraph }
+
+        var output = ""
+        output.reserveCapacity(paragraph.count)
+        var cursorByLength: [Int: Int] = [:]
+        var emitStart = paragraph.startIndex
+        var runIndex = 0
+
+        while runIndex < runs.count {
+            let length = runs[runIndex].length
+            let positions = positionsByLength[length] ?? []
+            var positionCursor = cursorByLength[length, default: 0]
+            while positionCursor < positions.count, positions[positionCursor] <= runIndex {
+                positionCursor += 1
+            }
+            cursorByLength[length] = positionCursor
+
+            if positionCursor < positions.count {
+                let closingRunIndex = positions[positionCursor]
+                cursorByLength[length] = positionCursor + 1
+                output.append(contentsOf: paragraph[emitStart..<runs[runIndex].start])
+                output.append(" ")
+                emitStart = runs[closingRunIndex].end
+                runIndex = closingRunIndex + 1
+            } else {
+                runIndex += 1
+            }
+        }
+        output.append(contentsOf: paragraph[emitStart..<paragraph.endIndex])
+        return output
     }
 
     private static func appendLink(
