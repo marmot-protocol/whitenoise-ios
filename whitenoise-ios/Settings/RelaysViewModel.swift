@@ -237,6 +237,7 @@ final class RelaysViewModel {
 
     private var actionGate = AsyncActionGate()
     private var reloadRequestedAfterSave = false
+    @ObservationIgnored private var externalChangePending = false
     private var queuedRelayDeletes: [QueuedRelayDelete] = []
 
     var isSaving: Bool { actionGate.isRunning }
@@ -292,6 +293,8 @@ final class RelaysViewModel {
         isObservingRunningCheck = false
         listReadTicket = UUID()
         listsStale = false
+        externalChangePending = false
+        queuedRelayDeletes.removeAll()
         lists = nil
         loadError = nil
         saveError = nil
@@ -380,6 +383,7 @@ final class RelaysViewModel {
         resetForAccountChangeIfNeeded(to: accountRef)
         guard accountRef != nil else { return }
         listsStale = true
+        externalChangePending = true
         await reloadLists(using: dataSource)
     }
 
@@ -399,8 +403,10 @@ final class RelaysViewModel {
             lists = nil
             loadError = nil
             listsStale = false
+            externalChangePending = false
             return
         }
+        externalChangePending = false
         let readTicket = UUID()
         listReadTicket = readTicket
         do {
@@ -416,9 +422,13 @@ final class RelaysViewModel {
                 await deferOrReloadLists(using: dataSource)
                 return
             }
+            let wasStale = listsStale
             lists = loadedLists
             loadError = nil
             listsStale = false
+            if wasStale {
+                await drainQueuedRelayDeletes(using: dataSource)
+            }
         } catch {
             guard listReadTicket == readTicket else { return }
             guard canApplyReload(
@@ -433,6 +443,7 @@ final class RelaysViewModel {
             }
             if listsStale || lists == nil {
                 lists = nil
+                queuedRelayDeletes.removeAll()
                 loadError = UserFacingError.message(for: error)
             }
         }
@@ -710,7 +721,7 @@ final class RelaysViewModel {
                 }
                 lists = reloadedLists
                 loadError = nil
-                listsStale = reloadRequestedAfterSave
+                listsStale = externalChangePending
             } catch {
                 guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
                     await finishGate()
@@ -794,7 +805,7 @@ final class RelaysViewModel {
                 }
                 lists = reloadedLists
                 loadError = nil
-                listsStale = reloadRequestedAfterSave
+                listsStale = externalChangePending
             } catch {
                 guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
                     await finishGate()
@@ -945,9 +956,12 @@ final class RelaysViewModel {
             repairNotice = nil
             Haptics.success()
             dataSource.present(.success(L10n.string("Relay lists updated")))
-            actionGate.end()
             // Safety net for accounts without a running worker (which don't emit RelayHealthChanged).
+            // Keep actionGate held through the health refresh so any RelayHealthChanged
+            // arriving during this await queues behind the gate rather than starting an
+            // independent reload before queued deletes drain.
             await dataSource.refreshRelayHealth(accountRef: accountRef)
+            actionGate.end()
             await drainDeferredReload(using: dataSource)
             await drainQueuedRelayDeletes(using: dataSource)
             return true

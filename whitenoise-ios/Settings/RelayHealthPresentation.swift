@@ -687,7 +687,8 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
 }
 
 /// Pure summary of `RelayRepairApplyOutcomeFfi`, distinguishing full success,
-/// partial publication (one list published, one failed), and total failure.
+/// partial publication (one list published, one failed), and total failure
+/// using localized descriptions without exposing raw backend error strings.
 nonisolated struct RelayRepairApplyOutcomePresentation: Equatable, Sendable {
     enum ResultKind: Equatable, Sendable {
         case succeeded
@@ -698,19 +699,8 @@ nonisolated struct RelayRepairApplyOutcomePresentation: Equatable, Sendable {
     let kind: ResultKind
     let title: String
     let message: String
-    let inboxError: String?
-    let nip65Error: String?
 
     init(outcome: RelayRepairApplyOutcomeFfi) {
-        let sanitizedInboxError = outcome.inboxError.flatMap {
-            ContentSanitizer.relayDisplayLine($0, maxLength: 300)
-        }
-        let sanitizedNip65Error = outcome.nip65Error.flatMap {
-            ContentSanitizer.relayDisplayLine($0, maxLength: 300)
-        }
-        self.inboxError = sanitizedInboxError
-        self.nip65Error = sanitizedNip65Error
-
         let hasInboxError = outcome.inboxError != nil
         let hasNip65Error = outcome.nip65Error != nil
 

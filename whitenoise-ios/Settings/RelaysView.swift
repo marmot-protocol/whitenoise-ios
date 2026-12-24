@@ -241,18 +241,6 @@ struct RelaysView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let inboxError = outcome.inboxError {
-                    Text(verbatim: L10n.formatted("Inbox: %@", inboxError))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let nip65Error = outcome.nip65Error {
-                    Text(verbatim: L10n.formatted("Account relays: %@", nip65Error))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             Spacer(minLength: 4)
             Button {

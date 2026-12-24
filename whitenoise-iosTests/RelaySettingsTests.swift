@@ -732,8 +732,8 @@ struct RelaySettingsTests {
         #expect(stub.relayHealthSnapshot == updatedHealth)
         #expect(model.lists == updatedLists)
         #expect(model.repairOutcome?.kind == .partialFailure)
-        #expect(model.repairOutcome?.nip65Error == "relay timeout")
-        #expect(model.repairOutcome?.inboxError == nil)
+        #expect(model.repairOutcome?.message == L10n.string("Your inbox relay list was updated, but publishing your account relay list failed."))
+        #expect(model.repairOutcome?.message.contains("relay timeout") == false)
     }
 
     @Test func manualReviewProposalNeverCallsApplyRelayRepair() async {
@@ -1279,20 +1279,25 @@ struct RelaySettingsTests {
         )
         #expect(fullSuccess.kind == .succeeded)
 
+        let secretToken = "nsec1secretvalue"
+        let hexIdentifier = String(repeating: "a", count: 64)
+
         let partial = RelayRepairApplyOutcomePresentation(
             outcome: RelayRepairApplyOutcomeFfi(
                 inboxPublished: false,
                 nip65Published: true,
                 inboxEventId: nil,
                 nip65EventId: "n",
-                inboxError: "inbox publish refused",
+                inboxError: "inbox publish refused \(secretToken) \(hexIdentifier)",
                 nip65Error: nil,
                 health: healthy
             )
         )
         #expect(partial.kind == .partialFailure)
-        #expect(partial.inboxError == "inbox publish refused")
-        #expect(partial.nip65Error == nil)
+        #expect(partial.message == L10n.string("Your account relay list was updated, but publishing your inbox relay list failed."))
+        #expect(!partial.title.contains(secretToken))
+        #expect(!partial.message.contains(secretToken))
+        #expect(!partial.message.contains(hexIdentifier))
 
         let totalFailure = RelayRepairApplyOutcomePresentation(
             outcome: RelayRepairApplyOutcomeFfi(
@@ -1300,14 +1305,15 @@ struct RelaySettingsTests {
                 nip65Published: false,
                 inboxEventId: nil,
                 nip65EventId: nil,
-                inboxError: "inbox timeout",
-                nip65Error: "nip65 timeout",
+                inboxError: "inbox timeout \(hexIdentifier)",
+                nip65Error: "nip65 timeout \(secretToken)",
                 health: healthy
             )
         )
         #expect(totalFailure.kind == .failed)
-        #expect(totalFailure.inboxError == "inbox timeout")
-        #expect(totalFailure.nip65Error == "nip65 timeout")
+        #expect(totalFailure.message == L10n.string("Couldn’t publish your updated inbox or account relay lists."))
+        #expect(!totalFailure.message.contains(secretToken))
+        #expect(!totalFailure.message.contains(hexIdentifier))
     }
 }
 
