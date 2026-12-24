@@ -3454,7 +3454,7 @@ private struct MessageMediaTile: View {
     }
 
     private func loadImageIfNeeded(scale: CGFloat, demand: AttachmentDemand = .automatic) async -> Data? {
-        guard item.isImage, demand != .automatic || (!explicitReadInFlight && !didFail) else { return nil }
+        guard item.isImage, item.allowsAutomaticImageDecoding, demand != .automatic || (!explicitReadInFlight && !didFail) else { return nil }
         let request = UUID()
         imageRequest = request
         explicitReadInFlight = demand != .automatic
@@ -3676,7 +3676,7 @@ private struct MessageReplyMediaThumbnail: View {
         }
 
         let maxPixelSize = max(1, Int(ceil(side * displayScale)))
-        if item.isImage {
+        if item.isImage, item.allowsAutomaticImageDecoding {
             let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)
             if let cached = MessageMediaThumbnailDecoder.cachedThumbnail(
                 for: cacheKey,
@@ -4572,13 +4572,19 @@ private struct MessageDocumentAttachmentView: View {
     }
 
     private var fileDetail: String {
-        let type = fileExtension.isEmpty ? MediaAttachmentPolicy.canonicalMediaType(item.mediaType) : fileExtension.uppercased()
-        guard let count = item.localData?.count ?? liftedDetails?.size ?? byteCount else { return type }
-        return "\(type) • \(count.formatted(.byteCount(style: .file).locale(locale)))"
+        let type = fileExtension.isEmpty ? MediaAttachmentPolicy.canonicalMediaType(item.effectiveMediaType) : fileExtension.uppercased()
+        var parts = [type]
+        if let count = item.localData?.count ?? liftedDetails?.size ?? byteCount {
+            parts.append(count.formatted(.byteCount(style: .file).locale(locale)))
+        }
+        if item.isImage && !item.allowsAutomaticImageDecoding {
+            parts.append(L10n.string("Tap to open"))
+        }
+        return parts.joined(separator: " • ")
     }
 
     private var fileExtension: String {
-        MediaAttachmentPolicy.fileExtension(for: item.mediaType, fileName: item.fileName).lowercased()
+        MediaAttachmentPolicy.fileExtension(for: item.effectiveMediaType, fileName: item.fileName).lowercased()
     }
 
     private var fileSymbol: String {
@@ -4588,7 +4594,8 @@ private struct MessageDocumentAttachmentView: View {
         case "xls", "xlsx": "tablecells"
         case "zip": "archivebox"
         case "vcf", "vcard": "person.crop.circle"
-        default: "doc"
+        case "heic", "heif", "avif": "photo"
+        default: item.isImage ? "photo" : "doc"
         }
     }
 
@@ -4932,8 +4939,8 @@ struct MessageMediaGallery: Identifiable {
         initialMediaData: Data? = nil,
         messageIdByItemID: [String: String] = [:]
     ) {
-        guard initialItem.isImage || initialItem.isVideo else { return nil }
-        let visualItems = items.filter { $0.isImage || $0.isVideo }
+        guard initialItem.isVisualGalleryMedia else { return nil }
+        let visualItems = items.filter(\.isVisualGalleryMedia)
         if visualItems.contains(where: { $0.id == initialItem.id }) {
             self.items = visualItems
         } else {

@@ -3562,7 +3562,9 @@ final class ConversationViewModel {
         if let known = prefetchableImages.byRow[row.id] { return known }
         var images: [MessageMediaAttachment] = []
         if case .message(let record, _) = row.kind, !isDeleted(record.messageIdHex) {
-            images = mediaItems(for: row).filter { $0.isImage && $0.localData == nil && $0.reference != nil }
+            images = mediaItems(for: row).filter {
+                $0.isImage && $0.allowsAutomaticImageDecoding && $0.localData == nil && $0.reference != nil
+            }
         }
         prefetchableImages.byRow[row.id] = images
         return images
