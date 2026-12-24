@@ -1323,6 +1323,7 @@ struct ConversationView: View {
     private let openPerformance: ConversationOpenPerformance?
     @State private var activeInPlacePerformance: ConversationOpenPerformance?
     @State private var lastMeasuredComposerOutcome: Bool??
+    @State private var lastMeasuredLocalVisible = false
     @State private var popTransition = InteractivePopTransitionState()
     /// Bumped by `send()` to ask the timeline to re-pin. The composer is a
     /// sibling of the `ScrollViewReader`, so it has no `ScrollViewProxy`; this
@@ -2718,6 +2719,7 @@ struct ConversationView: View {
                             height: geometry.size.height, hasWindow: hasWindow,
                             loading: loading, empty: true, positionSettled: false)
                     } action: { visible in
+                        lastMeasuredLocalVisible = visible
                         currentOpenPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
                     }
             } else {
@@ -2920,6 +2922,7 @@ struct ConversationView: View {
                                 loading: loading, empty: false,
                                 positionSettled: isInitialTimelinePositionSettled)
                         } action: { visible in
+                            lastMeasuredLocalVisible = visible
                             currentOpenPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
                         }
                         .scrollIndicators(.hidden)
@@ -5674,7 +5677,12 @@ struct ConversationView: View {
         if viewModel.search.isActive {
             closeSearch()
         }
-        if viewModel.hasActiveWindowSubscription {
+        let localVisible = viewModel.hasActiveWindowSubscription
+            && viewModel.windowHeader != nil
+            && !viewModel.isLoading
+            && (viewModel.timeline.isEmpty || isInitialTimelinePositionSettled)
+            && lastMeasuredLocalVisible
+        if localVisible {
             jump.performance?.rendered(
                 local: true,
                 composer: lastMeasuredComposerOutcome ?? nil,
@@ -5682,23 +5690,21 @@ struct ConversationView: View {
             )
         }
         guard let messageIdHex = jump.messageIdHex else {
-            if pendingInPlaceJumpMessageId != nil {
-                pendingInPlaceJumpMessageId = nil
-                viewModel.openingMessageId = nil
-                viewModel.followConversationLatest()
-            }
-            if !viewModel.hasActiveWindowSubscription {
-                jump.performance?.rendered(
-                    local: true,
-                    composer: lastMeasuredComposerOutcome ?? nil,
-                    recorder: appState.productAnalytics
-                )
+            pendingInPlaceJumpMessageId = nil
+            viewModel.openingMessageId = nil
+            viewModel.followConversationLatest()
+            if isInitialTimelinePositioning, viewModel.hasActiveWindowSubscription {
+                requestInitialTimelinePosition(.latest(id: Self.timelineBottomID), viewModel: viewModel)
             }
             return
         }
         if viewModel.hasActiveWindowSubscription {
             pendingInPlaceJumpMessageId = nil
-            navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
+            if isInitialTimelinePositioning {
+                redirectInitialTimelinePosition(toMessageIdHex: messageIdHex, viewModel: viewModel)
+            } else {
+                navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
+            }
         } else {
             viewModel.prepareForInPlaceJump(to: messageIdHex)
             pendingInPlaceJumpMessageId = messageIdHex
@@ -5711,12 +5717,50 @@ struct ConversationView: View {
               viewModel.hasActiveWindowSubscription
         else { return }
         pendingInPlaceJumpMessageId = nil
-        activeInPlacePerformance?.rendered(
-            local: true,
-            composer: lastMeasuredComposerOutcome ?? nil,
-            recorder: appState.productAnalytics
-        )
-        navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
+        if isInitialTimelinePositioning {
+            redirectInitialTimelinePosition(toMessageIdHex: messageIdHex, viewModel: viewModel)
+        } else {
+            navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
+        }
+    }
+
+    private func redirectInitialTimelinePosition(
+        toMessageIdHex messageIdHex: String,
+        viewModel: ConversationViewModel
+    ) {
+        messageNavigationTask?.cancel()
+        viewModel.supersedePendingConversationNavigation()
+        messageNavigationGeneration &+= 1
+        if let itemId = timelineItemId(forMessageIdHex: messageIdHex, viewModel: viewModel) {
+            requestInitialTimelinePosition(.item(id: itemId, anchor: .center), viewModel: viewModel)
+            return
+        }
+        viewModel.openingMessageId = messageIdHex
+        didRequestInitialTimelinePosition = false
+        pendingInitialPositionTarget = nil
+        initialPositionRequest.generation &+= 1
+        let generation = messageNavigationGeneration
+        messageNavigationTask = Task { @MainActor in
+            defer {
+                if messageNavigationGeneration == generation {
+                    messageNavigationTask = nil
+                }
+            }
+            await viewModel.jumpToConversationMessage(messageIdHex)
+            guard !Task.isCancelled else { return }
+            if let itemId = timelineItemId(forMessageIdHex: messageIdHex, viewModel: viewModel) {
+                if !isInitialTimelinePositionSettled {
+                    requestInitialTimelinePosition(.item(id: itemId, anchor: .center), viewModel: viewModel)
+                } else {
+                    navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
+                }
+                return
+            }
+            if !isInitialTimelinePositionSettled {
+                requestInitialTimelinePosition(.latest(id: Self.timelineBottomID), viewModel: viewModel)
+            }
+            appState.present(.warning(L10n.string("Original message is no longer available")))
+        }
     }
 
     private func navigateToTimelineMessage(

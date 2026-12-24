@@ -294,7 +294,8 @@ final class ConversationViewModel {
     /// Send capability from the last window snapshot that had a live epoch.
     private(set) var lastLiveCanSend: Bool?
     private var windowSubscription: ConversationWindowSubscription?
-    var hasActiveWindowSubscription: Bool { windowSubscription != nil }
+    private var hasInstalledActiveWindow = false
+    var hasActiveWindowSubscription: Bool { windowSubscription != nil && hasInstalledActiveWindow }
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
     private var startRequest = UUID()
@@ -2027,6 +2028,7 @@ final class ConversationViewModel {
         let previous = timelineTask
         let commands = windowCommandTask
         let window = windowSubscription
+        hasInstalledActiveWindow = false
         if windowSubscription != nil { windowSubscription = nil }
         windowCursor = nil
         if pageAdmission.unresolvedRevision != nil { pageAdmission = ConversationPageAdmission() }
@@ -2082,10 +2084,11 @@ final class ConversationViewModel {
                     let client = try appState.currentMarmotClient()
                     openedClient = ObjectIdentifier(client)
                     openTiming = .some(appState.productAnalytics.beginTiming())
+                    self?.hasInstalledActiveWindow = false
+                    let target: String?
                     let window: ConversationWindowSubscription
                     var targetUnavailable = false
                     do {
-                        let target: String?
                         if self?.conversationWindow != nil {
                             if case .history(let anchor) = self?.viewportIntent { target = anchor }
                             else { target = nil }
@@ -2101,6 +2104,17 @@ final class ConversationViewModel {
                           appState.activeAccountRef == accountRef else {
                         await window.cancel()
                         return
+                    }
+                    let currentTarget: String?
+                    if self?.conversationWindow != nil {
+                        if case .history(let anchor) = self?.viewportIntent { currentTarget = anchor }
+                        else { currentTarget = nil }
+                    } else {
+                        currentTarget = self?.openingMessageId
+                    }
+                    if !targetUnavailable, currentTarget != target {
+                        await window.cancel()
+                        continue
                     }
                     self?.windowSubscription = window
                     self?.pageAdmission = ConversationPageAdmission()
@@ -2119,6 +2133,7 @@ final class ConversationViewModel {
                             }
                             self?.windowCursor = ProjectionSequenceCursor(generation: initial.revision.generation, sequence: initial.revision.sequence)
                             self?.installConversationWindow(initial)
+                            self?.hasInstalledActiveWindow = true
                             if appState.client === client { self?.windowRuntime = .ready(appState.runtimeGeneration) }
                         }
                         while !Task.isCancelled {
@@ -2190,6 +2205,7 @@ final class ConversationViewModel {
             }
         }
         installConversationWindow(snapshot, origin: origin)
+        hasInstalledActiveWindow = true
     }
 
     func installConversationWindow(
