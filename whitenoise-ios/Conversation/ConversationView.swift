@@ -5714,6 +5714,9 @@ struct ConversationView: View {
                 navigateToTimelineMessage(messageIdHex, viewModel: viewModel)
             }
         } else {
+            messageNavigationTask?.cancel()
+            messageNavigationTask = nil
+            messageNavigationGeneration &+= 1
             viewModel.prepareForInPlaceJump(to: messageIdHex)
             pendingInPlaceJumpMessageId = messageIdHex
         }

@@ -2117,7 +2117,12 @@ final class ConversationViewModel {
                         currentTarget = self?.openingMessageId
                     }
                     let currentForceLatest = self?.forceLatestOnNextOpen == true
-                    if !targetUnavailable, currentTarget != target || (!forceLatest && currentForceLatest) {
+                    if targetUnavailable {
+                        if let currentTarget, currentTarget != target {
+                            await window.cancel()
+                            continue
+                        }
+                    } else if currentTarget != target || (!forceLatest && currentForceLatest) {
                         await window.cancel()
                         continue
                     }
@@ -2130,6 +2135,14 @@ final class ConversationViewModel {
                     }
                     do {
                         let initialSnapshot = await Task.detached(priority: .utility, operation: { window.snapshot() }).value
+                        if !Task.isCancelled, self?.windowLifetime == lifetime,
+                           appState.activeAccountRef == accountRef,
+                           self?.forceLatestOnNextOpen == true {
+                            finishOpen(.cancelled)
+                            self?.windowSubscription = nil
+                            await window.cancel()
+                            continue
+                        }
                         finishOpen(Task.isCancelled ? .cancelled : initialSnapshot == nil ? .unavailable : .success)
                         if let initial = initialSnapshot {
                             guard !Task.isCancelled, self?.windowLifetime == lifetime,
@@ -2376,7 +2389,7 @@ final class ConversationViewModel {
         // A redundant `returnToLatest` contends with the same window handle the
         // subscription delivers through, which delays the projection carrying a
         // row we may have just staged. See `ConversationLatestIntent`.
-        if windowSubscription == nil {
+        if !hasActiveWindowSubscription {
             forceLatestOnNextOpen = true
         }
         guard !isFollowingConversationLatest else { return }
