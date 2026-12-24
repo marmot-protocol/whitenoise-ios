@@ -88,7 +88,6 @@ nonisolated enum RelayHealthPresentation {
         let affectedRelaysFingerprint: String
         let dismissed: Bool
         let isDismissible: Bool
-        let actions: [RelayRepairActionFfi]
     }
 
     static func warningID(_ warning: AccountRelayWarningFfi) -> String {
@@ -100,11 +99,15 @@ nonisolated enum RelayHealthPresentation {
     }
 
     static func activeWarnings(from health: AccountRelayHealthFfi) -> [WarningItem] {
-        warningItems(from: health).filter { !$0.dismissed }
+        sortedWarnings(from: health.warnings.filter { !$0.dismissed }).map(warningItem(for:))
     }
 
     static func dismissedWarnings(from health: AccountRelayHealthFfi) -> [WarningItem] {
-        warningItems(from: health).filter(\.dismissed)
+        sortedWarnings(from: health.warnings.filter(\.dismissed)).map(warningItem(for:))
+    }
+
+    static func dismissedWarningCount(from health: AccountRelayHealthFfi) -> Int {
+        health.warnings.filter(\.dismissed).count
     }
 
     static func warningItem(for warning: AccountRelayWarningFfi) -> WarningItem {
@@ -119,8 +122,7 @@ nonisolated enum RelayHealthPresentation {
             affectedRelays: affected,
             affectedRelaysFingerprint: warning.affectedRelaysFingerprint,
             dismissed: warning.dismissed,
-            isDismissible: warning.severity != .critical,
-            actions: warning.actions
+            isDismissible: warning.severity != .critical
         )
     }
 
@@ -480,7 +482,6 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
         let rawTagDetail: String?
         let roleLabels: [String]
         let reasonText: String?
-        let isOtherTag: Bool
     }
 
     let proposal: RelayRepairProposalFfi
@@ -572,7 +573,9 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
                 result.append(" ")
             default:
                 let category = scalar.properties.generalCategory
-                let isUnsafeOrInvisible = category == .control
+                let isUnsafeOrInvisible = scalar.properties.isDefaultIgnorableCodePoint
+                    || ContentSanitizer.isInvisibleBlank(scalar)
+                    || category == .control
                     || category == .format
                     || category == .lineSeparator
                     || category == .paragraphSeparator
@@ -652,7 +655,6 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
             case .removed: .removed
             case .retained: .retained
             }
-            let isOther = change.url == nil
             let title: String
             let detail: String?
             let rawTagDetail: String?
@@ -689,8 +691,7 @@ nonisolated struct RelayRepairProposalPresentation: Equatable, Sendable {
                 detail: detail,
                 rawTagDetail: rawTagDetail,
                 roleLabels: change.roles.map(RelayHealthPresentation.roleLabel(for:)),
-                reasonText: change.reason.map(reasonDescription(for:)),
-                isOtherTag: isOther
+                reasonText: change.reason.map(reasonDescription(for:))
             )
         }
         return (rows, anyTruncated)

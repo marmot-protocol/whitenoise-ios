@@ -749,6 +749,10 @@ final class RelaysViewModel {
                 await finishGate()
                 return false
             }
+            // MDK confirmed cached relay lists or health changed underneath us.
+            // Mark lists stale immediately so manual edits stay blocked until
+            // an authoritative reload succeeds, even if re-proposing fails.
+            listsStale = true
             // Never retry `applyRelayRepair` automatically. Refresh the proposal
             // and require fresh user confirmation.
             do {
@@ -771,28 +775,38 @@ final class RelaysViewModel {
                     repairProposalAccountRef = ref
                     staleProposalNotice = UserFacingError.message(for: marmotError)
                 }
-                if let reloadedLists = try? await dataSource.loadAccountRelayLists(accountRef: ref),
-                   matchesAccount(ref, epoch: epoch, using: dataSource) {
-                    lists = reloadedLists
-                    loadError = nil
-                }
-                guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
-                    await finishGate()
-                    return false
-                }
-                isApplyingRepair = false
-                await dataSource.refreshRelayHealth(accountRef: ref)
             } catch {
                 guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
                     await finishGate()
                     return false
                 }
-                isApplyingRepair = false
                 repairProposal = nil
                 repairProposalAccountRef = nil
                 repairError = UserFacingError.message(for: error)
                 dataSource.present(UserFacingError.toast(title: L10n.string("Relay repair failed"), error: error))
             }
+
+            do {
+                let reloadedLists = try await dataSource.loadAccountRelayLists(accountRef: ref)
+                guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
+                    await finishGate()
+                    return false
+                }
+                lists = reloadedLists
+                loadError = nil
+                listsStale = false
+            } catch {
+                guard matchesAccount(ref, epoch: epoch, using: dataSource) else {
+                    await finishGate()
+                    return false
+                }
+                lists = nil
+                listsStale = true
+                loadError = UserFacingError.message(for: error)
+            }
+
+            isApplyingRepair = false
+            await dataSource.refreshRelayHealth(accountRef: ref)
             await finishGate()
             return false
         } catch {
@@ -907,7 +921,7 @@ final class RelaysViewModel {
             guard !normalized.isEmpty else {
                 throw RelayEndpointPreflight.Rejection(policy: nil, endpoint: nil)
             }
-            guard dataSource.activeAccountRef == accountRef else {
+            guard dataSource.activeAccountRef == accountRef, !listsStale else {
                 requestReloadAfterSave()
                 actionGate.end()
                 await drainDeferredReload(using: dataSource)

@@ -552,6 +552,13 @@ struct RelaySettingsTests {
                 RelayRepairTagChangeFfi(
                     disposition: .retained,
                     url: nil,
+                    rawFields: ["note", "\u{3164}\u{2800}\u{034F}"],
+                    roles: [],
+                    reason: nil
+                ),
+                RelayRepairTagChangeFfi(
+                    disposition: .retained,
+                    url: nil,
                     rawFields: ["client", "a", "b", "c", "tail-one"],
                     roles: [],
                     reason: nil
@@ -569,7 +576,7 @@ struct RelaySettingsTests {
         let presentation = RelayRepairProposalPresentation(proposal: proposal)
         #expect(presentation.canApply)
         #expect(!presentation.hasTruncatedRawFields)
-        #expect(presentation.inboxRows.count == 11)
+        #expect(presentation.inboxRows.count == 12)
         // Standard 2-field relay tag matching canonical URL needs no extra raw preview.
         #expect(presentation.inboxRows[0].rawTagDetail == nil)
         // Recognized relay tag with extra raw fields keeps them unambiguously quoted.
@@ -580,17 +587,19 @@ struct RelaySettingsTests {
         #expect(presentation.inboxRows[3].rawTagDetail == "[\"client\", \"a, b\"]")
         #expect(presentation.inboxRows[4].rawTagDetail == "[\"client\", \"a\", \"b\"]")
         #expect(presentation.inboxRows[3].rawTagDetail != presentation.inboxRows[4].rawTagDetail)
-        // Whitespace and invisible/bidi characters stay visibly distinct and safely escaped.
+        // Whitespace, bidi, invisible blank (U+3164, U+2800), and default-ignorable (U+034F)
+        // scalars stay visibly distinct and safely escaped.
         #expect(presentation.inboxRows[5].rawTagDetail == "[\"note\", \"a  b\"]")
         #expect(presentation.inboxRows[6].rawTagDetail == "[\"note\", \"a b\"]")
         #expect(presentation.inboxRows[5].rawTagDetail != presentation.inboxRows[6].rawTagDetail)
         #expect(presentation.inboxRows[7].rawTagDetail == "[\"note\", \"foo\\u{202E}bar\"]")
         #expect(presentation.inboxRows[7].rawTagDetail?.contains("\u{202E}") == false)
         #expect(presentation.inboxRows[7].rawTagDetail != presentation.inboxRows[8].rawTagDetail)
+        #expect(presentation.inboxRows[9].rawTagDetail == "[\"note\", \"\\u{3164}\\u{2800}\\u{034F}\"]")
         // Distinct >4-field unknown tags sharing the same 4-field prefix stay distinguishable.
-        #expect(presentation.inboxRows[9].rawTagDetail != presentation.inboxRows[10].rawTagDetail)
-        #expect(presentation.inboxRows[9].rawTagDetail?.contains("tail-one") == true)
-        #expect(presentation.inboxRows[10].rawTagDetail?.contains("tail-two") == true)
+        #expect(presentation.inboxRows[10].rawTagDetail != presentation.inboxRows[11].rawTagDetail)
+        #expect(presentation.inboxRows[10].rawTagDetail?.contains("tail-one") == true)
+        #expect(presentation.inboxRows[11].rawTagDetail?.contains("tail-two") == true)
 
         // Standard relay URLs up to 2,048 chars stay fully inspectable and approvable,
         // while URLs over 2,048 chars flag truncation and block automatic Apply.
@@ -869,6 +878,93 @@ struct RelaySettingsTests {
         #expect(!model.listsStale)
         #expect(model.currentRelays == ["wss://a.example", "wss://b.example"])
         #expect(model.canAdd(to: .nip65))
+    }
+
+    @Test func saveSuspendedDuringClassificationAbortsWhenExternalListChangeArrives() async throws {
+        let model = RelaysViewModel()
+        let stub = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+        stub.lists = relayLists(["wss://a.example"])
+        await model.reload(using: stub)
+
+        var classifyContinuation: CheckedContinuation<[RelayEndpointClassificationFfi], Error>?
+        let classifyStarted = TestLatch()
+        stub.classifyHandler = { _ in
+            classifyStarted.signal()
+            return try await withCheckedThrowingContinuation { continuation in
+                classifyContinuation = continuation
+            }
+        }
+
+        let saveTask = Task { @MainActor in
+            await model.save(["wss://a.example", "wss://c.example"], using: stub)
+        }
+        try await classifyStarted.wait()
+
+        // Remote device changes lists while classification is suspended.
+        stub.lists = relayLists(["wss://a.example", "wss://b.example"])
+        await model.handleExternalListChange(using: stub)
+        #expect(model.listsStale)
+
+        // Classification completes; save MUST abort without publishing stale lists,
+        // and drain the deferred reload to pick up the remote change.
+        classifyContinuation?.resume(returning: [
+            RelayEndpointClassificationFfi(endpoint: "wss://a.example", normalizedEndpoint: "wss://a.example", policy: .allowed),
+            RelayEndpointClassificationFfi(endpoint: "wss://c.example", normalizedEndpoint: "wss://c.example", policy: .allowed),
+        ])
+        let saved = await saveTask.value
+        #expect(!saved)
+        #expect(stub.lastSavedRelays == nil)
+        #expect(!model.listsStale)
+        #expect(model.currentRelays == ["wss://a.example", "wss://b.example"])
+    }
+
+    @Test func staleRepairRejectionMarksListsStaleAndClearsOldListsOnReloadOrReproposeFailure() async {
+        struct StaleReloadFailure: LocalizedError {
+            var errorDescription: String? { "reload failed" }
+        }
+        struct ReproposeFailure: LocalizedError {
+            var errorDescription: String? { "propose failed" }
+        }
+
+        // Case 1: StaleRelayRepairProposal -> re-propose succeeds, authoritative list reload fails.
+        let model1 = RelaysViewModel()
+        let stub1 = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+        stub1.lists = relayLists(["wss://old.example"])
+        await model1.reload(using: stub1)
+        stub1.proposeHandler = { _, _ in makeApplicableProposal(proposalId: "prop-1") }
+        await model1.proposeRepair(scope: .all, using: stub1)
+        stub1.applyHandler = { _, _ in throw MarmotKitError.StaleRelayRepairProposal }
+        stub1.loadListsHandler = { _ in throw StaleReloadFailure() }
+
+        let applied1 = await model1.applyConfirmedRepair(using: stub1)
+        #expect(!applied1)
+        #expect(model1.listsStale)
+        #expect(model1.lists == nil)
+        #expect(model1.loadError == "Reload failed")
+        #expect(!model1.canAdd(to: .nip65))
+
+        // Case 2: StaleRelayRepairProposal -> re-propose fails, authoritative reload still runs
+        // and clears stale lists when it also fails.
+        let model2 = RelaysViewModel()
+        let stub2 = RelayHealthDataSourceStub(activeAccountRef: "acct-1")
+        stub2.lists = relayLists(["wss://old.example"])
+        await model2.reload(using: stub2)
+        var proposeCalls = 0
+        stub2.proposeHandler = { _, _ in
+            proposeCalls += 1
+            if proposeCalls == 1 { return makeApplicableProposal(proposalId: "prop-2") }
+            throw ReproposeFailure()
+        }
+        await model2.proposeRepair(scope: .all, using: stub2)
+        stub2.applyHandler = { _, _ in throw MarmotKitError.StaleRelayRepairProposal }
+        stub2.loadListsHandler = { _ in throw StaleReloadFailure() }
+
+        let applied2 = await model2.applyConfirmedRepair(using: stub2)
+        #expect(!applied2)
+        #expect(model2.listsStale)
+        #expect(model2.lists == nil)
+        #expect(model2.loadError == "Reload failed")
+        #expect(model2.repairProposal == nil)
     }
 
     @Test func olderSuspendedListReloadDoesNotOverwriteNewerExternalReload() async throws {
@@ -1330,6 +1426,7 @@ private final class RelayHealthDataSourceStub: RelaysViewModelDataSource {
     var healthToLoad: AccountRelayHealthFfi = makeHealth(warnings: [], highestSeverity: nil, activeHighestSeverity: nil)
 
     var loadListsHandler: ((String) async throws -> AccountRelayListsFfi)?
+    var classifyHandler: (([String]) async throws -> [RelayEndpointClassificationFfi])?
     var refreshHealthHandler: ((String) async throws -> AccountRelayHealthFfi)?
     var checkHandler: ((String) async throws -> AccountRelayHealthFfi)?
     var dismissHandler: ((String, RelayWarningKindFfi, String) async throws -> AccountRelayHealthFfi)?
@@ -1356,7 +1453,10 @@ private final class RelayHealthDataSourceStub: RelaysViewModelDataSource {
     }
 
     func classifyRelayEndpoints(_ endpoints: [String]) async throws -> [RelayEndpointClassificationFfi] {
-        endpoints.map {
+        if let classifyHandler {
+            return try await classifyHandler(endpoints)
+        }
+        return endpoints.map {
             RelayEndpointClassificationFfi(endpoint: $0, normalizedEndpoint: $0, policy: .allowed)
         }
     }

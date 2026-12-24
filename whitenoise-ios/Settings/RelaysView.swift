@@ -22,9 +22,9 @@ struct RelaysView: View {
         return RelayHealthPresentation.activeWarnings(from: health)
     }
 
-    private var dismissedWarnings: [RelayHealthPresentation.WarningItem] {
-        guard let health else { return [] }
-        return RelayHealthPresentation.dismissedWarnings(from: health)
+    private var dismissedWarningCount: Int {
+        guard let health else { return 0 }
+        return RelayHealthPresentation.dismissedWarningCount(from: health)
     }
 
     private var healthRows: [RelayHealthPresentation.RowPresentation] {
@@ -43,7 +43,7 @@ struct RelaysView: View {
         .localizedNavigationTitle("Relays")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.isSaving || model.listsStale {
+            if model.isSaving || (model.listsStale && model.loadError == nil) {
                 ProgressView().controlSize(.small)
             } else {
                 EditButton()
@@ -103,7 +103,7 @@ struct RelaysView: View {
     private var relayHealthSection: some View {
         if model.lists != nil {
             let active = activeWarnings
-            let dismissed = dismissedWarnings
+            let dismissedCount = dismissedWarningCount
             let fixFirst = !active.isEmpty
 
             Section {
@@ -171,7 +171,7 @@ struct RelaysView: View {
                 }
                 .padding(.vertical, 4)
 
-                if !dismissed.isEmpty {
+                if dismissedCount > 0 {
                     Button {
                         model.triggerClearDismissedWarnings(using: appState)
                     } label: {
@@ -179,7 +179,7 @@ struct RelaysView: View {
                             Label(
                                 L10n.plural(
                                     "Restore %lld Dismissed Warnings",
-                                    Int64(dismissed.count)
+                                    Int64(dismissedCount)
                                 ),
                                 systemImage: "arrow.uturn.backward.circle"
                             )
