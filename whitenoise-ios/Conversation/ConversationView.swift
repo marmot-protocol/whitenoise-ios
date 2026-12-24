@@ -1031,6 +1031,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
     let groupIdHex: String
     let remainingMediaDraftSlots: () -> Int
     let onCameraCapture: (CameraCapture) -> Void
+    let onBeginAttachmentPreparation: () -> () -> Void
     let onPhotoLibrarySelection: ([PhotoLibrarySelection]) -> Void
     let onApplyMediaSelection: (ComposerMediaSelection, Set<MediaDraftAttachment.ID>) -> Void
     let onAdmitSendOrWarn: () -> Bool
@@ -1084,6 +1085,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                 PhotoLibraryPickerView(
                     selectionLimit: remainingMediaDraftSlots(),
                     budget: PhotoLibrarySelection.remainingBudget(alongside: composer.mediaDrafts),
+                    onLoading: onBeginAttachmentPreparation,
                     onSelection: onPhotoLibrarySelection,
                     onError: { error in
                         appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
@@ -1909,6 +1911,7 @@ struct ConversationView: View {
                 groupIdHex: chat.groupIdHex,
                 remainingMediaDraftSlots: { remainingMediaDraftSlots },
                 onCameraCapture: addCameraCapture,
+                onBeginAttachmentPreparation: beginAttachmentPreparation,
                 onPhotoLibrarySelection: addPhotoLibrarySelections,
                 onApplyMediaSelection: applyComposerMediaSelection,
                 onAdmitSendOrWarn: admitSendOrWarn,

@@ -1523,13 +1523,17 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
     let selectionLimit: Int
     var budget = PhotoLibrarySelection.maxTotalSelectionBytes
     var filter: PHPickerFilter = .any(of: [.images, .videos])
+    /// The picker closes before its items load, and one in iCloud has to
+    /// download first. Called as loading starts; returns what to call once the
+    /// items were handed over or failed.
+    var onLoading: () -> () -> Void = { {} }
     let onSelection: ([PhotoLibrarySelection]) -> Void
     let onError: (Error) -> Void
     let onDismiss: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(budget: budget, onSelection: onSelection, onError: onError, onDismiss: onDismiss,
-                    analytics: appState.productAnalytics)
+        Coordinator(budget: budget, onLoading: onLoading, onSelection: onSelection, onError: onError,
+                    onDismiss: onDismiss, analytics: appState.productAnalytics)
     }
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
@@ -1550,12 +1554,14 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
         private let analyticsTicket: ProductAnalyticsRecorder.Ticket?
         private var didFinish = false
         private let budget: Int
+        private let onLoading: () -> () -> Void
         private let onSelection: ([PhotoLibrarySelection]) -> Void
         private let onError: (Error) -> Void
         private let onDismiss: () -> Void
 
         init(
             budget: Int,
+            onLoading: @escaping () -> () -> Void,
             onSelection: @escaping ([PhotoLibrarySelection]) -> Void,
             onError: @escaping (Error) -> Void,
             onDismiss: @escaping () -> Void,
@@ -1564,6 +1570,7 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
             self.analytics = analytics
             self.analyticsTicket = analytics.ticket()
             self.budget = budget
+            self.onLoading = onLoading
             self.onSelection = onSelection
             self.onError = onError
             self.onDismiss = onDismiss
@@ -1577,17 +1584,20 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
                 analytics.record(.attachment(.picker, .cancelled), ticket: analyticsTicket)
                 return
             }
+            load(results.map(\.itemProvider))
+        }
 
+        func load(_ providers: [NSItemProvider]) {
+            let finishLoading = onLoading()
             // Assets load one at a time through a file representation with a
             // size gate, and accepted bytes draw down a session budget — peak
             // memory is bounded by that budget, not by count × per-item cap.
             Task {
-                var selectionsByPickerIndex = [PhotoLibrarySelection?](repeating: nil, count: results.count)
+                var selectionsByPickerIndex = [PhotoLibrarySelection?](repeating: nil, count: providers.count)
                 var firstError: Error?
                 var remainingBudget = budget
 
-                for (index, result) in results.enumerated() {
-                    let provider = result.itemProvider
+                for (index, provider) in providers.enumerated() {
                     guard let typeIdentifier = Self.mediaTypeIdentifier(from: provider) else { continue }
                     let fileName = Self.fileName(
                         suggestedName: provider.suggestedName,
@@ -1624,6 +1634,7 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
                     } else {
                         self.onSelection(selections)
                     }
+                    finishLoading()
                 }
             }
         }

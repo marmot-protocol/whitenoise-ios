@@ -10,6 +10,44 @@ import Synchronization
 
 struct PhotoLibrarySelectionOrderingTests {
 
+    /// The picker closes before its items load, and one in iCloud downloads
+    /// first. Send waits on this count, so it can't leave a picked photo behind.
+    @MainActor
+    @Test(arguments: [true, false])
+    func pickedItemsCountAsLoadingUntilTheyArriveOrFail(isReadable: Bool) async throws {
+        let photo = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
+        try Data([1, 2, 3]).write(to: photo)
+        defer { try? FileManager.default.removeItem(at: photo) }
+        let downloaded = TestLatch()
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(for: .jpeg, visibility: .all) { completion in
+            Task {
+                try? await downloaded.wait()
+                completion(isReadable ? photo : nil, false, isReadable ? nil : CocoaError(.fileNoSuchFile))
+            }
+            return nil
+        }
+        var loadingCount = 0
+        var countsAtResult: [Int] = []
+        let coordinator = PhotoLibraryPickerView.Coordinator(
+            budget: PhotoLibrarySelection.maxTotalSelectionBytes,
+            onLoading: { loadingCount += 1; return { loadingCount -= 1 } },
+            onSelection: { _ in countsAtResult.append(loadingCount) },
+            onError: { _ in countsAtResult.append(loadingCount) },
+            onDismiss: {},
+            analytics: AppState.test().productAnalytics
+        )
+
+        coordinator.load([provider])
+        #expect(loadingCount == 1)
+
+        downloaded.signal()
+        try await eventually { loadingCount == 0 }
+        // Still counted at the hand-over, so there is no gap before the
+        // composer's own count of what it received.
+        #expect(countsAtResult == [1])
+    }
+
     @Test func compactingLoadedSelectionsPreservesPickerOrder() {
         let first = PhotoLibrarySelection(data: Data([1]), fileName: "first.jpg")
         let second = PhotoLibrarySelection(data: Data([2]), fileName: "second.jpg")
