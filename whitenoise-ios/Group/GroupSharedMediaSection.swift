@@ -11,7 +11,7 @@ nonisolated struct GroupSharedMediaItem: Identifiable, Equatable {
     var senderAccountIdHex: String? = nil
 
     var isVisual: Bool {
-        attachment.isImage || attachment.isVideo
+        attachment.isVisualGalleryMedia
     }
 }
 
@@ -577,7 +577,7 @@ struct GroupSharedMediaThumbnail: View {
 
     @MainActor
     private func load(demand: AttachmentDemand) async {
-        guard item.isImage else { return }
+        guard item.isImage, item.allowsAutomaticImageDecoding else { return }
         if demand != .retry, restoreCachedThumbnail() { return }
         let maxPixelSize = maxThumbnailPixelSize
         let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)

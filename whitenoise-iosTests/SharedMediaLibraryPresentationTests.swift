@@ -47,6 +47,8 @@ struct SharedMediaLibraryPresentationTests {
         #expect(SharedMediaLibraryPresentation.normalizedLink("(www.example.com/a).") == "https://www.example.com/a")
         #expect(SharedMediaLibraryPresentation.normalizedLink("[docs](www.example.com/docs)") == "https://www.example.com/docs")
         #expect(SharedMediaLibraryPresentation.normalizedLink("ftp://example.com") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("ws://relay.example.com") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("wss://relay.example.com/inbox") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("https://") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("www.") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("www..com") == nil)
@@ -457,6 +459,13 @@ extension SharedMediaLibraryPresentationTests {
         > https://quoted-fenced.example/ignored
         > ```
 
+        > ~~~
+        > https://unclosed-quoted-fence.example/ignored
+
+        https://after-quote-ended.example/visible
+
+        \\` https://escaped-ticks.example/visible \\` and `https://real-code-backslash.example\\`
+
         Check [Guide](https://outside-after.example/guide)
 
         ```
@@ -487,6 +496,8 @@ extension SharedMediaLibraryPresentationTests {
         #expect(links.map(\.urlString) == [
             "https://outside-before.example",
             "https://www.valid-after-tick.example/docs",
+            "https://after-quote-ended.example/visible",
+            "https://escaped-ticks.example/visible",
             "https://outside-after.example/guide",
         ])
 

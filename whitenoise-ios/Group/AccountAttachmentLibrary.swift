@@ -24,7 +24,7 @@ nonisolated struct AccountAttachmentItem: Identifiable, Equatable, Sendable {
     let attachment: MessageMediaAttachment
 
     var isVisual: Bool {
-        attachment.isImage || attachment.isVideo
+        attachment.isVisualGalleryMedia
     }
 
     var isAudio: Bool {
@@ -483,7 +483,6 @@ final class AccountAttachmentLibraryModel {
                     generation &+= 1
                     isLoading = false
                     inFlightQuery = nil
-                    pendingVersionRefreshNowSeconds = nil
                 }
                 return
             }
@@ -532,8 +531,9 @@ final class AccountAttachmentLibraryModel {
         inFlightQuery = query
         isLoading = true
         loadError = nil
+        var ownsLoadState = true
         defer {
-            if generation == requestGeneration {
+            if ownsLoadState, generation == requestGeneration {
                 isLoading = false
                 inFlightQuery = nil
             }
@@ -588,18 +588,15 @@ final class AccountAttachmentLibraryModel {
                 break
             }
         } catch is CancellationError {
-            if generation == requestGeneration {
-                pendingVersionRefreshNowSeconds = nil
-            }
             return
         } catch {
             guard generation == requestGeneration else { return }
-            pendingVersionRefreshNowSeconds = nil
             loadError = L10n.string("Couldn't load media and files.")
             return
         }
 
         guard generation == requestGeneration, scope == newScope else { return }
+        ownsLoadState = false
         isLoading = false
         inFlightQuery = nil
         if let pendingNowSeconds = pendingVersionRefreshNowSeconds {

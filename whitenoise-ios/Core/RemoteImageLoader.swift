@@ -98,8 +98,6 @@ nonisolated enum RemoteImageFetch {
         "image/png",
         "image/jpeg",
         "image/gif",
-        "image/heic",
-        "image/heif",
         "*/*;q=0.8",
     ].joined(separator: ",")
 

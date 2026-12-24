@@ -23,7 +23,7 @@ struct ChatsListView: View {
 
     private var canPresentDiagnostics: Bool {
         appState.diagnosticsConsent.canPresent(
-            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showMediaLibrary,
+            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showRelays && !showMediaLibrary,
             anotherSheetVisible: showNewChat || secondarySheetVisible || showBulkLeaveConfirmation
                 || appState.erasureState.shouldPresentRecovery(
                     runtimeReady: appState.canUseRuntimeForLocalForegroundWork
@@ -49,6 +49,7 @@ struct ChatsListView: View {
     @State private var showNewChat = false
     @State private var showSettings = false
     @State private var showDevices = false
+    @State private var showRelays = false
     @State private var showMediaLibrary = false
     @State private var mediaLibrarySelectedTarget: ChatNavigationTarget?
     /// Regular width: Settings' Share and Connect, shown in the detail column.
@@ -248,6 +249,9 @@ struct ChatsListView: View {
                         .navigationDestination(isPresented: $showDevices) {
                             LinkedDevicesView()
                         }
+                        .navigationDestination(isPresented: $showRelays) {
+                            RelaysView()
+                        }
                         .navigationDestination(isPresented: $showMediaLibrary) {
                             AccountMediaLibraryView(
                                 chatsViewModel: viewModel,
@@ -269,6 +273,7 @@ struct ChatsListView: View {
             endSelectionMode()
             // A conversation from the previous account must not stay in the detail column.
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
+            showRelays = false
             mediaLibrarySelectedTarget = nil
             readerPlaceBox.current = nil
         }
@@ -301,11 +306,17 @@ struct ChatsListView: View {
             // Closing Settings returns the selected chat to the detail column.
             if !isOpen {
                 showDevices = false
+                showRelays = false
                 showShareInDetail = false
                 reconcilePendingChatNavigation(unwindCommitted: true)
             }
         }
         .onChange(of: showDevices) { _, isOpen in
+            if !isOpen {
+                reconcilePendingChatNavigation(unwindCommitted: true)
+            }
+        }
+        .onChange(of: showRelays) { _, isOpen in
             if !isOpen {
                 reconcilePendingChatNavigation(unwindCommitted: true)
             }
@@ -495,7 +506,15 @@ struct ChatsListView: View {
                     hasVisibleChats: !visibleRows.isEmpty,
                     onOpenDevices: {
                         showMediaLibrary = false
+                        showRelays = false
                         showDevices = true
+                    },
+                    onOpenRelays: {
+                        showMediaLibrary = false
+                        showDevices = false
+                        showShareInDetail = false
+                        settingsDetailResetGeneration += 1
+                        showRelays = true
                     },
                     onShowChatSyncInfo: { showChatSyncInfo = true }
                 )
@@ -503,6 +522,7 @@ struct ChatsListView: View {
             .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
                 await appState.historyNotices.refresh(using: appState)
                 await appState.peerPqKeyAlerts.refresh(using: appState)
+                await appState.relayHealth.refresh(using: appState)
             }
             .animation(.smooth(duration: 0.2), value: appState.isConnectivityCatchUpInProgress)
             .background { keyboardShortcutButtons(rows: visibleRows) }
@@ -687,7 +707,7 @@ struct ChatsListView: View {
     private func consumePendingChat() {
         guard let request = currentPendingChatRequest else { return }
         let performance = appState.navigation.pendingChatPerformance
-        let hadNonEmptyStack = !path.isEmpty || showSettings || showDevices
+        let hadNonEmptyStack = !path.isEmpty || showSettings || showDevices || showRelays
 
         pendingChatTask?.cancel()
         pendingChatTask = nil
@@ -697,6 +717,7 @@ struct ChatsListView: View {
         showAddProfile = false
         showSettings = false
         showDevices = false
+        showRelays = false
         showMediaLibrary = false
         showChatSyncInfo = false
         exitSearch()
@@ -727,7 +748,7 @@ struct ChatsListView: View {
                 || secondarySheetVisible
                 || appState.navigation.incomingFileShare != nil,
             hasDiagnosticsPrompt: showDiagnosticsPrompt,
-            hasUnwindingNavigation: !path.isEmpty || showSettings || showDevices
+            hasUnwindingNavigation: !path.isEmpty || showSettings || showDevices || showRelays
         )
     }
 
@@ -862,6 +883,7 @@ struct ChatsListView: View {
     private func runAttachmentSearchAction(_ operation: @escaping @MainActor () async -> Void) {
         attachmentSearchActionTask?.cancel()
         attachmentSearchActionTask = Task {
+            guard !Task.isCancelled else { return }
             await operation()
         }
     }
@@ -983,6 +1005,7 @@ struct ChatsListView: View {
             Divider()
             Button {
                 showDevices = false
+                showRelays = false
                 showShareInDetail = false
                 mediaLibrarySelectedTarget = nil
                 showMediaLibrary = true
@@ -1078,6 +1101,8 @@ struct ChatsListView: View {
                 }
                 if attachmentSearchLayout.showsAttachmentSection {
                     attachmentSearchSection(viewModel: viewModel, layout: attachmentSearchLayout)
+                } else if attachmentSearchLayout.showsAttachmentContinuationFooter {
+                    attachmentSearchContinuationFooter(layout: attachmentSearchLayout)
                 }
                 if viewModel.windowSnapshot?.hasMoreAfter == true {
                     windowPageButton(.forward, viewModel: viewModel)
@@ -1677,6 +1702,48 @@ struct ChatsListView: View {
         }
     }
 
+    @ViewBuilder
+    private func attachmentSearchContinuationFooter(
+        layout: ChatListAttachmentSearchLayout
+    ) -> some View {
+        Section {
+            if layout.showsContinuationFooterLoadMore {
+                Text("No matching items in loaded history")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if layout.showsContinuationFooterRefresh {
+                Button {
+                    runAttachmentSearchAction {
+                        await attachmentSearchModel.load(using: appState, force: true)
+                    }
+                } label: {
+                    Label("New items available · Refresh", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .disabled(attachmentSearchModel.isLoading)
+            }
+            if layout.showsContinuationFooterLoadMore {
+                Button {
+                    runAttachmentSearchAction {
+                        await attachmentSearchModel.load(using: appState, nextPage: true)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if attachmentSearchModel.isLoading {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                        Text("Load more")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .disabled(attachmentSearchModel.isLoading)
+            }
+        }
+    }
+
     private func navigate(toAttachment item: AccountAttachmentItem) {
         let performance = appState.beginConversationOpenPerformance()
         viewModel?.retainDestination(groupIdHex: item.groupIdHex)
@@ -1737,6 +1804,7 @@ struct ChatsListView: View {
         exitSearch()
         // Replace rather than append: one selected chat, and the split detail shows it.
         showDevices = false
+        showRelays = false
         showMediaLibrary = false
         showShareInDetail = false
         path = [
@@ -1810,6 +1878,7 @@ struct ChatsListView: View {
     /// Regular width: Settings' Devices and Share and Connect open in the detail column.
     private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
         showMediaLibrary = false
+        showRelays = false
         settingsDetailResetGeneration += 1
         switch destination {
         case .shareAndConnect:
@@ -1830,6 +1899,7 @@ struct ChatsListView: View {
     private var splitDetailIdentity: ChatSplitDetailIdentity {
         ChatSplitSelection.detailIdentity(
             showDevices: showDevices,
+            showRelays: showRelays,
             showMediaLibrary: showMediaLibrary,
             showSettings: showSettings,
             showShareInDetail: showShareInDetail,
@@ -1845,6 +1915,8 @@ struct ChatsListView: View {
     @ViewBuilder private var splitDetail: some View {
         if showDevices {
             LinkedDevicesView()
+        } else if showRelays {
+            RelaysView()
         } else if showMediaLibrary {
             AccountMediaLibraryView(
                 chatsViewModel: viewModel,
@@ -2016,6 +2088,7 @@ struct ChatsListView: View {
             viewModel = ChatsListViewModel(appState: appState)
         }
         showMediaLibrary = false
+        showRelays = false
         showSettings = true
     }
 
@@ -2785,6 +2858,7 @@ private struct ChatsListTopBannersView: View {
     let isConnectivityCatchUpInProgress: Bool
     let hasVisibleChats: Bool
     let onOpenDevices: () -> Void
+    let onOpenRelays: () -> Void
     let onShowChatSyncInfo: () -> Void
 
     var body: some View {
@@ -2793,6 +2867,7 @@ private struct ChatsListTopBannersView: View {
             using: appState,
             hasVisibleChats: hasVisibleChats
         )
+        let relayCriticalBanner = appState.relayHealth.criticalBanner
         VStack(spacing: 0) {
             if isConnectivityCatchUpInProgress {
                 HStack(spacing: 8) {
@@ -2805,6 +2880,15 @@ private struct ChatsListTopBannersView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if let relayCriticalBanner {
+                RelayHealthCriticalBannerView(
+                    banner: relayCriticalBanner,
+                    onOpenRelays: onOpenRelays
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
             }
 
             // Account-wide notices; group-scoped ones show in their conversation.
@@ -2829,7 +2913,7 @@ private struct ChatsListTopBannersView: View {
                 .padding(.top, 6)
             }
 
-            if !notices.isEmpty || deviceBanner != nil {
+            if relayCriticalBanner != nil || !notices.isEmpty || deviceBanner != nil {
                 Color.clear
                     .frame(height: 6)
             }

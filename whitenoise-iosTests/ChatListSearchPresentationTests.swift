@@ -135,6 +135,7 @@ struct ChatListSearchPresentationTests {
         )
 
         #expect(!layout.showsAttachmentSection)
+        #expect(!layout.showsAttachmentContinuationFooter)
         #expect(layout.showsEmptyState)
         #expect(!layout.showsEmptyStateLoading)
         #expect(!layout.showsEmptyStateLoadMore)
@@ -177,8 +178,8 @@ struct ChatListSearchPresentationTests {
         #expect(!exhausted.showsEmptyStateLoadMore)
         #expect(exhausted.showsEmptyStateRefresh)
 
-        // Matching chats with no attachment hits must not render an empty Attachments section.
-        let matchingChatsOnly = ChatListAttachmentSearchLayout(
+        // Matching chats with no loaded attachment hits expose continuation/refresh footer without an empty Attachments section.
+        let matchingChatsWithRemainingHistory = ChatListAttachmentSearchLayout(
             isFiltering: true,
             hasChatRows: true,
             identifierResolution: .idle,
@@ -186,11 +187,29 @@ struct ChatListSearchPresentationTests {
             hasLoadedAnyAttachments: true,
             attachmentLoadError: nil,
             hasMoreAttachments: true,
+            hasNewAttachments: true,
+            isLoadingAttachments: false
+        )
+        #expect(!matchingChatsWithRemainingHistory.showsAttachmentSection)
+        #expect(!matchingChatsWithRemainingHistory.showsEmptyState)
+        #expect(matchingChatsWithRemainingHistory.showsAttachmentContinuationFooter)
+        #expect(matchingChatsWithRemainingHistory.showsContinuationFooterLoadMore)
+        #expect(matchingChatsWithRemainingHistory.showsContinuationFooterRefresh)
+
+        let matchingChatsExhausted = ChatListAttachmentSearchLayout(
+            isFiltering: true,
+            hasChatRows: true,
+            identifierResolution: .idle,
+            hasMatchingAttachments: false,
+            hasLoadedAnyAttachments: true,
+            attachmentLoadError: nil,
+            hasMoreAttachments: false,
             hasNewAttachments: false,
             isLoadingAttachments: false
         )
-        #expect(!matchingChatsOnly.showsAttachmentSection)
-        #expect(!matchingChatsOnly.showsEmptyState)
+        #expect(!matchingChatsExhausted.showsAttachmentSection)
+        #expect(!matchingChatsExhausted.showsAttachmentContinuationFooter)
+        #expect(!matchingChatsExhausted.showsEmptyState)
     }
 
     @Test func attachmentSectionSuppressesLoadMoreWhileErrorRetryIsShownAndShowsNonDestructiveRefresh() {

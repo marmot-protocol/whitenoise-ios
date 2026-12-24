@@ -341,6 +341,108 @@ struct AccountAttachmentLibraryTests {
         #expect(!restartModel.hasNewAttachments)
     }
 
+    @Test func deferredVersionRefreshDoesNotClobberConcurrentNextPageLoad() async throws {
+        let page0 = [makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "one.pdf", mediaType: "application/pdf", category: .file, timestamp: 300)]
+        let page1 = [makeEntry(groupID: "g1", messageID: "m2", slot: 0, fileName: "two.pdf", mediaType: "application/pdf", category: .file, timestamp: 200)]
+
+        let page1Entered = TestLatch()
+        let page1Release = TestLatch()
+        let versionEntered = TestLatch()
+        let versionRelease = TestLatch()
+        let page2Entered = TestLatch()
+        let page2Release = TestLatch()
+
+        let recorder = PageRecorder(
+            responses: [
+                .page(entries: page0, version: version(1), nextCursor: cursor("c1"), nextExpiry: nil),
+                .page(entries: page1, version: version(1), nextCursor: nil, nextExpiry: nil),
+            ],
+            versionReads: [version(2)],
+            versionComparator: { current, previous in
+                current == previous ? .unchanged : .additions
+            },
+            pagePauses: [
+                1: (page1Entered, page1Release),
+                2: (page2Entered, page2Release),
+            ],
+            pauseVersionRead: (versionEntered, versionRelease)
+        )
+        let model = AccountAttachmentLibraryModel(pageLimit: 1, maxFilteredPageHops: 0)
+        let scope = AccountAttachmentScope(account: "acc-1", accountID: "id-1", runtimeGeneration: 1)
+
+        // 1. Start page 1, queue a version refresh mid-load, then release page 1 into its deferred refreshVersion.
+        let page1Task = Task { @MainActor in
+            await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        }
+        try await page1Entered.wait()
+        await model.refreshVersion(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        page1Release.signal()
+        try await versionEntered.wait()
+
+        // 2. While older deferred refreshVersion is suspended, user taps Load more (reusing the same generation).
+        let page2Task = Task { @MainActor in
+            await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nextPage: true)
+        }
+        try await page2Entered.wait()
+
+        // 3. Complete the older deferred refreshVersion so page1Task's defer runs while page2Task is still in flight.
+        versionRelease.signal()
+        await page1Task.value
+        #expect(model.isLoading)
+        #expect(model.hasNewAttachments)
+
+        // 4. Release page 2; its query-ownership guard must remain valid and deliver page 2 cleanly.
+        page2Release.signal()
+        await page2Task.value
+
+        #expect(!model.isLoading)
+        #expect(model.loadError == nil)
+        #expect(model.items.map(\.messageIdHex) == ["m1", "m2"])
+        #expect(model.hasNewAttachments)
+    }
+
+    @Test func queuedVersionRefreshSurvivesFailedPagedLoadAndRunsAfterRetry() async throws {
+        let page0 = [makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "one.pdf", mediaType: "application/pdf", category: .file, timestamp: 300)]
+        let page1 = [makeEntry(groupID: "g1", messageID: "m2", slot: 0, fileName: "two.pdf", mediaType: "application/pdf", category: .file, timestamp: 200)]
+
+        let page2Entered = TestLatch()
+        let page2Release = TestLatch()
+        let recorder = PageRecorder(
+            responses: [
+                .page(entries: page0, version: version(1), nextCursor: cursor("c1"), nextExpiry: nil),
+                .invalidQuery,
+                .page(entries: page1, version: version(1), nextCursor: nil, nextExpiry: nil),
+            ],
+            versionReads: [version(2)],
+            versionComparator: { current, previous in
+                current == previous ? .unchanged : .additions
+            },
+            pagePauses: [2: (page2Entered, page2Release)]
+        )
+        let model = AccountAttachmentLibraryModel(pageLimit: 1, maxFilteredPageHops: 0)
+        let scope = AccountAttachmentScope(account: "acc-1", accountID: "id-1", runtimeGeneration: 1)
+
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        #expect(model.items.map(\.messageIdHex) == ["m1"])
+
+        // Queue a version refresh during a page-2 continuation that subsequently fails.
+        let failedPage2 = Task { @MainActor in
+            await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nextPage: true)
+        }
+        try await page2Entered.wait()
+        await model.refreshVersion(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client })
+        page2Release.signal()
+        await failedPage2.value
+        #expect(model.loadError != nil)
+        #expect(!model.hasNewAttachments)
+
+        // Retrying page 2 succeeds from cursor "c1" and drains the retained version refresh.
+        await model.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { recorder.client }, nextPage: true)
+        #expect(model.loadError == nil)
+        #expect(model.items.map(\.messageIdHex) == ["m1", "m2"])
+        #expect(model.hasNewAttachments)
+    }
+
     @Test func rapidQueryChangesFilterSynchronouslyAndCancellationOrSuspensionClearsInFlightState() async throws {
         let page0 = [
             makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "alpha.pdf", mediaType: "application/pdf", category: .file, timestamp: 300),
@@ -396,6 +498,54 @@ struct AccountAttachmentLibraryTests {
         #expect(model.searchText.isEmpty)
         #expect(model.allowedGroupIds == nil)
         #expect(model.items.isEmpty)
+    }
+
+    @Test func receivedRestrictedImageFormatsClassifyAsFilesRatherThanVisualMedia() {
+        let jpeg = makeEntry(
+            groupID: "group-a",
+            messageID: "m-jpeg",
+            slot: 0,
+            fileName: "ok.jpg",
+            mediaType: "image/jpeg",
+            category: .image,
+            timestamp: 400
+        )
+        let heic = makeEntry(
+            groupID: "group-a",
+            messageID: "m-heic",
+            slot: 0,
+            fileName: "IMG_0001.HEIC",
+            mediaType: "image/heic",
+            category: .image,
+            timestamp: 300
+        )
+        let heif = makeEntry(
+            groupID: "group-a",
+            messageID: "m-heif",
+            slot: 0,
+            fileName: "photo.heif",
+            mediaType: "image/heif",
+            category: .image,
+            timestamp: 200
+        )
+        let avif = makeEntry(
+            groupID: "group-a",
+            messageID: "m-avif",
+            slot: 0,
+            fileName: "photo.avif",
+            mediaType: "image/avif",
+            category: .image,
+            timestamp: 100
+        )
+        let items = AccountAttachmentLibraryPresentation.items(from: [jpeg, heic, heif, avif])
+        for item in items where item.messageIdHex != "m-jpeg" {
+            #expect(!item.isVisual)
+            #expect(item.isFile)
+            #expect(item.category == .files)
+            #expect(!item.groupSharedMediaItem.isVisual)
+        }
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .media, searchText: "").map(\.messageIdHex) == ["m-jpeg"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .files, searchText: "").map(\.messageIdHex) == ["m-heic", "m-heif", "m-avif"])
     }
 
     @Test func paginatesAcrossMultiplePagesAndRespectsBoundedFilteredHops() async {
@@ -747,7 +897,8 @@ private final class PageRecorder: Sendable {
     private struct State: Sendable {
         var responses: [AccountAttachmentHistoryClient.PageRead]
         var versionReads: [AccountAttachmentHistoryClient.VersionBox]
-        var didPause = false
+        var pausedPages: Set<Int> = []
+        var didPauseVersionRead = false
         var pageReadCount = 0
         var recordedCursors: [String?] = []
         var recordedQueries: [AccountAttachmentQueryFfi] = []
@@ -755,8 +906,8 @@ private final class PageRecorder: Sendable {
 
     private let state: Mutex<State>
     private let versionComparator: @Sendable (Int, Int) -> AttachmentHistoryChangeFfi
-    private let pausePageNumber: Int?
-    private let pauseLatches: (entered: TestLatch, release: TestLatch)?
+    private let pagePauses: [Int: (entered: TestLatch, release: TestLatch)]
+    private let pauseVersionRead: (entered: TestLatch, release: TestLatch)?
 
     var pageReadCount: Int { state.withLock { $0.pageReadCount } }
     var recordedCursors: [String?] { state.withLock { $0.recordedCursors } }
@@ -770,17 +921,20 @@ private final class PageRecorder: Sendable {
         },
         pauseFirstPage: (entered: TestLatch, release: TestLatch)? = nil,
         pausePageNumber: Int? = nil,
-        pauseLatches: (entered: TestLatch, release: TestLatch)? = nil
+        pauseLatches: (entered: TestLatch, release: TestLatch)? = nil,
+        pagePauses: [Int: (entered: TestLatch, release: TestLatch)] = [:],
+        pauseVersionRead: (entered: TestLatch, release: TestLatch)? = nil
     ) {
         self.state = Mutex(State(responses: responses, versionReads: versionReads))
         self.versionComparator = versionComparator
+        var resolvedPauses = pagePauses
         if let pauseFirstPage {
-            self.pausePageNumber = 1
-            self.pauseLatches = pauseFirstPage
-        } else {
-            self.pausePageNumber = pausePageNumber
-            self.pauseLatches = pauseLatches
+            resolvedPauses[1] = pauseFirstPage
+        } else if let pausePageNumber, let pauseLatches {
+            resolvedPauses[pausePageNumber] = pauseLatches
         }
+        self.pagePauses = resolvedPauses
+        self.pauseVersionRead = pauseVersionRead
     }
 
     var client: AccountAttachmentHistoryClient {
@@ -794,11 +948,8 @@ private final class PageRecorder: Sendable {
                     state.recordedCursors.append(cursorBox?.raw as? String)
                     state.recordedQueries.append(query)
                     let next = state.responses.isEmpty ? .invalidQuery : state.responses.removeFirst()
-                    if !state.didPause,
-                       let targetPage = self.pausePageNumber,
-                       state.pageReadCount == targetPage,
-                       let pause = self.pauseLatches {
-                        state.didPause = true
+                    if let pause = self.pagePauses[state.pageReadCount],
+                       state.pausedPages.insert(state.pageReadCount).inserted {
                         return (next, pause)
                     }
                     return (next, nil)
@@ -810,9 +961,22 @@ private final class PageRecorder: Sendable {
                 return response
             },
             readVersion: { _ in
-                self.state.withLock { state in
-                    state.versionReads.isEmpty ? version(1) : state.versionReads.removeFirst()
+                let (nextVersion, shouldPause): (
+                    AccountAttachmentHistoryClient.VersionBox,
+                    (entered: TestLatch, release: TestLatch)?
+                ) = self.state.withLock { state in
+                    let next = state.versionReads.isEmpty ? version(1) : state.versionReads.removeFirst()
+                    if !state.didPauseVersionRead, let pause = self.pauseVersionRead {
+                        state.didPauseVersionRead = true
+                        return (next, pause)
+                    }
+                    return (next, nil)
                 }
+                if let shouldPause {
+                    shouldPause.entered.signal()
+                    try await shouldPause.release.wait()
+                }
+                return nextVersion
             },
             compareVersion: { current, previous in
                 guard let curr = current.raw as? Int, let prev = previous.raw as? Int else {

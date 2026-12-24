@@ -314,12 +314,25 @@ nonisolated enum SharedMediaLibraryPresentation {
     /// so plain-text fallback extraction for truncated Markdown never lifts
     /// URLs out of code.
     private static func stripMarkdownCode(from content: String) -> String {
-        let bounded = content.count > maxFallbackScanCharacters
-            ? String(content.prefix(maxFallbackScanCharacters))
-            : content
+        let bounded: String
+        if let limitIndex = content.index(
+            content.startIndex,
+            offsetBy: maxFallbackScanCharacters,
+            limitedBy: content.endIndex
+        ), limitIndex < content.endIndex {
+            // Avoid slicing a URL mid-token when truncating oversized plaintext.
+            let prefix = content[..<limitIndex]
+            if let boundary = prefix.lastIndex(where: { $0.isWhitespace || $0.isNewline }) {
+                bounded = String(prefix[..<boundary])
+            } else {
+                bounded = String(prefix)
+            }
+        } else {
+            bounded = content
+        }
         guard bounded.contains("`") || bounded.contains("~") else { return bounded }
 
-        var openFence: (char: Character, length: Int)?
+        var openFence: (char: Character, length: Int, quoteDepth: Int)?
         var paragraphs: [String] = []
         var currentParagraph: [Substring] = []
 
@@ -331,18 +344,22 @@ nonisolated enum SharedMediaLibraryPresentation {
 
         for rawLine in bounded.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = rawLine.last == "\r" ? rawLine.dropLast() : rawLine
-            let trimmedForFence = stripFencePrefix(line)
+            let prefix = stripFencePrefix(line)
 
             if let fence = openFence {
-                if isClosingFence(trimmedForFence, char: fence.char, minLength: fence.length) {
+                if fence.quoteDepth > 0 && prefix.quoteDepth < fence.quoteDepth {
                     openFence = nil
+                } else {
+                    if isClosingFence(prefix.slice, char: fence.char, minLength: fence.length) {
+                        openFence = nil
+                    }
+                    continue
                 }
-                continue
             }
 
-            if let opening = openingFence(in: trimmedForFence) {
+            if let opening = openingFence(in: prefix.slice) {
                 flushParagraph()
-                openFence = opening
+                openFence = (opening.char, opening.length, prefix.quoteDepth)
                 continue
             }
 
@@ -359,8 +376,9 @@ nonisolated enum SharedMediaLibraryPresentation {
 
     /// Skips optional CommonMark blockquote markers and up to 3 leading spaces
     /// before checking for a code fence delimiter.
-    private static func stripFencePrefix(_ line: Substring) -> Substring {
+    private static func stripFencePrefix(_ line: Substring) -> (slice: Substring, quoteDepth: Int) {
         var index = line.startIndex
+        var quoteDepth = 0
         while index < line.endIndex {
             var cursor = index
             var spaces = 0
@@ -369,16 +387,17 @@ nonisolated enum SharedMediaLibraryPresentation {
                 spaces += 1
             }
             if cursor < line.endIndex, line[cursor] == ">" {
+                quoteDepth += 1
                 cursor = line.index(after: cursor)
                 if cursor < line.endIndex, line[cursor] == " " {
                     cursor = line.index(after: cursor)
                 }
                 index = cursor
             } else {
-                return line[cursor...]
+                return (line[cursor...], quoteDepth)
             }
         }
-        return line[index...]
+        return (line[index...], quoteDepth)
     }
 
     private static func openingFence(in slice: Substring) -> (char: Character, length: Int)? {
@@ -409,20 +428,30 @@ nonisolated enum SharedMediaLibraryPresentation {
 
     private static func stripInlineCodeSpans(in paragraph: String) -> String {
         guard paragraph.contains("`") else { return paragraph }
-        var runs: [(start: String.Index, end: String.Index, length: Int)] = []
+        var runs: [(start: String.Index, end: String.Index, length: Int, canOpen: Bool)] = []
         var positionsByLength: [Int: [Int]] = [:]
 
         var index = paragraph.startIndex
         while index < paragraph.endIndex {
             if paragraph[index] == "`" {
                 let start = index
+                var backslashes = 0
+                var lookback = start
+                while lookback > paragraph.startIndex {
+                    lookback = paragraph.index(before: lookback)
+                    if paragraph[lookback] == "\\" {
+                        backslashes += 1
+                    } else {
+                        break
+                    }
+                }
                 var length = 0
                 while index < paragraph.endIndex, paragraph[index] == "`" {
                     index = paragraph.index(after: index)
                     length += 1
                 }
                 let runIndex = runs.count
-                runs.append((start: start, end: index, length: length))
+                runs.append((start: start, end: index, length: length, canOpen: backslashes.isMultiple(of: 2)))
                 positionsByLength[length, default: []].append(runIndex)
             } else {
                 index = paragraph.index(after: index)
@@ -438,6 +467,10 @@ nonisolated enum SharedMediaLibraryPresentation {
         var runIndex = 0
 
         while runIndex < runs.count {
+            guard runs[runIndex].canOpen else {
+                runIndex += 1
+                continue
+            }
             let length = runs[runIndex].length
             let positions = positionsByLength[length] ?? []
             var positionCursor = cursorByLength[length, default: 0]

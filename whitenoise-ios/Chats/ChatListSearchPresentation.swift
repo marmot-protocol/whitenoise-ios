@@ -46,6 +46,9 @@ final class ChatListSearchPresentation {
 /// history remains) instead of rendering an empty Attachments section.
 nonisolated struct ChatListAttachmentSearchLayout: Equatable {
     let showsAttachmentSection: Bool
+    let showsAttachmentContinuationFooter: Bool
+    let showsContinuationFooterRefresh: Bool
+    let showsContinuationFooterLoadMore: Bool
     let showsEmptyState: Bool
     let showsEmptyStateLoading: Bool
     let showsEmptyStateUnsearchedHistoryCopy: Bool
@@ -76,6 +79,9 @@ nonisolated struct ChatListAttachmentSearchLayout: Equatable {
     ) {
         guard isFiltering else {
             self.showsAttachmentSection = false
+            self.showsAttachmentContinuationFooter = false
+            self.showsContinuationFooterRefresh = false
+            self.showsContinuationFooterLoadMore = false
             self.showsEmptyState = !hasChatRows
             self.showsEmptyStateLoading = false
             self.showsEmptyStateUnsearchedHistoryCopy = false
@@ -88,6 +94,9 @@ nonisolated struct ChatListAttachmentSearchLayout: Equatable {
 
         if Self.isActiveIdentifierLookup(identifierResolution) {
             self.showsAttachmentSection = false
+            self.showsAttachmentContinuationFooter = false
+            self.showsContinuationFooterRefresh = false
+            self.showsContinuationFooterLoadMore = false
             self.showsEmptyState = !hasChatRows
             self.showsEmptyStateLoading = false
             self.showsEmptyStateUnsearchedHistoryCopy = false
@@ -100,6 +109,10 @@ nonisolated struct ChatListAttachmentSearchLayout: Equatable {
 
         let hasSectionContent = hasMatchingAttachments || attachmentLoadError != nil
         self.showsAttachmentSection = hasSectionContent
+        let showsFooter = hasChatRows && !hasSectionContent && (hasMoreAttachments || hasNewAttachments)
+        self.showsAttachmentContinuationFooter = showsFooter
+        self.showsContinuationFooterRefresh = showsFooter && hasNewAttachments
+        self.showsContinuationFooterLoadMore = showsFooter && hasMoreAttachments
         self.showsEmptyState = !hasChatRows && !hasSectionContent
         self.showsEmptyStateLoading = showsEmptyState && isLoadingAttachments && !hasLoadedAnyAttachments
         self.showsEmptyStateUnsearchedHistoryCopy = showsEmptyState && !showsEmptyStateLoading && hasMoreAttachments
