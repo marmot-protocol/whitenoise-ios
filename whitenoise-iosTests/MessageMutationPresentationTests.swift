@@ -107,7 +107,7 @@ struct MessageMutationPolicyTests {
         appState.activeAccountRef = "first"
         let chat = ConversationViewModel(appState: appState, group: group(name: "Chat"))
         func destinations(switchingTo account: String?) async throws -> [String] {
-            try await chat.forwardDestinations(chats: { appState, accountRef in
+            try await chat.forwarding.destinations(chats: { appState, accountRef in
                 if let account { appState.activeAccountRef = account }
                 return [presentedRow(chatListRow(groupIdHex: "of-\(accountRef)", title: "Chat"))]
             }).map(\.id)

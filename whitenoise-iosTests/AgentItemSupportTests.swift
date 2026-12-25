@@ -4,7 +4,7 @@ import Testing
 @testable import whitenoise_ios
 @testable import MarmotKit
 
-/// A chat with agents that exists only as rows, wired as `ConversationViewModel` wires it.
+/// A chat with agents that exists only as rows.
 @MainActor
 private struct AgentChat {
     let store: TimelineStore
@@ -18,7 +18,6 @@ private struct AgentChat {
             chat: .init(groupIdHex: { groupIdHex }, memberCount: { 3 }, displayName: { $0 }),
             calls: calls
         )
-        store.onAgentProjectionUpdated = { [weak agents] in agents?.reconcileInteractions() }
     }
 }
 
@@ -3060,7 +3059,7 @@ struct AgentItemSupportTests {
 
         let appState = AppState.test()
         let chat = AgentChat(groupIdHex: groupId, appState: appState)
-        chat.agents.observeProjections(accountRef: accountId)
+        chat.agents.start(accountRef: accountId)
 
         let sessionV1 = timelineRecord(
             messageIdHex: sessionId,
@@ -3229,7 +3228,7 @@ struct AgentItemSupportTests {
         // 3. Author deletion of the off-window session through the live subject evicts it.
         var deletedSessionOffWindow = sessionV4OffWindow
         deletedSessionOffWindow.deleted = true
-        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+        let deletion = RuntimeProjectionUpdateFfi(
             accountIdHex: accountId,
             accountLabel: "Test",
             update: TimelineProjectionUpdateFfi(
@@ -3239,7 +3238,13 @@ struct AgentItemSupportTests {
                 chatListRow: nil,
                 chatListTrigger: .lastMessageDeleted
             )
-        ))
+        )
+        // A closed chat doesn't follow its agents; a reopened one does.
+        chat.agents.stop()
+        appState.attachmentProjectionUpdates.send(deletion)
+        #expect(!chat.agents.latestSessions.isEmpty)
+        chat.agents.start(accountRef: accountId)
+        appState.attachmentProjectionUpdates.send(deletion)
         #expect(chat.agents.latestSessions.isEmpty)
     }
 

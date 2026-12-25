@@ -37,7 +37,7 @@ struct ForwardMessageSheet: View {
     ) {
         self.destinationProvider = destinationProvider
         self.submit = { groupIds in
-            await viewModel.forwardMessage(message, to: groupIds)
+            await viewModel.forwarding.forward([message], to: groupIds)
         }
     }
 
@@ -49,7 +49,7 @@ struct ForwardMessageSheet: View {
         let messages = Array(messages.prefix(MessageSelectionPolicy.maximumForwardCount))
         self.destinationProvider = destinationProvider
         self.submit = { groupIds in
-            await viewModel.forwardMessages(messages, to: groupIds)
+            await viewModel.forwarding.forward(messages, to: groupIds)
         }
     }
 
@@ -65,7 +65,7 @@ struct ForwardMessageSheet: View {
             self.sourceIsAvailable = { try await verifySource(media) }
         }
         self.submit = { groupIds in
-            await viewModel.forwardMedia(media, data: data, to: groupIds)
+            await viewModel.forwarding.forward(media, data: data, to: groupIds)
         }
     }
 

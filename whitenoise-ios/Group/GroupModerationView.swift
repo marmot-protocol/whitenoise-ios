@@ -86,8 +86,8 @@ struct ReportMessageSheet: View {
     @State private var committedToDeveloper: Bool?
     @State private var operation: Task<Void, Never>?
 
-    private var reportsToGroup: Bool { conversation.canReportToGroup(message) }
-    private var canReportToDeveloper: Bool { conversation.canReportToDeveloper(message) }
+    private var reportsToGroup: Bool { conversation.moderation.canReportToGroup(message) }
+    private var canReportToDeveloper: Bool { conversation.moderation.canReportToDeveloper(message) }
     private var reportsToDeveloper: Bool {
         canReportToDeveloper && (sendsToDeveloper || !reportsToGroup)
     }
@@ -254,7 +254,7 @@ final class GroupModerationModel {
 
     func load(conversation: ConversationViewModel, appState: AppState, more: Bool = false) async {
         guard !acting else { return }
-        guard conversation.canModerateReports, let account = appState.activeAccountRef else {
+        guard conversation.moderation.canModerateReports, let account = appState.activeAccountRef else {
             entries = []
             return
         }
@@ -285,7 +285,7 @@ final class GroupModerationModel {
             }
             try Task.checkCancellation()
             guard requestID == request, appState.activeAccountRef == account,
-                  appState.runtimeGeneration == generation, conversation.canModerateReports else { return }
+                  appState.runtimeGeneration == generation, conversation.moderation.canModerateReports else { return }
             for report in page.reports where report.dismissed { pendingActions[report.reportIdHex] = nil }
             for row in rows where row.message?.deleted == true { pendingActions[row.id] = nil }
             let existing = more ? entries : []
@@ -301,7 +301,7 @@ final class GroupModerationModel {
     }
 
     func act(on entry: Entry, deleting: Bool, conversation: ConversationViewModel, appState: AppState) async {
-        guard !acting, pendingActions[entry.id] == nil, conversation.canModerateReports, let account = appState.activeAccountRef else { return }
+        guard !acting, pendingActions[entry.id] == nil, conversation.moderation.canModerateReports, let account = appState.activeAccountRef else { return }
         let generation = appState.runtimeGeneration
         requestID = UUID()
         loading = false
@@ -367,11 +367,11 @@ struct GroupModerationView: View {
             playbackFileURL: { try await conversation.playbackFileURL(for: $0) },
             openHandoff: { try await conversation.openHandoff(for: $0, control: $1) },
             canShareDocument: { media, target in
-                guard let scope, let target, AttachmentHandoffSource(media).matches(target), conversation.canModerateReports else { return false }
+                guard let scope, let target, AttachmentHandoffSource(media).matches(target), conversation.moderation.canModerateReports else { return false }
                 let client = try scope.currentClient(in: appState)
                 let message = try await client.reportedMessage(accountRef: scope.account, groupID: scope.group, messageID: entry.report.messageIdHex)
                 guard let message, !message.deleted,
-                      try await scope.stillRetains(target, in: appState), conversation.canModerateReports,
+                      try await scope.stillRetains(target, in: appState), conversation.moderation.canModerateReports,
                       model.entries.contains(where: { $0.id == entry.id && $0.mediaItems.contains { $0.isSameDocumentSource(as: media, leasedTarget: target) } })
                 else { return false }
                 return GroupModerationModel.mediaItems(for: message, reportIdHex: entry.id).contains { $0.isSameDocumentSource(as: media, leasedTarget: target) }
@@ -380,12 +380,12 @@ struct GroupModerationView: View {
     }
 
     private var refreshKey: String {
-        "\(projectionRevision.uuidString):\(appState.activeAccountRef ?? ""):\(appState.runtimeGeneration):\(conversation.canModerateReports)"
+        "\(projectionRevision.uuidString):\(appState.activeAccountRef ?? ""):\(appState.runtimeGeneration):\(conversation.moderation.canModerateReports)"
     }
 
     var body: some View {
         List {
-            if !conversation.canModerateReports {
+            if !conversation.moderation.canModerateReports {
                 Text("Only active group admins can review reports.")
             } else {
                 if let status = model.status { Section { Text(status).foregroundStyle(.secondary) } }

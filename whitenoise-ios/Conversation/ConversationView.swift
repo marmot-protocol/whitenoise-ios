@@ -1697,7 +1697,7 @@ struct ConversationView: View {
                     ForwardMessageSheet(
                         message: target.record,
                         viewModel: viewModel,
-                        destinationProvider: { try await viewModel.forwardDestinations() }
+                        destinationProvider: { try await viewModel.forwarding.destinations() }
                     )
                         .appAppearance()
                 }
@@ -1707,7 +1707,7 @@ struct ConversationView: View {
                     ForwardMessageSheet(
                         messages: target.records,
                         viewModel: viewModel,
-                        destinationProvider: { try await viewModel.forwardDestinations() }
+                        destinationProvider: { try await viewModel.forwarding.destinations() }
                     )
                     .appAppearance()
                 }
@@ -1770,15 +1770,15 @@ struct ConversationView: View {
                 presenting: deleteTarget
             ) { target in
                 if let viewModel {
-                    let capability = viewModel.deleteCapability(for: target.record)
+                    let capability = viewModel.moderation.deleteCapability(for: target.record)
                     if capability.canDeleteForMe {
                         Button(L10n.string("Delete for me"), role: .destructive) {
-                            Task { _ = await viewModel.deleteMessageForMe(target.record) }
+                            Task { _ = await viewModel.moderation.deleteForMe(target.record) }
                         }
                     }
                     if capability.canDeleteForEveryone {
                         Button(L10n.string("Delete for everyone"), role: .destructive) {
-                            Task { await viewModel.deleteMessageForEveryone(target.record) }
+                            Task { await viewModel.moderation.deleteForEveryone(target.record) }
                         }
                     }
                 }
@@ -2203,7 +2203,7 @@ struct ConversationView: View {
             allDeletable: records.allSatisfy {
                 // Same per-message rules as the single-message menu: admins
                 // can delete others' messages, members only their own.
-                viewModel.deleteCapability(for: $0).canDeleteForEveryone
+                viewModel.moderation.deleteCapability(for: $0).canDeleteForEveryone
                     && !viewModel.isDeleted($0.messageIdHex)
             }
         )
@@ -5640,7 +5640,7 @@ struct ConversationView: View {
             allDeletable: records.allSatisfy {
                 // Must stay in lockstep with the selection bar's gate — a
                 // divergence turns an enabled Delete into a silent no-op.
-                viewModel.deleteCapability(for: $0).canDeleteForEveryone
+                viewModel.moderation.deleteCapability(for: $0).canDeleteForEveryone
                     && !viewModel.isDeleted($0.messageIdHex)
             }
         ) else { return }
@@ -5650,7 +5650,7 @@ struct ConversationView: View {
         Task { @MainActor in
             for record in records {
                 guard !Task.isCancelled else { break }
-                _ = await viewModel.deleteMessageForEveryone(record)
+                _ = await viewModel.moderation.deleteForEveryone(record)
             }
             guard batchDeleteOperationID == operationID else { return }
             batchDeleteOperationID = nil
@@ -5663,7 +5663,7 @@ struct ConversationView: View {
         for record: AppMessageRecordFfi,
         viewModel: ConversationViewModel
     ) -> some View {
-        let capability = viewModel.deleteCapability(for: record)
+        let capability = viewModel.moderation.deleteCapability(for: record)
         switch MessageDeletePresentation.supportingCopy(
             capability: capability,
             isMine: viewModel.isMessageMine(record)
@@ -6126,8 +6126,8 @@ struct ConversationView: View {
                 myAccountId: viewModel.myAccountId
             ),
             canViewEditHistory: viewModel.hasEditHistory(record.messageIdHex),
-            canDelete: viewModel.deleteCapability(for: record).canDelete,
-            canReport: viewModel.canReport(record),
+            canDelete: viewModel.moderation.deleteCapability(for: record).canDelete,
+            canReport: viewModel.moderation.canReport(record),
             canBlock: canBlockAuthor(of: record, viewModel: viewModel),
             canViewVotes: canViewPollVotes(for: record, viewModel: viewModel),
             canOpenGIF: canOpenGIF, speechActionCount: speechActions(for: record, in: viewModel).count
@@ -6135,7 +6135,7 @@ struct ConversationView: View {
     }
 
     private func canBlockAuthor(of record: AppMessageRecordFfi, viewModel: ConversationViewModel) -> Bool {
-        viewModel.canBlockAuthor(of: record)
+        viewModel.moderation.canBlockAuthor(of: record)
             && MessageActionsReconnect.offersBlock(
                 canMutate: blockedUsers.canMutate, isLoaded: blockedUsers.isLoaded,
                 hasPendingChange: blockedUsers.isSaving || blockedUsers.uncertainIntent != nil
@@ -6187,7 +6187,7 @@ struct ConversationView: View {
     }
 
     private func forwardingContext(for viewModel: ConversationViewModel) -> MediaForwardingContext {
-        MediaForwardingContext(viewModel: viewModel) { try await viewModel.forwardDestinations() }
+        MediaForwardingContext(viewModel: viewModel) { try await viewModel.forwarding.destinations() }
     }
 
     private var currentVoicePlaybackScope: VoicePlaybackScope {
@@ -6386,8 +6386,8 @@ struct ConversationView: View {
                 myAccountId: viewModel.myAccountId
             ),
             canViewEditHistory: viewModel.hasEditHistory(record.messageIdHex),
-            canDelete: viewModel.deleteCapability(for: record).canDelete,
-            canReport: viewModel.canReport(record),
+            canDelete: viewModel.moderation.deleteCapability(for: record).canDelete,
+            canReport: viewModel.moderation.canReport(record),
             canBlock: canBlockAuthor(of: record, viewModel: viewModel),
             canViewVotes: canViewPollVotes(for: record, viewModel: viewModel),
             onOpenGIF: onOpenGIF,

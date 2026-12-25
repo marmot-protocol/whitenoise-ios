@@ -128,7 +128,7 @@ struct GroupDetailsView: View {
                 )
                 relaysSection
             }
-            if viewModel.canModerateReports {
+            if viewModel.moderation.canModerateReports {
                 Section {
                     NavigationLink {
                         GroupModerationView(conversation: viewModel)
@@ -293,7 +293,7 @@ struct GroupDetailsView: View {
                 onLoadMedia: mediaLoader,
                 forwardingContext: MediaForwardingContext(
                     viewModel: viewModel,
-                    destinationProvider: { try await viewModel.forwardDestinations() }
+                    destinationProvider: { try await viewModel.forwarding.destinations() }
                 ),
                 onGoToMessage: { messageIdHex in
                     appState.presentChat(

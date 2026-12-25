@@ -36,6 +36,7 @@ final class ConversationAgents {
         self.timelineStore = timelineStore
         self.chat = chat
         self.calls = calls
+        timelineStore.onAgentProjectionUpdated = { [weak self] in self?.reconcileInteractions() }
     }
 
     isolated deinit {
@@ -202,7 +203,7 @@ final class ConversationAgents {
     /// stream for this conversation so bursts of edits/deletions targeting
     /// off-window `session` and liveness `notice(kind: "status")` items
     /// (heartbeats, model/context updates, settlements) are never dropped.
-    func observeProjections(accountRef: String) {
+    private func observeProjections(accountRef: String) {
         guard let appState else { return }
         let groupIdHex = chat.groupIdHex()
         projectionCancellable?.cancel()
@@ -222,7 +223,7 @@ final class ConversationAgents {
     /// Hydrates MDK's already-folded `session` and liveness `notice(kind: "status")`
     /// records from durable storage so header/sheet controls remain populated even
     /// when their first events sit thousands of messages outside the active window.
-    func hydrateState(accountRef: String) {
+    private func hydrateState(accountRef: String) {
         guard let appState else { return }
         let groupIdHex = chat.groupIdHex()
         let calls = calls

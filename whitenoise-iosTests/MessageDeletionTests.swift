@@ -119,19 +119,19 @@ struct MessageDeletionTests {
         viewModel.show(page)
 
         // Own message in a named group: both scopes.
-        let mineCapability = viewModel.deleteCapability(for: mine)
+        let mineCapability = viewModel.moderation.deleteCapability(for: mine)
         #expect(mineCapability.canDeleteForMe)
         #expect(mineCapability.canDeleteForEveryone)
 
         // Another member's message, while self is admin: moderation scope.
-        let theirsCapability = viewModel.deleteCapability(for: theirs)
+        let theirsCapability = viewModel.moderation.deleteCapability(for: theirs)
         #expect(theirsCapability.canDeleteForMe)
         #expect(theirsCapability.canDeleteForEveryone)
-        #expect(viewModel.canModerateReports)
-        #expect(viewModel.canReport(theirs))
+        #expect(viewModel.moderation.canModerateReports)
+        #expect(viewModel.moderation.canReport(theirs))
         appState.activeAccountRef = "replacement-account"
-        #expect(!viewModel.canModerateReports)
-        #expect(!viewModel.canReport(theirs))
+        #expect(!viewModel.moderation.canModerateReports)
+        #expect(!viewModel.moderation.canReport(theirs))
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -225,16 +225,16 @@ struct MessageDeletionTests {
             timelineRecord(id: mine.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1),
             timelineRecord(id: theirs.messageIdHex, groupId: group.groupIdHex, sender: other, at: 2)
         ], hasMoreBefore: false, hasMoreAfter: false))
-        #expect(model.canReport(mine))
-        #expect(model.canReport(theirs))
-        #expect(!model.canModerateReports)
-        #expect(!model.deleteCapability(for: theirs).canDeleteForEveryone)
-        #expect(!model.canReport(appRecord(id: "", groupId: group.groupIdHex, sender: me, direction: "sent")))
+        #expect(model.moderation.canReport(mine))
+        #expect(model.moderation.canReport(theirs))
+        #expect(!model.moderation.canModerateReports)
+        #expect(!model.moderation.deleteCapability(for: theirs).canDeleteForEveryone)
+        #expect(!model.moderation.canReport(appRecord(id: "", groupId: group.groupIdHex, sender: me, direction: "sent")))
         // Only someone else's message can also go to the White Noise team.
-        #expect(!model.canReportToDeveloper(mine))
-        #expect(model.canReportToDeveloper(theirs))
-        #expect(!model.canBlockAuthor(of: mine))
-        #expect(model.canBlockAuthor(of: theirs))
+        #expect(!model.moderation.canReportToDeveloper(mine))
+        #expect(model.moderation.canReportToDeveloper(theirs))
+        #expect(!model.moderation.canBlockAuthor(of: mine))
+        #expect(model.moderation.canBlockAuthor(of: theirs))
     }
 
     @Test func directChatReportsGoOnlyToTheWhiteNoiseTeam() throws {
@@ -253,21 +253,21 @@ struct MessageDeletionTests {
             timelineRecord(id: theirs.messageIdHex, groupId: group.groupIdHex, sender: other, at: 2)
         ], hasMoreBefore: false, hasMoreAfter: false))
         try #require(model.groupDisplay.isDirectMessage)
-        #expect(!model.canReportToGroup(theirs))
-        #expect(model.canReportToDeveloper(theirs))
-        #expect(model.canReport(theirs))
-        #expect(!model.canReport(mine))
+        #expect(!model.moderation.canReportToGroup(theirs))
+        #expect(model.moderation.canReportToDeveloper(theirs))
+        #expect(model.moderation.canReport(theirs))
+        #expect(!model.moderation.canReport(mine))
         // MarmotKit 0.13 accepts polls in direct conversations too.
         #expect(model.canCreatePolls == model.canSendMessages)
         // Unconfigured builds offer no report in a direct chat, but Block stays.
         reportingAvailable = false
-        #expect(!model.canReport(theirs))
-        #expect(model.canBlockAuthor(of: theirs))
-        #expect(!model.canBlockAndReport)
+        #expect(!model.moderation.canReport(theirs))
+        #expect(model.moderation.canBlockAuthor(of: theirs))
+        #expect(!model.moderation.canBlockAndReport)
         reportingAvailable = true
         state.activeAccountRef = "replacement-account"
-        #expect(!model.canReport(theirs))
-        #expect(!model.canBlockAuthor(of: theirs))
+        #expect(!model.moderation.canReport(theirs))
+        #expect(!model.moderation.canBlockAuthor(of: theirs))
     }
 
     @Test func reportIndicatorFollowsNativeUpdatesAndRemoval() throws {
@@ -301,7 +301,7 @@ struct MessageDeletionTests {
         let client = ModerationFixture(message: message)
         _ = try await client.dismissReport(accountRef: "fixture", groupID: group.groupIdHex, reportID: "one")
         let model = MessageReportsModel(client: client)
-        #expect(!conversation.canModerateReports)
+        #expect(!conversation.moderation.canModerateReports)
         await model.load(messageID: message.messageIdHex, conversation: conversation, appState: state)
         #expect(model.reports.count == 2)
         #expect(model.reports.first?.dismissed == true)
@@ -452,11 +452,11 @@ struct MessageDeletionTests {
         let valid = appRecord(id: hex("44"), groupId: group.groupIdHex, sender: me, direction: "sent")
         let malformed = appRecord(id: "not-hex", groupId: group.groupIdHex, sender: me, direction: "sent")
 
-        #expect(viewModel.deleteCapability(for: malformed) == .unavailable)
-        #expect(viewModel.deleteCapability(for: valid) == .unavailable)
+        #expect(viewModel.moderation.deleteCapability(for: malformed) == .unavailable)
+        #expect(viewModel.moderation.deleteCapability(for: valid) == .unavailable)
         appState.activeAccountRef = nil
-        #expect(viewModel.deleteCapability(for: valid) == .unavailable)
-        #expect(!(await viewModel.deleteMessageForMe(valid)))
+        #expect(viewModel.moderation.deleteCapability(for: valid) == .unavailable)
+        #expect(!(await viewModel.moderation.deleteForMe(valid)))
     }
 
     @Test func hideStoreAcceptsEngineShapedGroupIds() {
@@ -615,42 +615,27 @@ struct MessageDeletionTests {
         #expect(store.replyPreview(for: replyRecord)?.text == "This message was deleted")
     }
 
-    @Test func deleteForMePublishesNothingAndSurvivesViewModelRecreation() async throws {
+    @Test func deleteForMePublishesNothingAndSurvivesReopening() async throws {
         let accountRef = "delete-local-\(UUID().uuidString)"
         let me = hex("11")
         let group = groupRecord(id: hex("aa"), name: "Local delete test")
         let appState = try appState(accountRef: accountRef, accountIdHex: me)
         var remoteDeleteCalls = 0
-        let operation: ConversationViewModel.DeleteMessageOperation = { _, _, _, _ in
+        let message = appRecord(id: hex("44"), groupId: group.groupIdHex, sender: hex("22"), direction: "received")
+        let rows = [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: message.sender, at: 1)]
+        defer { MessageHideStore.clearAll(accountRef: accountRef) }
+
+        let (store, moderation) = moderatedChat(appState, group, rows: rows) { _, _, _, _ in
             remoteDeleteCalls += 1
             return SendSummaryFfi(published: 1, messageIds: [])
         }
-        let message = appRecord(id: hex("44"), groupId: group.groupIdHex, sender: hex("22"), direction: "received")
-        let page = TimelinePageFfi(
-            messages: [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: message.sender, at: 1)],
-            hasMoreBefore: false,
-            hasMoreAfter: false
-        )
-        defer { MessageHideStore.clearAll(accountRef: accountRef) }
-
-        let first = ConversationViewModel(
-            appState: appState,
-            group: group,
-            deleteMessageOperation: operation
-        )
-        first.show(page)
-        #expect(await first.deleteMessageForMe(message))
-        #expect(first.timeline.isEmpty)
+        #expect(await moderation.deleteForMe(message))
+        #expect(store.timeline.isEmpty)
         #expect(remoteDeleteCalls == 0)
 
-        let recreated = ConversationViewModel(
-            appState: appState,
-            group: group,
-            deleteMessageOperation: operation
-        )
-        recreated.show(page)
-        #expect(recreated.timeline.isEmpty)
-        #expect(remoteDeleteCalls == 0)
+        let reopened = ConversationViewModel(appState: appState, group: group)
+        reopened.show(TimelinePageFfi(messages: rows, hasMoreBefore: false, hasMoreAfter: false))
+        #expect(reopened.timeline.isEmpty)
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -661,30 +646,18 @@ struct MessageDeletionTests {
         try await withTestClient { client in
             let appState = try appState(accountRef: accountRef, accountIdHex: me, client: client)
             var remoteDeleteCalls = 0
-            let viewModel = ConversationViewModel(
-                appState: appState,
-                group: group,
-                initialMemberCount: 2,
-                deleteMessageOperation: { _, _, _, _ in
-                    remoteDeleteCalls += 1
-                    return SendSummaryFfi(published: 1, messageIds: [])
-                }
-            )
             let message = appRecord(id: hex("55"), groupId: group.groupIdHex, sender: hex("22"), direction: "received")
-            viewModel.show(TimelinePageFfi(
-                messages: [timelineRecord(
-                    id: message.messageIdHex,
-                    groupId: group.groupIdHex,
-                    sender: message.sender,
-                    at: 1
-                )],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ))
+            let (_, moderation) = moderatedChat(
+                appState, group, rows: [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: message.sender, at: 1)],
+                isDirectMessage: true, isSelfAdmin: true
+            ) { _, _, _, _ in
+                remoteDeleteCalls += 1
+                return SendSummaryFfi(published: 1, messageIds: [])
+            }
 
-            #expect(viewModel.deleteCapability(for: message).canDeleteForMe)
-            #expect(!viewModel.deleteCapability(for: message).canDeleteForEveryone)
-            let deleted = await viewModel.deleteMessageForEveryone(message)
+            #expect(moderation.deleteCapability(for: message).canDeleteForMe)
+            #expect(!moderation.deleteCapability(for: message).canDeleteForEveryone)
+            let deleted = await moderation.deleteForEveryone(message)
             #expect(!deleted)
             #expect(remoteDeleteCalls == 0)
         }
@@ -700,30 +673,18 @@ struct MessageDeletionTests {
         try await withTestClient { client in
             let appState = try appState(accountRef: accountRef, accountIdHex: me, client: client)
             var remoteDeleteCalls = 0
-            let viewModel = ConversationViewModel(
-                appState: appState,
-                group: group,
-                deleteMessageOperation: { _, _, _, _ in
-                    remoteDeleteCalls += 1
-                    return SendSummaryFfi(published: 1, messageIds: [])
-                }
-            )
-            viewModel.show(TimelinePageFfi(
-                messages: [timelineRecord(
-                    id: messageId,
-                    groupId: group.groupIdHex,
-                    sender: other,
-                    at: 1
-                )],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ))
+            let (_, moderation) = moderatedChat(
+                appState, group, rows: [timelineRecord(id: messageId, groupId: group.groupIdHex, sender: other, at: 1)]
+            ) { _, _, _, _ in
+                remoteDeleteCalls += 1
+                return SendSummaryFfi(published: 1, messageIds: [])
+            }
             let spoofed = appRecord(id: messageId, groupId: group.groupIdHex, sender: me, direction: "sent")
 
-            let capability = viewModel.deleteCapability(for: spoofed)
+            let capability = moderation.deleteCapability(for: spoofed)
             #expect(capability.canDeleteForMe)
             #expect(!capability.canDeleteForEveryone)
-            let deleted = await viewModel.deleteMessageForEveryone(spoofed)
+            let deleted = await moderation.deleteForEveryone(spoofed)
             #expect(!deleted)
             #expect(remoteDeleteCalls == 0)
         }
@@ -737,27 +698,20 @@ struct MessageDeletionTests {
         try await withTestClient { client in
             let appState = try appState(accountRef: accountRef, accountIdHex: me, client: client)
             var remoteDeleteCalls = 0
-            let viewModel = ConversationViewModel(
-                appState: appState,
-                group: group,
-                deleteMessageOperation: { _, _, _, _ in
-                    remoteDeleteCalls += 1
-                    throw DeleteTestError.failed
-                }
-            )
             let message = appRecord(id: hex("66"), groupId: group.groupIdHex, sender: me, direction: "sent")
-            viewModel.show(TimelinePageFfi(
-                messages: [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1)],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ))
+            let (store, moderation) = moderatedChat(
+                appState, group, rows: [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1)]
+            ) { _, _, _, _ in
+                remoteDeleteCalls += 1
+                throw DeleteTestError.failed
+            }
 
-            let deleted = await viewModel.deleteMessageForEveryone(message)
+            let deleted = await moderation.deleteForEveryone(message)
             #expect(!deleted)
             #expect(remoteDeleteCalls == 1)
-            #expect(!viewModel.isDeleted(message.messageIdHex))
-            #expect(viewModel.timeline.count == 1)
-            #expect(viewModel.deleteCapability(for: message).canDeleteForEveryone)
+            #expect(!store.isDeleted(message.messageIdHex))
+            #expect(store.timeline.count == 1)
+            #expect(moderation.deleteCapability(for: message).canDeleteForEveryone)
         }
     }
 
@@ -770,41 +724,53 @@ struct MessageDeletionTests {
             let appState = try appState(accountRef: accountRef, accountIdHex: me, client: client)
             let barrier = (entered: TestLatch(), released: TestLatch())
             var remoteDeleteCalls = 0
-            let viewModel = ConversationViewModel(
-                appState: appState,
-                group: group,
-                deleteMessageOperation: { _, _, _, _ in
-                    remoteDeleteCalls += 1
-                    if remoteDeleteCalls == 1 {
-                        barrier.entered.signal()
-                        try? await barrier.released.wait()
-                    }
-                    return SendSummaryFfi(published: 1, messageIds: [])
-                }
-            )
             let message = appRecord(id: hex("77"), groupId: group.groupIdHex, sender: me, direction: "sent")
-            viewModel.show(TimelinePageFfi(
-                messages: [timelineRecord(
-                    id: message.messageIdHex,
-                    groupId: group.groupIdHex,
-                    sender: me,
-                    at: 1
-                )],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ))
+            let (store, moderation) = moderatedChat(
+                appState, group, rows: [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1)]
+            ) { _, _, _, _ in
+                remoteDeleteCalls += 1
+                if remoteDeleteCalls == 1 {
+                    barrier.entered.signal()
+                    try? await barrier.released.wait()
+                }
+                return SendSummaryFfi(published: 1, messageIds: [])
+            }
 
-            let first = Task { await viewModel.deleteMessageForEveryone(message) }
+            let first = Task { await moderation.deleteForEveryone(message) }
             try await barrier.entered.wait()
-            let repeated = await viewModel.deleteMessageForEveryone(message)
+            let repeated = await moderation.deleteForEveryone(message)
             barrier.released.signal()
             let firstResult = await first.value
 
             #expect(firstResult)
             #expect(!repeated)
             #expect(remoteDeleteCalls == 1)
-            #expect(viewModel.isDeleted(message.messageIdHex))
+            #expect(store.isDeleted(message.messageIdHex))
         }
+    }
+
+    /// What the active account may do in a chat that exists only as `rows`.
+    private func moderatedChat(
+        _ appState: AppState,
+        _ group: AppGroupRecordFfi,
+        rows: [TimelineMessageRecordFfi],
+        isDirectMessage: Bool = false,
+        isSelfAdmin: Bool = false,
+        deleteMessage: @escaping ConversationModeration.DeleteMessageOperation
+    ) -> (store: TimelineStore, moderation: ConversationModeration) {
+        let store = TimelineStore(appState: appState, groupIdHex: group.groupIdHex)
+        store.show(rows)
+        let moderation = ConversationModeration(
+            appState: appState,
+            timelineStore: store,
+            openedAccountRef: appState.activeAccountRef,
+            chat: .init(
+                groupIdHex: { group.groupIdHex }, isDirectMessage: { isDirectMessage },
+                isSelfAdmin: { isSelfAdmin }, canSendMessages: { true }
+            ),
+            deleteMessage: deleteMessage
+        )
+        return (store, moderation)
     }
 
     private func appState(
