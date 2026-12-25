@@ -1852,6 +1852,43 @@ struct ConversationTimelineProjectionTests {
         }
     }
 
+    /// MDK can fail a pending message, or take one it failed back, while the
+    /// retry runs. The toast has to agree with the bubble.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: [true, false])
+    func aRetryReportsTheStatusTheMessageEndsUpWith(endsUpFailed: Bool) async throws {
+        let settled = timelineRecord(
+            messageIdHex: hex("d1"),
+            sourceMessageIdHex: .some(nil),
+            direction: "sent",
+            groupIdHex: hex("aa"),
+            sender: hex("11"),
+            plaintext: "durable retry",
+            timelineAt: 20,
+            invalidationStatus: endsUpFailed ? "local_publish_failed" : nil
+        )
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                invalidationStatus: endsUpFailed ? nil : "local_publish_failed",
+                converge: { _, _, _ in unpublishedRetrySummary() },
+                refresh: { viewModel in
+                    viewModel.applyTimelinePage(
+                        TimelinePageFfi(messages: [settled], hasMoreBefore: true, hasMoreAfter: false),
+                        placement: .tailRefresh
+                    )
+                }
+            )
+
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == (endsUpFailed ? .failed : .sending))
+            let toast = fixture.appState.activeToast
+            #expect(toast?.title == L10n.string(endsUpFailed
+                ? "Send failed" : "This message is still sending. Try again in a moment."))
+            #expect(toast?.style == (endsUpFailed ? .error : .warning))
+        }
+    }
+
     @Test(.marmotRuntimeConcurrencyLimit)
     func aRetryThatFailsAfterSwitchingProfilesSaysNothing() async throws {
         var switchProfile = {}

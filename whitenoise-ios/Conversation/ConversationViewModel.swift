@@ -1982,10 +1982,13 @@ final class ConversationViewModel {
                     // The engine acked the publish but the healed row sits
                     // outside the refreshed tail page — trust the ack.
                     timelineStore.markDurableRowDelivered(messageIdHex: messageIdHex)
-                } else if lastFailure == nil, retryState.status == .sending {
-                    appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
                 } else {
-                    appState.present(lastFailure ?? .error(L10n.string("Send failed")))
+                    let status = timelineStore.restoreDurableRowStatusAfterRetry(retryState, messageIdHex: messageIdHex)
+                    if lastFailure == nil, status == .sending {
+                        appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
+                    } else {
+                        appState.present(lastFailure ?? .error(L10n.string("Send failed")))
+                    }
                 }
             }
             return
@@ -2032,6 +2035,7 @@ final class ConversationViewModel {
         } catch is CancellationError {
             return
         } catch {
+            guard appState.activeAccountRef == accountRef else { return }
             appState.present(UserFacingError.toast(title: L10n.string("Couldn't delete message"), error: error))
         }
     }
