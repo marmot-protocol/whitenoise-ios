@@ -169,6 +169,19 @@ func encryptedMediaComponent(
     )
 }
 
+/// A group from before encrypted media, which takes no attachments.
+func legacyEncryptedMediaComponent() -> AppGroupEncryptedMediaComponentFfi {
+    AppGroupEncryptedMediaComponentFfi(
+        componentId: 0,
+        component: "",
+        required: false,
+        version: nil,
+        mediaFormat: "",
+        allowedLocatorKinds: [],
+        defaultBlobEndpoints: []
+    )
+}
+
 func group(
     name: String,
     id: String = hex("aa"),

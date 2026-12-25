@@ -444,7 +444,8 @@ whole chat or app state. Code moves without changing what it does.
 | The composer's attachments | `ConversationView` | `ComposerAttachments` |
 | Dictation and voice recording | `ConversationView` | `ComposerVoiceInput` |
 | Drafts of the message being written | `ConversationView` | `ComposerDrafts` |
-| Header, scrolling, sheets, message actions, sending, reading aloud and transcripts | `ConversationView` | open |
+| Sending, and editing a sent message | `ConversationView` | `ComposerSending`, `ComposerEditing` |
+| Header, scrolling, sheets, message actions, reading aloud and transcripts | `ConversationView` | open |
 | Profile removal, event routing, push defaults, sign-up and recovery | `AppState` | open |
 
 ---

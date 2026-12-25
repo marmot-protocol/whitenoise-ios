@@ -276,51 +276,6 @@ private struct ConversationDraftLoadToken: Equatable {
     let isEditingMessage: Bool
 }
 
-struct ConversationSendPayload {
-    let viewModel: ConversationViewModel
-    let text: String
-    let attachments: [MediaDraftAttachment]
-}
-
-enum ConversationSendPreparation {
-    static func prepare(
-        draft: inout String,
-        mediaDrafts: inout [MediaDraftAttachment],
-        viewModel: ConversationViewModel?
-    ) -> ConversationSendPayload? {
-        guard let viewModel else { return nil }
-        let text = viewModel.consumeComposerText(draft) ?? ""
-        let attachments = mediaDrafts
-        guard !attachments.isEmpty || !text.isEmpty else {
-            return nil
-        }
-        draft = ""
-        mediaDrafts = []
-        return ConversationSendPayload(viewModel: viewModel, text: text, attachments: attachments)
-    }
-
-    /// Rejects canonical outbound text (after mention expansion) over the
-    /// protocol's max length before anything leaves the composer (#1276).
-    static func textRejection(forOutgoing outgoing: String?) -> OutgoingSendSizeRejection? {
-        guard let outgoing, !OutgoingSendSizePolicy.admitsText(outgoing) else { return nil }
-        return .text
-    }
-
-    static func removeOversizedAttachments(from mediaDrafts: inout [MediaDraftAttachment]) -> OutgoingSendSizeRejection? {
-        let oversized = OutgoingSendSizePolicy.oversizedAttachmentIDs(in: mediaDrafts)
-        guard !oversized.isEmpty else { return nil }
-        mediaDrafts.removeAll { oversized.contains($0.id) }
-        return .attachments(oversized)
-    }
-
-    static func draftRejection(for error: Error, attachments: [MediaDraftAttachment]) -> OutgoingSendSizeRejection? {
-        OutgoingSendSizePolicy.rejection(
-            for: error,
-            phase: attachments.isEmpty ? .admission : .upload(candidates: attachments)
-        )
-    }
-}
-
 enum TimelineInitialScroll {
     static func destination(
         hasItems: Bool,
@@ -1820,11 +1775,11 @@ struct ConversationView: View {
                 onCameraCapture: attachments.addCameraCapture,
                 onPhotoLibrarySelection: attachments.addPhotoLibrarySelections,
                 onApplyMediaSelection: attachments.apply,
-                onAdmitSendOrWarn: admitSendOrWarn,
-                onSendSharedLocation: sendSharedLocation,
-                onSendSharedUser: sendSharedUser,
+                onAdmitSendOrWarn: sending.admitSendOrWarn,
+                onSendSharedLocation: sending.sendSharedLocation,
+                onSendSharedUser: sending.sendSharedUser,
                 onAddContactCard: attachments.addContactCard,
-                onSendGiphyResult: sendGiphyResult,
+                onSendGiphyResult: sending.sendGiphyResult,
                 onRequestComposerFocus: requestComposerFocus,
                 onFileImporterResult: attachments.addFileImporterResult,
                 onResolveDraftConflict: drafts.resolveConflict
@@ -2007,7 +1962,7 @@ struct ConversationView: View {
     var body: some View {
         conversationStateObservers
             .onChange(of: viewModel?.acceptedCustomEmojiSend?.id) { _, id in
-                if id != nil { reconcileAcceptedCustomEmojiSend() }
+                if id != nil { sending.clearAcceptedCustomEmojiSend() }
             }
             .onChange(of: viewModel?.replyTargetMessageIdHex) { _, _ in
                 if composer.editSession == nil {
@@ -2159,20 +2114,20 @@ struct ConversationView: View {
                 makeReplyPreview: composerReplyPreview(viewModel:),
                 makeDisabledAction: blockedLeaveComposerAction(viewModel:),
                 makeDictationBinding: { voiceInput.dictationBinding },
-                isEditSubmissionEnabled: { editSubmissionEnabled },
+                isEditSubmissionEnabled: { editing.allowsSubmission },
                 isDraftConflicted: drafts.isConflicted,
                 onReviewDraftConflict: { composer.showDraftConflictAlert = true },
-                onCancelEdit: cancelEdit,
-                onCreatePoll: openPollComposer,
-                onCustomEmoji: openComposerCustomEmojiPicker,
+                onCancelEdit: editing.cancel,
+                onCreatePoll: sending.openPollComposer,
+                onCustomEmoji: sending.openCustomEmojiPicker,
                 onStickers: { composer.showStickerPicker = true },
                 onTakePhoto: attachments.takePhoto,
                 onPhotoLibrary: attachments.openPhotoLibrary,
                 onAttachFile: attachments.openFileImporter,
-                onShareLocation: openLocationPicker,
+                onShareLocation: sending.openLocationPicker,
                 onShareContact: attachments.openContactPicker,
-                onShareUser: openUserPicker,
-                onSearchGIFs: openGiphySearch,
+                onShareUser: sending.openUserPicker,
+                onSearchGIFs: sending.openGiphySearch,
                 onPasteImage: attachments.pasteImage,
                 onPasteFiles: attachments.pasteFiles,
                 onRemoveMediaDraft: attachments.remove,
@@ -2183,7 +2138,7 @@ struct ConversationView: View {
                 onVoicePressBegan: voiceInput.beginPress,
                 onVoiceDragChanged: voiceInput.updateDrag,
                 onVoicePressEnded: voiceInput.endPress,
-                onSend: send,
+                onSend: sending.send,
                 agentFilesInCapability: primaryAgentParticipant?.filesInCapability,
                 topAccessory: agentAccessory
             )
@@ -4134,7 +4089,7 @@ struct ConversationView: View {
     private func beginReply(to record: AppMessageRecordFfi, viewModel: ConversationViewModel) {
         guard !popTransition.isNavigating else { return }
         guard canReply(to: record, viewModel: viewModel) else { return }
-        cancelEdit()
+        editing.cancel()
         viewModel.replyingTo = record
         requestComposerFocus()
     }
@@ -4146,54 +4101,11 @@ struct ConversationView: View {
             canSendMessages: viewModel.offersSendActions,
             myAccountId: viewModel.myAccountId
         ) else { return }
-        let preservedDraft = composer.editSession?.preservedDraft ?? composer.draft
-        let preservedMediaDrafts = composer.editSession?.preservedMediaDrafts ?? composer.mediaDrafts
-        let preservedMentionState = composer.editSession?.preservedMentionState
-            ?? viewModel.composerMentionDraftState(for: preservedDraft)
-        let preservedReplyTargetMessageIdHex = composer.editSession?.preservedReplyTargetMessageIdHex
-            ?? viewModel.replyTargetMessageIdHex
-        viewModel.replyingTo = nil
-        composer.mediaDrafts.removeAll()
-        voiceInput.cancelRecording()
-        // Dictation belongs to the draft it started on; it must not land in,
-        // or be sent from, another one.
-        composer.dictation.cancel()
-        composer.editSession = ConversationComposerState.EditSession(
-            message: message,
-            preservedDraft: preservedDraft,
-            preservedMediaDrafts: preservedMediaDrafts,
-            preservedMentionState: preservedMentionState,
-            preservedReplyTargetMessageIdHex: preservedReplyTargetMessageIdHex
-        )
-        composer.draft = viewModel.editingText(for: message)
-        requestComposerFocus()
-    }
-
-    private var editSubmissionEnabled: Bool {
-        guard let editSession = composer.editSession, let viewModel,
-              let outgoing = viewModel.preparedComposerText(composer.draft)
-        else { return composer.editSession == nil }
-        return outgoing != editSession.message.plaintext
+        editing.begin(message)
     }
 
     private var batchDeleteInFlight: Bool {
         batchDeleteOperationID != nil
-    }
-
-    private func cancelEdit() {
-        guard let editSession = composer.editSession, let viewModel else { return }
-        composer.dictation.cancel()
-        endEdit(editSession, viewModel: viewModel)
-    }
-
-    /// Shows the message from before the edit again.
-    private func endEdit(_ editSession: ConversationComposerState.EditSession, viewModel: ConversationViewModel) {
-        composer.editSession = nil
-        composer.show(
-            editSession.preservedDraft, mentions: editSession.preservedMentionState,
-            replyingTo: editSession.preservedReplyTargetMessageIdHex,
-            attachments: editSession.preservedMediaDrafts, in: viewModel
-        )
     }
 
     private func acceptInvite(viewModel: ConversationViewModel) {
@@ -4226,250 +4138,9 @@ struct ConversationView: View {
         onGroupLeft?(updated.groupIdHex)
     }
 
-    private func send() {
-        guard viewModel?.canSendMessages == true else { return }
-        guard composer.editSession != nil || composer.hasSavedDraft else { return }
-        // Attachments still preparing would be missing from the snapshot.
-        guard composer.editSession != nil || composer.preparingAttachmentCount == 0 else { return }
-        // Reject over-limit text before any snapshot, staging, edit or send so
-        // the draft, reply target and attachments stay exactly as they are.
-        if let viewModel,
-           let rejection = ConversationSendPreparation.textRejection(
-               forOutgoing: viewModel.preparedComposerText(composer.draft)
-           ) {
-            presentComposerSizeRejection(rejection)
-            return
-        }
-        if let editSession = composer.editSession, editSubmissionEnabled, let viewModel {
-            let editedContent = composer.draft
-            // The save restores the preserved draft when it lands; dictation
-            // finishing meanwhile would be lost or mixed into it.
-            composer.dictation.cancel()
-            composer.editSaveInFlight = true
-            Task {
-                defer { composer.editSaveInFlight = false }
-                guard await viewModel.editMessage(editSession.message, content: editedContent) else { return }
-                guard composer.editSession?.id == editSession.id else { return }
-                endEdit(editSession, viewModel: viewModel)
-            }
-            return
-        }
-        guard let viewModel, let accountRef = draftAccountRef, viewModel.canSendMessages else { return }
-        if drafts.isConflicted {
-            composer.showDraftConflictAlert = true
-            return
-        }
-        if let rejection = ConversationSendPreparation.removeOversizedAttachments(from: &composer.mediaDrafts) {
-            drafts.save()
-            presentComposerSizeRejection(rejection)
-            return
-        }
-        let originalAttachments = composer.mediaDrafts
-        let originalReply = viewModel.replyTargetMessageIdHex
-        let mentionState = viewModel.composerMentionDraftState(for: composer.draft)
-        let saved = ConversationDraftSnapshot(canonicalText: mentionState.canonicalText.trimmingCharacters(in: .whitespacesAndNewlines),
-            replyToMessageIdHex: originalReply, mediaAttachments: originalAttachments)
-        guard !saved.canonicalText.isEmpty || !originalAttachments.isEmpty else { return }
-        if let outgoing = viewModel.preparedComposerText(composer.draft) {
-            let customEmoji = viewModel.customEmojiUsed(in: outgoing)
-            if !customEmoji.isEmpty {
-                let submitted = ConversationDraftSnapshot(canonicalText: mentionState.canonicalText,
-                                                          replyToMessageIdHex: originalReply, mediaAttachments: [])
-                sendWithCustomEmoji(outgoing, emoji: customEmoji, replyTargetId: originalReply,
-                                    submitted: submitted, viewModel: viewModel)
-                return
-            }
-        }
-
-        // Everything up to the staged bubble is synchronous: the draft round-trip
-        // and MDK are not on the path to the user's first visual acknowledgment.
-        // The store is told first so clearing the composer below can't delete the
-        // draft the queued submission still has to claim by revision.
-        let tapped = appState.productAnalytics.beginTiming()
-        let composerState = (draft: composer.draft, mediaDrafts: composer.mediaDrafts)
-        let tappedContents = ConversationComposerContents(
-            draft: composer.draft,
-            mediaDrafts: composer.mediaDrafts,
-            replyTargetMessageIdHex: originalReply
-        )
-        guard let payload = ConversationSendPreparation.prepare(draft: &composer.draft, mediaDrafts: &composer.mediaDrafts, viewModel: viewModel),
-              let staged = viewModel.stagePreparedSend(
-                  text: payload.text,
-                  attachments: payload.attachments,
-                  replyTargetMessageIdHex: originalReply
-              ) else {
-            // Nothing left the composer: put it back exactly as it was. This is
-            // still the tap's own runloop turn, so no newer edit can be lost.
-            viewModel.restoreComposerMentionDraftState(mentionState)
-            composer.draft = composerState.draft
-            composer.refreshTextOverage(in: viewModel)
-            composer.mediaDrafts = composerState.mediaDrafts
-            return
-        }
-        // Until MDK holds a large attachment as a file in the draft, there is
-        // no draft revision to claim: clearing the composer deletes the saved
-        // draft, and a failed send stays in its bubble.
-        let sendsThroughDraft = appState.conversationDraftStore.sendsThroughDraft(
-            payload.attachments, accountRef: accountRef, groupIdHex: chat.groupIdHex
-        )
-        if sendsThroughDraft {
-            appState.conversationDraftStore.beginQueuedSend(accountRef: accountRef, groupIdHex: chat.groupIdHex)
-        }
-        // The bubble is already in the timeline above. Everything below is
-        // viewport follow-up: it never gates the local row, and when the window
-        // is already on the live tail it issues no window command at all — a
-        // redundant `returnToLatest` here delays MDK's pending-row projection.
-        isAtTimelineBottom = true
-        userMovedAwayFromTimelineBottom = false
-        viewModel.followConversationLatest()
-        composerSendBottomScrollRequest &+= 1
-
-        guard sendsThroughDraft else {
-            viewModel.enqueueStagedSubmission {
-                if let rejection = await viewModel.submitStagedSend(staged) {
-                    recoverSizeRejectedSend(staged, rejection: rejection, tapped: tappedContents, mentionState: mentionState)
-                }
-            }
-            return
-        }
-
-        // `ConversationDraftStore` admits one revision-checked submission at a
-        // time, so queued sends serialize here while their bubbles are already up.
-        viewModel.enqueueStagedSubmission {
-            let store = appState.conversationDraftStore
-            do {
-                let revision = try await store.prepareSend(saved, accountRef: accountRef, groupIdHex: chat.groupIdHex)
-                appState.productAnalytics.recordTiming(.sendDraftReady, since: tapped)
-                let rejection = await viewModel.submitStagedSend(staged, draftRevision: revision) { accepted in
-                    await store.finishSend(accountRef: accountRef, groupIdHex: chat.groupIdHex, accepted: accepted)
-                }
-                if let rejection {
-                    recoverSizeRejectedSend(staged, rejection: rejection, tapped: tappedContents, mentionState: mentionState)
-                }
-            } catch {
-                // The draft never reached a revision, so the submission was
-                // never admitted. Leave the message in its bubble as a failed
-                // send rather than publishing outside the revision-checked flow
-                // or clobbering whatever the composer holds by now.
-                appState.productAnalytics.recordTiming(.sendDraftReady, since: tapped, outcome: .failure)
-                viewModel.failStagedSend(staged)
-                if let rejection = ConversationSendPreparation.draftRejection(for: error, attachments: staged.attachments) {
-                    recoverSizeRejectedSend(staged, rejection: rejection, tapped: tappedContents, mentionState: mentionState)
-                } else {
-                    appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))
-                }
-            }
-            // A newer draft typed while this send was queued may have been
-            // overwritten by its submitted snapshot; re-persist what's in the
-            // composer now.
-            if composer.editSession == nil, !composer.draft.isEmpty || !composer.mediaDrafts.isEmpty {
-                drafts.save()
-            }
-        }
-    }
-
-    /// Custom emoji messages publish through `sendTaggedMedia`, which has no
-    /// draft revision or client token. The chat is claimed in the draft store
-    /// for the whole send, so this and any reopened composer keep Send
-    /// disabled and refuse attachments while the draft stays visible. Once MDK
-    /// accepts it, the store clears the saved draft (even if this view is
-    /// gone) and the composer on screen clears itself in
-    /// `reconcileAcceptedCustomEmojiSend`. Any failure keeps the draft with an
-    /// inline error so Send retries without re-uploading.
-    private func sendWithCustomEmoji(
-        _ text: String,
-        emoji: [CustomEmojiSendable],
-        replyTargetId: String?,
-        submitted: ConversationDraftSnapshot,
-        viewModel: ConversationViewModel
-    ) {
-        guard !viewModel.isSendingCustomEmojiMessage else { return }
-        // A composer still showing an already accepted message clears instead.
-        reconcileAcceptedCustomEmojiSend()
-        guard !composer.draft.isEmpty else { return }
-        guard composer.mediaDrafts.isEmpty else {
-            viewModel.reportCustomEmojiSendError(.mixedWithAttachments)
-            return
-        }
-        Task {
-            await viewModel.sendCustomEmojiMessage(text: text, replyTargetId: replyTargetId, emoji: emoji, draft: submitted)
-        }
-    }
-
-    /// Clears the composer on screen after its chat's custom emoji send was
-    /// accepted, but only while it still shows exactly what was submitted:
-    /// any change to the text, reply target, edit session or attachments
-    /// during the upload keeps the composer.
-    private func reconcileAcceptedCustomEmojiSend() {
-        guard let viewModel, let accepted = viewModel.acceptedCustomEmojiSend,
-              CustomEmojiComposerReconciliation.clears(
-                  submitted: accepted.submitted,
-                  canonicalText: viewModel.composerMentionDraftState(for: composer.draft).canonicalText,
-                  replyTargetId: viewModel.replyTargetMessageIdHex,
-                  hasMediaDrafts: !composer.mediaDrafts.isEmpty,
-                  isEditing: composer.editSession != nil
-              ) else { return }
-        _ = viewModel.consumeComposerText(composer.draft)
-        if viewModel.replyTargetMessageIdHex != nil {
-            viewModel.restoreReplyTarget(messageIdHex: nil)
-        }
-        composer.draft = ""
-        viewModel.consumeAcceptedCustomEmojiSend(accepted.id)
-        isAtTimelineBottom = true
-        userMovedAwayFromTimelineBottom = false
-        viewModel.followConversationLatest()
-        composerSendBottomScrollRequest &+= 1
-    }
-
-    private func openComposerCustomEmojiPicker() {
-        guard composer.editSession == nil, let viewModel, viewModel.canSendCustomEmoji else { return }
-        let emoji = viewModel.customEmojiSendables
-        guard !emoji.isEmpty else { return }
-        composer.customEmojiPicker = ConversationComposerState.CustomEmojiPicker(emoji: emoji)
-    }
-
-    /// Reports a size rejection whose message is still in the composer.
-    private func presentComposerSizeRejection(_ rejection: OutgoingSendSizeRejection) {
-        Haptics.error()
-        let notice = ConversationSendRecovery.notice(for: rejection, restored: true)
-        appState.present(.error(notice.title, message: notice.message))
-    }
-
-    private func recoverSizeRejectedSend(
-        _ staged: StagedOutgoingSend,
-        rejection: OutgoingSendSizeRejection,
-        tapped: ConversationComposerContents,
-        mentionState: ComposerMentionDraftState
-    ) {
-        guard let viewModel else { return }
-        let restored = ConversationSendRecovery.restoredContents(
-            after: rejection,
-            tapped: tapped,
-            current: ConversationComposerContents(
-                draft: composer.draft,
-                mediaDrafts: composer.mediaDrafts,
-                replyTargetMessageIdHex: viewModel.replyTargetMessageIdHex
-            ),
-            isEditing: composer.editSession != nil
-        )
-        if let restored {
-            composer.show(
-                restored.draft, mentions: mentionState, replyingTo: restored.replyTargetMessageIdHex,
-                attachments: restored.mediaDrafts, in: viewModel
-            )
-        }
-        viewModel.settleSizeRejectedSend(staged, rejection: rejection, restoredToComposer: restored != nil)
-    }
-
-    private func admitSendOrWarn() -> Bool {
-        if viewModel?.canSendMessages == true { return true }
-        if let message = viewModel?.sendBlockedMessage { appState.present(.warning(message)) }
-        return false
-    }
-
     private func handleComposerAvailabilityChange(composerHidden: Bool) {
         guard composerHidden else { return }
-        cancelEdit()
+        editing.cancel()
         composer.dictation.cancel()
         if let recording = composer.voiceRecorder.finishIfActive() {
             voiceInput.addRecording(recording)
@@ -4529,6 +4200,35 @@ struct ConversationView: View {
         return VisibleChatRoute(accountRef: draftAccountRef, groupIdHex: chat.groupIdHex)
     }
 
+    private var editing: ComposerEditing {
+        ComposerEditing(
+            composer: composer,
+            chat: { viewModel },
+            cancelRecording: { voiceInput.cancelRecording() },
+            requestFocus: requestComposerFocus
+        )
+    }
+
+    private var sending: ComposerSending {
+        ComposerSending(
+            composer: composer,
+            drafts: drafts,
+            editing: editing,
+            analytics: appState.productAnalytics,
+            viewModel: { viewModel },
+            activeAccountRef: { appState.activeAccountRef },
+            followLatest: followLatest
+        )
+    }
+
+    /// Shows the newest messages again, as after a send.
+    private func followLatest() {
+        isAtTimelineBottom = true
+        userMovedAwayFromTimelineBottom = false
+        viewModel?.followConversationLatest()
+        composerSendBottomScrollRequest &+= 1
+    }
+
     private var voiceInput: ComposerVoiceInput {
         ComposerVoiceInput(
             composer: composer,
@@ -4543,57 +4243,9 @@ struct ConversationView: View {
                 )
             },
             replyTargetMessageIdHex: { viewModel?.replyTargetMessageIdHex },
-            send: send,
+            send: { sending.send() },
             dismissKeyboard: dismissKeyboard
         )
-    }
-
-    private func openLocationPicker() {
-        guard composer.editSession == nil else { return }
-        guard admitSendOrWarn() else { return }
-        composer.showLocationPicker = true
-    }
-
-    private func openPollComposer() {
-        guard composer.editSession == nil,
-              let viewModel,
-              viewModel.canCreatePolls,
-              let accountRef = appState.activeAccountRef
-        else { return }
-        composer.pollComposerSession = PollComposerSession(accountRef: accountRef)
-    }
-
-    private func openUserPicker() {
-        guard composer.editSession == nil else { return }
-        guard admitSendOrWarn() else { return }
-        composer.showUserPicker = true
-    }
-
-    private func openGiphySearch() {
-        guard composer.editSession == nil else { return }
-        guard admitSendOrWarn() else { return }
-        guard GiphyBuildConfig.current().isAvailable else {
-            appState.present(.warning(L10n.string("GIF search isn't configured in this build.")))
-            return
-        }
-        composer.showGiphySearch = true
-    }
-
-    private func sendGiphyResult(_ result: GiphySearchResult) {
-        guard admitSendOrWarn(), let viewModel else { return }
-        Task { await viewModel.sendPreparedComposerText(result.media.wireText) }
-    }
-
-    private func sendSharedLocation(latitude: Double, longitude: Double) {
-        guard let viewModel, viewModel.canSendMessages else { return }
-        let text = SharedLocationText.value(latitude: latitude, longitude: longitude)
-        Task { await viewModel.sendPreparedComposerText(text) }
-    }
-
-    private func sendSharedUser(name: String?, npub: String) {
-        guard let viewModel, viewModel.canSendMessages,
-              let text = SharedUserText.value(name: name, npub: npub) else { return }
-        Task { await viewModel.sendPreparedComposerText(text) }
     }
 
     /// Opens a navigation epoch for the pop and dismisses input chrome once
@@ -4837,7 +4489,7 @@ struct ConversationView: View {
 
     private func beginMessageSelection(with record: AppMessageRecordFfi) {
         guard !record.messageIdHex.isEmpty else { return }
-        cancelEdit()
+        editing.cancel()
         viewModel?.replyingTo = nil
         dismissKeyboard()
         isSelectingMessages = true
