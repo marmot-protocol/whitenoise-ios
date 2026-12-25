@@ -1782,7 +1782,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(attempts == 1)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error != nil)
+            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
         }
     }
 
@@ -1796,7 +1796,7 @@ struct ConversationTimelineProjectionTests {
         await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
 
         #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-        #expect(fixture.viewModel.error == L10n.string("Send failed"))
+        #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -1818,7 +1818,9 @@ struct ConversationTimelineProjectionTests {
 
             #expect(retryCalls == 0)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error == L10n.string("You're offline. Try again once you're connected."))
+            #expect(fixture.appState.activeToast?.title == L10n.string("You're offline. Try again once you're connected."))
+            // The chat itself loaded; its error replaces an empty timeline.
+            #expect(fixture.viewModel.error == nil)
         }
     }
 
@@ -1841,7 +1843,7 @@ struct ConversationTimelineProjectionTests {
             #expect(attempts == 6)
             #expect(sleeps == 5)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
-            #expect(fixture.viewModel.error != nil)
+            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
         }
     }
 
@@ -1866,7 +1868,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sent)
             #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1896,7 +1898,7 @@ struct ConversationTimelineProjectionTests {
             await retryTask.value
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1921,7 +1923,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(enteredFinalRefresh)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1956,7 +1958,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sent)
             #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1992,7 +1994,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
             #expect(fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.viewModel.error != nil)
+            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
         }
     }
 
