@@ -6514,6 +6514,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func submitTaggedMedia(accountRef: String, groupIdHex: String, attachments: [MediaAttachmentReferenceFfi], caption: String?, tags: [[String]], clientToken: String) async throws  -> LocalSendAcceptanceFfi
 
     /**
+     * Durably admit a poll with context tags under [`Marmot::create_tagged_poll`]'s rules.
+     * The original fields, tags and token recover the same poll after restart.
+     */
+    func submitTaggedPoll(accountRef: String, groupIdHex: String, question: String, options: [String], pollType: PollTypeFfi, endsAt: UInt64?, tags: [[String]], clientToken: String) async throws  -> LocalSendAcceptanceFfi
+
+    /**
      * Durably admit a kind-9 reply with application tags. MDK owns the reply's `e` and `q` tags.
      */
     func submitTaggedReply(accountRef: String, groupIdHex: String, targetMessageId: String, text: String, tags: [[String]], clientToken: String) async throws  -> LocalSendAcceptanceFfi
@@ -15408,6 +15414,28 @@ open func submitTaggedMedia(accountRef: String, groupIdHex: String, attachments:
                 uniffi_marmot_uniffi_fn_method_marmot_submit_tagged_media(
                     self.uniffiClonePointer(),
                     FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterSequenceTypeMediaAttachmentReferenceFfi.lower(attachments),FfiConverterOptionString.lower(caption),FfiConverterSequenceSequenceString.lower(tags),FfiConverterString.lower(clientToken)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeLocalSendAcceptanceFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Durably admit a poll with context tags under [`Marmot::create_tagged_poll`]'s rules.
+     * The original fields, tags and token recover the same poll after restart.
+     */
+open func submitTaggedPoll(accountRef: String, groupIdHex: String, question: String, options: [String], pollType: PollTypeFfi, endsAt: UInt64?, tags: [[String]], clientToken: String)async throws  -> LocalSendAcceptanceFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_submit_tagged_poll(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterString.lower(question),FfiConverterSequenceString.lower(options),FfiConverterTypePollTypeFfi_lower(pollType),FfiConverterOptionUInt64.lower(endsAt),FfiConverterSequenceSequenceString.lower(tags),FfiConverterString.lower(clientToken)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -81732,6 +81760,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_submit_tagged_media() != 32753) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_submit_tagged_poll() != 57634) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_submit_tagged_reply() != 20459) {
