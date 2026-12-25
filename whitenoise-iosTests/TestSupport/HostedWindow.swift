@@ -41,3 +41,27 @@ func withHostedWindow<T>(
     }
     return try await body(window)
 }
+
+/// The first element with this label in a hosted view. `accessibilityActivate()`
+/// presses it.
+@MainActor
+func accessibilityElement(labeled label: String, in object: Any) -> NSObject? {
+    if let element = object as? NSObject, element.accessibilityLabel == label {
+        return element
+    }
+    if let container = object as? NSObject, let children = container.accessibilityElements {
+        for child in children {
+            if let match = accessibilityElement(labeled: label, in: child) {
+                return match
+            }
+        }
+    }
+    if let view = object as? UIView {
+        for subview in view.subviews {
+            if let match = accessibilityElement(labeled: label, in: subview) {
+                return match
+            }
+        }
+    }
+    return nil
+}

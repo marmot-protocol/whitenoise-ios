@@ -1,4 +1,3 @@
-import AVFoundation
 import SwiftUI
 
 nonisolated enum ComposerInputChrome {
@@ -1185,23 +1184,19 @@ private struct ComposerDictationInput: View {
     }
 }
 
-private struct ComposerAudioDraftInput: View {
+struct ComposerAudioDraftInput: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.voicePlaybackCoordinator) private var voicePlaybackCoordinator
     let attachment: MediaDraftAttachment
     let onRemove: () -> Void
-
-    @State private var player: AVAudioPlayer?
-    @State private var isPlaying = false
-    @State private var progress: CGFloat = 0
-    @State private var isLoading = false
-    @State private var didFail = false
-    @State private var progressTask: Task<Void, Never>?
-    @State private var audioSessionLease: VoiceAudioSession.Lease?
 
     @ScaledMetric(relativeTo: .footnote)
     private var draftControlSize: CGFloat = 28
 
+    private var playbackKey: VoicePlaybackItemKey { .draft(attachment.id) }
+
     var body: some View {
+        let isPlaying = voicePlaybackCoordinator?.isPlaying(playbackKey) ?? false
         HStack(spacing: 8) {
             Button(action: onRemove) {
                 Image(systemName: "xmark")
@@ -1215,14 +1210,14 @@ private struct ComposerAudioDraftInput: View {
 
             Button(action: togglePlayback) {
                 Group {
-                    if isLoading {
+                    if voicePlaybackCoordinator?.isLoading(playbackKey) == true {
                         ProgressView()
                             .controlSize(.small)
                             .tint(.primary)
                     } else {
                         Image(systemName: ComposerAudioDraftPreviewPresentation.playIconName(
                             isPlaying: isPlaying,
-                            didFail: didFail
+                            didFail: voicePlaybackCoordinator?.didFail(playbackKey) ?? false
                         ))
                         .font(.footnote.weight(.bold))
                     }
@@ -1236,7 +1231,7 @@ private struct ComposerAudioDraftInput: View {
 
             AudioWaveformView(
                 samples: attachment.waveformSamples,
-                progress: progress,
+                progress: voicePlaybackCoordinator?.progress(for: playbackKey) ?? 0,
                 barColor: colorScheme == .dark ? .white : .black,
                 playedColor: colorScheme == .dark ? .white : .black
             )
@@ -1254,107 +1249,20 @@ private struct ComposerAudioDraftInput: View {
         .padding(.trailing, 6)
         .frame(maxWidth: .infinity)
         .frame(minHeight: BottomInputChromeLayout.controlSize)
-        .onChange(of: attachment.id) { _, _ in
-            stopPlayback()
-            progress = 0
-            didFail = false
+        .onChange(of: attachment.id) { previous, _ in
+            voicePlaybackCoordinator?.stop(.draft(previous))
         }
         .onDisappear {
-            stopPlayback()
+            voicePlaybackCoordinator?.stop(playbackKey)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Voice message")
     }
 
     private func togglePlayback() {
-        if isPlaying {
-            player?.pause()
-            isPlaying = false
-            releaseAudioSession()
-            return
-        }
-        if player == nil || didFail {
-            loadAndPlay()
-        } else {
-            playLoadedAudio()
-        }
-    }
-
-    private func loadAndPlay() {
-        isLoading = true
-        didFail = false
-        do {
-            let next = try AVAudioPlayer(data: attachment.data)
-            next.prepareToPlay()
-            player = next
-            isLoading = false
-            playLoadedAudio()
-        } catch {
-            isLoading = false
-            didFail = true
-            isPlaying = false
-            releaseAudioSession()
-        }
-    }
-
-    private func playLoadedAudio() {
-        guard let player else { return }
-        do {
-            releaseAudioSession()
-            audioSessionLease = try VoiceAudioSession.configureForPlayback()
-        } catch {
-            didFail = true
-            isPlaying = false
-            return
-        }
-        if player.currentTime >= player.duration {
-            player.currentTime = 0
-            progress = 0
-        }
-        guard player.play() else {
-            didFail = true
-            isPlaying = false
-            releaseAudioSession()
-            return
-        }
-        didFail = false
-        isPlaying = true
-        startProgressLoop()
-    }
-
-    private func startProgressLoop() {
-        progressTask?.cancel()
-        progressTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                guard let player else { return }
-                let duration = max(0.01, player.duration)
-                progress = min(1, max(0, CGFloat(player.currentTime / duration)))
-                if !player.isPlaying {
-                    isPlaying = false
-                    releaseAudioSession()
-                    if progress >= 0.995 {
-                        progress = 0
-                        player.currentTime = 0
-                    }
-                    return
-                }
-            }
-        }
-    }
-
-    private func stopPlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        player?.stop()
-        player = nil
-        isPlaying = false
-        releaseAudioSession()
-    }
-
-    private func releaseAudioSession() {
-        VoiceAudioSession.deactivate(audioSessionLease)
-        audioSessionLease = nil
+        let data = attachment.data
+        voicePlaybackCoordinator?.togglePlayback(
+            key: playbackKey, item: attachment.displayItem, loader: ConversationMediaLoader { _ in data })
     }
 }
 

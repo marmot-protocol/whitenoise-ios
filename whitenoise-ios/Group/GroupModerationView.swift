@@ -346,10 +346,13 @@ struct GroupModerationView: View {
     @State private var projectionRoute: AppState.GroupRecoveryUpdate?
     @State private var deleteTarget: GroupModerationModel.Entry?
     @State private var operation: Task<Void, Never>?
+    @State private var voicePlayback: ConversationVoicePlaybackCoordinator
 
-    init(conversation: ConversationViewModel, model: GroupModerationModel? = nil) {
+    init(conversation: ConversationViewModel, model: GroupModerationModel? = nil,
+         voicePlayback: ConversationVoicePlaybackCoordinator? = nil) {
         self.conversation = conversation
         _model = State(initialValue: model ?? GroupModerationModel())
+        _voicePlayback = State(initialValue: voicePlayback ?? ConversationVoicePlaybackCoordinator())
     }
 
     private var actionLayout: AnyLayout {
@@ -451,6 +454,14 @@ struct GroupModerationView: View {
             }
         }
         .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
+        .environment(\.voicePlaybackCoordinator, voicePlayback)
+        .onChange(of: VoicePlaybackScope(accountRef: appState.activeAccountRef, groupIdHex: conversation.group.groupIdHex,
+                                         runtimeGeneration: appState.runtimeGeneration), initial: true) { _, scope in
+            voicePlayback.reconcileScope(scope)
+        }
+        .onChange(of: model.entries.flatMap(\.mediaItems).map(\.id)) { _, shown in
+            if let active = voicePlayback.activeKey, !shown.contains(active.attachmentID) { voicePlayback.stop() }
+        }
         .navigationTitle("Moderation")
         .onAppear {
             guard let accountID = appState.activeAccount?.accountIdHex else { return }
@@ -474,6 +485,7 @@ struct GroupModerationView: View {
             Text("This removes the message for members using compatible clients. Older clients may retain it. Dismissing a report does not delete the message.")
         }
         .onDisappear {
+            voicePlayback.stop()
             operation?.cancel()
             if appState.moderationProjectionRoute?.id == projectionRoute?.id {
                 appState.moderationProjectionRoute = nil
