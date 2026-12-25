@@ -201,7 +201,6 @@ final class MediaAutoDownloadStore {
 
     var isLockdownModeEnabled: Bool { lockdownMode.isEnabled }
     var isRestrictedByLockdownMode: Bool { lockdownMode.attachmentScope == .off }
-    var lockdownAvatarScope: MediaAutoLoadScope { lockdownMode.avatarScope }
     var lockdownAttachmentScope: MediaAutoLoadScope { lockdownMode.attachmentScope }
     var needsMDKTrustedSendersSync: Bool {
         lockdownMode.avatarScope == .contacts

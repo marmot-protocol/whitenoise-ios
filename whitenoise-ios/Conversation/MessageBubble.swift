@@ -2216,12 +2216,6 @@ struct MessageBubble: View {
             MessageBubblePalette.receivedBackground
         }
     }
-
-    /// Incoming bubbles use the prototype's opaque system-gray surface in both
-    /// appearances. Keeping this semantic avoids a per-row appearance branch.
-    static func receivedBubbleColor(dark: Bool) -> UIColor {
-        .systemGray5
-    }
 }
 
 /// Isolated child so reading `messageActionHoldsEnabled` only invalidates
@@ -2885,50 +2879,6 @@ private struct MessageMediaGrid: View {
     }
 }
 
-private struct MessageMediaTileCornerClip: ViewModifier {
-    let corners: MessageMediaTileCornerRadii
-    let radius: CGFloat
-
-    @Environment(\.layoutDirection) private var layoutDirection
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if corners.hasRoundedCorners {
-            content.clipShape(MessageMediaRoundedTileShape(
-                corners: corners,
-                radius: radius,
-                layoutDirection: layoutDirection
-            ))
-        } else {
-            content
-        }
-    }
-}
-
-private extension View {
-    func messageMediaTileCornerClip(_ corners: MessageMediaTileCornerRadii, radius: CGFloat) -> some View {
-        modifier(MessageMediaTileCornerClip(corners: corners, radius: radius))
-    }
-}
-
-private struct MessageMediaRoundedTileShape: Shape {
-    let corners: MessageMediaTileCornerRadii
-    let radius: CGFloat
-    let layoutDirection: LayoutDirection
-
-    func path(in rect: CGRect) -> Path {
-        let roundedCorners = corners.uiRectCorners(layoutDirection: layoutDirection)
-        guard !roundedCorners.isEmpty else { return Path(rect) }
-
-        let boundedRadius = min(max(0, radius), rect.width / 2, rect.height / 2)
-        return Path(UIBezierPath(
-            roundedRect: rect,
-            byRoundingCorners: roundedCorners,
-            cornerRadii: CGSize(width: boundedRadius, height: boundedRadius)
-        ).cgPath)
-    }
-}
-
 private struct MessageMediaAttachmentContent: View {
     let messageID: String
     let items: [MessageMediaAttachment]
@@ -2994,36 +2944,6 @@ private struct MessageMediaAttachmentContent: View {
             onLoadMedia: onLoadMedia, onOpenImage: onOpenImage, onOpenVideo: onOpenVideo)
             .id(item.id)
             .clipShape(.rect(cornerRadius: 12))
-    }
-}
-
-nonisolated struct MessageMediaTileCornerRadii: Equatable, Sendable {
-    let topLeading: Bool
-    let topTrailing: Bool
-    let bottomLeading: Bool
-    let bottomTrailing: Bool
-
-    static let none = MessageMediaTileCornerRadii(
-        topLeading: false,
-        topTrailing: false,
-        bottomLeading: false,
-        bottomTrailing: false
-    )
-
-    var hasRoundedCorners: Bool {
-        topLeading || topTrailing || bottomLeading || bottomTrailing
-    }
-
-    func uiRectCorners(layoutDirection: LayoutDirection) -> UIRectCorner {
-        var roundedCorners: UIRectCorner = []
-        let isRightToLeft = layoutDirection == .rightToLeft
-
-        if topLeading { roundedCorners.insert(isRightToLeft ? .topRight : .topLeft) }
-        if topTrailing { roundedCorners.insert(isRightToLeft ? .topLeft : .topRight) }
-        if bottomLeading { roundedCorners.insert(isRightToLeft ? .bottomRight : .bottomLeft) }
-        if bottomTrailing { roundedCorners.insert(isRightToLeft ? .bottomLeft : .bottomRight) }
-
-        return roundedCorners
     }
 }
 
@@ -3106,36 +3026,6 @@ enum MessageMediaGridPresentation {
             },
             threeAcrossTiles: threeAcrossTiles,
             overflowCount: hiddenCount(totalCount: count)
-        )
-    }
-
-    static func columnCount(totalCount: Int) -> Int {
-        totalCount <= 1 ? 1 : 2
-    }
-
-    static func rowCount(totalCount: Int) -> Int {
-        let visible = visibleCount(totalCount: totalCount)
-        let columns = columnCount(totalCount: totalCount)
-        guard visible > 0 else { return 0 }
-        return Int(ceil(Double(visible) / Double(columns)))
-    }
-
-    static func roundedCorners(totalCount: Int, tileIndex: Int) -> MessageMediaTileCornerRadii {
-        let visibleCount = visibleCount(totalCount: totalCount)
-        guard tileIndex >= 0, tileIndex < visibleCount else { return .none }
-
-        let columns = columnCount(totalCount: totalCount)
-        let rows = rowCount(totalCount: totalCount)
-        let row = tileIndex / columns
-        let column = tileIndex % columns
-
-        let lastRowItemCount = visibleCount - ((rows - 1) * columns)
-        let isOnlyItemInLastRow = row == rows - 1 && lastRowItemCount == 1
-        return MessageMediaTileCornerRadii(
-            topLeading: row == 0 && column == 0,
-            topTrailing: row == 0 && column == columns - 1,
-            bottomLeading: row == rows - 1 && column == 0,
-            bottomTrailing: row == rows - 1 && (column == columns - 1 || isOnlyItemInLastRow)
         )
     }
 }

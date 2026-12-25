@@ -350,9 +350,9 @@ struct PreparedConversationLiveUpdateTests {
 
     @Test func canonicalOrderCanRevisitCalendarDayWithoutDuplicateSectionIDs() {
         let cache = ConversationDaySectionProjectionCache()
-        let rows = [TimelineItem.systemEvent(id: "one", event: .groupCreated, timestamp: 1),
-                    TimelineItem.systemEvent(id: "two", event: .groupCreated, timestamp: 200_000),
-                    TimelineItem.systemEvent(id: "three", event: .groupCreated, timestamp: 2)]
+        let rows = [timelineRow("one", at: 1),
+                    timelineRow("two", at: 200_000),
+                    timelineRow("three", at: 2)]
         let projection = cache.headingsProjection(for: rows, generation: 1)
         #expect(projection.orderedHeaderIDs == rows.map(\.id))
         #expect(Set(projection.orderedHeaderIDs).count == 3)
@@ -362,10 +362,10 @@ struct PreparedConversationLiveUpdateTests {
     @Test func dayHeadingsProjectionCachePrecomputesHeadingsAndItemHeaderLookup() {
         let cache = ConversationDaySectionProjectionCache()
         let rows = [
-            TimelineItem.systemEvent(id: "day1-a", event: .groupCreated, timestamp: 100),
-            TimelineItem.systemEvent(id: "day1-b", event: .groupCreated, timestamp: 200),
-            TimelineItem.systemEvent(id: "day2-a", event: .groupCreated, timestamp: 200_000),
-            TimelineItem.systemEvent(id: "day2-b", event: .groupCreated, timestamp: 200_100),
+            timelineRow("day1-a", at: 100),
+            timelineRow("day1-b", at: 200),
+            timelineRow("day2-a", at: 200_000),
+            timelineRow("day2-b", at: 200_100),
         ]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current

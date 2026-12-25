@@ -39,14 +39,6 @@ enum TimelineBottom {
         userMovedAwayFromBottom || (hasMoreAfter && !isAtBottom())
     }
 
-    /// Sending is an unambiguous intent to be at the tail, so it clears a
-    /// moved-away viewport whatever keyboard growth, a media strip, or an
-    /// earlier scroll left behind. Both the send's follow-up scroll and its
-    /// read-mark are gated on this flag being clear.
-    static func movedAwayFromBottomAfterOwnSend(previous: Bool) -> Bool {
-        false
-    }
-
     static func overscrollPastBottom(
         contentHeight: CGFloat,
         visibleBottomY: CGFloat,
@@ -419,23 +411,11 @@ enum TimelineUnreadDivider {
 }
 
 enum ReplyPreviewLayout {
-    enum CloseAlignment {
-        case trailing
-
-        var swiftUI: Alignment {
-            switch self {
-            case .trailing: .trailing
-            }
-        }
-    }
-
     static let leadingContentInset: CGFloat = 14
     static let closeTrailingInset = leadingContentInset
     static let contentTopInset: CGFloat = 5
-    static let contentBottomInset = contentTopInset
     static let closeHitSize: CGFloat = 44
     static let closeIconSize: CGFloat = 20
-    static let closeAlignment: CloseAlignment = .trailing
     static let outerHorizontalInset: CGFloat = 10
     static let outerTopInset: CGFloat = 2
     static let outerBottomInset: CGFloat = 2
@@ -534,13 +514,6 @@ nonisolated enum EmptyGroupConversationPresentation {
 }
 
 enum ConversationInvitePresentation {
-    static func hasMessage(in timeline: [TimelineItem]) -> Bool {
-        timeline.contains { item in
-            if case .message = item.kind { return true }
-            return false
-        }
-    }
-
     static func shouldShowCenteredPrompt(
         isPending: Bool,
         hasError: Bool,
@@ -550,7 +523,7 @@ enum ConversationInvitePresentation {
         isPending
             && !hasError
             && !isLoading
-            && !hasMessage(in: timeline)
+            && timeline.isEmpty
     }
 
     /// Shared by the conversation invite prompt and the chat-list invite
@@ -3158,8 +3131,6 @@ struct ConversationView: View {
                     normalizedSearchQuery: normalizedSearchQuery
                 )
             }
-        case .systemEvent(let event):
-            SystemEventRow(event: event)
         }
     }
 
@@ -4012,16 +3983,6 @@ struct ConversationView: View {
             guard case .message(let record, _) = item.kind else { return false }
             return record.messageIdHex == messageIdHex
         }?.id
-    }
-
-    private func initialTargetItemId(viewModel: ConversationViewModel) -> String? {
-        guard let initialTargetMessageIdHex,
-              timelineItemId(forMessageIdHex: initialTargetMessageIdHex, viewModel: viewModel) != nil
-        else { return nil }
-        if initialTargetMessageIdHex == initialUnreadMessageIdHex {
-            return unreadDividerID(for: initialTargetMessageIdHex)
-        }
-        return timelineItemId(forMessageIdHex: initialTargetMessageIdHex, viewModel: viewModel)
     }
 
     private func unreadDividerID(for messageIdHex: String) -> String {
@@ -6297,8 +6258,6 @@ struct ConversationView: View {
         var attachmentLookup: [VoicePlaybackItemKey: (item: MessageMediaAttachment, sender: String)] = [:]
         let rows: [VoiceAutoplayRow] = model.timeline.map { row in
             switch row.kind {
-            case .systemEvent:
-                return VoiceAutoplayRow(messageIdHex: row.id, kind: .skippable)
             case .message(let record, let status):
                 let projected = VoiceNoteAutoplayPolicy.row(
                     for: record,

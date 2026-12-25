@@ -55,7 +55,7 @@ struct CustomEmojiConversationFixtureTests {
 
         let tallies = model.reactions(for: messageID)
         #expect(tallies.first { $0.emoji == ":cat:" }?.reactionMessageIdHex == reactionID)
-        #expect(model.reactionDetails(for: messageID).reactionMessageIdHex(for: ":cat:") == reactionID)
+        #expect(model.projectedReactionDetails(for: messageID)?.reactionMessageIdHex(for: ":cat:") == reactionID)
 
         // Reaction images stay text (MDK 0.12.0 exposes no kind-7 slot), but the
         // reaction id is carried for a later MDK release.

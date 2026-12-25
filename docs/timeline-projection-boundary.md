@@ -11,7 +11,7 @@ These values are copied from Marmot timeline rows and treated as authoritative:
 - `TimelineStore.replyProjectionKnownMessageIds` + `replyTargetByMessageId`: Rust `replyToMessageIdHex`; known-empty means no reply and must not be recovered from tags.
 - `TimelineStore.replyPreviewsByMessageId`: Rust `replyPreview` mirror.
 - `ConversationMediaProjectionCache.referencesByMessageId`: Rust row `media` mirror. A present empty array is authoritative and suppresses tag fallback.
-- `ConversationReactionProjectionCache.summariesByTarget`: Rust row reaction summaries.
+- `ConversationViewModel.windowReactions`: the window's reaction preview for each row.
 - `ConversationDeletedMessageProjection.projected`: Rust row deletion state.
 - Pagination flags: `hasMoreBefore`, `hasMoreAfter`, `isLoading` around Marmot timeline pages.
 
@@ -23,7 +23,6 @@ These are allowed because Marmot cannot emit them before the local UI action com
 - Pending media thumbnails/bytes in `ConversationMediaProjectionCache.pendingByRowId`.
 - Optimistic reaction add/remove placeholders in `ConversationReactionProjectionCache`.
 - Optimistic tombstones in `ConversationDeletedMessageProjection.optimistic`.
-- Session-only system events and stream/debug preview rows.
 
 Overlays must be minimal diffs over the mirrored row. They are cleared or pruned when Marmot confirms the corresponding projection.
 

@@ -346,8 +346,6 @@ final class ConversationSearchModel {
         await runOlderPagingStep(wrapIfExhausted: false)
     }
 
-    func notePagingFailure() { if isActive { searchFailed = true } }
-
     private func currentMatches() -> [ConversationSearchMatch] {
         guard hasQuery else {
             if nextPollDeadline != nil { nextPollDeadline = nil }

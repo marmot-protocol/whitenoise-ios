@@ -289,14 +289,8 @@ final class AppState {
         }
     }
 
-    /// Per-account unread totals (account-switcher badges). Owned by
-    /// `AccountUnreadStore`; this read-only forwarder keeps the
-    /// `appState.accountUnreadSummariesByAccountId` call sites and SwiftUI
-    /// observation of the badges unchanged.
+    /// Per-account unread totals (account-switcher badges).
     @ObservationIgnored let accountUnreadStore = AccountUnreadStore()
-    var accountUnreadSummariesByAccountId: [String: AccountUnreadFfi] {
-        accountUnreadStore.byAccountId
-    }
 
     /// Account/group-scoped composer drafts. Marmot owns encrypted persistence;
     /// this store keeps the shared in-memory summary and pending-write projection.

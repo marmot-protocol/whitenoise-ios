@@ -142,8 +142,8 @@ struct ChatSurfacePresentationTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let rows = [
-            TimelineItem.systemEvent(id: "today", event: .groupCreated, timestamp: 86_400),
-            TimelineItem.systemEvent(id: "future", event: .rosterChanged, timestamp: 172_800)
+            timelineRow("today", at: 86_400),
+            timelineRow("future", at: 172_800)
         ]
         let today = cache.headingsProjection(for: rows, generation: 1, calendar: calendar, now: Date(timeIntervalSince1970: 86_400))
         #expect(today.orderedHeaderIDs == [rows[0].id])
@@ -159,9 +159,9 @@ struct ChatSurfacePresentationTests {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let locale = Locale(identifier: "en_US")
         let items = [
-            TimelineItem.systemEvent(id: "1", event: .groupCreated, timestamp: 86_400),
-            TimelineItem.systemEvent(id: "2", event: .rosterChanged, timestamp: 86_401),
-            TimelineItem.systemEvent(id: "3", event: .groupArchived, timestamp: 172_800),
+            timelineRow("1", at: 86_400),
+            timelineRow("2", at: 86_401),
+            timelineRow("3", at: 172_800),
         ]
 
         let first = cache.headingsProjection(for: items, generation: 1, calendar: calendar, locale: locale)

@@ -2,23 +2,6 @@ import SwiftUI
 import UIKit
 
 extension View {
-    /// Uses iOS 26 Liquid Glass when available, with a material fallback for
-    /// the iOS 18 support floor.
-    @ViewBuilder
-    func compatibleGlassEffect(
-        cornerRadius: CGFloat,
-        fallbackMaterial: Material = .regularMaterial
-    ) -> some View {
-        if #available(iOS 26.0, *) {
-            glassEffect(.regular.interactive(), in: .rect(cornerRadius: cornerRadius))
-        } else {
-            background(
-                fallbackMaterial,
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-        }
-    }
-
     /// Groups adjacent bottom-input glass so iOS 26 can composite and refract together.
     @ViewBuilder
     func bottomInputGlassContainer<Content: View>(
@@ -67,16 +50,6 @@ extension View {
                 .buttonBorderShape(.circle)
         } else {
             buttonStyle(InputCirclePressButtonStyle())
-        }
-    }
-
-    /// Circle chrome for side actions when not using `.buttonStyle(.glass)`.
-    @ViewBuilder
-    func legacyInputCircleChrome() -> some View {
-        if #available(iOS 26.0, *) {
-            self
-        } else {
-            compatibleInputCircleChrome()
         }
     }
 

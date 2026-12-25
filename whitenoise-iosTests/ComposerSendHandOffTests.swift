@@ -342,11 +342,11 @@ struct ComposerSendHandOffTests {
         }
 
         let revision = MessageDraftRevisionFfi(noPointer: .init())
-        await composer.sendMedia([originalPhoto], caption: "", draftRevision: revision)
+        await composer.submit(try #require(composer.stage(text: "", attachments: [originalPhoto])), draftRevision: revision)
         #expect(draftSentRefs.map(\.plaintextSha256) == [draftStrippedSha])
         #expect(await MessageMediaCache.cachedData(for: draftRef) == nil)
 
-        await composer.sendMedia([originalPhoto], caption: "", draftRevision: nil)
+        await composer.submit(try #require(composer.stage(text: "", attachments: [originalPhoto])), draftRevision: nil)
         let directRecord = AppMessageRecordFfi(
             messageIdHex: hex("dd"),
             direction: "sent",

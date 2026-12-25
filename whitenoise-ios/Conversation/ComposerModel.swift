@@ -555,16 +555,6 @@ final class ComposerModel {
         return try await marmotCalls.sendText(appState, accountRef, groupIdHex, text, clientToken)
     }
 
-    func sendMedia(_ attachments: [MediaDraftAttachment], caption: String,
-                   draftRevision: MessageDraftRevisionFfi? = nil,
-                   completion: (@MainActor (Bool) async -> Void)? = nil) async {
-        guard let staged = stage(text: caption, attachments: attachments) else {
-            await completion?(false)
-            return
-        }
-        await submit(staged, draftRevision: draftRevision, completion: completion)
-    }
-
     private func submitMedia(
         _ staged: StagedOutgoingSend,
         appState: AppState,

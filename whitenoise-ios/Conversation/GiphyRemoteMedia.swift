@@ -78,10 +78,6 @@ final class RemoteGIFLoadingStore {
         }
     }
 
-    func setAutomaticallyLoads(_ enabled: Bool) {
-        setScope(enabled ? .acceptedChats : .off)
-    }
-
     func resetToDefault() {
         let previous = scope
         storedScope = nil
