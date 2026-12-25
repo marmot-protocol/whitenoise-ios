@@ -7,7 +7,7 @@ Tools → Debug Screens**, with the Developer Tools switch on.
 ## This branch is never merged
 
 `ui-debug-views` is a long-lived branch. It has no pull request and must not be merged into `develop`
-or any other branch that ships. Fixes to the app go on their own branch, cut from `develop`.
+or any other branch. Fixes to the app go on their own branch, cut from `develop`, never from this one.
 
 To bring it up to date, merge `develop` into it. Never rebase it, so it never needs a force-push:
 
@@ -33,5 +33,6 @@ with that part's states and data.
 
 ## Names
 
-Every state has one name, such as "Sign In: wrong key". Use it in screenshots and issues; the copy
-button beside it (**Copy Name**) copies it.
+Every state has one name, such as "Sign In: wrong key", used only once across all parts, and no two
+parts share a title. Use the name in screenshots and issues; the copy button beside it (**Copy Name**)
+copies it.

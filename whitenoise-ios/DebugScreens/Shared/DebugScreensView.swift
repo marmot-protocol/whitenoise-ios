@@ -4,11 +4,13 @@ import SwiftUI
 /// Settings → Developer Tools → Debug Screens. Its text is for the team only, so it is `verbatim`
 /// and stays out of the string catalog.
 struct DebugScreensView: View {
+    @State private var opened: DebugState?
+
     var body: some View {
         List(DebugParts.all) { part in
             Section {
                 ForEach(part.states) { state in
-                    DebugStateRow(state: state)
+                    DebugStateRow(state: state) { opened = state }
                 }
             } header: {
                 Text(verbatim: part.title).wnSectionHeader()
@@ -27,6 +29,8 @@ struct DebugScreensView: View {
                 }
             }
         }
+        // Builds a state's screen only when its row is tapped.
+        .navigationDestination(item: $opened) { $0.screen() }
         .navigationTitle(Text(verbatim: "Debug Screens"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -34,12 +38,11 @@ struct DebugScreensView: View {
 
 private struct DebugStateRow: View {
     let state: DebugState
+    let open: () -> Void
 
     var body: some View {
-        NavigationLink {
-            state.screen()
-        } label: {
-            HStack {
+        HStack {
+            Button(action: open) {
                 VStack(alignment: .leading) {
                     Text(verbatim: state.name)
                     Text(verbatim: state.note)
@@ -47,14 +50,16 @@ private struct DebugStateRow: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                WNCopyButton(value: state.name, accessibilityTitle: "Copy Name") { copied in
-                    WNCopyIcon(copied: copied)
-                        .frame(width: WNInputMetrics.accessoryTarget, height: WNInputMetrics.accessoryTarget)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.borderless)
-                .tint(.primary)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            WNCopyButton(value: state.name, accessibilityTitle: "Copy Name") { copied in
+                WNCopyIcon(copied: copied)
+                    .frame(width: WNInputMetrics.accessoryTarget, height: WNInputMetrics.accessoryTarget)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .tint(.primary)
         }
     }
 }

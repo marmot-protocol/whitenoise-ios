@@ -13,7 +13,7 @@ struct DebugPart: Identifiable {
     var id: String { title }
 }
 
-struct DebugState: Identifiable {
+struct DebugState: Identifiable, Hashable {
     /// What screenshots and issues call it, such as "Sign In: wrong key", so every name is used once.
     let name: String
     /// When someone would see it.
@@ -26,5 +26,8 @@ struct DebugState: Identifiable {
         self.note = note
         self.screen = { AnyView(screen()) }
     }
+
+    static func == (left: Self, right: Self) -> Bool { left.name == right.name }
+    func hash(into hasher: inout Hasher) { hasher.combine(name) }
 }
 #endif
