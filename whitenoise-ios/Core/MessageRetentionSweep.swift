@@ -93,38 +93,40 @@ nonisolated enum MessageRetentionSweep {
         return outcome
     }
 
-    typealias ReadRemovals = @Sendable (
-        _ accountRef: String, _ cursor: String?
-    ) async throws -> AttachmentBodyRemovalPageFfi
-
     /// The app's decrypted files are copies of attachments MDK stores. MDK
     /// records each one it lets go of, for example because its message or chat
     /// was deleted. By then nothing says which file it was, so all of them go,
-    /// and the others are read from MDK again. Returns false if the files
-    /// couldn't be removed; the next pass then reads the same record.
+    /// and the others are read from MDK again. Returns false if the files are
+    /// still to be cleared.
     @concurrent
     static func followMediaRemovals(
         of accounts: [AccountSummaryFfi],
         purge: Bool = false,
         cachesDirectory: URL,
-        read: ReadRemovals
+        read: @Sendable (_ accountRef: String, _ cursor: String?) async throws -> AttachmentBodyRemovalPageFfi
     ) async -> Bool {
         let known = MessageMediaCache.removalCursors(cachesDirectory: cachesDirectory)
-        var reached = known.filter { id, _ in accounts.contains { $0.accountIdHex == id } }
+        // Only what this pass has read is saved. A profile that is gone can't
+        // come back that way, and one that couldn't be read starts over.
+        var reached: [String: String] = [:]
         var purge = purge
         for account in accounts where !account.signedOut {
+            var cursor = known[account.accountIdHex]
             var hasMore = true
-            while hasMore, let page = try? await read(account.label, reached[account.accountIdHex]) {
+            while hasMore, !Task.isCancelled, let page = try? await read(account.label, cursor) {
                 purge = purge || page.resetRequired || !page.removals.isEmpty
-                reached[account.accountIdHex] = page.nextCursor
+                cursor = page.nextCursor
+                reached[account.accountIdHex] = cursor
                 hasMore = page.hasMore
             }
         }
+        guard !Task.isCancelled else { return !purge }
         if purge {
             guard MessageMediaCache.purgeAllDecryptedMedia(cachesDirectory: cachesDirectory) else { return false }
         } else if reached == known {
             return true
         }
+        guard !Task.isCancelled else { return true }
         MessageMediaCache.saveRemovalCursors(reached, cachesDirectory: cachesDirectory)
         return true
     }
@@ -193,6 +195,13 @@ final class MessageRetentionSweeper {
     typealias Sleep = @MainActor (_ nanoseconds: UInt64) async throws -> Void
     /// The production interval wait.
     nonisolated static let taskSleep: Sleep = { try await Task.sleep(nanoseconds: $0) }
+    /// Reads a page of MDK's record of removed attachments.
+    typealias ReadMediaRemovals = @Sendable (
+        _ client: MarmotClient, _ accountRef: String, _ cursor: String?
+    ) async throws -> AttachmentBodyRemovalPageFfi
+    nonisolated static let liveMediaRemovals: ReadMediaRemovals = {
+        try await $0.attachmentRemovals(accountRef: $1, cursor: $2)
+    }
 
     private var sweepTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Error>?
@@ -202,13 +211,16 @@ final class MessageRetentionSweeper {
     private weak var appState: AppState?
     private let sleep: Sleep
     private let cachesDirectory: URL?
+    private let readMediaRemovals: ReadMediaRemovals
 
     init(
         sleep: @escaping Sleep = MessageRetentionSweeper.taskSleep,
-        cachesDirectory: URL? = MessageMediaCache.defaultCachesDirectory
+        cachesDirectory: URL? = MessageMediaCache.defaultCachesDirectory,
+        readMediaRemovals: @escaping ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals
     ) {
         self.sleep = sleep
         self.cachesDirectory = cachesDirectory
+        self.readMediaRemovals = readMediaRemovals
     }
 
     deinit {
@@ -301,7 +313,7 @@ final class MessageRetentionSweeper {
                 of: appState.accounts,
                 purge: pendingFullMediaPurge || outcome.requiresFullMediaPurge,
                 cachesDirectory: cachesDirectory,
-                read: { try await client.attachmentRemovals(accountRef: $0, cursor: $1) }
+                read: { [readMediaRemovals] in try await readMediaRemovals(client, $0, $1) }
             )
         }
         if !Task.isCancelled, !outcome.prunedGroupIds.isEmpty {

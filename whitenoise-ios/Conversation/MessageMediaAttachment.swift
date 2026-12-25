@@ -2893,9 +2893,7 @@ nonisolated enum MessageMediaCache {
         // cache directory or opening a staging file so a stale producer after a
         // cache purge never writes plaintext or recreates the directory.
         let fd: Int32 = try purgeGeneration.withLock { generation in
-            if let producerGeneration, producerGeneration != generation {
-                throw CancellationError()
-            }
+            if let producerGeneration, producerGeneration != generation { throw Cleared() }
             try manager.createDirectory(
                 at: directory,
                 withIntermediateDirectories: true,
@@ -2956,8 +2954,8 @@ nonisolated enum MessageMediaCache {
             throw ConversationMediaDownloader.MediaDataError.plaintextHashMismatch
         }
 
-        let published: Bool = purgeGeneration.withLock { generation in
-            if let producerGeneration, producerGeneration != generation { return false }
+        let published: Bool = try purgeGeneration.withLock { generation in
+            if let producerGeneration, producerGeneration != generation { throw Cleared() }
             do {
                 try manager.createDirectory(
                     at: directory,
@@ -3025,6 +3023,9 @@ nonisolated enum MessageMediaCache {
 
     static let decryptedMediaDirectoryNames = ["EncryptedMedia", "EncryptedMediaPlayback"]
 
+    /// The cache was cleared while a file was being written to it.
+    struct Cleared: Error {}
+
     /// Bumped by a purge; a store that straddles the bump removes its own
     /// file so an in-flight decrypt can't quietly resurrect plaintext the
     /// wipe just promised was gone.
@@ -3066,15 +3067,23 @@ nonisolated enum MessageMediaCache {
     /// How far MDK's record of removed attachments has been followed, by account
     /// id. It lies with the decrypted files, so clearing them starts it over.
     static func removalCursors(cachesDirectory: URL) -> [String: String] {
-        guard let data = try? Data(contentsOf: removalCursorsURL(cachesDirectory: cachesDirectory)) else { return [:] }
-        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+        purgeGeneration.withLock { _ in
+            guard let data = try? Data(contentsOf: removalCursorsURL(cachesDirectory: cachesDirectory)) else { return [:] }
+            return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+        }
     }
 
     static func saveRemovalCursors(_ cursors: [String: String], cachesDirectory: URL) {
         let url = removalCursorsURL(cachesDirectory: cachesDirectory)
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: protectedAttributes)
-        try? JSONEncoder().encode(cursors).write(to: url, options: [.atomic, .completeFileProtection])
+        purgeGeneration.withLock { _ in
+            guard !cursors.isEmpty else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: protectedAttributes)
+            try? JSONEncoder().encode(cursors).write(to: url, options: [.atomic, .completeFileProtection])
+        }
     }
 
     private static func removalCursorsURL(cachesDirectory: URL) -> URL {

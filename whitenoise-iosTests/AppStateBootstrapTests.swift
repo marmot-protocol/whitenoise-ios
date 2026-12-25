@@ -119,6 +119,55 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    /// A maintenance pass can be following MDK's removals when the user wipes the profile.
+    @Test(.sharedAvatarCacheAccess)
+    func aWipeLeavesNoTraceOfAPassUnderWay() async throws {
+        let caches = try #require(MessageMediaCache.defaultCachesDirectory)
+        let sweeps = ControlledSleeper()
+        let isReading = TestLatch()
+        let wasStopped = Mutex(false)
+        let isWiping = Mutex(false)
+        let appState = try ownedAppState(
+            client: try ownedTestClient(),
+            notifications: deniedNotifications(),
+            accountDefaults: accountDefaults,
+            retentionSweepSleep: { try await sweeps.sleep(.nanoseconds($0)) },
+            mediaCachesDirectory: caches,
+            readMediaRemovals: { client, account, cursor in
+                let page = try await client.attachmentRemovals(accountRef: account, cursor: cursor)
+                let epoch = MessageMediaCache.currentProducerEpoch()
+                isReading.signal()
+                // Ends once the wipe stops the pass, or else once it has cleared the cache.
+                try? await eventually { Task.isCancelled || MessageMediaCache.currentProducerEpoch() != epoch }
+                wasStopped.withLock { $0 = Task.isCancelled }
+                return page
+            },
+            accountRefreshReads: AccountRefreshReads(
+                listAccounts: { client in
+                    // The wipe refreshes the accounts after clearing the cache. A pass
+                    // it hasn't stopped finishes here.
+                    if isWiping.withLock({ $0 }) {
+                        try await eventually {
+                            if wasStopped.withLock({ $0 }) { return true }
+                            return await sweeps.sleepingCount + sweeps.cancelledCount > 0
+                        }
+                    }
+                    return try await AccountRefreshReads.live.listAccounts(client)
+                },
+                onboardingSnapshot: AccountRefreshReads.live.onboardingSnapshot)
+        )
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        let account = try await appState.createIdentity()
+        try await isReading.wait()
+
+        isWiping.withLock { $0 = true }
+        #expect(await appState.signOutAndWipeActiveAccount())
+        #expect(MessageMediaCache.removalCursors(cachesDirectory: caches)[account.accountIdHex] == nil)
+
+        await stopReadyRuntime(appState)
+    }
+
     @Test(.sharedAvatarCacheAccess) func eraseAppDataWhenBackgroundedKeepsSQLCipherClosedAndRecoversOnForeground() async throws {
         let rebuildCount = Mutex(0)
         let factory: RuntimeLifecycle.RuntimeClientFactory = { rootPath, relayUrls, cursorPersistence, telemetryConfig in
@@ -5309,6 +5358,8 @@ struct AppStateBootstrapTests {
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         retentionSweepSleep: @escaping MessageRetentionSweeper.Sleep = MessageRetentionSweeper.taskSleep,
+        mediaCachesDirectory: URL? = nil,
+        readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) throws -> AppState {
@@ -5327,6 +5378,8 @@ struct AppStateBootstrapTests {
             notificationCatchUpCalls: notificationCatchUpCalls,
             hostPerformanceRecorder: hostPerformanceRecorder,
             retentionSweepSleep: retentionSweepSleep,
+            mediaCachesDirectory: mediaCachesDirectory,
+            readMediaRemovals: readMediaRemovals,
             accountRefreshReads: accountRefreshReads,
             nativePushRestoreOperations: nativePushRestoreOperations
         ))

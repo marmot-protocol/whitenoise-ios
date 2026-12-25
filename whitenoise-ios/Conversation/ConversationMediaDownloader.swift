@@ -471,13 +471,17 @@ final class ConversationMediaDownloader {
                         throw MediaDataError.missingAccount
                     }
                     let client = try appState.currentMarmotClient()
-                    let url = try await self.writtenPlaybackFile { producerEpoch in
+                    let isCurrent: @MainActor () -> Bool = {
+                        !self.isStopped && appState.activeAccountRef == account && appState.client === client
+                    }
+                    let url = try await self.writtenPlaybackFile(demand: media.demand, isCurrent: isCurrent) {
+                        demand, producerEpoch in
                         try await self.acquireAttachmentPlaybackFile(
                             client,
                             account,
                             groupIdHex,
                             target,
-                            media.demand,
+                            demand,
                             reference,
                             producerEpoch,
                             { [recorder, cacheTicket] milliseconds in
@@ -487,10 +491,7 @@ final class ConversationMediaDownloader {
                         )
                     }
                     try Task.checkCancellation()
-                    guard !self.isStopped,
-                          appState.activeAccountRef == account,
-                          appState.client === client
-                    else { throw CancellationError() }
+                    guard isCurrent() else { throw CancellationError() }
                     loadOutcome = .success
                     return url
                 }
@@ -518,16 +519,24 @@ final class ConversationMediaDownloader {
     /// Clearing the cache outdates a file that is being written to it. That is
     /// usually about another message, so write it again. MDK checks each time
     /// whether this attachment may still be read.
-    private func writtenPlaybackFile(_ write: (_ producerEpoch: Int) async throws -> URL) async throws -> URL {
-        var attempts = 0
-        while true {
-            attempts += 1
+    private func writtenPlaybackFile(
+        demand: AttachmentDemand,
+        isCurrent: @MainActor () -> Bool,
+        write: (_ demand: AttachmentDemand, _ producerEpoch: Int) async throws -> URL
+    ) async throws -> URL {
+        var demand = demand
+        for _ in 0..<3 {
             let producerEpoch = cache.producerGeneration
-            let result: Result<URL, any Error>
-            do { result = .success(try await write(producerEpoch)) } catch { result = .failure(error) }
-            if cache.producerGeneration == producerEpoch { return try result.get() }
-            guard attempts < 3, !isStopped, !Task.isCancelled else { throw CancellationError() }
+            do {
+                let url = try await write(demand, producerEpoch)
+                if cache.producerGeneration == producerEpoch { return url }
+            } catch is MessageMediaCache.Cleared {}
+            guard isCurrent(), !Task.isCancelled else { break }
+            // The bytes are on the device by now. A second Retry could restart
+            // a download the user has cancelled since.
+            if demand == .retry { demand = .explicit }
         }
+        throw CancellationError()
     }
 
     private func resolveTarget(

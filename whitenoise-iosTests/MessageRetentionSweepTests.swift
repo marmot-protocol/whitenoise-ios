@@ -176,10 +176,10 @@ struct MessageRetentionSweepTests {
     @Test func everyPageOfEveryProfileIsFollowed() async throws {
         let caches = try DecryptedFiles()
         MessageMediaCache.saveRemovalCursors(
-            [hex("a1"): "a", hex("b2"): "1", hex("c3"): "out", hex("d4"): "gone"], cachesDirectory: caches.directory)
+            [hex("a1"): "a", hex("b2"): "1", hex("d4"): "gone"], cachesDirectory: caches.directory)
         try caches.add()
-        let accounts = [("closed", "a1", false), ("open", "b2", false), ("out", "c3", true)].map {
-            var account = sweepTestAccount(label: $0.0, signedOut: $0.2)
+        let accounts = [("closed", "a1"), ("open", "b2")].map {
+            var account = sweepTestAccount(label: $0.0, signedOut: false)
             account.accountIdHex = hex($0.1)
             return account
         }
@@ -191,9 +191,8 @@ struct MessageRetentionSweepTests {
         })
 
         #expect(!caches.hasFiles)
-        // One that can't be read now goes on later. A removed profile leaves nothing.
-        #expect(MessageMediaCache.removalCursors(cachesDirectory: caches.directory)
-            == [hex("a1"): "a", hex("b2"): "3", hex("c3"): "out"])
+        // A profile that couldn't be read starts over, and a removed one leaves nothing.
+        #expect(MessageMediaCache.removalCursors(cachesDirectory: caches.directory) == [hex("b2"): "3"])
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -220,17 +219,39 @@ struct MessageRetentionSweepTests {
             #expect(!caches.hasFiles)
 
             try caches.add()
-            state.handleRuntimeEvent(.projectionUpdated(update: RuntimeProjectionUpdateFfi(
-                accountIdHex: account.accountIdHex, accountLabel: account.label,
-                update: TimelineProjectionUpdateFfi(
-                    groupIdHex: hex("aa"), messages: [],
-                    changes: [.upsert(trigger: .messageDeleted, message: timelineRecord(
-                        messageIdHex: hex("d1"), timelineAt: 10, deleted: true))],
-                    chatListRow: nil, chatListTrigger: .snapshotRefresh)
-            )), generation: try #require(state.runtimeEventsGeneration))
+            state.handleRuntimeEvent(messageDeleted, generation: try #require(state.runtimeEventsGeneration))
             try await eventually { sleeper.requestedDelays.count == 2 }
             // MDK has let go of nothing since the first pass.
             #expect(caches.hasFiles)
+            await state.cancelRetentionSweeps()
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    @MainActor func aMessageDeletedDuringAPassStartsAnother() async throws {
+        try await withTestClient { client in
+            let caches = try DecryptedFiles()
+            let sleeper = ControlledSleeper()
+            let reads = Mutex(0)
+            let reading = AsyncTestCheckpoint()
+            let state = AppState.test(
+                client: client, retentionSweepSleep: { try await sleeper.sleep(.nanoseconds($0)) },
+                mediaCachesDirectory: caches.directory,
+                readMediaRemovals: { _, _, _ in
+                    if reads.withLock({ $0 += 1; return $0 }) == 1 { await reading.pause() }
+                    return removalPage(next: "1")
+                })
+            state.accountStore.accounts = [sweepTestAccount(label: "me", signedOut: false)]
+            state.activeAccountRef = "me"
+            state.setPhase(.ready)
+
+            state.startRetentionSweeps()
+            await reading.waitUntilPaused()
+            state.handleRuntimeEvent(messageDeleted, generation: try #require(state.runtimeEventsGeneration))
+            await reading.release()
+            try await eventually { sleeper.sleepingCount == 1 }
+            #expect(reads.withLock { $0 } == 2)
+            #expect(sleeper.requestedDelays.count == 1)
             await state.cancelRetentionSweeps()
         }
     }
@@ -279,6 +300,16 @@ struct MessageRetentionSweepTests {
         #expect(failed == MessageRetentionSweepPolicy.failureBackoffNanoseconds)
     }
 }
+
+/// Someone deleted a message in some chat.
+private let messageDeleted = MarmotEventFfi.projectionUpdated(update: RuntimeProjectionUpdateFfi(
+    accountIdHex: hex("ee"), accountLabel: "me",
+    update: TimelineProjectionUpdateFfi(
+        groupIdHex: hex("aa"), messages: [],
+        changes: [.upsert(
+            trigger: .messageDeleted,
+            message: timelineRecord(messageIdHex: hex("d1"), timelineAt: 10, deleted: true))],
+        chatListRow: nil, chatListTrigger: .snapshotRefresh)))
 
 private func removalPage(
     _ removals: Int = 0, next cursor: String, reset: Bool = false, hasMore: Bool = false

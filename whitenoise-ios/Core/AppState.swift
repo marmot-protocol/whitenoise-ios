@@ -977,7 +977,7 @@ final class AppState {
     /// restart the sweep loop once a `.ready` runtime is back online.
     @MainActor
     func startRetentionSweeps() {
-        guard !blocksAccountWork else { return }
+        guard !blocksAccountWork, !isSigningOut else { return }
         retentionSweeper.start(appState: self)
     }
 
@@ -1288,6 +1288,8 @@ final class AppState {
             }
         }
         if destructive {
+            // A pass still running could write to the media cache after it is cleared.
+            await retentionSweeper.cancel()
             conversationDraftStore.removeDrafts(accountRef: removedRef)
             await conversationDraftStore.flush()
             MessageHideStore.clearAll(accountRef: removedRef)
@@ -1385,6 +1387,7 @@ final class AppState {
         finishAccountExit()
         if activeAccountRef != nil {
             scheduleNativePushRegistrationIfEnabled()
+            if destructive, !routesAway { startRetentionSweeps() }
         }
         return localCleanupFailures
     }
