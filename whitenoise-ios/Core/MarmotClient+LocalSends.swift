@@ -53,15 +53,30 @@ extension MarmotClient {
         }
     }
 
+    /// With `onlyToMembers`, MDK refuses the send if it finds any other account
+    /// in the group as it encrypts. That is after this returns, so the refusal
+    /// shows only in `localSendStatus`.
     func sendCustomEventWithClientToken(
         accountRef: String,
         groupIdHex: String,
         kind: UInt64,
         tags: [[String]],
         content: String,
+        onlyToMembers: [String]? = nil,
         clientToken: String
     ) async throws -> LocalSendAcceptanceFfi {
-        try await marmot.sendCustomEventWithClientToken(
+        if let onlyToMembers {
+            return try await marmot.sendCustomEventToMembersWithClientToken(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                kind: kind,
+                tags: tags,
+                content: content,
+                members: onlyToMembers,
+                clientToken: clientToken
+            )
+        }
+        return try await marmot.sendCustomEventWithClientToken(
             accountRef: accountRef,
             groupIdHex: groupIdHex,
             kind: kind,

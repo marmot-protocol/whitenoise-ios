@@ -2360,6 +2360,72 @@
         }
       }
     },
+    "Secret answer not sent" : {
+      "comment" : "Toast title. An AI agent asked for a secret, such as a password, and the user's answer was not sent.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geheime Antwort nicht gesendet"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Respuesta secreta no enviada"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salaista vastausta ei lähetetty"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réponse secrète non envoyée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Risposta segreta non inviata"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resposta secreta não enviada"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Секретный ответ не отправлен"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gizli yanıt gönderilmedi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保密回答未发送"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "機密回答未傳送"
+          }
+        }
+      }
+    },
     "Some chats couldn’t be updated" : {
       "comment" : "Toast title when archiving or unarchiving several selected chats didn't finish. The message says how many are left.",
       "extractionState" : "manual",
@@ -2488,6 +2554,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "部分草稿可能仍保留在此裝置上。"
+          }
+        }
+      }
+    },
+    "Someone joined the chat. Answer it at the terminal." : {
+      "comment" : "Toast message under “Secret answer not sent”. “It” is the agent's question, and the terminal is the computer the agent runs on.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jemand ist dem Chat beigetreten. Im Terminal beantworten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alguien se unió al chat. Respóndelo en la terminal."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joku liittyi keskusteluun. Vastaa päätteessä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quelqu’un a rejoint la discussion. Répondez dans le terminal."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualcuno si è unito alla chat. Rispondi dal terminale."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alguém entrou na conversa. Responda no terminal."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кто-то присоединился к чату. Ответьте в терминале."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Birisi sohbete katıldı. Terminalde yanıtla."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人加入了聊天。请在终端中回答。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有人加入了聊天。請在終端機中回答。"
           }
         }
       }
