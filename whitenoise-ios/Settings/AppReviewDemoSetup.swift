@@ -11,6 +11,25 @@ struct AppReviewDemoCheckpoint: Codable, Equatable {
     var johnnyProfilePublished = false
     var groupIdHex: String?
     var completed = false
+
+    static let johnnyProfile = UserProfileMetadataFfi(
+        name: "Johnny Appleseed", displayName: "Johnny Appleseed", about: "App Review demo profile",
+        picture: nil, banner: nil, nip05: nil, lud16: nil
+    )
+
+    /// The profiles this setup may have created without getting to save which.
+    /// Setup gives Johnny the demo name and bio as it creates him, so any other
+    /// profile added since is the user's own.
+    func createdJohnnies(in accounts: [AccountSummaryFfi], client: MarmotClient) async throws -> [AccountSummaryFfi] {
+        var created: [AccountSummaryFfi] = []
+        for account in accounts where !initialAccountRefs.contains(account.label) {
+            let profile = try await client.userProfileForEditing(accountIdHex: account.accountIdHex)
+            if profile?.name == Self.johnnyProfile.name, profile?.about == Self.johnnyProfile.about {
+                created.append(account)
+            }
+        }
+        return created
+    }
 }
 
 @MainActor
@@ -391,7 +410,7 @@ final class AppReviewDemoCoordinator {
             }
             johnny = existing
         } else {
-            let candidates = accounts.filter { !checkpoint.initialAccountRefs.contains($0.label) }
+            let candidates = try await checkpoint.createdJohnnies(in: accounts, client: client)
             if candidates.count == 1, let existing = candidates.first {
                 johnny = existing
             } else if candidates.isEmpty {
@@ -418,10 +437,7 @@ final class AppReviewDemoCoordinator {
         for attempt in 0..<120 {
             try Task.checkCancellation()
             do {
-                return try await appState.createIdentityForProfileSetup(initialProfile: UserProfileMetadataFfi(
-                    name: "Johnny Appleseed", displayName: "Johnny Appleseed", about: "App Review demo profile",
-                    picture: nil, banner: nil, nip05: nil, lud16: nil
-                ))
+                return try await appState.createIdentityForProfileSetup(initialProfile: AppReviewDemoCheckpoint.johnnyProfile)
             } catch MarmotKitError.AccountSetupRetryRequired {
                 if attempt == 119 { throw MarmotKitError.AccountSetupRetryRequired }
                 try await Task.sleep(for: .milliseconds(500))
@@ -440,15 +456,11 @@ final class AppReviewDemoCoordinator {
             status = .running(.publishingJohnnyProfile)
             let client = try appState.currentMarmotClient()
             let existing = try await client.userProfileForEditing(accountIdHex: johnny.accountIdHex)
-            let profile = UserProfileMetadataFfi(
-                name: "Johnny Appleseed",
-                displayName: "Johnny Appleseed",
-                about: "App Review demo profile",
-                picture: existing?.picture,
-                banner: existing?.banner,
-                nip05: existing?.nip05,
-                lud16: existing?.lud16
-            )
+            var profile = AppReviewDemoCheckpoint.johnnyProfile
+            profile.picture = existing?.picture
+            profile.banner = existing?.banner
+            profile.nip05 = existing?.nip05
+            profile.lud16 = existing?.lud16
             try await appState.publishOnboardingProfile(accountRef: johnny.label, profile: profile)
             checkpoint.johnnyProfilePublished = true
             try store.save(checkpoint)
