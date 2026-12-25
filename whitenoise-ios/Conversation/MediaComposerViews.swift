@@ -81,6 +81,8 @@ struct MediaDraftStrip: View {
     let onRemove: (MediaDraftAttachment.ID) -> Void
     let onPreviewVisual: (MediaDraftAttachment.ID) -> Void
 
+    private static let loadingTileID = "loading"
+
     private var containsVisualMedia: Bool {
         attachments.contains { $0.kind == .image || $0.kind == .video }
     }
@@ -93,33 +95,31 @@ struct MediaDraftStrip: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: ComposerMediaDraftLayout.itemSpacing) {
-                ForEach(attachments) { attachment in
-                    ZStack(alignment: .topTrailing) {
-                        preview(for: attachment)
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: ComposerMediaDraftLayout.itemSpacing) {
+                    ForEach(attachments) { attachment in
+                        ZStack(alignment: .topTrailing) {
+                            preview(for: attachment)
 
-                        ComposerAttachmentRemoveButton(
-                            accessibilityLabel: "Remove \(attachment.fileName)",
-                            overlaysMedia: attachment.kind == .image || attachment.kind == .video
-                        ) {
-                            onRemove(attachment.id)
+                            ComposerAttachmentRemoveButton(
+                                accessibilityLabel: "Remove \(attachment.fileName)",
+                                overlaysMedia: attachment.kind == .image || attachment.kind == .video
+                            ) {
+                                onRemove(attachment.id)
+                            }
                         }
                     }
+                    if showsLoadingTile {
+                        loadingTile.id(Self.loadingTileID)
+                    }
                 }
-                if showsLoadingTile {
-                    ProgressView()
-                        .frame(width: ComposerMediaDraftLayout.previewSize.width, height: tileHeight)
-                        .background(Color(.secondarySystemBackground),
-                                    in: .rect(cornerRadius: ComposerMediaDraftLayout.cornerRadius))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: ComposerMediaDraftLayout.cornerRadius)
-                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                        }
-                        .accessibilityLabel(Text("Loading…"))
-                }
+                .padding(ComposerMediaDraftLayout.shelfPadding)
             }
-            .padding(ComposerMediaDraftLayout.shelfPadding)
+            .onChange(of: showsLoadingTile) {
+                // It goes last, which can be past the edge.
+                if showsLoadingTile { scroller.scrollTo(Self.loadingTileID, anchor: .trailing) }
+            }
         }
         .frame(height: tileHeight + (ComposerMediaDraftLayout.shelfPadding * 2))
         .clipShape(.rect(topLeadingRadius: 22, topTrailingRadius: 22))
@@ -129,6 +129,17 @@ struct MediaDraftStrip: View {
                     .padding(.horizontal, 12)
             }
         }
+    }
+
+    private var loadingTile: some View {
+        ProgressView()
+            .frame(width: ComposerMediaDraftLayout.previewSize.width, height: tileHeight)
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: ComposerMediaDraftLayout.cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: ComposerMediaDraftLayout.cornerRadius)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            }
+            .accessibilityLabel(Text("Loading…"))
     }
 
     @ViewBuilder
@@ -682,6 +693,7 @@ struct MediaApprovalView: View {
             PhotoLibraryPickerView(
                 selectionLimit: remainingSelectionLimit,
                 budget: PhotoLibrarySelection.remainingBudget(alongside: attachments),
+                onLoading: { {} },
                 onSelection: onAddSelections,
                 onError: onSelectionError,
                 onDismiss: { showPhotoLibraryPicker = false }
@@ -1544,7 +1556,7 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
     /// The picker closes before its items load, and one in iCloud has to
     /// download first. Called as loading starts; returns what to call once the
     /// items were handed over or failed.
-    var onLoading: () -> () -> Void = { {} }
+    let onLoading: () -> () -> Void
     let onSelection: ([PhotoLibrarySelection]) -> Void
     let onError: (Error) -> Void
     let onDismiss: () -> Void
