@@ -1080,7 +1080,7 @@ struct AppStateBootstrapTests {
         let closeRelease = TestLatch()
         defer { closeRelease.signal() }
         let shouldParkClose = Mutex(false)
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .denied },
             notificationRequestScheduler: { _ in
@@ -1419,7 +1419,7 @@ struct AppStateBootstrapTests {
         let unlinkedId = hex("cc")
         let removedDelivered = Mutex<[String]>([])
         let swept = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             authorizationStatusProvider: { .authorized },
             pendingNotificationDescriptorsProvider: { [] },
             deliveredNotificationDescriptorsProvider: {
@@ -1483,7 +1483,7 @@ struct AppStateBootstrapTests {
         let unlinkedId = hex("dd")
         let removedDelivered = Mutex<[String]>([])
         let swept = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             authorizationStatusProvider: { .authorized },
             pendingNotificationDescriptorsProvider: { [] },
             deliveredNotificationDescriptorsProvider: {
@@ -1555,7 +1555,7 @@ struct AppStateBootstrapTests {
             let unlinkedLabel = created.label
             let removedDelivered = Mutex<[String]>([])
             let swept = TestLatch()
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 authorizationStatusProvider: { .authorized },
                 pendingNotificationDescriptorsProvider: { [] },
                 deliveredNotificationDescriptorsProvider: {
@@ -1636,7 +1636,7 @@ struct AppStateBootstrapTests {
             let snapshotRelease = TestLatch()
             defer { snapshotRelease.signal() }
 
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 authorizationStatusProvider: { .authorized },
                 pendingNotificationDescriptorsProvider: { [] },
                 deliveredNotificationDescriptorsProvider: {
@@ -2294,7 +2294,7 @@ struct AppStateBootstrapTests {
 
     @Test func identityActivationReturnsBeforeNotificationDefaultsFinish() async throws {
         let checkpoint = AsyncTestCheckpoint()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: {
                 await checkpoint.pause()
                 return false
@@ -2436,7 +2436,7 @@ struct AppStateBootstrapTests {
             let firstPromptCancelled = TestLatch()
             let secondPromptEntered = TestLatch()
             let requestCount = Mutex(0)
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     let attempt = requestCount.withLock { count -> Int in
                         count += 1
@@ -2489,7 +2489,7 @@ struct AppStateBootstrapTests {
             var client: MarmotClient? = try ownedTestClient()
             let rootPath = client!.rootPath
             let relayUrls = client!.relayUrls
-            let initialNotifications = AppNotifications(
+            let initialNotifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     firstPromptEntered.signal()
                     try await withTaskCancellationHandler {
@@ -2553,7 +2553,7 @@ struct AppStateBootstrapTests {
             let promptCancelled = TestLatch()
             let drainRelease = TestLatch()
             let requestCount = Mutex(0)
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     requestCount.withLock { $0 += 1 }
                     promptEntered.signal()
@@ -2603,7 +2603,7 @@ struct AppStateBootstrapTests {
             let promptEntered = TestLatch()
             let promptCancelled = TestLatch()
             let drainRelease = TestLatch()
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     promptEntered.signal()
                     await withTaskCancellationHandler {
@@ -3674,7 +3674,7 @@ struct AppStateBootstrapTests {
 
     @Test func accountAttentionChangesSynchronizeApplicationBadge() async throws {
         var appliedBadgeCounts: [Int] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .denied },
             remoteNotificationRegistrar: {},
@@ -4193,7 +4193,7 @@ struct AppStateBootstrapTests {
         let release = TestLatch()
         defer { release.signal() }
         var holdsRegistration = false
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { true },
             authorizationStatusProvider: {
                 if holdsRegistration {
@@ -4708,10 +4708,7 @@ struct AppStateBootstrapTests {
         await appState.bootstrap()
         let account = try await appState.createIdentity()
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         _ = try await client!.marmot.setNativePushEnabled(accountRef: account.label, enabled: true)
 
         #expect(await appState.signOut())
@@ -4755,10 +4752,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
 
         #expect(await appState.signOut())
@@ -4819,13 +4813,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        // Wait for createIdentity()'s notification-defaults follow-up to finish
-        // and drain any background push-registration sync it scheduled so it
-        // cannot consume the test's synthetic restore intent mid-setup.
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         // An exit turned push off and left a pending restore intent before being interrupted.
         appState.nativePushRestoreIntents.mark(account.label)
@@ -4865,10 +4853,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -4905,10 +4890,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -4958,10 +4940,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -5031,10 +5010,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -5256,7 +5232,7 @@ struct AppStateBootstrapTests {
         let permissionRequested = TestLatch()
         let permissionAnswered = TestLatch()
         let promptCancelled = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: {
                 permissionRequested.signal()
                 try await withTaskCancellationHandler {
@@ -5475,10 +5451,24 @@ struct AppStateBootstrapTests {
         return (appState, [account])
     }
 
+    /// Waits for `createIdentity()`'s notification defaults, then drains the push
+    /// sync they schedule, so it can't consume a restore intent the test marks.
+    /// The defaults clear their pending mark in the same main-actor turn that
+    /// schedules the sync; the saved setting changes before either.
+    private func settleNewIdentityNotifications(
+        _ appState: AppState,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await eventually(sourceLocation: sourceLocation) {
+            appState.pendingNotificationDefaults.accountRefs.isEmpty
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+    }
+
     private func deniedNotifications(
         remoteNotificationRegistrar: @escaping () -> Void = {}
     ) -> AppNotifications {
-        AppNotifications(
+        AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .denied },
             remoteNotificationRegistrar: remoteNotificationRegistrar
@@ -5489,7 +5479,7 @@ struct AppStateBootstrapTests {
         onAuthorizationRequest: @escaping () -> Void = {},
         remoteNotificationRegistrar: @escaping () -> Void = {}
     ) -> AppNotifications {
-        AppNotifications(
+        AppNotifications.test(
             requestAuthorizationHandler: {
                 onAuthorizationRequest()
                 return true

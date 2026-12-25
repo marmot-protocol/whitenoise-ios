@@ -1044,7 +1044,7 @@ struct AgentItemSupportTests {
         try await withTestClient { client in
             let appState = AppState.test(
                 client: client,
-                notifications: AppNotifications(
+                notifications: AppNotifications.test(
                     deliveredNotificationDescriptorsProvider: { [] },
                     pendingNotificationRequestsRemover: { _ in },
                     deliveredNotificationIdentifiersRemover: { _ in }

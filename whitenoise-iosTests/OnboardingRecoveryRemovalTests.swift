@@ -144,7 +144,7 @@ struct OnboardingRecoveryRemovalTests {
         let client = try existingClient ?? TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true)
         let state = AppState.test(
             client: client,
-            notifications: AppNotifications(
+            notifications: AppNotifications.test(
                 requestAuthorizationHandler: { false },
                 authorizationStatusProvider: { .denied },
                 remoteNotificationRegistrar: {}

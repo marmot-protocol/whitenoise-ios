@@ -59,7 +59,7 @@ private actor ScriptedRuntimeFactory {
 
 @MainActor
 private func runtimeOwnershipDeniedNotifications() -> AppNotifications {
-    AppNotifications(
+    AppNotifications.test(
         requestAuthorizationHandler: { false },
         authorizationStatusProvider: { .denied },
         remoteNotificationRegistrar: {}
@@ -349,7 +349,7 @@ struct RuntimeOwnershipTests {
         let promptStarted = TestLatch()
         let promptAnswered = TestLatch()
         let promptCancelled = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: {
                 promptStarted.signal()
                 try await withTaskCancellationHandler {
@@ -655,7 +655,7 @@ struct RuntimeOwnershipTests {
         //    AND posts a local failure notification (not a windowless toast).
         var coldFactoryCalls = 0
         var scheduledFailureTitles: [String] = []
-        let coldNotifications = AppNotifications(
+        let coldNotifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1049,7 +1049,7 @@ struct RuntimeOwnershipTests {
         await seedState.startRuntimeSuspension().value
 
         var recordedBadges: [Int] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1124,7 +1124,7 @@ struct RuntimeOwnershipTests {
         let drainEntered = TestLatch()
         let drainRelease = TestLatch()
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1603,7 +1603,7 @@ struct RuntimeOwnershipTests {
         let relayUrls = try #require(initialClient?.relayUrls)
         var leasedEphemeral: MarmotClient?
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1784,7 +1784,7 @@ struct RuntimeOwnershipTests {
 
         var scheduledFailureTitles: [String] = []
         let removedDeliveredIDs = Mutex<[[String]]>([])
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -2031,7 +2031,7 @@ struct RuntimeOwnershipTests {
 
         var fakeNow = ContinuousClock.now
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},

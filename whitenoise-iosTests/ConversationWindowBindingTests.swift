@@ -244,18 +244,17 @@ struct ConversationWindowBindingTests {
                 groupIdHex: chat
             )
             await store.flush()
-            let base = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat)
 
-            store.setDraft(
-                ConversationDraftSnapshot(
-                    canonicalText: "local caption",
-                    replyToMessageIdHex: nil,
-                    mediaAttachments: [video, secondVideo]
-                ),
-                accountRef: ref,
-                groupIdHex: chat
-            )
+            func edit(_ text: String) -> ConversationDraftSnapshot {
+                ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: [video, secondVideo])
+            }
+            store.setDraft(edit("local caption"), accountRef: ref, groupIdHex: chat)
             try await copyEntered.wait()
+            // The caption's own save may have run before the copy began. This
+            // edit can't save until the copy ends, so it always meets the
+            // conflict, and the draft can't change under the revision read here.
+            store.setDraft(edit("local caption, edited"), accountRef: ref, groupIdHex: chat)
+            let base = try await client.selectedMessageDraft(accountRef: ref, groupIdHex: chat)
 
             let competing = try await client.saveMessageDraftIfRevision(
                 accountRef: ref,
