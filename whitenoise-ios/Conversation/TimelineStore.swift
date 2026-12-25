@@ -51,7 +51,8 @@ nonisolated struct ConversationReplyPreview: Equatable {
 ///   `replyTargetByMessageId`, `replyProjectionKnownMessageIds`,
 ///   `replyPreviewsByMessageId`, row media/delete inputs, pagination
 ///   edges. These are copied from timeline rows and never repaired from another
-///   Marmot read.
+///   Marmot read, except for an own message's delivery during a retry
+///   (`applyDeliveryState`).
 /// - UI optimistic overlays: pending/failed sends, pending media, optimistic
 ///   reaction toggles and optimistic delete tombstones.
 /// - Compatibility fallbacks: tag parsing is allowed only for local/transient

@@ -1858,8 +1858,8 @@ struct ConversationTimelineProjectionTests {
         }
     }
 
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func aRetryThatFailsAfterSwitchingProfilesSaysNothing() async throws {
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: [false, true])
+    func aRetryThatFailsAfterSwitchingProfilesSaysNothing(messageFailsMeanwhile: Bool) async throws {
         var switchProfile = {}
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
@@ -1867,7 +1867,14 @@ struct ConversationTimelineProjectionTests {
                 converge: { _, _, _ in unpublishedRetrySummary() },
                 sleep: { _ in switchProfile() }
             )
-            switchProfile = { fixture.appState.activeAccountRef = "other-account" }
+            switchProfile = { [viewModel = fixture.viewModel, appState = fixture.appState] in
+                if messageFailsMeanwhile {
+                    viewModel.show(TimelinePageFfi(
+                        messages: [durableRetryRow(invalidationStatus: "local_publish_failed")],
+                        hasMoreBefore: true, hasMoreAfter: false))
+                }
+                appState.activeAccountRef = "other-account"
+            }
 
             await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
 

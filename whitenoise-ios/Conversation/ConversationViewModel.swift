@@ -1811,9 +1811,9 @@ final class ConversationViewModel {
                 }
             }
             await refreshOwnMessage(messageIdHex, using: client, accountRef: accountRef)
-            guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
-            if !canRetry { break }
+            if !canRetry || Task.isCancelled || appState.activeAccountRef != accountRef { break }
         }
+        guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
         // The last attempt's error says more than the message's state does.
         switch timelineStore.durableStatus(messageIdHex: messageIdHex) {
         case .sending:
