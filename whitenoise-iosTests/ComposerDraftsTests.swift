@@ -1,5 +1,6 @@
 import Foundation
 import MarmotKit
+import SwiftUI
 import Testing
 @testable import whitenoise_ios
 
@@ -37,6 +38,65 @@ struct ComposerDraftsTests {
     private func savedText() async -> String? {
         await store.flush()
         return persistence.draft(accountRef: key.accountRef, groupIdHex: key.groupIdHex)?.content
+    }
+
+    /// What the user has in the composer stays when the saved draft changes.
+    @Test func onlyAnEmptyComposerReadsTheDraftAgain() {
+        func readsAgain(replyTarget: String? = nil, _ change: (ConversationComposerState) -> Void) -> Bool {
+            let composer = ConversationComposerState()
+            composer.didRestorePersistedDraft = true
+            composer.composerChangedBeforeDraftRestore = true
+            change(composer)
+            composer.readDraftAgainIfEmpty(replyTarget: replyTarget)
+            return !composer.didRestorePersistedDraft && !composer.composerChangedBeforeDraftRestore
+        }
+        func edit(keeping draft: String) -> ConversationComposerState.EditSession {
+            .init(
+                message: message(id: "edited"), preservedDraft: draft, preservedMediaDrafts: [],
+                preservedMentionState: .init(draft: draft, selectedMentions: []), preservedReplyTargetMessageIdHex: nil)
+        }
+
+        #expect(readsAgain { _ in })
+        #expect(!readsAgain { $0.draft = "typed" })
+        #expect(!readsAgain { $0.mediaDrafts = [file("a")] })
+        #expect(!readsAgain(replyTarget: "message") { _ in })
+        // While a message is edited, the composer shows its text instead of the draft.
+        #expect(readsAgain { $0.draft = "edited"; $0.editSession = edit(keeping: "") })
+        #expect(!readsAgain { $0.draft = "edited"; $0.editSession = edit(keeping: "typed") })
+    }
+
+    /// A chat can still be open when a reply to it comes back unsent, and its
+    /// composer can be reading the draft right then.
+    @Test(arguments: [true, false])
+    func anOpenChatReadsItsDraftAgainWhenAReplyComesBack(whileReading: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let replies = ConversationDraftStore(legacyFileURL: directory.appendingPathComponent("drafts.json"))
+        let mayFinish = TestLatch()
+        defer { mayFinish.signal() }
+        if !whileReading { mayFinish.signal() }
+        var reads = 0
+        let observer = ConversationComposerDraftObserver(
+            composer: composer, appState: AppState.test(conversationDraftStore: replies),
+            draftAccountRef: key.accountRef, groupIdHex: key.groupIdHex,
+            isViewModelReady: true, isRuntimeReadyForDraftLoad: true,
+            onDraftChange: { _ in }, onMediaDraftIDsChange: {}, onFileBackedGenerationChange: {},
+            onUnsentReply: { composer.readDraftAgainIfEmpty(replyTarget: nil) },
+            onRestoreDraft: { _ in
+                reads += 1
+                if reads == 1 { await mayFinish.hold() }
+                guard !Task.isCancelled else { return .cancelled }
+                composer.didRestorePersistedDraft = true
+                return .loaded(nil)
+            })
+        try await withHostedWindow(UIHostingController(rootView: observer)) { _ in
+            try await eventually { whileReading ? reads == 1 : composer.didRestorePersistedDraft }
+            await replies.endReply(replies.beginReply("reply", accountRef: key.accountRef, groupIdHex: key.groupIdHex))
+            try await eventually { reads == 2 }
+            mayFinish.signal()
+            try await eventually { composer.didRestorePersistedDraft }
+        }
+        #expect(reads == 2)
     }
 
     @Test func aSavedDraftFillsAnUntouchedComposer() async throws {

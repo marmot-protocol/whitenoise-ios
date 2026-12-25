@@ -718,6 +718,201 @@ struct ConversationDraftStoreBindingTests {
         }
     }
 
+    /// Where `withRepliedChat` has its stores keep replies.
+    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    @Test func repliesMDKDidNotStoreBecomeTheChatsDraftOnce() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let store = launch()
+            for text in ["first", "second"] {
+                await store.endReply(store.beginReply(text, accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+            }
+
+            #expect(await text(in: store, of: chat) == "first\nsecond")
+            let saved = try await client.selectedMessageDraft(accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            #expect(saved.draft?.content == "first\nsecond")
+
+            // Once the user deletes it, it doesn't come back.
+            setDraft("", in: store, of: chat)
+            await store.flush()
+            #expect(await text(in: launch(), of: chat) == nil)
+        }
+    }
+
+    /// The chat can be opened while its reply is still being sent.
+    @Test func aReplyBeingSentIsNotADraftYet() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            let reply = store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            #expect(await text(in: store, of: chat) == nil)
+
+            let generation = store.unsentReplyGeneration
+            await store.endReply(reply)
+            #expect(store.unsentReplyGeneration != generation)
+            #expect(await text(in: store, of: chat) == "reply")
+        }
+    }
+
+    @Test func aReplyMDKDidNotStoreLeavesTheChatsDraftAlone() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            setDraft("draft", in: store, of: chat)
+            await store.flush()
+            await store.endReply(store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            #expect(await text(in: launch(), of: chat) == "draft")
+        }
+    }
+
+    /// The user can have deleted the chat's draft a moment ago.
+    @Test func aReplyTakesThePlaceOfADraftBeingDeleted() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            setDraft("draft", in: store, of: chat)
+            await store.flush()
+            setDraft("", in: store, of: chat)
+            await store.endReply(store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            #expect(await text(in: store, of: chat) == "reply")
+            #expect(await text(in: launch(), of: chat) == "reply")
+        }
+    }
+
+    /// iOS can end the app between MDK storing a reply and its copy being removed.
+    @Test func aReplyMDKStoredIsNotOfferedAgain() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let reply = launch().beginReply("sent", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            _ = try await client.sendTextWithClientToken(
+                accountRef: chat.accountRef, groupIdHex: chat.groupIdHex, text: "sent", clientToken: reply.clientToken)
+
+            #expect(await text(in: launch(), of: chat) == nil)
+        }
+    }
+
+    /// As when the drafts are read while the phone is still locked.
+    @Test(arguments: [true, false])
+    func aReplyThatCannotBeReadYetIsReadLater(hidesItsDirectory: Bool) async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            await store.endReply(store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+            let file = try #require(replyFiles().first)
+            let hidden = hidesItsDirectory ? file.deletingLastPathComponent() : file
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: hidden.path)
+            #expect(await text(in: store, of: chat) == nil)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hidden.path)
+            #expect(await text(in: store, of: chat) == "reply")
+        }
+    }
+
+    /// Its notifications can still be there after a profile was removed.
+    @Test func aReplyForARemovedProfileIsNotKept() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let store = launch()
+            let state = AppState.test(
+                client: client, notifications: .test(notificationRequestScheduler: { _ in }),
+                conversationDraftStore: store)
+            state.setPhase(.ready)
+            state.setAppSceneActive(true)
+            let route = LocalNotificationRoute(
+                accountRef: "removed", groupIdHex: chat.groupIdHex, notificationKey: "removed", messageIdHex: nil)
+
+            await state.performNotificationAction(.reply(route, text: "private"))
+            #expect(replyFiles().isEmpty)
+        }
+    }
+
+    /// It may also never be sent, or be left by a wipe that couldn't remove it.
+    @Test func readingTheProfilesRemovesTheRepliesOfThoseThatAreGone() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let store = launch()
+            for account in ["removed", chat.accountRef] {
+                await store.endReply(store.beginReply("reply", accountRef: account, groupIdHex: chat.groupIdHex))
+            }
+            let state = AppState.test(client: client, conversationDraftStore: store)
+            state.setPhase(.ready)
+            state.setAppSceneActive(true)
+
+            try await state.refreshAccounts(refreshUnreadSummaries: false)
+            #expect(replyFiles().count == 1)
+            #expect(await text(in: launch(), of: chat) == "reply")
+        }
+    }
+
+    @Test func aReplyLongerThanADraftCanBeIsCut() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            let typed = String(repeating: "x", count: ContentSanitizer.maxMessageLength * 65)
+            await store.endReply(store.beginReply(typed, accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            let kept = try #require(await text(in: store, of: chat))
+            #expect(!kept.isEmpty && kept.count < typed.count)
+        }
+    }
+
+    @Test func aReplyToADeletedChatDoesNotHoldBackTheOthers() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            await store.endReply(store.beginReply("gone", accountRef: chat.accountRef, groupIdHex: hex("ee")))
+            await store.endReply(store.beginReply("kept", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            #expect(await text(in: store, of: chat) == "kept")
+        }
+    }
+
+    @Test func aRemovedProfileLeavesNoReplies() async throws {
+        try await withRepliedChat { _, launch, chat in
+            _ = launch().beginReply("private", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            #expect(await launch().removeDrafts(accountRef: chat.accountRef))
+
+            #expect(await text(in: launch(), of: chat) == nil)
+        }
+    }
+
+    private func replyFiles() -> [URL] {
+        (FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "json" }
+    }
+
+    private func text(in store: ConversationDraftStore, of chat: ConversationDraftKey) async -> String? {
+        await store.snapshot(accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)?.canonicalText
+    }
+
+    private func setDraft(_ text: String, in store: ConversationDraftStore, of chat: ConversationDraftKey) {
+        store.setDraft(
+            ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: []),
+            accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+    }
+
+    /// A chat in real MDK. Each `launch` is a store as after a new start of the app.
+    private func withRepliedChat(
+        _ body: @MainActor (
+            _ client: MarmotClient, _ launch: @MainActor () -> ConversationDraftStore, _ chat: ConversationDraftKey
+        ) async throws -> Void
+    ) async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Keeping a reply did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label, name: "Replies", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            defer { try? FileManager.default.removeItem(at: directory) }
+            var states: [AppState] = []
+            try await body(client, {
+                let store = ConversationDraftStore(legacyFileURL: directory.appendingPathComponent("drafts.json"))
+                let state = AppState.test(client: client, conversationDraftStore: store)
+                state.setPhase(.ready)
+                states.append(state)
+                return store
+            }, ConversationDraftKey(accountRef: account.label, groupIdHex: groupIdHex))
+        }
+    }
+
     /// An id never names other bytes, so different ones here show whether a
     /// save sent them again.
     @Test func typingDoesNotSaveTheAttachmentsAgain() async throws {

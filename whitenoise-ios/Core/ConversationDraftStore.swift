@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MarmotKit
 import Observation
@@ -370,6 +371,81 @@ private actor LegacyConversationDraftFile {
     }
 }
 
+/// A reply typed on a notification, with the token it is sent with.
+nonisolated struct NotificationReply: Codable {
+    let clientToken: String
+    let accountRef: String
+    let groupIdHex: String
+    let text: String
+    let typedAt: Date
+}
+
+/// The replies MDK hasn't stored yet: its database can be closed when one is
+/// typed, and iOS can end the app before it opens again. Each is a file of its
+/// own, because while the phone is locked files can be added but not read. An
+/// account's lie in a directory of their own, so they can go without being read.
+private struct UnsentReplyFiles {
+    let directory: URL
+
+    func add(_ reply: NotificationReply) throws {
+        var accountDirectory = accountDirectory(reply.accountRef)
+        try FileManager.default.createDirectory(at: accountDirectory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try accountDirectory.setResourceValues(values)
+        try JSONEncoder().encode(reply).write(to: file(reply), options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+
+    func contains(_ reply: NotificationReply) -> Bool {
+        FileManager.default.fileExists(atPath: file(reply).path)
+    }
+
+    func remove(_ reply: NotificationReply) {
+        try? FileManager.default.removeItem(at: file(reply))
+    }
+
+    /// Returns whether none is left.
+    func removeAll(accountRef: String) -> Bool {
+        do {
+            try FileManager.default.removeItem(at: accountDirectory(accountRef))
+            return true
+        } catch {
+            return AppDataErasure.isNotFoundError(error as NSError)
+        }
+    }
+
+    func removeAll(exceptOf accountRefs: [String]) {
+        let kept = Set(accountRefs.map { accountDirectory($0).lastPathComponent })
+        let all = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for accountDirectory in all where !kept.contains(accountDirectory.lastPathComponent) {
+            try? FileManager.default.removeItem(at: accountDirectory)
+        }
+    }
+
+    /// Oldest first. Throws if one can't be read now.
+    func replies(accountRef: String) throws -> [NotificationReply] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(
+                at: accountDirectory(accountRef), includingPropertiesForKeys: nil)
+        } catch let error as NSError where AppDataErasure.isNotFoundError(error) {
+            return []
+        }
+        return try files.map { try Data(contentsOf: $0) }
+            .compactMap { try? JSONDecoder().decode(NotificationReply.self, from: $0) }
+            .sorted { $0.typedAt < $1.typedAt }
+    }
+
+    private func file(_ reply: NotificationReply) -> URL {
+        accountDirectory(reply.accountRef).appendingPathComponent("\(reply.clientToken).json")
+    }
+
+    private func accountDirectory(_ accountRef: String) -> URL {
+        let name = SHA256.hash(data: Data(accountRef.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(name, isDirectory: true)
+    }
+}
+
 /// MainActor projection and debouncer for Marmot's encrypted composer-draft
 /// store. Attachment plaintext lives only in the selected conversation and in
 /// Marmot's SQLCipher database; chat-list rows use metadata-only summaries.
@@ -436,10 +512,11 @@ final class ConversationDraftStore {
 
     @ObservationIgnored private weak var persistence: ConversationDraftPersistence?
     @ObservationIgnored private let legacyFile: LegacyConversationDraftFile
+    @ObservationIgnored private let unsentReplies: UnsentReplyFiles
+    /// Replies from a notification whose send is still running, by client token.
+    @ObservationIgnored private var sendingReplies: Set<String> = []
     @ObservationIgnored private var loadedAccounts = Set<String>()
-    @ObservationIgnored private var loadTasks: [
-        String: Task<[MessageDraftSummaryFfi], Error>
-    ] = [:]
+    @ObservationIgnored private var loadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var pendingWrites: [ConversationDraftKey: PendingWrite] = [:]
     @ObservationIgnored private var saveTasks: [ConversationDraftKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var resetPausedKeys: Set<ConversationDraftKey> = []
@@ -490,6 +567,9 @@ final class ConversationDraftStore {
     /// Advances whenever a pending-send handoff starts or ends, so the chat
     /// list can re-project its rows.
     private(set) var pendingSendHandoffGeneration = 0
+    /// Advances when a reply from a notification came back unsent, so an open
+    /// chat reads its draft again.
+    private(set) var unsentReplyGeneration = 0
     private(set) var loadErrorKeys: Set<ConversationDraftKey> = []
     private(set) var conflictedKeys: Set<ConversationDraftKey> = []
     /// Custom emoji sends (`sendTaggedMedia`, no draft revision or client
@@ -950,9 +1030,10 @@ final class ConversationDraftStore {
         self.prepareStagingSource = prepareStagingSource
         self.readSelectedDraft = readSelectedDraft
         self.stageIntoDraft = stageIntoDraft
-        self.legacyFile = LegacyConversationDraftFile(
-            url: legacyFileURL ?? Self.defaultLegacyFileURL()
-        )
+        let legacyFileURL = legacyFileURL ?? Self.defaultLegacyFileURL()
+        self.legacyFile = LegacyConversationDraftFile(url: legacyFileURL)
+        self.unsentReplies = UnsentReplyFiles(
+            directory: legacyFileURL.deletingPathExtension().appendingPathExtension("replies"))
     }
 
     // Task cancellation needs no actor hop; avoid the older runtime's isolated-deinit crash.
@@ -974,29 +1055,60 @@ final class ConversationDraftStore {
 
     func loadIfNeeded(accountRef: String) async {
         guard !loadedAccounts.contains(accountRef), let persistence else { return }
-        let task: Task<[MessageDraftSummaryFfi], Error>
-        if let existing = loadTasks[accountRef] {
-            task = existing
-        } else {
-            task = Task {
-                try await persistence.loadMessageDraftSummaries(accountRef: accountRef)
+        let task = loadTasks[accountRef] ?? Task { [weak self] in
+            defer { self?.loadTasks[accountRef] = nil }
+            do {
+                let loaded = try await persistence.loadMessageDraftSummaries(accountRef: accountRef)
+                guard let self else { return }
+                self.applyLoadedSummaries(loaded, accountRef: accountRef)
+                // A composer reads its draft right after this, so what isn't in
+                // MDK yet has to be there by then.
+                await self.migrateLegacyDrafts(accountRef: accountRef)
+                guard await self.moveUnsentReplies(accountRef: accountRef) else { return }
+                self.loadedAccounts.insert(accountRef)
+            } catch is CancellationError {
+                return
+            } catch {
+                Self.logger.error("Failed to load encrypted composer draft summaries")
             }
-            loadTasks[accountRef] = task
         }
+        loadTasks[accountRef] = task
+        await task.value
+    }
 
+    /// Keeps a reply typed on a notification until MDK has stored it. Every
+    /// call is followed by one `endReply`.
+    func beginReply(_ text: String, accountRef: String, groupIdHex: String) -> NotificationReply {
+        let reply = NotificationReply(
+            clientToken: UUID().uuidString, accountRef: accountRef, groupIdHex: groupIdHex, text: text, typedAt: Date())
+        sendingReplies.insert(reply.clientToken)
         do {
-            let loaded = try await task.value
-            loadTasks[accountRef] = nil
-            guard !loadedAccounts.contains(accountRef) else { return }
-            applyLoadedSummaries(loaded, accountRef: accountRef)
-            loadedAccounts.insert(accountRef)
-            await migrateLegacyDrafts(accountRef: accountRef)
-        } catch is CancellationError {
-            loadTasks[accountRef] = nil
+            try unsentReplies.add(reply)
         } catch {
-            loadTasks[accountRef] = nil
-            Self.logger.error("Failed to load encrypted composer draft summaries")
+            Self.logger.error("Failed to keep a reply from a notification")
         }
+        return reply
+    }
+
+    /// MDK has stored the reply, so the chat shows it from now on, or the
+    /// profile it was typed for is gone.
+    func forgetReply(_ reply: NotificationReply) {
+        unsentReplies.remove(reply)
+    }
+
+    /// A notification can outlast its profile, and so can a wipe that couldn't
+    /// remove everything. `accountRefs` are all the profiles MDK still stores.
+    func removeReplies(exceptOf accountRefs: [String]) {
+        unsentReplies.removeAll(exceptOf: accountRefs)
+    }
+
+    /// A reply MDK didn't store becomes the chat's draft when that is read next.
+    func endReply(_ reply: NotificationReply) async {
+        sendingReplies.remove(reply.clientToken)
+        guard unsentReplies.contains(reply) else { return }
+        await loadTasks[reply.accountRef]?.value
+        loadedAccounts.remove(reply.accountRef)
+        unsentReplyGeneration &+= 1
     }
 
     func pendingSendHandoff(accountRef: String, groupIdHex: String) -> PendingDraftSendHandoff? {
@@ -1280,17 +1392,19 @@ final class ConversationDraftStore {
 
     /// Clears projections after a destructive account wipe. Marmot has already
     /// deleted the account database, so no per-draft binding calls are possible
-    /// or necessary here. Drafts still waiting to be moved into Marmot go too;
-    /// returns false if some may be left in their file.
+    /// or necessary here. Drafts still waiting to be moved into Marmot go too,
+    /// and replies it hasn't stored; returns false if some may be left in their
+    /// files.
     @discardableResult
     func removeDrafts(accountRef: String) async -> Bool {
-        let legacyDraftsRemoved = await legacyFile.remove(accountRef: accountRef)
+        let repliesRemoved = unsentReplies.removeAll(accountRef: accountRef)
+        let removedAll = await legacyFile.remove(accountRef: accountRef) && repliesRemoved
         let keys = Set(summaries.keys.filter { $0.accountRef == accountRef })
             .union(pendingWrites.keys.filter { $0.accountRef == accountRef })
             .union(selections.keys.filter { $0.accountRef == accountRef })
             .union(pendingConflictBases.keys.filter { $0.accountRef == accountRef })
             .union(pendingSendHandoffs.keys.filter { $0.accountRef == accountRef })
-        guard !keys.isEmpty else { return legacyDraftsRemoved }
+        guard !keys.isEmpty else { return removedAll }
         for key in keys {
             saveTasks.removeValue(forKey: key)?.cancel()
             pendingWrites[key] = nil
@@ -1306,7 +1420,7 @@ final class ConversationDraftStore {
         }
         loadedAccounts.remove(accountRef)
         generation &+= 1
-        return legacyDraftsRemoved
+        return removedAll
     }
 
     func flush() async {
@@ -1603,16 +1717,7 @@ final class ConversationDraftStore {
                 if let state = persistence as? AppState {
                     let lease = try state.runtimeLifecycle.beginForegroundRuntimeMutation()
                     defer { state.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
-                    let selected = try await lease.client.selectedMessageDraft(accountRef: accountRef, groupIdHex: key.groupIdHex)
-                    // A durable SDK draft always wins over legacy device storage.
-                    if selected.draft == nil {
-                        let saved = try await lease.client.saveMessageDraftIfRevision(accountRef: accountRef,
-                            revision: selected.revision, snapshot: snapshot)
-                        selections[key] = saved
-                        if let hydrated = try await lease.client.hydrateSelectedDraft(accountRef: accountRef, selected: saved) {
-                            summaries[key] = MessageDraftSummaryFfi(hydrated)
-                        }
-                    }
+                    try await saveIfChatHasNoDraft(snapshot, key: key, client: lease.client)
                 } else {
                     let saved = try await persistence.persistMessageDraft(accountRef: accountRef,
                         groupIdHex: key.groupIdHex, snapshot: snapshot)
@@ -1624,6 +1729,61 @@ final class ConversationDraftStore {
                 Self.logger.error("Failed to migrate legacy composer draft")
             }
         }
+    }
+
+    /// A draft MDK already has always wins over one from device storage.
+    private func saveIfChatHasNoDraft(
+        _ snapshot: ConversationDraftSnapshot, key: ConversationDraftKey, client: MarmotClient
+    ) async throws {
+        let selected = try await client.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+        guard selected.draft == nil else { return }
+        let saved = try await client.saveMessageDraftIfRevision(
+            accountRef: key.accountRef, revision: selected.revision, snapshot: snapshot)
+        selections[key] = saved
+        if let hydrated = try await client.hydrateSelectedDraft(accountRef: key.accountRef, selected: saved) {
+            summaries[key] = MessageDraftSummaryFfi(hydrated)
+        }
+    }
+
+    /// Makes the replies MDK didn't store their chat's draft, unless it has
+    /// one. Returns false if some have to be tried again.
+    private func moveUnsentReplies(accountRef: String) async -> Bool {
+        guard let kept = try? unsentReplies.replies(accountRef: accountRef) else { return false }
+        let replies = kept.filter { !sendingReplies.contains($0.clientToken) }
+        guard !replies.isEmpty, let state = persistence as? AppState else { return true }
+        var movedAll = true
+        for (groupIdHex, replies) in Dictionary(grouping: replies, by: \.groupIdHex) {
+            let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
+            // What the user did last decides whether the chat has a draft.
+            if pendingWrites[key] != nil { await flush(key: key, using: nil) }
+            guard pendingWrites[key] == nil else {
+                movedAll = false
+                continue
+            }
+            do {
+                let lease = try state.runtimeLifecycle.beginForegroundRuntimeMutation()
+                defer { state.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
+                // iOS can have ended the app after MDK stored a reply.
+                var unsent: [String] = []
+                for reply in replies where try await lease.client.localSendStatus(
+                    accountRef: accountRef, groupIdHex: groupIdHex, clientToken: reply.clientToken) == nil {
+                    unsent.append(reply.text)
+                }
+                if let snapshot = Self.normalizedSnapshot(ConversationDraftSnapshot(
+                    canonicalText: unsent.joined(separator: "\n"), replyToMessageIdHex: nil, mediaAttachments: [])) {
+                    try await saveIfChatHasNoDraft(snapshot, key: key, client: lease.client)
+                    generation &+= 1
+                }
+            } catch MarmotKitError.UnknownGroup {
+                // The chat was deleted, so nothing can show the reply.
+            } catch {
+                Self.logger.error("Failed to save a reply from a notification as a draft")
+                movedAll = false
+                continue
+            }
+            replies.forEach(unsentReplies.remove)
+        }
+        return movedAll
     }
 
     private static func summary(for selection: SelectedMessageDraftFfi) -> MessageDraftSummaryFfi? {

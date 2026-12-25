@@ -64,7 +64,7 @@ struct NotificationActionRoutingTests {
             userText: oversized,
             route: route
         )
-        #expect(operation == .rejectedReply(route))
+        #expect(operation == .rejectedReply(route, text: oversized))
     }
 
     @Test func replyAtProtocolMaxLengthIsSentWhole() {
@@ -90,7 +90,7 @@ struct NotificationActionRoutingTests {
             }
         )
 
-        await appState.performNotificationAction(.rejectedReply(route))
+        await appState.performNotificationAction(.rejectedReply(route, text: "too long"))
 
         let request = try #require(scheduled.first)
         #expect(scheduled.count == 1)

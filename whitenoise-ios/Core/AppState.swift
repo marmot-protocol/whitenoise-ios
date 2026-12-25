@@ -2084,6 +2084,7 @@ final class AppState {
         let attemptRevision = signInAttempts.revision
         let client = try runtimeClient()
         let localAccounts = try await accountRefreshReads.listAccounts(client)
+        conversationDraftStore.removeReplies(exceptOf: localAccounts.map(\.label))
         var readyAccounts: [AccountSummaryFfi] = []
         var unfinished: [OnboardingSnapshotFfi] = []
         var recoveryAccounts: [AccountSummaryFfi] = []

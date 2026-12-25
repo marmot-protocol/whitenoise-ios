@@ -584,6 +584,10 @@ user list is read-only: suggest its sets, never publish it.
 - Temporary transcript export JSON files contain raw conversation event history; write them with complete file protection and remove them after the share sheet completes or dismisses.
 
 Do not add a second storage path for data Marmot already owns.
+A reply typed on a notification is the one exception, because MDK's store can be
+closed then: `ConversationDraftStore` keeps it in a file of its own until MDK has
+stored the send (`sendTextWithClientToken`). What MDK never stored becomes the
+chat's draft when the account's drafts load next, unless the chat has one.
 
 ## Code Style
 

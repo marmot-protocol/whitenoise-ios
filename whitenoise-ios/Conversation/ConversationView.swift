@@ -21,6 +21,8 @@ private struct ConversationDraftLoadToken: Equatable {
     let isRuntimeReady: Bool
     /// Restoration waits for a message edit to end so it never replaces edit text.
     let isEditingMessage: Bool
+    /// A draft that changes while it's being read is read once more.
+    let draftReloadCount: Int
 }
 
 enum ReplyPreviewLayout {
@@ -229,6 +231,22 @@ final class ConversationComposerState {
     var draftSelectionUTF16: NSRange? = nil
     var caretOverride: (id: Int, location: Int)? = nil
     private var nextCaretOverrideId = 0
+    private(set) var draftReloadCount = 0
+
+    /// The saved draft has changed. What the user has in the composer stays, or
+    /// comes back when a message edit ends, so only an empty one reads it again.
+    func readDraftAgainIfEmpty(replyTarget: String?) {
+        let isEmpty = if let editSession {
+            editSession.preservedDraft.isEmpty && editSession.preservedMediaDrafts.isEmpty
+                && editSession.preservedReplyTargetMessageIdHex == nil
+        } else {
+            draft.isEmpty && mediaDrafts.isEmpty && replyTarget == nil
+        }
+        guard isEmpty else { return }
+        didRestorePersistedDraft = false
+        composerChangedBeforeDraftRestore = false
+        draftReloadCount &+= 1
+    }
 
     func setCaretLocation(_ location: Int) {
         nextCaretOverrideId &+= 1
@@ -518,7 +536,7 @@ private struct ConversationComposerInputView: View {
     }
 }
 
-private struct ConversationComposerDraftObserver: View {
+struct ConversationComposerDraftObserver: View {
     let composer: ConversationComposerState
     let appState: AppState
     let draftAccountRef: String?
@@ -528,6 +546,7 @@ private struct ConversationComposerDraftObserver: View {
     let onDraftChange: (String) -> Void
     let onMediaDraftIDsChange: () -> Void
     let onFileBackedGenerationChange: () -> Void
+    let onUnsentReply: () -> Void
     let onRestoreDraft: (Bool) async -> ConversationDraftLoadResult?
 
     var body: some View {
@@ -542,13 +561,17 @@ private struct ConversationComposerDraftObserver: View {
             .onChange(of: appState.conversationDraftStore.fileBackedGeneration) { _, _ in
                 onFileBackedGenerationChange()
             }
+            .onChange(of: appState.conversationDraftStore.unsentReplyGeneration) { _, _ in
+                onUnsentReply()
+            }
             .task(id: ConversationDraftLoadToken(
                 accountRef: draftAccountRef,
                 groupIdHex: groupIdHex,
                 isViewModelReady: isViewModelReady,
                 runtimeGeneration: appState.runtimeGeneration,
                 isRuntimeReady: isRuntimeReadyForDraftLoad,
-                isEditingMessage: composer.editSession != nil
+                isEditingMessage: composer.editSession != nil,
+                draftReloadCount: composer.draftReloadCount
             )) {
                 _ = await ConversationDraftLoadRetry.run { isFinalAttempt in
                     guard !composer.didRestorePersistedDraft, isRuntimeReadyForDraftLoad, composer.editSession == nil else { return nil }
@@ -1473,6 +1496,9 @@ struct ConversationView: View {
                     onFileBackedGenerationChange: {
                         // A large attachment MDK now holds can pre-upload.
                         reconcileDraftMediaUploads()
+                    },
+                    onUnsentReply: {
+                        composer.readDraftAgainIfEmpty(replyTarget: viewModel?.replyTargetMessageIdHex)
                     },
                     onRestoreDraft: { isFinalAttempt in
                         await drafts.restore(surfacesTransientFailures: isFinalAttempt)
