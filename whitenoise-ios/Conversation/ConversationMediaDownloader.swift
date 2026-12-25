@@ -165,8 +165,9 @@ final class ConversationMediaDownloader {
         return verifiedKindByPlaintextHash[hash] ?? media.verifiedKind
     }
 
-    private func recordVerifiedKind(_ kind: AttachmentKindFfi?, forPlaintextHash hash: String) {
-        guard let kind, kind != .unknown else { return }
+    func recordVerifiedKind(_ kind: AttachmentKindFfi?, forPlaintextHash hash: String) {
+        // Every read reports it, and each report redraws the conversation.
+        guard let kind, kind != .unknown, verifiedKindByPlaintextHash[hash] != kind else { return }
         verifiedKindByPlaintextHash[hash] = kind
         onVerifiedKind?(hash, kind)
     }

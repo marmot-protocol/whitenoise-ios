@@ -274,6 +274,43 @@ struct AttachmentHandoffTests {
         #expect(movVideo.isVideo)
     }
 
+    /// MDK names an MP4 by its container and doesn't read the tracks, so an
+    /// audio message can be one.
+    @Test func anMP4ContainerDoesNotTurnAnAudioMessageIntoAVideo() {
+        func verifiedMP4(declaredAs mediaType: String) -> MessageMediaAttachment {
+            var item = MessageMediaAttachment(
+                id: "mp4", reference: nil, fileName: "note", mediaType: mediaType, dim: nil, localData: nil)
+            item.verifiedKind = .mp4
+            return item
+        }
+        let audio = verifiedMP4(declaredAs: "audio/mp4")
+        #expect(audio.isAudio)
+        #expect(!audio.isVideo)
+        #expect(audio.effectiveMediaType == "audio/mp4")
+        #expect(verifiedMP4(declaredAs: "application/pdf").isVideo)
+    }
+
+    /// A row compares its attachments to decide whether to redraw.
+    @Test func anAttachmentChangesWhenItsTypeIsIdentified() {
+        let item = MessageMediaAttachment(
+            id: "photo", reference: nil, fileName: "photo.jpg", mediaType: "image/jpeg", dim: nil, localData: nil)
+        var identified = item
+        identified.verifiedKind = .pdf
+        #expect(identified != item)
+        #expect(Set([item, identified]).count == 2)
+    }
+
+    /// Every read of an attachment identifies it again.
+    @Test func anIdentifiedTypeIsReportedOnlyWhenItChanges() {
+        let downloader = ConversationMediaDownloader()
+        var reports: [AttachmentKindFfi] = []
+        downloader.onVerifiedKind = { _, kind in reports.append(kind) }
+        for kind in [AttachmentKindFfi.pdf, .pdf, .zip] {
+            downloader.recordVerifiedKind(kind, forPlaintextHash: hex("aa"))
+        }
+        #expect(reports == [.pdf, .zip])
+    }
+
     @Test func ownExportCarriesNoWarning() {
         let file = AttachmentShareFile(hostURL: URL(fileURLWithPath: "/tmp/draft.mobileconfig"))
         #expect(file.warning == nil)

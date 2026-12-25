@@ -374,10 +374,12 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     /// MDK's byte-verified attachment kind when the decrypted bytes have been inspected.
     var verifiedKind: AttachmentKindFfi? = nil
 
-    /// Non-`.unknown` verified kind; `.unknown` falls back to `mediaType` so
-    /// formats outside MDK's signature table (e.g. `.mov`, `.webm`, FLAC) still render.
+    /// The verified kind, where it says more than `mediaType`. `.unknown` covers
+    /// formats outside MDK's signature table (e.g. `.mov`, `.webm`, FLAC).
+    /// `.mp4` is only the container, which can hold audio alone.
     private var actionableVerifiedKind: AttachmentKindFfi? {
         guard let verifiedKind, verifiedKind != .unknown else { return nil }
+        if verifiedKind == .mp4, MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("audio/") { return nil }
         return verifiedKind
     }
 
@@ -635,6 +637,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
             && lhs.durationSeconds == rhs.durationSeconds
             && lhs.waveformSamples == rhs.waveformSamples
             && lhs.rejectionKind == rhs.rejectionKind
+            && lhs.verifiedKind == rhs.verifiedKind
     }
 
     func hash(into hasher: inout Hasher) {
@@ -647,6 +650,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         hasher.combine(durationSeconds)
         hasher.combine(waveformSamples)
         hasher.combine(rejectionKind)
+        hasher.combine(verifiedKind)
     }
 }
 
