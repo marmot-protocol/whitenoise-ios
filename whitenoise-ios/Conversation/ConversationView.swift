@@ -1324,7 +1324,7 @@ struct ConversationView: View {
     @State private var composerSendBottomScrollRequest = 0
     @State private var measuredTimelineTail = TimelineTailMeasurement()
     @State private var isAtTimelineBottom = true
-    @State private var isUserScrollingTimeline = false
+    @State private var timelineScroll = TimelineScrollState()
     @State private var userMovedAwayFromTimelineBottom = false
     @State private var didRequestInitialTimelinePosition = false
     @State private var isInitialTimelinePositionSettled = false
@@ -2814,13 +2814,13 @@ struct ConversationView: View {
                         // the bottom sentinel after row layout has completed.
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         // Let native layout carry the tail with the keyboard's own transition.
-                        .defaultScrollAnchor(TimelineBottomScrollCoordinator.sizeChangeAnchor(
+                        .modifier(TimelineSizeChangeAnchor(
+                            scroll: timelineScroll,
                             didFinishInitialPositioning: isInitialTimelinePositionSettled,
                             userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
-                            isUserScrolling: isUserScrollingTimeline,
                             hasMoreAfter: viewModel.hasMoreAfter,
                             isPaging: viewModel.isAwaitingPageCompletion
-                        ), for: .sizeChanges)
+                        ))
                         .modifier(TimelinePositionTask(request: initialPositionRequest) {
                             await Task.yield()
                             guard !Task.isCancelled,
@@ -2841,7 +2841,7 @@ struct ConversationView: View {
                         .onChange(of: isInitialTimelinePositionSettled) { _, settled in
                             guard settled, TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
                                 overscrollPastBottom: timelineOverscroll.pastBottom,
-                                isUserScrolling: isUserScrollingTimeline
+                                isUserScrolling: timelineScroll.isUserScrolling
                             ) else { return }
                             scrollTo(Self.timelineBottomID, proxy: proxy, anchor: .bottom)
                         }
@@ -2862,13 +2862,13 @@ struct ConversationView: View {
                         .onScrollPhaseChange { oldPhase, phase in
                             // New-message follow requests must not interrupt
                             // native dragging, deceleration, or rubber-banding.
-                            isUserScrollingTimeline = TimelineBottomScrollCoordinator.isUserDriven(phase)
+                            timelineScroll.isUserScrolling = TimelineBottomScrollCoordinator.isUserDriven(phase)
                             if phase == .idle, TimelineBottomScrollCoordinator.isUserDriven(oldPhase) {
                                 // Reconcile the settled visible set once per gesture,
                                 // whichever row-edge callbacks it produced.
                                 clearPassedDownArrowStops(viewModel: viewModel, afterUserScroll: true)
                             }
-                            if isUserScrollingTimeline {
+                            if timelineScroll.isUserScrolling {
                                 cancelPendingBottomScroll()
                                 finishTimelineJump()
                             }
@@ -2907,7 +2907,7 @@ struct ConversationView: View {
                             isAtTimelineBottom = atTail
                             if atTail, isInitialTimelinePositionSettled {
                                 viewModel.markConversationReadThroughTail()
-                                if !isUserScrollingTimeline {
+                                if !timelineScroll.isUserScrolling {
                                     viewModel.reportConversationViewport(atTail: true,
                                         visibleRowID: conversationViewport.visibleAnchor())
                                 }
@@ -2915,7 +2915,7 @@ struct ConversationView: View {
                             userMovedAwayFromTimelineBottom = TimelineBottom.userMovedAwayState(
                                 previous: userMovedAwayFromTimelineBottom,
                                 viewportIsPinned: atTail,
-                                isUserScrolling: isUserScrollingTimeline,
+                                isUserScrolling: timelineScroll.isUserScrolling,
                                 hasMoreAfter: viewModel.hasMoreAfter
                             )
                         }
@@ -2931,7 +2931,7 @@ struct ConversationView: View {
                                 overscrollPastBottom: overscroll,
                                 didFinishInitialPositioning: isInitialTimelinePositionSettled,
                                 userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
-                                isUserScrolling: isUserScrollingTimeline,
+                                isUserScrolling: timelineScroll.isUserScrolling,
                                 hasMoreAfter: viewModel.hasMoreAfter,
                                 isPaging: viewModel.isAwaitingPageCompletion
                             ) else { return }
@@ -3827,7 +3827,7 @@ struct ConversationView: View {
         }
         guard TimelineBottomScrollCoordinator.shouldExecute(
             reason: reason,
-            isUserScrolling: isUserScrollingTimeline,
+            isUserScrolling: timelineScroll.isUserScrolling,
             userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
             hasMoreAfter: viewModel?.hasMoreAfter ?? true,
             isPaging: viewModel?.isAwaitingPageCompletion ?? true
@@ -3861,7 +3861,7 @@ struct ConversationView: View {
             pendingBottomScrollTask = nil
             guard TimelineBottomScrollCoordinator.shouldExecute(
                 reason: request.reason,
-                isUserScrolling: isUserScrollingTimeline,
+                isUserScrolling: timelineScroll.isUserScrolling,
                 userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
                 hasMoreAfter: viewModel?.hasMoreAfter ?? true,
                 isPaging: viewModel?.isAwaitingPageCompletion ?? true
@@ -3956,7 +3956,7 @@ struct ConversationView: View {
     private func clearPassedDownArrowStops(viewModel: ConversationViewModel, afterUserScroll: Bool = false) {
         guard TimelineDownArrowPolicy.mayRetirePassedStops(
             isInitialPositionSettled: isInitialTimelinePositionSettled,
-            isUserScrolling: isUserScrollingTimeline || afterUserScroll
+            isUserScrolling: timelineScroll.isUserScrolling || afterUserScroll
         ) else { return }
         let stops = downArrowStops(viewModel: viewModel)
         if stops.replyOrigin?.placement.isPassed == true {
@@ -6702,6 +6702,38 @@ final class TimelineTargetVisibilityStore {
     func replace(with visibleTargetIDs: Set<String>) {
         guard self.visibleTargetIDs != visibleTargetIDs else { return }
         self.visibleTargetIDs = visibleTargetIDs
+    }
+}
+
+/// Whether a finger or its momentum moves the timeline. The conversation reads it
+/// only in callbacks, so a scroll that starts or stops doesn't rebuild it.
+@Observable
+@MainActor
+private final class TimelineScrollState {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
+    var isUserScrolling = false
+}
+
+/// Keeps the timeline at its end when its size changes. The only view that
+/// updates with the scroll state.
+private struct TimelineSizeChangeAnchor: ViewModifier {
+    let scroll: TimelineScrollState
+    let didFinishInitialPositioning: Bool
+    let userMovedAwayFromBottom: Bool
+    let hasMoreAfter: Bool
+    let isPaging: Bool
+
+    func body(content: Content) -> some View {
+        content.defaultScrollAnchor(TimelineBottomScrollCoordinator.sizeChangeAnchor(
+            didFinishInitialPositioning: didFinishInitialPositioning,
+            userMovedAwayFromBottom: userMovedAwayFromBottom,
+            isUserScrolling: scroll.isUserScrolling,
+            hasMoreAfter: hasMoreAfter,
+            isPaging: isPaging
+        ), for: .sizeChanges)
     }
 }
 
