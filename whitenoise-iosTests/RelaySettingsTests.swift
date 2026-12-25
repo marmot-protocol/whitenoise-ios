@@ -1693,4 +1693,8 @@ private final class RelayHealthDataSourceStub: RelaysViewModelDataSource {
     func present(_ toast: Toast) {
         presentedToasts.append(toast)
     }
+
+    func enqueue(_ toast: Toast, accountRef _: String) {
+        presentedToasts.append(toast)
+    }
 }

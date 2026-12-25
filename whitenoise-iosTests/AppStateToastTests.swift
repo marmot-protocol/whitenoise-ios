@@ -141,6 +141,17 @@ struct AppStateToastTests {
         #expect(state.activeToast == nil)
     }
 
+    /// Settings knows the profile by its label, and signing out by its public key.
+    @Test func aRelayNoticeLeavesWithTheProfileItIsAbout() {
+        let appState = AppState.test()
+        appState.accountStore.accounts = [accountSummary("primary", byte: "a1")]
+
+        appState.enqueue(.warning("Relay lists updated", duration: .infinity), accountRef: "primary")
+        #expect(appState.toastState.activeToast != nil)
+        appState.toastState.discardQueued(forAccount: hex("a1"))
+        #expect(appState.toastState.activeToast == nil)
+    }
+
     @Test func erasingDropsEveryQueuedToastWithoutCountingThemSeen() {
         let state = ToastState()
         let first = Toast.warning("Invitation not sent", duration: .infinity)

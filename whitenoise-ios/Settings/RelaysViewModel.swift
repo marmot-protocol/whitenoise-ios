@@ -34,9 +34,17 @@ protocol RelaysViewModelDataSource: AnyObject {
         proposal: RelayRepairProposalFfi
     ) async throws -> RelayRepairApplyOutcomeFfi
     func present(_ toast: Toast)
+    /// Shows a notice after the ones before it, instead of replacing them.
+    func enqueue(_ toast: Toast, accountRef: String)
 }
 
 extension AppState: RelaysViewModelDataSource {
+    func enqueue(_ toast: Toast, accountRef: String) {
+        // Signing out discards a profile's queued notices by its public key.
+        let account = accounts.first { $0.label == accountRef || $0.accountIdHex == accountRef }
+        toastState.enqueue(toast, accountID: account?.accountIdHex ?? accountRef)
+    }
+
     var relayHealthSnapshot: AccountRelayHealthFfi? {
         relayHealth.health
     }
@@ -252,9 +260,6 @@ final class RelaysViewModel {
     private var reloadRequestedAfterSave = false
     @ObservationIgnored private var externalChangePending = false
     private var queuedRelayDeletes: [QueuedRelayDelete] = []
-    /// Unusable relays left out by the save under way and the deletes queued
-    /// behind it. Each confirmation replaces the last, so every one names them all.
-    @ObservationIgnored private var unusableRelaysRemoved: [String] = []
 
     var isSaving: Bool { actionGate.isRunning }
 
@@ -311,7 +316,6 @@ final class RelaysViewModel {
         listsStale = false
         externalChangePending = false
         queuedRelayDeletes.removeAll()
-        unusableRelaysRemoved = []
         lists = nil
         loadError = nil
         saveError = nil
@@ -989,13 +993,15 @@ final class RelaysViewModel {
             repairOutcome = nil
             repairNotice = nil
             Haptics.success()
-            unusableRelaysRemoved += leftOut
-            dataSource.present(unusableRelaysRemoved.isEmpty
-                ? .success(L10n.string("Relay lists updated"))
-                : .warning(L10n.string("Relay lists updated"), message: L10n.formatted(
+            if leftOut.isEmpty {
+                dataSource.present(.success(L10n.string("Relay lists updated")))
+            } else {
+                // The result of a delete queued behind this save must not replace it.
+                dataSource.enqueue(.warning(L10n.string("Relay lists updated"), message: L10n.formatted(
                     "Unusable relays also removed: %@",
-                    unusableRelaysRemoved.map(RelaySettings.editableRelayDisplay).joined(separator: ", ")
-                )))
+                    leftOut.map(RelaySettings.editableRelayDisplay).joined(separator: ", ")
+                )), accountRef: accountRef)
+            }
             // Safety net for accounts without a running worker (which don't emit RelayHealthChanged).
             // Keep actionGate held through the health refresh so any RelayHealthChanged
             // arriving during this await queues behind the gate rather than starting an
@@ -1004,7 +1010,6 @@ final class RelaysViewModel {
             actionGate.end()
             await drainDeferredReload(using: dataSource)
             await drainQueuedRelayDeletes(using: dataSource)
-            unusableRelaysRemoved = []
             return true
         } catch {
             if let failure = error as? RelaySettingsSaveFailure,
