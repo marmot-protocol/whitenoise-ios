@@ -71,7 +71,14 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
 
 ## UI and UX
 
-- Read [docs/ios-design.md](docs/ios-design.md) before UI or UX work.
+- For UI, UX, interaction, copy or component work, read
+  [.agents/skills/wn-ios-design/SKILL.md](.agents/skills/wn-ios-design/SKILL.md)
+  and the parts of [docs/ios-design.md](docs/ios-design.md) it points to. The
+  guide holds the rules and the designer's decisions.
+- For a requested design review, also read
+  [.agents/skills/wn-ios-design-review/SKILL.md](.agents/skills/wn-ios-design-review/SKILL.md).
+- These skills do not authorize builds, running the app, commits, pushes, or
+  posting to GitHub.
 - Prefer native SwiftUI/UIKit patterns and reuse the existing `WN` components.
 - Work on one selected screen or bounded flow at a time. Preserve production
   behavior; flag any required backend, persistence, or lifecycle change separately.
