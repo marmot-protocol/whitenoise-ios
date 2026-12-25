@@ -38,6 +38,8 @@ git push -u origin fix/composer-paste   # then open a pull request into develop
   While iterating, use `just test-only <Suite...>` for fast targeted runs.
 - **`PR Checks` must be green.** It is the single required status check on both `develop` and
   `master`.
+- **Look up what was decided before** you build a feature: [.agents/pr-triage.md](.agents/pr-triage.md)
+  lists what we do not want, or want in one certain way, and why.
 - **Describe the problem and the fix** in a few plain sentences: what was wrong for a person
   using the app, and why this change fixes it.
 - Keep `Shared/` extension-safe, avoid source-text assertions in tests, and follow
