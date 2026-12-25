@@ -309,6 +309,8 @@ struct ComposerBar: View {
     let onVoicePressBegan: () -> Void
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
+    /// iOS took the touch; the finger didn't let go.
+    let onVoicePressCancelled: () -> Void
     let onMentionSelect: (ComposerMentionCandidate) -> Void
     let onSend: () -> Void
     @State private var isTextInputFocused = false
@@ -324,6 +326,8 @@ struct ComposerBar: View {
     /// Each voice hold starts recording once; a slide-left cancel mustn't
     /// restart it while the finger is still down.
     @State private var voiceHoldStart: CGPoint?
+    /// Resets at the end of every voice hold, also one without an end event.
+    @GestureState private var isHoldingVoice = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -450,6 +454,16 @@ struct ComposerBar: View {
             // Locking swaps the voice icon for the send button, which ends
             // its gesture without an end event.
             if locked { voiceHoldStart = nil }
+        }
+        .onChange(of: isHoldingVoice) { _, isHolding in
+            guard !isHolding, voiceHoldStart != nil, !voiceRecordingLocked else { return }
+            Task {
+                // An end event has cleared it by now.
+                guard voiceHoldStart != nil else { return }
+                voiceHoldStart = nil
+                holdTranslation = .zero
+                onVoicePressCancelled()
+            }
         }
         .onDisappear {
             // Search, message selection and the like replace the composer;
@@ -980,6 +994,7 @@ struct ComposerBar: View {
 
     private var voiceGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($isHoldingVoice) { _, isHolding, _ in isHolding = true }
             .onChanged { value in
                 guard inputEnabled else { return }
                 if voiceHoldStart != value.startLocation {

@@ -306,6 +306,8 @@ microphone on a Mac without one.
       happens while still holding the voice icon, and nothing is sent when the
       finger lifts. Leave a locked recording running for longer than the phone's
       Auto-Lock: the screen stays on.
+- [ ] Hold the voice icon and open Control Center with the other hand: the
+      recording ends and waits in the composer, and nothing is sent.
 - [ ] While editing a sent message, releasing (or ✓ when locked) only adds the
       text to the field; Save stays a separate tap.
 - [ ] With the keyboard up, holding the field still moves the cursor (loupe);
