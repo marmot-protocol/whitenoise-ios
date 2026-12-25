@@ -114,5 +114,6 @@ a control that pretends to work.
 ## 8. When done
 
 Report what changed per region (component, guide rule, HIG/API page), the API list, provisional
-decisions it relies on, and the checks you actually ran. This skill doesn't authorize builds, running
+decisions it relies on, and the checks you actually ran. For a requested review, use
+[wn-ios-design-review](../wn-ios-design-review/SKILL.md). This skill doesn't authorize builds, running
 the app, commits, pushes or posting to GitHub; follow the requester's permissions.
