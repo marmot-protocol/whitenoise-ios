@@ -380,21 +380,6 @@ nonisolated struct ChatRowPreviewPresentation: Equatable {
     }
 }
 
-struct MentionBadge: View {
-    var body: some View {
-        Image(systemName: MentionBadgePresentation.systemImageName)
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(.white)
-            .frame(width: 20, height: 20)
-            .background(Circle().fill(Color.orange))
-            .accessibilityLabel(Text(verbatim: "Unread mention"))
-    }
-}
-
-nonisolated enum MentionBadgePresentation {
-    static let systemImageName = "at"
-}
-
 nonisolated enum MuteBadgePresentation {
     static let systemImageName = "bell.slash.fill"
 }

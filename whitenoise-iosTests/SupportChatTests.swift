@@ -171,56 +171,6 @@ struct SupportChatTests {
         #expect(!didCreate)
     }
 
-    @Test func directChatLookupUsesTypedConversationKindAndActiveMembership() {
-        #expect(DirectChatReuseLookup.shouldInspect(
-            conversationKind: .direct,
-            selfMembership: .member
-        ))
-        #expect(DirectChatReuseLookup.shouldInspect(
-            conversationKind: .unknown,
-            selfMembership: .member
-        ))
-        #expect(!DirectChatReuseLookup.shouldInspect(
-            conversationKind: .group,
-            selfMembership: .member
-        ))
-        #expect(!DirectChatReuseLookup.shouldInspect(
-            conversationKind: .direct,
-            selfMembership: .left
-        ))
-    }
-
-    @Test func directChatLookupReusesTheNewestExactDirectConversation() {
-        let myAccountIdHex = String(repeating: "a", count: 64)
-        let targetAccountIdHex = String(repeating: "b", count: 64)
-        let older = directChatSnapshot(
-            groupIdHex: "older",
-            conversationKind: .direct,
-            lastActivityAt: 10,
-            members: [myAccountIdHex, targetAccountIdHex]
-        )
-        let newer = directChatSnapshot(
-            groupIdHex: "newer",
-            conversationKind: .direct,
-            lastActivityAt: 20,
-            members: [targetAccountIdHex, myAccountIdHex]
-        )
-        let twoPersonGroup = directChatSnapshot(
-            groupIdHex: "not-a-dm",
-            conversationKind: .group,
-            lastActivityAt: 30,
-            members: [myAccountIdHex, targetAccountIdHex]
-        )
-
-        let result = DirectChatReuseLookup.existingGroupId(
-            in: [older, newer, twoPersonGroup],
-            targetAccountIdHex: targetAccountIdHex,
-            myAccountIdHex: myAccountIdHex
-        )
-
-        #expect(result == "newer")
-    }
-
     @Test func supportChatReportsLoadingWhileCreationIsInFlight() async throws {
         let appState = AppState.test()
         appState.activeAccountRef = "active"
@@ -478,25 +428,6 @@ struct SupportChatTests {
         let marmot = marmot ?? NewChatFlowMarmotDouble()
         marmot.existingDirectChat = { _, _ in existingGroupIdHex }
         return newChatFlow(starter: directChatStarter(startDirect: start), marmot: marmot)
-    }
-
-    private func directChatSnapshot(
-        groupIdHex: String,
-        conversationKind: ChatConversationKindFfi,
-        lastActivityAt: UInt64,
-        members: [String]
-    ) -> RecipientGroupSnapshot {
-        RecipientGroupSnapshot(
-            groupIdHex: groupIdHex,
-            sanitizedName: nil,
-            title: "Direct chat",
-            isSelfMember: true,
-            conversationKind: conversationKind,
-            lastActivityAt: lastActivityAt,
-            memberIdsHex: members,
-            lastSenderIdHex: nil,
-            welcomerIdHex: nil
-        )
     }
 
     private enum TestFailure: Error {

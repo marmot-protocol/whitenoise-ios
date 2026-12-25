@@ -42,6 +42,9 @@ final class OlderMessageSearch {
 
     private enum End { case over, startedOver }
 
+    /// Pages to read before the user decides whether to go on.
+    nonisolated static let pagesAtOnce = 8
+
     private(set) var phase = Phase.looking
     /// The oldest message read so far.
     @ObservationIgnored private(set) var position: Position?

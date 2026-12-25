@@ -11,12 +11,6 @@ import Synchronization
 @MainActor
 struct TimelineBottomTests {
 
-    @Test func initialEntryStartsAtBottomWhenMessagesExist() {
-        #expect(TimelineInitialScroll.shouldStartAtBottom(hasItems: true, didPerformInitialScroll: false))
-        #expect(!TimelineInitialScroll.shouldStartAtBottom(hasItems: false, didPerformInitialScroll: false))
-        #expect(!TimelineInitialScroll.shouldStartAtBottom(hasItems: true, didPerformInitialScroll: true))
-    }
-
     @Test func initialEntryFromNotificationPrefersTargetMessage() {
         #expect(TimelineInitialScroll.destination(
             hasItems: true,
@@ -84,76 +78,6 @@ struct TimelineBottomTests {
             hasItems: true,
             didFinishInitialPositioning: true
         ))
-    }
-
-    @Test func missingInitialTargetLoadsHistoryBeforeFallingBack() {
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: nil,
-            targetItemId: nil,
-            hasMoreBefore: true,
-            canLoadOlder: true
-        ) == .ready)
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: "target",
-            targetItemId: "msg:target",
-            hasMoreBefore: true,
-            canLoadOlder: true
-        ) == .ready)
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: "target",
-            targetItemId: nil,
-            hasMoreBefore: true,
-            canLoadOlder: true
-        ) == .loadOlder)
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: "target",
-            targetItemId: nil,
-            hasMoreBefore: true,
-            canLoadOlder: false
-        ) == .waitForPagination)
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: "target",
-            targetItemId: nil,
-            hasMoreBefore: false,
-            canLoadOlder: false
-        ) == .fallbackToBottom)
-    }
-
-    @Test func initialTargetHuntFallsBackToBottomOnceItsPageBudgetIsSpent() {
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: "target",
-            targetItemId: nil,
-            hasMoreBefore: true,
-            canLoadOlder: true,
-            loadedHistoryPages: TimelineInitialTargetPolicy.maximumHistoryPages - 1
-        ) == .loadOlder)
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: "target",
-            targetItemId: nil,
-            hasMoreBefore: true,
-            canLoadOlder: true,
-            loadedHistoryPages: TimelineInitialTargetPolicy.maximumHistoryPages
-        ) == .fallbackToBottom)
-        #expect(TimelineInitialTargetPolicy.resolve(
-            targetMessageIdHex: "target",
-            targetItemId: nil,
-            hasMoreBefore: true,
-            canLoadOlder: false,
-            loadedHistoryPages: TimelineInitialTargetPolicy.maximumHistoryPages
-        ) == .fallbackToBottom)
-    }
-
-    @Test func scrollToBottomDrainsForwardPagesUpToItsCap() {
-        #expect(TimelineBottom.shouldDrainNewerPage(hasMoreAfter: true, drainedPages: 0))
-        #expect(TimelineBottom.shouldDrainNewerPage(
-            hasMoreAfter: true,
-            drainedPages: TimelineBottom.maximumScrollToBottomPageDrains - 1
-        ))
-        #expect(!TimelineBottom.shouldDrainNewerPage(
-            hasMoreAfter: true,
-            drainedPages: TimelineBottom.maximumScrollToBottomPageDrains
-        ))
-        #expect(!TimelineBottom.shouldDrainNewerPage(hasMoreAfter: false, drainedPages: 0))
     }
 
     @Test func ownSendRepinsTheViewportWhateverItWasBefore() {
@@ -318,11 +242,11 @@ struct TimelineBottomTests {
     /// A viewport that slid below the content while hidden still shows the
     /// bottom sentinel, so it settles there; revealing it must bring it back.
     @Test func anOpeningPositionThatSettlesPastTheEndReturnsToTheBottom() {
-        let strandedBelowContent = TimelineBottomViewport(
+        let strandedBelowContent = TimelineBottom.overscrollPastBottom(
             contentHeight: 4_850,
             visibleBottomY: 5_533,
             bottomContentInset: 384
-        ).overscrollPastBottom
+        )
 
         #expect(TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
             overscrollPastBottom: strandedBelowContent, isUserScrolling: false))
@@ -387,12 +311,6 @@ struct TimelineBottomTests {
         #expect(!TimelineBottom.isPinned(bottomY: 1090, viewportBottomY: 1000))
     }
 
-    @Test func scrollToBottomButtonAppearsOnlyAwayFromBottom() {
-        #expect(!TimelineBottom.shouldShowScrollToBottomButton(distanceToBottom: 12))
-        #expect(!TimelineBottom.shouldShowScrollToBottomButton(distanceToBottom: TimelineBottom.pinnedThreshold))
-        #expect(TimelineBottom.shouldShowScrollToBottomButton(distanceToBottom: 90))
-    }
-
     @Test func bottomDistanceAccountsForScrollContentInset() {
         let distance = TimelineBottom.distanceToBottom(
             contentHeight: 1_000,
@@ -401,7 +319,6 @@ struct TimelineBottomTests {
         )
 
         #expect(distance == 50)
-        #expect(TimelineBottom.shouldShowScrollToBottomButton(distanceToBottom: distance))
 
         let insetAdjustedBottom = TimelineBottom.distanceToBottom(
             contentHeight: 1_000,
@@ -409,23 +326,22 @@ struct TimelineBottomTests {
             bottomContentInset: 50
         )
         #expect(insetAdjustedBottom == 0)
-        #expect(!TimelineBottom.shouldShowScrollToBottomButton(distanceToBottom: insetAdjustedBottom))
     }
 
     @Test func bottomOverscrollMeasuresViewportBelowLegalContentBottom() {
-        let validBottom = TimelineBottomViewport(
+        let validBottom = TimelineBottom.overscrollPastBottom(
             contentHeight: 1_000,
             visibleBottomY: 1_050,
             bottomContentInset: 50
         )
-        let belowContent = TimelineBottomViewport(
+        let belowContent = TimelineBottom.overscrollPastBottom(
             contentHeight: 1_000,
             visibleBottomY: 1_120,
             bottomContentInset: 50
         )
 
-        #expect(validBottom.overscrollPastBottom == 0)
-        #expect(belowContent.overscrollPastBottom == 70)
+        #expect(validBottom == 0)
+        #expect(belowContent == 70)
     }
 
     @Test func bottomBounceDoesNotMarkTheUserAsMovedAway() {
@@ -472,11 +388,13 @@ struct TimelineBottomTests {
             isUserScrolling: TimelineBottomScrollCoordinator.isUserDriven(.animating)
         )
         #expect(!movedAway)
-        #expect(TimelineBottomScrollCoordinator.shouldFollowLayoutChange(
+        #expect(TimelineBottomScrollCoordinator.sizeChangeAnchor(
             didFinishInitialPositioning: true,
             userMovedAwayFromBottom: movedAway,
-            isUserScrolling: TimelineBottomScrollCoordinator.isUserDriven(.animating)
-        ))
+            isUserScrolling: TimelineBottomScrollCoordinator.isUserDriven(.animating),
+            hasMoreAfter: false,
+            isPaging: false
+        ) == .bottom)
     }
 
     @Test func bottomScrollRequestsCoalesceToLatestTimelineTarget() {
@@ -537,37 +455,14 @@ struct TimelineBottomTests {
         ))
     }
 
-    @Test func layoutChangesFollowBottomOnlyBeforeTheUserMovesAway() {
-        #expect(TimelineBottomScrollCoordinator.shouldFollowLayoutChange(
-            didFinishInitialPositioning: true,
-            userMovedAwayFromBottom: false,
-            isUserScrolling: false
-        ))
-        #expect(!TimelineBottomScrollCoordinator.shouldFollowLayoutChange(
-            didFinishInitialPositioning: false,
-            userMovedAwayFromBottom: false,
-            isUserScrolling: false
-        ))
-        #expect(!TimelineBottomScrollCoordinator.shouldFollowLayoutChange(
-            didFinishInitialPositioning: true,
-            userMovedAwayFromBottom: true,
-            isUserScrolling: false
-        ))
-        #expect(!TimelineBottomScrollCoordinator.shouldFollowLayoutChange(
-            didFinishInitialPositioning: true,
-            userMovedAwayFromBottom: false,
-            isUserScrolling: true
-        ))
-    }
-
     @Test func aPinnedViewportLeftPastTheEndReturnsToTheBottom() {
         // Measured on a long chat: a send's window update dropped a 236 pt row
         // above a keyboard-inset viewport and left it this far past the end.
-        let strandedBelowContent = TimelineBottomViewport(
+        let strandedBelowContent = TimelineBottom.overscrollPastBottom(
             contentHeight: 4_850,
             visibleBottomY: 5_533,
             bottomContentInset: 384
-        ).overscrollPastBottom
+        )
         func returns(overscroll: CGFloat = strandedBelowContent, settled: Bool = true, movedAway: Bool = false,
                      userScrolling: Bool = false, hasMoreAfter: Bool = false, paging: Bool = false) -> Bool {
             TimelineBottomScrollCoordinator.shouldReturnFromOverscroll(

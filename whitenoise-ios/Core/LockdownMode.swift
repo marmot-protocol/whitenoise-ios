@@ -17,8 +17,6 @@ nonisolated enum MediaAutoLoadScope: String, CaseIterable, Equatable, Hashable, 
     case acceptedChats
 }
 
-typealias LockdownMediaScope = MediaAutoLoadScope
-
 /// Pure decision helper for whether an avatar or group image may load and decode
 /// under the active scope, relationship, and manual tap reveal.
 nonisolated enum LockdownAvatarPolicy {

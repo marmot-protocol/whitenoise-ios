@@ -194,32 +194,6 @@ nonisolated enum ConversationChoiceProjection {
     }
 }
 
-nonisolated enum DirectChatReuseLookup {
-    static func shouldInspect(
-        conversationKind: ChatConversationKindFfi,
-        selfMembership: SelfMembershipFfi
-    ) -> Bool {
-        GroupManagementPresentation.isActiveChatListMember(selfMembership)
-            && conversationKind != .group
-    }
-
-    static func existingGroupId(
-        in snapshots: [RecipientGroupSnapshot],
-        targetAccountIdHex: String,
-        myAccountIdHex: String
-    ) -> String? {
-        snapshots
-            .filter {
-                $0.isDirectChat(
-                    withMember: targetAccountIdHex,
-                    myAccountIdHex: myAccountIdHex
-                )
-            }
-            .max { $0.lastActivityAt < $1.lastActivityAt }?
-            .groupIdHex
-    }
-}
-
 nonisolated enum RecipientCandidateDerivation {
     /// Derives people from chat snapshots, newest conversation activity first.
     /// Every roster member, last-message sender, and group welcomer is a

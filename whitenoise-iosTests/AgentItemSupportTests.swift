@@ -3115,7 +3115,8 @@ struct AgentItemSupportTests {
         #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [currentSessionId])
         #expect(viewModel.primaryAgentParticipant?.session?.messageIdHex == currentSessionId)
         #expect(viewModel.primaryAgentParticipant?.modelName == "gpt-5.4")
-        #expect(viewModel.timelineStore.latestAgentLivenessByAgent()[agent]?.messageIdHex == currentLivenessId)
+        let participants = viewModel.timelineStore.agentChatParticipants(pendingRequests: [], isTwoPersonChat: true)
+        #expect(participants.first?.livenessNotice?.messageIdHex == currentLivenessId)
     }
 
     @MainActor
@@ -3293,7 +3294,8 @@ struct AgentItemSupportTests {
         // Every update in the synchronous burst must be received without dropping.
         #expect(viewModel.primaryAgentParticipant?.modelName == "model-v4")
         #expect(viewModel.primaryAgentParticipant?.hasPendingSessionControl == false)
-        #expect(viewModel.timelineStore.latestAgentLivenessByAgent()[agent]?.livenessBody?.updatedAt == 500)
+        let participants = viewModel.timelineStore.agentChatParticipants(pendingRequests: [], isTwoPersonChat: true)
+        #expect(participants.first?.livenessNotice?.livenessBody?.updatedAt == 500)
 
         // 3. Author deletion of the off-window session through the live subject evicts it.
         var deletedSessionOffWindow = sessionV4OffWindow
