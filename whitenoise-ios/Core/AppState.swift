@@ -672,9 +672,11 @@ final class AppState {
             retentionSweeper.reschedule()
             if let client = try? currentMarmotClient() {
                 Task {
-                    await ChatMuteStore.followReplacement(accountIdHex: accountID, groupIdHex: groupID) {
-                        try await client.groupDetails(accountRef: accountLabel, groupIdHex: groupID).group
-                    }
+                    await ChatMuteStore.followReplacement(
+                        accountIdHex: accountID, groupIdHex: groupID,
+                        listRow: { try await client.chatListRow(accountRef: accountLabel, groupIdHex: groupID) },
+                        group: { try await client.groupDetails(accountRef: accountLabel, groupIdHex: groupID).group }
+                    )
                 }
             }
         }

@@ -315,18 +315,22 @@ nonisolated enum ChatMuteStore {
 
     /// Carries a chat's settings over to the group that replaces it, also while
     /// the chat is closed: the replacement's first push must already follow them.
-    /// `read` runs only if the chat has settings of its own.
+    /// Reads the group only if the chat has settings of its own and its row in
+    /// the chat list doesn't rule out a replacement.
     static func followReplacement(
         accountIdHex: String,
         groupIdHex: String,
         defaults: UserDefaults? = ChatMuteStore.defaults,
-        read: () async throws -> AppGroupRecordFfi
+        listRow: () async throws -> ChatListRowFfi?,
+        group: () async throws -> AppGroupRecordFfi
     ) async {
         guard let defaults,
               notifyMode(accountIdHex: accountIdHex, groupIdHex: groupIdHex,
-                         in: notifyModeSnapshot(defaults: defaults)) != .all,
-              let record = try? await read()
+                         in: notifyModeSnapshot(defaults: defaults)) != .all
         else { return }
+        if let row = try? await listRow(),
+           row.groupIdHex == groupIdHex, row.lifecycleState != .reinitialized { return }
+        guard let record = try? await group() else { return }
         carryOver(accountIdHex: accountIdHex, from: groupIdHex, to: record, defaults: defaults)
     }
 
