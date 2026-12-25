@@ -10,7 +10,7 @@ struct ConversationSearchModelTests {
         let document = encryptedMediaReference(fileName: "route-plan.pdf", mediaType: "application/pdf", sourceEpoch: 1)
         let activity = timelineRecord(messageIdHex: hex("ac"), plaintext: #"{"status":"thinking","text":"Checking the map"}"#,
                                       kind: MessageSemantics.kindAgentActivity, timelineAt: 1, media: [document])
-        viewModel.applyTimelinePage(.init(messages: [activity], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        viewModel.show(.init(messages: [activity], hasMoreBefore: false, hasMoreAfter: false))
         viewModel.search.activate()
         viewModel.search.query = "route-plan"
         #expect(viewModel.search.currentMatch?.messageIdHex == activity.messageIdHex)
@@ -24,7 +24,7 @@ struct ConversationSearchModelTests {
         let draft = MediaDraftAttachment(fileName: "person.vcf", mediaType: "text/vcard", data: card, dim: nil)
         viewModel.timelineStore.mediaProjections.retainOwnSend(draft.displayItem, plaintextSha256: reference.plaintextSha256)
         let record = timelineRecord(messageIdHex: hex("ac"), direction: "sent", timelineAt: 1, media: [reference])
-        viewModel.applyTimelinePage(.init(messages: [record], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        viewModel.show(.init(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         let row = try #require(viewModel.timeline.first { $0.id == TimelineItem.messageRowId(forMessageIdHex: record.messageIdHex) })
         let contact = try #require(viewModel.mediaItems(for: row).first)
         viewModel.search.activate()

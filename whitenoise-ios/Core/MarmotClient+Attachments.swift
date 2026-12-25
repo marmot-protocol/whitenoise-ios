@@ -226,7 +226,8 @@ extension MarmotClient {
         reference: MediaAttachmentReferenceFfi,
         producerGeneration: Int,
         cachesDirectory: URL? = nil,
-        onLocalHit: (@Sendable (UInt64) -> Void)? = nil
+        onLocalHit: (@Sendable (UInt64) -> Void)? = nil,
+        onVerification: (@Sendable (AttachmentVerificationFfi?) -> Void)? = nil
     ) async throws -> URL {
         let localReadStartedAt = ContinuousClock.now
         let (asset, assetRef, wasLocalHit) = try await resolveLocalOrFetchedAsset(
@@ -235,6 +236,7 @@ extension MarmotClient {
             target: target,
             demand: demand
         )
+        onVerification?(asset.verification)
         if let cached = await MessageMediaCache.validCachedFileURL(
             for: reference,
             cachesDirectory: cachesDirectory

@@ -1,17 +1,6 @@
 import Foundation
 import MarmotKit
 
-enum TelemetrySettingsActionError: LocalizedError {
-    case telemetryNotConfigured
-
-    var errorDescription: String? {
-        switch self {
-        case .telemetryNotConfigured:
-            "Telemetry credentials are not configured for this build."
-        }
-    }
-}
-
 enum AuditLogActionError: LocalizedError {
     case runtimeNotReady
 

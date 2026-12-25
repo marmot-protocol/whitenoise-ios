@@ -4,322 +4,6 @@ import UIKit
 import MarmotKit
 import Contacts
 import CoreLocation
-import UniformTypeIdentifiers
-
-enum TimelineBottom {
-    static let pinnedThreshold: CGFloat = 44
-
-    static func isPinned(bottomY: CGFloat, viewportBottomY: CGFloat) -> Bool {
-        bottomY <= viewportBottomY + pinnedThreshold
-    }
-
-    static func distanceToBottom(
-        contentHeight: CGFloat,
-        visibleBottomY: CGFloat,
-        bottomContentInset: CGFloat = 0
-    ) -> CGFloat {
-        max(0, contentHeight + bottomContentInset - visibleBottomY)
-    }
-
-    static func shouldShowScrollToBottomButton(distanceToBottom: CGFloat) -> Bool {
-        distanceToBottom > pinnedThreshold
-    }
-
-    static func pinnedStateAfterScrollButtonTap(currentIsPinned: Bool) -> Bool {
-        true
-    }
-
-    /// The button is a position affordance, so unloaded newer rows only
-    /// justify it while the viewport is not already sitting at the tail. A
-    /// forward edge left open by a bounded refresh must not strand the button
-    /// on a bottomed-out timeline.
-    /// Read tail state only when it affects visibility, so leaving the
-    /// bottom of a fully loaded window doesn't invalidate the timeline.
-    static func shouldShowScrollToBottomControl(
-        userMovedAwayFromBottom: Bool,
-        hasMoreAfter: Bool,
-        isAtBottom: @autoclosure () -> Bool
-    ) -> Bool {
-        userMovedAwayFromBottom || (hasMoreAfter && !isAtBottom())
-    }
-
-    /// Sending is an unambiguous intent to be at the tail, so it clears a
-    /// moved-away viewport whatever keyboard growth, a media strip, or an
-    /// earlier scroll left behind. Both the send's follow-up scroll and its
-    /// read-mark are gated on this flag being clear.
-    static func movedAwayFromBottomAfterOwnSend(previous: Bool) -> Bool {
-        false
-    }
-
-    /// The scroll-to-bottom button lands on the conversation tail, not on the
-    /// loaded window's tail, so it drains forward pages — bounded, because a
-    /// page that reports more history without advancing would otherwise spin.
-    static let maximumScrollToBottomPageDrains = 20
-
-    static func shouldDrainNewerPage(hasMoreAfter: Bool, drainedPages: Int) -> Bool {
-        hasMoreAfter && drainedPages < maximumScrollToBottomPageDrains
-    }
-
-    static func overscrollPastBottom(
-        contentHeight: CGFloat,
-        visibleBottomY: CGFloat,
-        bottomContentInset: CGFloat = 0
-    ) -> CGFloat {
-        max(0, visibleBottomY - (contentHeight + bottomContentInset))
-    }
-
-    static func userMovedAwayState(
-        previous: Bool,
-        viewportIsPinned: Bool,
-        isUserScrolling: Bool,
-        hasMoreAfter: Bool = false
-    ) -> Bool {
-        if viewportIsPinned, !hasMoreAfter { return false }
-        if isUserScrolling { return true }
-        return previous
-    }
-}
-
-enum TimelineTailVisibility {
-    static func isTailOnScreen(
-        visibleTargetIDs: Set<String>,
-        bottomSentinelID: String,
-        hasMoreAfter: Bool
-    ) -> Bool {
-        !hasMoreAfter && visibleTargetIDs.contains(bottomSentinelID)
-    }
-}
-
-struct TimelineBottomViewport: Equatable {
-    let contentHeight: CGFloat
-    let visibleBottomY: CGFloat
-    let bottomContentInset: CGFloat
-
-    var distanceToBottom: CGFloat {
-        TimelineBottom.distanceToBottom(
-            contentHeight: contentHeight,
-            visibleBottomY: visibleBottomY,
-            bottomContentInset: bottomContentInset
-        )
-    }
-
-    var overscrollPastBottom: CGFloat {
-        TimelineBottom.overscrollPastBottom(
-            contentHeight: contentHeight,
-            visibleBottomY: visibleBottomY,
-            bottomContentInset: bottomContentInset
-        )
-    }
-
-    var shouldShowScrollToBottomButton: Bool {
-        TimelineBottom.shouldShowScrollToBottomButton(distanceToBottom: distanceToBottom)
-    }
-
-    var isPinned: Bool {
-        !shouldShowScrollToBottomButton
-    }
-
-}
-
-enum TimelineBottomScrollReason: Equatable {
-    case timelineChange
-    case layoutChange
-    case buttonTap
-    /// The user's own send. User-initiated so it wins coalescing against
-    /// automatic follow-ups and is exempt from initial-position suppression,
-    /// the same way a scroll-to-bottom tap is.
-    case send
-
-    var isUserInitiated: Bool {
-        self == .buttonTap || self == .send
-    }
-
-}
-
-enum TimelineInitialTargetScrollPolicy {
-    static func isPositioning(hasPositionIntent: Bool, didFinishPositioning: Bool) -> Bool {
-        hasPositionIntent && !didFinishPositioning
-    }
-
-    static func shouldSuppressBottomScroll(
-        hasPositionIntent: Bool,
-        didFinishPositioning: Bool,
-        reason: TimelineBottomScrollReason
-    ) -> Bool {
-        isPositioning(
-            hasPositionIntent: hasPositionIntent,
-            didFinishPositioning: didFinishPositioning
-        ) && !reason.isUserInitiated
-    }
-
-    /// A lazy timeline does not report its scroll targets again after a
-    /// layout-only change, so a visible row and the measured tail are equal
-    /// evidence that a target is on screen.
-    static func onScreenTargetIDs(
-        scrollTargetIDs: Set<String>,
-        visibleRowKeys: Set<String>,
-        isMeasuredTail: Bool,
-        bottomSentinelID: String
-    ) -> Set<String> {
-        var ids = scrollTargetIDs.union(visibleRowKeys)
-        if isMeasuredTail { ids.insert(bottomSentinelID) }
-        return ids
-    }
-
-    static func shouldSettle(
-        target: TimelineInitialPositionTarget?,
-        visibleTargetIDs: Set<String>,
-        didApplyRequestedPosition: Bool
-    ) -> Bool {
-        guard didApplyRequestedPosition, let target else { return false }
-        switch target {
-        case .item(let id, _), .latest(let id):
-            return visibleTargetIDs.contains(id)
-        }
-    }
-
-    /// A window replacement can drop the row the opening scroll aims at.
-    /// Scrolling to a missing row does nothing, so nothing would ever settle.
-    static func isTargetInTimeline(
-        _ target: TimelineInitialPositionTarget,
-        timelineIDs: some Sequence<String>
-    ) -> Bool {
-        switch target {
-        case .latest: true
-        case .item(let id, _): timelineIDs.contains(id)
-        }
-    }
-
-    /// Restoring the reader's place across a window replacement moves the
-    /// offset away from the opening scroll's target. Before the opening
-    /// position settles there is no place to keep; the opening scroll re-aims.
-    static func restoresPlaceAcrossWindowReplacement(
-        isFollowingLatest: Bool,
-        didFinishPositioning: Bool
-    ) -> Bool {
-        !isFollowingLatest && didFinishPositioning
-    }
-
-    /// How long the opening scroll may go without re-aiming or settling before
-    /// the timeline is shown where it is. Every re-aim restarts it, so it only
-    /// fires once the scroll callbacks have stopped arriving.
-    static let unsettledRevealDelay: Duration = .seconds(1)
-
-    /// Settling reveals the timeline. A viewport left below the end of the
-    /// content (rows above it measured shorter while positioning) still shows
-    /// the bottom sentinel, so it settles there and must be brought back.
-    static func shouldReturnFromOverscrollOnSettle(
-        overscrollPastBottom: CGFloat,
-        isUserScrolling: Bool
-    ) -> Bool {
-        overscrollPastBottom > TimelineBottomScrollCoordinator.overscrollTolerance && !isUserScrolling
-    }
-
-}
-
-struct TimelineBottomScrollRequest: Equatable {
-    let animated: Bool
-    let reason: TimelineBottomScrollReason
-    let targetID: String?
-
-    func coalesced(with next: TimelineBottomScrollRequest) -> TimelineBottomScrollRequest {
-        if next.reason.isUserInitiated {
-            return next
-        }
-        if reason.isUserInitiated {
-            return self
-        }
-        return TimelineBottomScrollRequest(
-            animated: animated && next.animated,
-            reason: next.reason,
-            targetID: next.targetID ?? targetID
-        )
-    }
-}
-
-enum TimelineBottomScrollCoordinator {
-    static func isUserDriven(_ phase: ScrollPhase) -> Bool {
-        switch phase {
-        case .tracking, .interacting, .decelerating: true
-        case .idle, .animating: false
-        }
-    }
-
-    static func coalesced(
-        _ current: TimelineBottomScrollRequest?,
-        with next: TimelineBottomScrollRequest
-    ) -> TimelineBottomScrollRequest {
-        guard let current else { return next }
-        return current.coalesced(with: next)
-    }
-
-    static func shouldSkipTimelineChangeScroll(
-        lastAutomaticTargetID: String?,
-        nextTargetID: String?
-    ) -> Bool {
-        guard let nextTargetID else { return false }
-        return nextTargetID == lastAutomaticTargetID
-    }
-
-    static func shouldExecute(
-        reason: TimelineBottomScrollReason,
-        isUserScrolling: Bool,
-        userMovedAwayFromBottom: Bool = false,
-        hasMoreAfter: Bool = false,
-        isPaging: Bool = false
-    ) -> Bool {
-        if reason.isUserInitiated { return true }
-        return !isUserScrolling && !userMovedAwayFromBottom && !hasMoreAfter && !isPaging
-    }
-
-    static func sizeChangeAnchor(
-        didFinishInitialPositioning: Bool,
-        userMovedAwayFromBottom: Bool,
-        isUserScrolling: Bool,
-        hasMoreAfter: Bool,
-        isPaging: Bool
-    ) -> UnitPoint? {
-        didFinishInitialPositioning && shouldExecute(
-            reason: .layoutChange, isUserScrolling: isUserScrolling,
-            userMovedAwayFromBottom: userMovedAwayFromBottom,
-            hasMoreAfter: hasMoreAfter, isPaging: isPaging
-        ) ? .bottom : nil
-    }
-
-    /// Sub-point drift from rounding is not overscroll.
-    static let overscrollTolerance: CGFloat = 1
-
-    /// A window that drops its oldest row as a new one lands shrinks the
-    /// content above the viewport, and the size-change anchor can push a
-    /// keyboard-inset viewport further past the end. A pinned viewport resting
-    /// below the content is never what the reader chose, so return it.
-    static func shouldReturnFromOverscroll(
-        overscrollPastBottom: CGFloat,
-        didFinishInitialPositioning: Bool,
-        userMovedAwayFromBottom: Bool,
-        isUserScrolling: Bool,
-        hasMoreAfter: Bool,
-        isPaging: Bool
-    ) -> Bool {
-        overscrollPastBottom > overscrollTolerance && sizeChangeAnchor(
-            didFinishInitialPositioning: didFinishInitialPositioning,
-            userMovedAwayFromBottom: userMovedAwayFromBottom,
-            isUserScrolling: isUserScrolling,
-            hasMoreAfter: hasMoreAfter,
-            isPaging: isPaging
-        ) != nil
-    }
-
-    static func shouldFollowLayoutChange(
-        didFinishInitialPositioning: Bool,
-        userMovedAwayFromBottom: Bool,
-        isUserScrolling: Bool
-    ) -> Bool {
-        didFinishInitialPositioning
-            && !userMovedAwayFromBottom
-            && !isUserScrolling
-    }
-}
 
 private struct ConversationRuntimeStartToken: Equatable {
     let accountRef: String?
@@ -339,196 +23,12 @@ private struct ConversationDraftLoadToken: Equatable {
     let isEditingMessage: Bool
 }
 
-struct ConversationSendPayload {
-    let viewModel: ConversationViewModel
-    let text: String
-    let attachments: [MediaDraftAttachment]
-}
-
-enum ConversationSendPreparation {
-    static func prepare(
-        draft: inout String,
-        mediaDrafts: inout [MediaDraftAttachment],
-        viewModel: ConversationViewModel?
-    ) -> ConversationSendPayload? {
-        guard let viewModel else { return nil }
-        let text = viewModel.consumeComposerText(draft) ?? ""
-        let attachments = mediaDrafts
-        guard !attachments.isEmpty || !text.isEmpty else {
-            return nil
-        }
-        draft = ""
-        mediaDrafts = []
-        return ConversationSendPayload(viewModel: viewModel, text: text, attachments: attachments)
-    }
-
-    /// Rejects canonical outbound text (after mention expansion) over the
-    /// protocol's max length before anything leaves the composer (#1276).
-    static func textRejection(forOutgoing outgoing: String?) -> OutgoingSendSizeRejection? {
-        guard let outgoing, !OutgoingSendSizePolicy.admitsText(outgoing) else { return nil }
-        return .text
-    }
-
-    static func removeOversizedAttachments(from mediaDrafts: inout [MediaDraftAttachment]) -> OutgoingSendSizeRejection? {
-        let oversized = OutgoingSendSizePolicy.oversizedAttachmentIDs(in: mediaDrafts)
-        guard !oversized.isEmpty else { return nil }
-        mediaDrafts.removeAll { oversized.contains($0.id) }
-        return .attachments(oversized)
-    }
-
-    static func draftRejection(for error: Error, attachments: [MediaDraftAttachment]) -> OutgoingSendSizeRejection? {
-        OutgoingSendSizePolicy.rejection(
-            for: error,
-            phase: attachments.isEmpty ? .admission : .upload(candidates: attachments)
-        )
-    }
-}
-
-enum TimelineInitialScroll {
-    static func shouldStartAtBottom(hasItems: Bool, didPerformInitialScroll: Bool) -> Bool {
-        destination(
-            hasItems: hasItems,
-            didPerformInitialScroll: didPerformInitialScroll,
-            targetMessageIdHex: nil,
-            targetItemId: nil,
-            latestItemId: "latest",
-            unreadMessageIdHex: nil
-        ) == .target(.latest(id: "latest"))
-    }
-
-    static func destination(
-        hasItems: Bool,
-        didPerformInitialScroll: Bool,
-        targetMessageIdHex: String?,
-        targetItemId: String?,
-        latestItemId: String?,
-        unreadMessageIdHex: String?
-    ) -> TimelineInitialDestination {
-        guard hasItems, !didPerformInitialScroll else { return .none }
-        if targetMessageIdHex?.isEmpty == false {
-            guard let targetItemId, !targetItemId.isEmpty else { return .none }
-            let anchor: TimelineInitialPositionAnchor =
-                targetMessageIdHex == unreadMessageIdHex ? .top : .center
-            return .target(.item(id: targetItemId, anchor: anchor))
-        }
-        guard let latestItemId, !latestItemId.isEmpty else { return .none }
-        return .target(.latest(id: latestItemId))
-    }
-
-    static func shouldConcealContent(
-        hasItems: Bool,
-        didFinishInitialPositioning: Bool
-    ) -> Bool {
-        hasItems && !didFinishInitialPositioning
-    }
-
-}
-
-enum TimelineInitialDestination: Equatable {
-    case none
-    case target(TimelineInitialPositionTarget)
-}
-
-enum TimelineInitialPositionTarget: Equatable {
-    case item(id: String, anchor: TimelineInitialPositionAnchor)
-    case latest(id: String)
-
-    var isBottom: Bool {
-        if case .latest = self {
-            return true
-        }
-        return false
-    }
-}
-
-enum TimelineInitialPositionAnchor: Equatable {
-    case top
-    case center
-
-    var unitPoint: UnitPoint {
-        switch self {
-        case .top: .top
-        case .center: .center
-        }
-    }
-}
-
-enum TimelineInitialTargetResolution: Equatable {
-    case ready
-    case loadOlder
-    case waitForPagination
-    case fallbackToBottom
-}
-
-enum TimelineInitialTargetPolicy {
-    /// Backward pages the hunt for a deep-link/unread target may fetch before
-    /// giving up. The timeline stays concealed while it hunts, so an aged-out
-    /// target must not walk the whole conversation.
-    static let maximumHistoryPages = 8
-
-    static func resolve(
-        targetMessageIdHex: String?,
-        targetItemId: String?,
-        hasMoreBefore: Bool,
-        canLoadOlder: Bool,
-        loadedHistoryPages: Int = 0,
-        historyPageBudget: Int = maximumHistoryPages
-    ) -> TimelineInitialTargetResolution {
-        guard targetMessageIdHex?.isEmpty == false else { return .ready }
-        if targetItemId?.isEmpty == false { return .ready }
-        guard hasMoreBefore, loadedHistoryPages < historyPageBudget else { return .fallbackToBottom }
-        return canLoadOlder ? .loadOlder : .waitForPagination
-    }
-}
-
-enum TimelineViewportVisibility {
-    static let minimumVisibleFraction = 0.001
-}
-
-enum TimelineUnreadDivider {
-    /// The divider marks where to resume reading, so it earns its place only
-    /// when the first unread row needs scrolling to reach. A row already on
-    /// screen at the settled initial position needs no marker. Navigating to
-    /// the divider itself is the exception: that target was requested.
-    static func shouldSuppressForVisibleFirstUnread(
-        firstUnreadRowKey: String?,
-        visibleRowKeys: Set<String>,
-        didScrollToUnreadTarget: Bool
-    ) -> Bool {
-        guard !didScrollToUnreadTarget, let firstUnreadRowKey else { return false }
-        return visibleRowKeys.contains(firstUnreadRowKey)
-    }
-
-    static func shouldShow(
-        before item: TimelineItem,
-        firstUnreadMessageIdHex: String?
-    ) -> Bool {
-        guard let firstUnreadMessageIdHex,
-              !firstUnreadMessageIdHex.isEmpty,
-              case .message(let record, _) = item.kind
-        else { return false }
-        return record.messageIdHex == firstUnreadMessageIdHex
-    }
-}
-
 enum ReplyPreviewLayout {
-    enum CloseAlignment {
-        case trailing
-
-        var swiftUI: Alignment {
-            switch self {
-            case .trailing: .trailing
-            }
-        }
-    }
-
     static let leadingContentInset: CGFloat = 14
     static let closeTrailingInset = leadingContentInset
     static let contentTopInset: CGFloat = 5
-    static let contentBottomInset = contentTopInset
     static let closeHitSize: CGFloat = 44
     static let closeIconSize: CGFloat = 20
-    static let closeAlignment: CloseAlignment = .trailing
     static let outerHorizontalInset: CGFloat = 10
     static let outerTopInset: CGFloat = 2
     static let outerBottomInset: CGFloat = 2
@@ -593,16 +93,30 @@ enum ConversationHeaderSecondary: Equatable {
 /// distinguishes local runtime hydration after a background resume from a brief
 /// steady-state local read. Relay catch-up continues independently after this
 /// state clears.
-enum ConversationEmptyState: Equatable {
+nonisolated enum ConversationEmptyState: Equatable {
     case error
     case connecting
     case loading
+    /// Every loaded message is hidden, so older ones are being read.
+    case lookingForOlder
+    /// The same after several pages.
+    case olderLeft
     case empty
 
-    static func resolve(hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool) -> ConversationEmptyState {
+    static func resolve(
+        hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool,
+        hasMoreBefore: Bool, hasMoreAfter: Bool, olderSearch: OlderMessageSearch.Phase
+    ) -> ConversationEmptyState {
         if hasError { return .error }
         if isLoading { return isRuntimeWarmingUp ? .connecting : .loading }
-        return .empty
+        // Away from the newest messages, a search starts by going back to them.
+        if hasMoreAfter { return olderSearch == .paused ? .olderLeft : .lookingForOlder }
+        guard hasMoreBefore else { return .empty }
+        switch olderSearch {
+        case .looking: return .lookingForOlder
+        case .paused: return .olderLeft
+        case .finished: return .empty
+        }
     }
 }
 
@@ -619,13 +133,6 @@ nonisolated enum EmptyGroupConversationPresentation {
 }
 
 enum ConversationInvitePresentation {
-    static func hasMessage(in timeline: [TimelineItem]) -> Bool {
-        timeline.contains { item in
-            if case .message = item.kind { return true }
-            return false
-        }
-    }
-
     static func shouldShowCenteredPrompt(
         isPending: Bool,
         hasError: Bool,
@@ -635,7 +142,7 @@ enum ConversationInvitePresentation {
         isPending
             && !hasError
             && !isLoading
-            && !hasMessage(in: timeline)
+            && timeline.isEmpty
     }
 
     /// Shared by the conversation invite prompt and the chat-list invite
@@ -697,10 +204,25 @@ final class ConversationComposerState {
     /// The saved draft couldn't be read. Writes then stop keeping files the
     /// composer never showed, so the chat can still send and clear its draft.
     var draftHydrationFailed = false
+    /// Whether the composer has the saved draft (or it couldn't be read). Until
+    /// then it may be typed in, but sends nothing and takes no attachments: a
+    /// send would claim or clear a draft whose files it doesn't show, and an
+    /// attachment added now would have to be merged with the saved ones.
+    var hasSavedDraft: Bool { !keepsSavedFiles }
+    /// Until the composer has the saved draft, a write it makes keeps the
+    /// draft's files: leaving one out would have MDK delete it.
+    var keepsSavedFiles: Bool {
+        ConversationDraftHydrationGate.keepsSavedFiles(
+            isHydrated: didRestorePersistedDraft,
+            hydrationFailed: draftHydrationFailed
+        )
+    }
     var mediaDrafts: [MediaDraftAttachment] = []
     /// Accepted attachments still being prepared. Send waits for them so its
     /// snapshot includes every file the composer accepted.
-    var preparingAttachmentCount = 0
+    private(set) var preparingAttachmentCount = 0
+    /// Those of them that the draft strip shows a loading tile for.
+    private(set) var loadingInStripCount = 0
     var dictation = ComposerDictationController()
     var dictationPreferences = ComposerDictationPreferenceStore.shared
     /// The composer when a dictation hold began, so one changed underneath it
@@ -744,6 +266,19 @@ final class ConversationComposerState {
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
     @ObservationIgnored var pasteFileTasks: [UUID: Task<Void, Never>] = [:]
 
+    /// Counts an accepted attachment as preparing until the returned closure runs. Idempotent.
+    func beginAttachmentPreparation(showsInStrip: Bool = true) -> () -> Void {
+        preparingAttachmentCount += 1
+        if showsInStrip { loadingInStripCount += 1 }
+        var finished = false
+        return { [self] in
+            guard !finished else { return }
+            finished = true
+            preparingAttachmentCount -= 1
+            if showsInStrip { loadingInStripCount -= 1 }
+        }
+    }
+
     func retireVoicePreparation() {
         voicePreparationGeneration &+= 1
         voicePreparationTask?.cancel()
@@ -764,7 +299,6 @@ private struct ConversationComposerInputView: View {
     let makeDisabledAction: (ConversationViewModel) -> ComposerDisabledAction?
     let makeDictationBinding: () -> ComposerDictationBinding?
     let isEditSubmissionEnabled: () -> Bool
-    let hasSavedDraft: () -> Bool
     let isDraftConflicted: Bool
     let onReviewDraftConflict: () -> Void
     let onCancelEdit: () -> Void
@@ -805,14 +339,14 @@ private struct ConversationComposerInputView: View {
                       mentionCandidates.isEmpty,
                       let viewModel
                 else { return nil }
-                return viewModel.agentSlashCommandSessionToken(
+                return viewModel.agentCommands.sessionToken(
                     for: composer.draft,
                     selectionUTF16: composer.draftSelectionUTF16
                 )
             }()
             let slashCommandCandidates: [AgentSlashCommandCandidate] = {
                 guard slashCommandSessionToken != nil, let viewModel else { return [] }
-                return viewModel.agentSlashCommandCandidates(
+                return viewModel.agentCommands.candidates(
                     for: composer.draft,
                     selectionUTF16: composer.draftSelectionUTF16
                 )
@@ -897,7 +431,7 @@ private struct ConversationComposerInputView: View {
                 slashCommandSessionToken: slashCommandSessionToken,
                 slashCommandCandidates: slashCommandCandidates,
                 onSlashCommandSelect: { candidate in
-                    if let nextCaret = viewModel?.applyAgentSlashCommand(
+                    if let nextCaret = viewModel?.agentCommands.apply(
                         candidate,
                         to: &composer.draft,
                         selectionUTF16: composer.draftSelectionUTF16
@@ -906,9 +440,10 @@ private struct ConversationComposerInputView: View {
                     }
                 },
                 topAccessory: resolvedTopAccessory,
-                submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
+                submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || composer.hasSavedDraft),
                 // An edit saves without the preparing attachments, so it isn't held back by them.
                 attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
+                showsLoadingAttachment: composer.loadingInStripCount > 0 && composer.editSession == nil,
                 submissionAccessibilityLabel: composer.editSession == nil
                     ? L10n.string("Send")
                     : L10n.string("Save edit"),
@@ -1090,6 +625,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                 PhotoLibraryPickerView(
                     selectionLimit: remainingMediaDraftSlots(),
                     budget: PhotoLibrarySelection.remainingBudget(alongside: composer.mediaDrafts),
+                    onLoading: { composer.beginAttachmentPreparation() },
                     onSelection: onPhotoLibrarySelection,
                     onError: { error in
                         appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
@@ -1216,7 +752,6 @@ struct ConversationView: View {
     let initialLeaveRequestPending: Bool
     let initialTargetMessageIdHex: String?
     let initialUnreadMessageIdHex: String?
-    let forwardDestinationProvider: (() async throws -> [MessageForwardDestination])?
     let onChatListRowUpdated: ((ChatListRowFfi) -> Void)?
     let onGroupChanged: ((AppGroupRecordFfi) -> Void)?
     let onGroupLeft: ((String) -> Void)?
@@ -1300,7 +835,7 @@ struct ConversationView: View {
     @State private var composerSendBottomScrollRequest = 0
     @State private var measuredTimelineTail = TimelineTailMeasurement()
     @State private var isAtTimelineBottom = true
-    @State private var isUserScrollingTimeline = false
+    @State private var timelineScroll = TimelineScrollState()
     @State private var userMovedAwayFromTimelineBottom = false
     @State private var didRequestInitialTimelinePosition = false
     @State private var isInitialTimelinePositionSettled = false
@@ -1468,7 +1003,6 @@ struct ConversationView: View {
         initialUnreadMessageIdHex: String? = nil,
         initialAppState: AppState? = nil,
         openPerformance: ConversationOpenPerformance? = nil,
-        forwardDestinationProvider: (() async throws -> [MessageForwardDestination])? = nil,
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)? = nil,
         onGroupChanged: ((AppGroupRecordFfi) -> Void)? = nil,
         onGroupLeft: ((String) -> Void)? = nil,
@@ -1486,7 +1020,6 @@ struct ConversationView: View {
         self.initialOtherMember = initialOtherMember
         self.initialMemberCount = initialMemberCount
         self.initialLeaveRequestPending = initialLeaveRequestPending
-        self.forwardDestinationProvider = forwardDestinationProvider
         self.onChatListRowUpdated = onChatListRowUpdated
         self.onGroupChanged = onGroupChanged
         self.onGroupLeft = onGroupLeft
@@ -1535,7 +1068,7 @@ struct ConversationView: View {
                     // selection cover the composer, so they must not accept files.
                     .dropDestination(for: URL.self) { urls, _ in
                         guard !searching, !isSelectingMessages else { return false }
-                        return receiveDroppedFiles(urls)
+                        return attachments.receiveDroppedFiles(urls)
                     }
                     .onGeometryChange(for: Bool?.self) { geometry in
                         ConversationOpenPerformance.composerOutcome(
@@ -1795,12 +1328,7 @@ struct ConversationView: View {
                     ForwardMessageSheet(
                         message: target.record,
                         viewModel: viewModel,
-                        destinationProvider: {
-                            if let forwardDestinationProvider {
-                                return try await forwardDestinationProvider()
-                            }
-                            return try await viewModel.forwardDestinations()
-                        }
+                        destinationProvider: { try await viewModel.forwarding.destinations() }
                     )
                         .appAppearance()
                 }
@@ -1810,12 +1338,7 @@ struct ConversationView: View {
                     ForwardMessageSheet(
                         messages: target.records,
                         viewModel: viewModel,
-                        destinationProvider: {
-                            if let forwardDestinationProvider {
-                                return try await forwardDestinationProvider()
-                            }
-                            return try await viewModel.forwardDestinations()
-                        }
+                        destinationProvider: { try await viewModel.forwarding.destinations() }
                     )
                     .appAppearance()
                 }
@@ -1878,15 +1401,15 @@ struct ConversationView: View {
                 presenting: deleteTarget
             ) { target in
                 if let viewModel {
-                    let capability = viewModel.deleteCapability(for: target.record)
+                    let capability = viewModel.moderation.deleteCapability(for: target.record)
                     if capability.canDeleteForMe {
                         Button(L10n.string("Delete for me"), role: .destructive) {
-                            Task { _ = await viewModel.deleteMessageForMe(target.record) }
+                            Task { _ = await viewModel.moderation.deleteForMe(target.record) }
                         }
                     }
                     if capability.canDeleteForEveryone {
                         Button(L10n.string("Delete for everyone"), role: .destructive) {
-                            Task { await viewModel.deleteMessageForEveryone(target.record) }
+                            Task { await viewModel.moderation.deleteForEveryone(target.record) }
                         }
                     }
                 }
@@ -1913,18 +1436,18 @@ struct ConversationView: View {
                 viewModel: viewModel,
                 draftAccountRef: draftAccountRef,
                 groupIdHex: chat.groupIdHex,
-                remainingMediaDraftSlots: { remainingMediaDraftSlots },
-                onCameraCapture: addCameraCapture,
-                onPhotoLibrarySelection: addPhotoLibrarySelections,
-                onApplyMediaSelection: applyComposerMediaSelection,
-                onAdmitSendOrWarn: admitSendOrWarn,
-                onSendSharedLocation: sendSharedLocation,
-                onSendSharedUser: sendSharedUser,
-                onAddContactCard: addContactCard,
-                onSendGiphyResult: sendGiphyResult,
+                remainingMediaDraftSlots: { attachments.remainingSlots },
+                onCameraCapture: attachments.addCameraCapture,
+                onPhotoLibrarySelection: attachments.addPhotoLibrarySelections,
+                onApplyMediaSelection: attachments.apply,
+                onAdmitSendOrWarn: sending.admitSendOrWarn,
+                onSendSharedLocation: sending.sendSharedLocation,
+                onSendSharedUser: sending.sendSharedUser,
+                onAddContactCard: attachments.addContactCard,
+                onSendGiphyResult: sending.sendGiphyResult,
                 onRequestComposerFocus: requestComposerFocus,
-                onFileImporterResult: addFileImporterResult,
-                onResolveDraftConflict: resolveDraftConflict
+                onFileImporterResult: attachments.addFileImporterResult,
+                onResolveDraftConflict: drafts.resolveConflict
             ))
     }
 
@@ -1940,9 +1463,9 @@ struct ConversationView: View {
                     isRuntimeReadyForDraftLoad: isRuntimeReadyForDraftLoad,
                     onDraftChange: { draft in
                         if composer.editSession == nil {
-                            persistComposerChange(text: draft)
+                            drafts.noteChange(text: draft)
                         }
-                        refreshComposerTextOverage()
+                        composer.refreshTextOverage(in: viewModel)
                         if draft.isEmpty {
                             viewModel?.dismissCustomEmojiSendError()
                         }
@@ -1950,7 +1473,7 @@ struct ConversationView: View {
                     onMediaDraftIDsChange: {
                         reconcileDraftMediaUploads()
                         if composer.editSession == nil {
-                            persistComposerChange()
+                            drafts.noteChange()
                         }
                     },
                     onFileBackedGenerationChange: {
@@ -1958,7 +1481,7 @@ struct ConversationView: View {
                         reconcileDraftMediaUploads()
                     },
                     onRestoreDraft: { isFinalAttempt in
-                        await restorePersistedDraft(surfacesTransientFailures: isFinalAttempt)
+                        await drafts.restore(surfacesTransientFailures: isFinalAttempt)
                     }
                 )
             }
@@ -2051,13 +1574,13 @@ struct ConversationView: View {
             }
             .onChange(of: appState.profileRefreshGeneration) { _, _ in
                 viewModel?.refreshProfileDependentTimelineProjections()
-                refreshComposerTextOverage()
+                composer.refreshTextOverage(in: viewModel)
             }
             .onChange(of: viewModel?.groupMlsRefreshGeneration) { _, _ in
-                refreshComposerTextOverage()
+                composer.refreshTextOverage(in: viewModel)
             }
             .onChange(of: viewModel?.mentionRosterResolution) { _, _ in
-                refreshComposerTextOverage()
+                composer.refreshTextOverage(in: viewModel)
             }
             .onChange(of: timestampRenderKey, initial: true) { _, key in
                 viewModel?.applyTimestampRenderGeneration(key.generation, formatGeneration: key.formatGeneration)
@@ -2104,19 +1627,19 @@ struct ConversationView: View {
     var body: some View {
         conversationStateObservers
             .onChange(of: viewModel?.acceptedCustomEmojiSend?.id) { _, id in
-                if id != nil { reconcileAcceptedCustomEmojiSend() }
+                if id != nil { sending.clearAcceptedCustomEmojiSend() }
             }
             .onChange(of: viewModel?.replyTargetMessageIdHex) { _, _ in
                 if composer.editSession == nil {
-                    persistComposerChange()
+                    drafts.noteChange()
                 }
             }
             .onAppear {
                 visibleChatRoute = appState.beginViewingChat(groupIdHex: chat.groupIdHex)
                 isConversationOnScreen = true
             }
-            .onChange(of: acceptsIncomingFiles, initial: true) { _, accepts in
-                if accepts { attachIncomingFiles() }
+            .onChange(of: attachments.acceptsIncomingFiles, initial: true) { _, accepts in
+                if accepts { attachments.attachIncomingFiles() }
             }
             .onDisappear {
                 isConversationOnScreen = false
@@ -2138,15 +1661,7 @@ struct ConversationView: View {
                 actionsReturnGeometry = nil
                 composer.focusSuspendedForActions = false
                 dismissKeyboard()
-                if let editSession = composer.editSession {
-                    persistDraft(
-                        editSession.preservedMentionState,
-                        mediaAttachments: editSession.preservedMediaDrafts,
-                        replyToMessageIdHex: editSession.preservedReplyTargetMessageIdHex
-                    )
-                } else {
-                    persistCurrentDraft()
-                }
+                drafts.saveForClosing()
                 onDraftChanged?()
                 exitMessageSelection()
                 Task { await appState.conversationDraftStore.flush() }
@@ -2217,20 +1732,20 @@ struct ConversationView: View {
                 onUnblock: unblockConversationPeer
             )
         } else {
-            let primaryAgentParticipant = viewModel?.primaryAgentParticipant
+            let primaryAgentParticipant = viewModel?.agents.primaryParticipant
             let agentAccessory: AnyView? = {
                 guard let viewModel, let participant = primaryAgentParticipant else { return nil }
                 return AnyView(
                     AgentBottomActivityBar(
                         participant: participant,
-                        activeSubagents: viewModel.activeRunningAgentSubagents,
-                        waitingInteractions: viewModel.allWaitingAgentInteractions,
+                        activeSubagents: viewModel.agents.runningSubagents,
+                        waitingInteractions: viewModel.agents.waitingInteractions,
                         canSendMessages: viewModel.canSendMessages,
                         showsAgentName: !viewModel.groupDisplay.isDirectMessage,
                         agentDisplayName: { viewModel.windowDisplayName(for: $0) },
                         onStopRunningTurn: { turn in
                             Task {
-                                await viewModel.sendAgentInterrupt(
+                                await viewModel.agents.sendInterrupt(
                                     agentPubkeyHex: turn.sender,
                                     targetEventIdHex: turn.messageIdHex
                                 )
@@ -2263,37 +1778,32 @@ struct ConversationView: View {
                 replyCloseHitSize: replyCloseHitSize,
                 makeReplyPreview: composerReplyPreview(viewModel:),
                 makeDisabledAction: blockedLeaveComposerAction(viewModel:),
-                makeDictationBinding: { composerDictationBinding },
-                isEditSubmissionEnabled: { editSubmissionEnabled },
-                hasSavedDraft: { composerHasSavedDraft },
-                isDraftConflicted: draftAccountRef.map {
-                    appState.conversationDraftStore.conflictedKeys.contains(
-                        ConversationDraftKey(accountRef: $0, groupIdHex: chat.groupIdHex)
-                    )
-                } ?? false,
+                makeDictationBinding: { voiceInput.dictationBinding },
+                isEditSubmissionEnabled: { editing.allowsSubmission },
+                isDraftConflicted: drafts.isConflicted,
                 onReviewDraftConflict: { composer.showDraftConflictAlert = true },
-                onCancelEdit: cancelEdit,
-                onCreatePoll: openPollComposer,
-                onCustomEmoji: openComposerCustomEmojiPicker,
+                onCancelEdit: editing.cancel,
+                onCreatePoll: sending.openPollComposer,
+                onCustomEmoji: sending.openCustomEmojiPicker,
                 onStickers: { composer.showStickerPicker = true },
-                onTakePhoto: takePhoto,
-                onPhotoLibrary: openPhotoLibrary,
-                onAttachFile: openFileImporter,
-                onShareLocation: openLocationPicker,
-                onShareContact: openContactPicker,
-                onShareUser: openUserPicker,
-                onSearchGIFs: openGiphySearch,
-                onPasteImage: pasteImage,
-                onPasteFiles: pasteFiles,
-                onRemoveMediaDraft: removeMediaDraft,
-                onPreviewPreparedMedia: previewPreparedMedia,
-                onCancelVoiceRecording: cancelVoiceRecording,
-                onReviewVoiceRecording: reviewLockedVoiceRecording,
-                onStopVoiceRecording: stopLockedVoiceRecording,
-                onVoicePressBegan: beginVoicePress,
-                onVoiceDragChanged: updateVoiceDrag,
-                onVoicePressEnded: endVoicePress,
-                onSend: send,
+                onTakePhoto: attachments.takePhoto,
+                onPhotoLibrary: attachments.openPhotoLibrary,
+                onAttachFile: attachments.openFileImporter,
+                onShareLocation: sending.openLocationPicker,
+                onShareContact: attachments.openContactPicker,
+                onShareUser: sending.openUserPicker,
+                onSearchGIFs: sending.openGiphySearch,
+                onPasteImage: attachments.pasteImage,
+                onPasteFiles: attachments.pasteFiles,
+                onRemoveMediaDraft: attachments.remove,
+                onPreviewPreparedMedia: attachments.preview,
+                onCancelVoiceRecording: voiceInput.cancelRecording,
+                onReviewVoiceRecording: voiceInput.reviewLockedRecording,
+                onStopVoiceRecording: voiceInput.stopLockedRecording,
+                onVoicePressBegan: voiceInput.beginPress,
+                onVoiceDragChanged: voiceInput.updateDrag,
+                onVoicePressEnded: voiceInput.endPress,
+                onSend: sending.send,
                 agentFilesInCapability: primaryAgentParticipant?.filesInCapability,
                 topAccessory: agentAccessory
             )
@@ -2311,7 +1821,7 @@ struct ConversationView: View {
             allDeletable: records.allSatisfy {
                 // Same per-message rules as the single-message menu: admins
                 // can delete others' messages, members only their own.
-                viewModel.deleteCapability(for: $0).canDeleteForEveryone
+                viewModel.moderation.deleteCapability(for: $0).canDeleteForEveryone
                     && !viewModel.isDeleted($0.messageIdHex)
             }
         )
@@ -2448,7 +1958,7 @@ struct ConversationView: View {
     /// is the single way into the details page for
     /// both direct messages and groups.
     private var conversationHeaderBar: some View {
-        let hasAgentSession = viewModel.map { !$0.latestAgentSessions.isEmpty } ?? false
+        let hasAgentSession = viewModel.map { !$0.agents.latestSessions.isEmpty } ?? false
         return ConversationHeaderBar(
             isSelectingMessages: isSelectingMessages,
             onBack: navigateBack,
@@ -2640,11 +2150,19 @@ struct ConversationView: View {
             } else if viewModel.timeline.isEmpty {
                 let hasWindow = viewModel.windowHeader != nil
                 let loading = viewModel.isLoading
-                emptyTimeline(viewModel: viewModel)
+                let state = ConversationEmptyState.resolve(
+                    hasError: viewModel.error != nil,
+                    isLoading: loading,
+                    isRuntimeWarmingUp: appState.isRuntimeWarmingUp,
+                    hasMoreBefore: viewModel.hasMoreBefore,
+                    hasMoreAfter: viewModel.hasMoreAfter,
+                    olderSearch: viewModel.olderSearch.phase
+                )
+                emptyTimeline(state, viewModel: viewModel)
                     .onGeometryChange(for: Bool.self) { geometry in
                         ConversationOpenPerformance.localContentVisible(
                             height: geometry.size.height, hasWindow: hasWindow,
-                            loading: loading, empty: true, positionSettled: false)
+                            loading: loading, empty: state, positionSettled: false)
                     } action: { visible in
                         openPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
                     }
@@ -2808,13 +2326,13 @@ struct ConversationView: View {
                         // the bottom sentinel after row layout has completed.
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         // Let native layout carry the tail with the keyboard's own transition.
-                        .defaultScrollAnchor(TimelineBottomScrollCoordinator.sizeChangeAnchor(
+                        .modifier(TimelineSizeChangeAnchor(
+                            scroll: timelineScroll,
                             didFinishInitialPositioning: isInitialTimelinePositionSettled,
                             userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
-                            isUserScrolling: isUserScrollingTimeline,
                             hasMoreAfter: viewModel.hasMoreAfter,
                             isPaging: viewModel.isAwaitingPageCompletion
-                        ), for: .sizeChanges)
+                        ))
                         .modifier(TimelinePositionTask(request: initialPositionRequest) {
                             await Task.yield()
                             guard !Task.isCancelled,
@@ -2835,7 +2353,7 @@ struct ConversationView: View {
                         .onChange(of: isInitialTimelinePositionSettled) { _, settled in
                             guard settled, TimelineInitialTargetScrollPolicy.shouldReturnFromOverscrollOnSettle(
                                 overscrollPastBottom: timelineOverscroll.pastBottom,
-                                isUserScrolling: isUserScrollingTimeline
+                                isUserScrolling: timelineScroll.isUserScrolling
                             ) else { return }
                             scrollTo(Self.timelineBottomID, proxy: proxy, anchor: .bottom)
                         }
@@ -2845,7 +2363,7 @@ struct ConversationView: View {
                         .onGeometryChange(for: Bool.self) { geometry in
                             ConversationOpenPerformance.localContentVisible(
                                 height: geometry.size.height, hasWindow: hasWindow,
-                                loading: loading, empty: false,
+                                loading: loading, empty: nil,
                                 positionSettled: isInitialTimelinePositionSettled)
                         } action: { visible in
                             openPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
@@ -2856,13 +2374,13 @@ struct ConversationView: View {
                         .onScrollPhaseChange { oldPhase, phase in
                             // New-message follow requests must not interrupt
                             // native dragging, deceleration, or rubber-banding.
-                            isUserScrollingTimeline = TimelineBottomScrollCoordinator.isUserDriven(phase)
+                            timelineScroll.isUserScrolling = TimelineBottomScrollCoordinator.isUserDriven(phase)
                             if phase == .idle, TimelineBottomScrollCoordinator.isUserDriven(oldPhase) {
                                 // Reconcile the settled visible set once per gesture,
                                 // whichever row-edge callbacks it produced.
                                 clearPassedDownArrowStops(viewModel: viewModel, afterUserScroll: true)
                             }
-                            if isUserScrollingTimeline {
+                            if timelineScroll.isUserScrolling {
                                 cancelPendingBottomScroll()
                                 finishTimelineJump()
                             }
@@ -2901,7 +2419,7 @@ struct ConversationView: View {
                             isAtTimelineBottom = atTail
                             if atTail, isInitialTimelinePositionSettled {
                                 viewModel.markConversationReadThroughTail()
-                                if !isUserScrollingTimeline {
+                                if !timelineScroll.isUserScrolling {
                                     viewModel.reportConversationViewport(atTail: true,
                                         visibleRowID: conversationViewport.visibleAnchor())
                                 }
@@ -2909,7 +2427,7 @@ struct ConversationView: View {
                             userMovedAwayFromTimelineBottom = TimelineBottom.userMovedAwayState(
                                 previous: userMovedAwayFromTimelineBottom,
                                 viewportIsPinned: atTail,
-                                isUserScrolling: isUserScrollingTimeline,
+                                isUserScrolling: timelineScroll.isUserScrolling,
                                 hasMoreAfter: viewModel.hasMoreAfter
                             )
                         }
@@ -2925,7 +2443,7 @@ struct ConversationView: View {
                                 overscrollPastBottom: overscroll,
                                 didFinishInitialPositioning: isInitialTimelinePositionSettled,
                                 userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
-                                isUserScrolling: isUserScrollingTimeline,
+                                isUserScrolling: timelineScroll.isUserScrolling,
                                 hasMoreAfter: viewModel.hasMoreAfter,
                                 isPaging: viewModel.isAwaitingPageCompletion
                             ) else { return }
@@ -3027,13 +2545,14 @@ struct ConversationView: View {
         }
     }
 
-    private func emptyTimeline(viewModel: ConversationViewModel) -> some View {
+    private struct OlderSearchRun: Equatable {
+        let state: ConversationEmptyState
+        let generation: Int
+    }
+
+    private func emptyTimeline(_ state: ConversationEmptyState, viewModel: ConversationViewModel) -> some View {
         Group {
-            switch ConversationEmptyState.resolve(
-                hasError: viewModel.error != nil,
-                isLoading: viewModel.isLoading,
-                isRuntimeWarmingUp: appState.isRuntimeWarmingUp
-            ) {
+            switch state {
             case .error:
                 ContentUnavailableView {
                     Label("Couldn't load conversation", systemImage: "exclamationmark.triangle")
@@ -3056,8 +2575,14 @@ struct ConversationView: View {
                         ProgressView()
                     }
                 }
-            case .loading:
+            case .loading, .lookingForOlder:
                 ProgressView()
+            case .olderLeft:
+                ContentUnavailableView {
+                    Label("Recent messages are hidden", systemImage: "eye.slash")
+                } actions: {
+                    WNButton(title: "Load older messages", size: .compact) { viewModel.olderSearch.resume() }
+                }
             case .empty:
                 if viewModel.canInviteFromEmptyGroup {
                     ContentUnavailableView {
@@ -3087,6 +2612,9 @@ struct ConversationView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(.rect)
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+        .task(id: OlderSearchRun(state: state, generation: viewModel.olderSearch.generation)) {
+            if state == .lookingForOlder { await viewModel.lookForOlderVisibleMessage() }
+        }
     }
 
     @ViewBuilder
@@ -3116,7 +2644,7 @@ struct ConversationView: View {
                     mediaForwardingContext: mediaForwardingContext,
                     normalizedSearchQuery: normalizedSearchQuery
                 )
-            } else if let agentProjection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
+            } else if let agentProjection = viewModel.agents.item(forMessageId: record.messageIdHex) {
                 let jumpToStartedBy: (() -> Void)? = {
                     guard let targetId = viewModel.replyTargetMessageId(for: record) else { return nil }
                     return {
@@ -3133,15 +2661,15 @@ struct ConversationView: View {
                 let waitingText: String? = {
                     switch agentProjection.body {
                     case .approval:
-                        return viewModel.waitingForText(for: agentProjection, isApproval: true)
+                        return viewModel.agents.waitingForText(for: agentProjection, isApproval: true)
                     case .question:
-                        return viewModel.waitingForText(for: agentProjection, isApproval: false)
+                        return viewModel.agents.waitingForText(for: agentProjection, isApproval: false)
                     default:
                         return nil
                     }
                 }()
                 let subagentSummary = agentProjection.isSubagentTask
-                    ? viewModel.subagentThreadSummary(forTaskMessageId: agentProjection.messageIdHex)
+                    ? viewModel.agents.subagentThread(forTaskMessageId: agentProjection.messageIdHex)
                     : nil
                 AgentItemRow(
                     projection: agentProjection,
@@ -3149,24 +2677,24 @@ struct ConversationView: View {
                     formatGeneration: appState.markdownTimestampClock.formatGeneration,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: showsSenderIdentity,
-                    isTwoPersonChat: viewModel.isTwoPersonChat,
+                    isTwoPersonChat: viewModel.agents.isTwoPersonChat,
                     canInteract: viewModel.canSendMessages && !isSelectingMessages,
-                    pendingRequest: viewModel.agentInteractions.pendingRequest(forItemEventId: agentProjection.messageIdHex),
-                    stopPending: viewModel.agentInteractions.isControlDisabled(
+                    pendingRequest: viewModel.agents.interactions.pendingRequest(forItemEventId: agentProjection.messageIdHex),
+                    stopPending: viewModel.agents.interactions.isControlDisabled(
                         key: AgentInteractionStore.stopKey(
                             agentPubkeyHex: agentProjection.sender,
                             targetEventIdHex: agentProjection.messageIdHex
                         )
                     ),
-                    answeredByName: viewModel.answeredByDisplayName(for: agentProjection),
+                    answeredByName: viewModel.agents.answeredByName(for: agentProjection),
                     subagentSummary: subagentSummary,
-                    pendingSubagentRequests: viewModel.agentInteractions.pendingRequests(for: subagentSummary),
+                    pendingSubagentRequests: viewModel.agents.interactions.pendingRequests(for: subagentSummary),
                     onApproveChoice: { choice, target in
-                        Task { await viewModel.sendAgentApprovalChoice(choice, for: target) }
+                        Task { await viewModel.agents.sendApprovalChoice(choice, for: target) }
                     },
                     onAnswerQuestion: { answers, target, secret, summary in
                         Task {
-                            await viewModel.sendAgentQuestionAnswers(
+                            await viewModel.agents.sendQuestionAnswers(
                                 answers,
                                 for: target,
                                 containsSecret: secret,
@@ -3176,7 +2704,7 @@ struct ConversationView: View {
                     },
                     onStop: { target in
                         Task {
-                            await viewModel.sendAgentInterrupt(
+                            await viewModel.agents.sendInterrupt(
                                 agentPubkeyHex: target.sender,
                                 targetEventIdHex: target.messageIdHex
                             )
@@ -3194,16 +2722,16 @@ struct ConversationView: View {
                         insertAgentDraftText(text)
                     },
                     onRecheckPendingStatus: { key in
-                        Task { await viewModel.recheckAgentRequestStatus(forKey: key) }
+                        Task { await viewModel.agents.recheckRequestStatus(forKey: key) }
                     },
                     replyPreview: viewModel.replyPreview(for: record),
                     onTapReplyPreview: jumpToStartedBy,
-                    canInterrupt: viewModel.canInterruptAgent(agentProjection.sender),
+                    canInterrupt: viewModel.agents.canInterrupt(agentProjection.sender),
                     waitingForText: waitingText,
                     debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
                 )
                 .equatable()
-            } else if let agentDisplay = viewModel.agentEventDisplay(for: item) {
+            } else if let agentDisplay = viewModel.agents.eventDisplay(for: item) {
                 if agentDisplay.kind == .activity {
                     messageBubble(for: item, record: record, status: status, viewModel: viewModel,
                                   showsSenderIdentity: showsSenderIdentity, usesSelectionLayout: isSelectingMessages,
@@ -3235,8 +2763,6 @@ struct ConversationView: View {
                     normalizedSearchQuery: normalizedSearchQuery
                 )
             }
-        case .systemEvent(let event):
-            SystemEventRow(event: event)
         }
     }
 
@@ -3816,7 +3342,7 @@ struct ConversationView: View {
         }
         guard TimelineBottomScrollCoordinator.shouldExecute(
             reason: reason,
-            isUserScrolling: isUserScrollingTimeline,
+            isUserScrolling: timelineScroll.isUserScrolling,
             userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
             hasMoreAfter: viewModel?.hasMoreAfter ?? true,
             isPaging: viewModel?.isAwaitingPageCompletion ?? true
@@ -3850,7 +3376,7 @@ struct ConversationView: View {
             pendingBottomScrollTask = nil
             guard TimelineBottomScrollCoordinator.shouldExecute(
                 reason: request.reason,
-                isUserScrolling: isUserScrollingTimeline,
+                isUserScrolling: timelineScroll.isUserScrolling,
                 userMovedAwayFromBottom: userMovedAwayFromTimelineBottom,
                 hasMoreAfter: viewModel?.hasMoreAfter ?? true,
                 isPaging: viewModel?.isAwaitingPageCompletion ?? true
@@ -3945,7 +3471,7 @@ struct ConversationView: View {
     private func clearPassedDownArrowStops(viewModel: ConversationViewModel, afterUserScroll: Bool = false) {
         guard TimelineDownArrowPolicy.mayRetirePassedStops(
             isInitialPositionSettled: isInitialTimelinePositionSettled,
-            isUserScrolling: isUserScrollingTimeline || afterUserScroll
+            isUserScrolling: timelineScroll.isUserScrolling || afterUserScroll
         ) else { return }
         let stops = downArrowStops(viewModel: viewModel)
         if stops.replyOrigin?.placement.isPassed == true {
@@ -3993,9 +3519,7 @@ struct ConversationView: View {
         }
         // The event that says Marmot now has a durable row for the tail. A
         // just-sent message's mark can be rejected before this lands, and the
-        // `timeline.last?.id` handler can't cover it: the optimistic row keeps
-        // its temp id until Marmot mirrors it, and on `.published` the id
-        // changes before Marmot will accept the mark.
+        // `timeline.last?.id` handler can't cover it: the row keeps its temp id.
         // A page that just landed put new rows beside the ones on screen.
         prefetchNearbyMedia(viewModel: viewModel)
         guard !userMovedAwayFromTimelineBottom, isInitialTimelinePositionSettled else { return }
@@ -4089,16 +3613,6 @@ struct ConversationView: View {
             guard case .message(let record, _) = item.kind else { return false }
             return record.messageIdHex == messageIdHex
         }?.id
-    }
-
-    private func initialTargetItemId(viewModel: ConversationViewModel) -> String? {
-        guard let initialTargetMessageIdHex,
-              timelineItemId(forMessageIdHex: initialTargetMessageIdHex, viewModel: viewModel) != nil
-        else { return nil }
-        if initialTargetMessageIdHex == initialUnreadMessageIdHex {
-            return unreadDividerID(for: initialTargetMessageIdHex)
-        }
-        return timelineItemId(forMessageIdHex: initialTargetMessageIdHex, viewModel: viewModel)
     }
 
     private func unreadDividerID(for messageIdHex: String) -> String {
@@ -4254,7 +3768,7 @@ struct ConversationView: View {
     private func beginReply(to record: AppMessageRecordFfi, viewModel: ConversationViewModel) {
         guard !popTransition.isNavigating else { return }
         guard canReply(to: record, viewModel: viewModel) else { return }
-        cancelEdit()
+        editing.cancel()
         viewModel.replyingTo = record
         requestComposerFocus()
     }
@@ -4266,71 +3780,11 @@ struct ConversationView: View {
             canSendMessages: viewModel.offersSendActions,
             myAccountId: viewModel.myAccountId
         ) else { return }
-        let preservedDraft = composer.editSession?.preservedDraft ?? composer.draft
-        let preservedMediaDrafts = composer.editSession?.preservedMediaDrafts ?? composer.mediaDrafts
-        let preservedMentionState = composer.editSession?.preservedMentionState
-            ?? viewModel.composerMentionDraftState(for: preservedDraft)
-        let preservedReplyTargetMessageIdHex = composer.editSession?.preservedReplyTargetMessageIdHex
-            ?? viewModel.replyTargetMessageIdHex
-        viewModel.replyingTo = nil
-        composer.mediaDrafts.removeAll()
-        cancelVoiceRecording()
-        // Dictation belongs to the draft it started on; it must not land in,
-        // or be sent from, another one.
-        composer.dictation.cancel()
-        composer.editSession = ConversationComposerState.EditSession(
-            message: message,
-            preservedDraft: preservedDraft,
-            preservedMediaDrafts: preservedMediaDrafts,
-            preservedMentionState: preservedMentionState,
-            preservedReplyTargetMessageIdHex: preservedReplyTargetMessageIdHex
-        )
-        composer.draft = viewModel.editingText(for: message)
-        requestComposerFocus()
-    }
-
-    private func refreshComposerTextOverage() {
-        let draft = composer.draft
-        let utf8Count = draft.utf8.count
-        if utf8Count <= ContentSanitizer.maxMessageLength {
-            var atCount = 0
-            for byte in draft.utf8 where byte == 0x40 {
-                atCount += 1
-            }
-            // Each @ may gain a 63-character npub when mentions are expanded.
-            if atCount <= (ContentSanitizer.maxMessageLength - utf8Count) / 63 {
-                if composer.textOverage != nil {
-                    composer.textOverage = nil
-                }
-                return
-            }
-        }
-        let nextOverage = OutgoingSendSizePolicy.textOverage(viewModel?.preparedComposerText(draft))
-        if composer.textOverage != nextOverage {
-            composer.textOverage = nextOverage
-        }
-    }
-
-    private var editSubmissionEnabled: Bool {
-        guard let editSession = composer.editSession, let viewModel,
-              let outgoing = viewModel.preparedComposerText(composer.draft)
-        else { return composer.editSession == nil }
-        return outgoing != editSession.message.plaintext
+        editing.begin(message)
     }
 
     private var batchDeleteInFlight: Bool {
         batchDeleteOperationID != nil
-    }
-
-    private func cancelEdit() {
-        guard let editSession = composer.editSession else { return }
-        composer.dictation.cancel()
-        composer.editSession = nil
-        viewModel?.restoreComposerMentionDraftState(editSession.preservedMentionState)
-        viewModel?.restoreReplyTarget(messageIdHex: editSession.preservedReplyTargetMessageIdHex)
-        composer.draft = editSession.preservedDraft
-        refreshComposerTextOverage()
-        composer.mediaDrafts = editSession.preservedMediaDrafts
     }
 
     private func acceptInvite(viewModel: ConversationViewModel) {
@@ -4363,261 +3817,12 @@ struct ConversationView: View {
         onGroupLeft?(updated.groupIdHex)
     }
 
-    private func send() {
-        guard viewModel?.canSendMessages == true else { return }
-        guard composer.editSession != nil || composerHasSavedDraft else { return }
-        // Attachments still preparing would be missing from the snapshot.
-        guard composer.editSession != nil || composer.preparingAttachmentCount == 0 else { return }
-        // Reject over-limit text before any snapshot, staging, edit or send so
-        // the draft, reply target and attachments stay exactly as they are.
-        if let viewModel,
-           let rejection = ConversationSendPreparation.textRejection(
-               forOutgoing: viewModel.preparedComposerText(composer.draft)
-           ) {
-            presentComposerSizeRejection(rejection)
-            return
-        }
-        if let editSession = composer.editSession, editSubmissionEnabled, let viewModel {
-            let editedContent = composer.draft
-            // The save restores the preserved draft when it lands; dictation
-            // finishing meanwhile would be lost or mixed into it.
-            composer.dictation.cancel()
-            composer.editSaveInFlight = true
-            Task {
-                defer { composer.editSaveInFlight = false }
-                guard await viewModel.editMessage(editSession.message, content: editedContent) else { return }
-                guard composer.editSession?.id == editSession.id else { return }
-                composer.editSession = nil
-                viewModel.restoreComposerMentionDraftState(editSession.preservedMentionState)
-                viewModel.restoreReplyTarget(messageIdHex: editSession.preservedReplyTargetMessageIdHex)
-                composer.draft = editSession.preservedDraft
-                refreshComposerTextOverage()
-                composer.mediaDrafts = editSession.preservedMediaDrafts
-            }
-            return
-        }
-        guard let viewModel, let accountRef = draftAccountRef, viewModel.canSendMessages else { return }
-        if appState.conversationDraftStore.conflictedKeys.contains(
-            ConversationDraftKey(accountRef: accountRef, groupIdHex: chat.groupIdHex)
-        ) {
-            composer.showDraftConflictAlert = true
-            return
-        }
-        if let rejection = ConversationSendPreparation.removeOversizedAttachments(from: &composer.mediaDrafts) {
-            persistCurrentDraft()
-            presentComposerSizeRejection(rejection)
-            return
-        }
-        let originalAttachments = composer.mediaDrafts
-        let originalReply = viewModel.replyTargetMessageIdHex
-        let mentionState = viewModel.composerMentionDraftState(for: composer.draft)
-        let saved = ConversationDraftSnapshot(canonicalText: mentionState.canonicalText.trimmingCharacters(in: .whitespacesAndNewlines),
-            replyToMessageIdHex: originalReply, mediaAttachments: originalAttachments)
-        guard !saved.canonicalText.isEmpty || !originalAttachments.isEmpty else { return }
-        if let outgoing = viewModel.preparedComposerText(composer.draft) {
-            let customEmoji = viewModel.customEmojiUsed(in: outgoing)
-            if !customEmoji.isEmpty {
-                let submitted = ConversationDraftSnapshot(canonicalText: mentionState.canonicalText,
-                                                          replyToMessageIdHex: originalReply, mediaAttachments: [])
-                sendWithCustomEmoji(outgoing, emoji: customEmoji, replyTargetId: originalReply,
-                                    submitted: submitted, viewModel: viewModel)
-                return
-            }
-        }
-
-        // Everything up to the staged bubble is synchronous: the draft round-trip
-        // and MDK are not on the path to the user's first visual acknowledgment.
-        // The store is told first so clearing the composer below can't delete the
-        // draft the queued submission still has to claim by revision.
-        let tapped = appState.productAnalytics.beginTiming()
-        let composerState = (draft: composer.draft, mediaDrafts: composer.mediaDrafts)
-        let tappedContents = ConversationComposerContents(
-            draft: composer.draft,
-            mediaDrafts: composer.mediaDrafts,
-            replyTargetMessageIdHex: originalReply
-        )
-        guard let payload = ConversationSendPreparation.prepare(draft: &composer.draft, mediaDrafts: &composer.mediaDrafts, viewModel: viewModel),
-              let staged = viewModel.stagePreparedSend(
-                  text: payload.text,
-                  attachments: payload.attachments,
-                  replyTargetMessageIdHex: originalReply
-              ) else {
-            // Nothing left the composer: put it back exactly as it was. This is
-            // still the tap's own runloop turn, so no newer edit can be lost.
-            viewModel.restoreComposerMentionDraftState(mentionState)
-            composer.draft = composerState.draft
-            refreshComposerTextOverage()
-            composer.mediaDrafts = composerState.mediaDrafts
-            return
-        }
-        // Until MDK holds a large attachment as a file in the draft, there is
-        // no draft revision to claim: clearing the composer deletes the saved
-        // draft, and a failed send stays in its bubble.
-        let sendsThroughDraft = appState.conversationDraftStore.sendsThroughDraft(
-            payload.attachments, accountRef: accountRef, groupIdHex: chat.groupIdHex
-        )
-        if sendsThroughDraft {
-            appState.conversationDraftStore.beginQueuedSend(accountRef: accountRef, groupIdHex: chat.groupIdHex)
-        }
-        // The bubble is already in the timeline above. Everything below is
-        // viewport follow-up: it never gates the local row, and when the window
-        // is already on the live tail it issues no window command at all — a
-        // redundant `returnToLatest` here delays MDK's pending-row projection.
-        isAtTimelineBottom = true
-        userMovedAwayFromTimelineBottom = false
-        viewModel.followConversationLatest()
-        composerSendBottomScrollRequest &+= 1
-
-        guard sendsThroughDraft else {
-            viewModel.enqueueStagedSubmission {
-                if let rejection = await viewModel.submitStagedSend(staged) {
-                    recoverSizeRejectedSend(staged, rejection: rejection, tapped: tappedContents, mentionState: mentionState)
-                }
-            }
-            return
-        }
-
-        // `ConversationDraftStore` admits one revision-checked submission at a
-        // time, so queued sends serialize here while their bubbles are already up.
-        viewModel.enqueueStagedSubmission {
-            let store = appState.conversationDraftStore
-            do {
-                let revision = try await store.prepareSend(saved, accountRef: accountRef, groupIdHex: chat.groupIdHex)
-                appState.productAnalytics.recordTiming(.sendDraftReady, since: tapped)
-                let rejection = await viewModel.submitStagedSend(staged, draftRevision: revision) { accepted in
-                    await store.finishSend(accountRef: accountRef, groupIdHex: chat.groupIdHex, accepted: accepted)
-                }
-                if let rejection {
-                    recoverSizeRejectedSend(staged, rejection: rejection, tapped: tappedContents, mentionState: mentionState)
-                }
-            } catch {
-                // The draft never reached a revision, so the submission was
-                // never admitted. Leave the message in its bubble as a failed
-                // send rather than publishing outside the revision-checked flow
-                // or clobbering whatever the composer holds by now.
-                appState.productAnalytics.recordTiming(.sendDraftReady, since: tapped, outcome: .failure)
-                viewModel.failStagedSend(staged)
-                if let rejection = ConversationSendPreparation.draftRejection(for: error, attachments: staged.attachments) {
-                    recoverSizeRejectedSend(staged, rejection: rejection, tapped: tappedContents, mentionState: mentionState)
-                } else {
-                    appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))
-                }
-            }
-            // A newer draft typed while this send was queued may have been
-            // overwritten by its submitted snapshot; re-persist what's in the
-            // composer now.
-            if composer.editSession == nil, !composer.draft.isEmpty || !composer.mediaDrafts.isEmpty {
-                persistCurrentDraft()
-            }
-        }
-    }
-
-    /// Custom emoji messages publish through `sendTaggedMedia`, which has no
-    /// draft revision or client token. The chat is claimed in the draft store
-    /// for the whole send, so this and any reopened composer keep Send
-    /// disabled and refuse attachments while the draft stays visible. Once MDK
-    /// accepts it, the store clears the saved draft (even if this view is
-    /// gone) and the composer on screen clears itself in
-    /// `reconcileAcceptedCustomEmojiSend`. Any failure keeps the draft with an
-    /// inline error so Send retries without re-uploading.
-    private func sendWithCustomEmoji(
-        _ text: String,
-        emoji: [CustomEmojiSendable],
-        replyTargetId: String?,
-        submitted: ConversationDraftSnapshot,
-        viewModel: ConversationViewModel
-    ) {
-        guard !viewModel.isSendingCustomEmojiMessage else { return }
-        // A composer still showing an already accepted message clears instead.
-        reconcileAcceptedCustomEmojiSend()
-        guard !composer.draft.isEmpty else { return }
-        guard composer.mediaDrafts.isEmpty else {
-            viewModel.reportCustomEmojiSendError(.mixedWithAttachments)
-            return
-        }
-        Task {
-            await viewModel.sendCustomEmojiMessage(text: text, replyTargetId: replyTargetId, emoji: emoji, draft: submitted)
-        }
-    }
-
-    /// Clears the composer on screen after its chat's custom emoji send was
-    /// accepted, but only while it still shows exactly what was submitted:
-    /// any change to the text, reply target, edit session or attachments
-    /// during the upload keeps the composer.
-    private func reconcileAcceptedCustomEmojiSend() {
-        guard let viewModel, let accepted = viewModel.acceptedCustomEmojiSend,
-              CustomEmojiComposerReconciliation.clears(
-                  submitted: accepted.submitted,
-                  canonicalText: viewModel.composerMentionDraftState(for: composer.draft).canonicalText,
-                  replyTargetId: viewModel.replyTargetMessageIdHex,
-                  hasMediaDrafts: !composer.mediaDrafts.isEmpty,
-                  isEditing: composer.editSession != nil
-              ) else { return }
-        _ = viewModel.consumeComposerText(composer.draft)
-        if viewModel.replyTargetMessageIdHex != nil {
-            viewModel.restoreReplyTarget(messageIdHex: nil)
-        }
-        composer.draft = ""
-        viewModel.consumeAcceptedCustomEmojiSend(accepted.id)
-        isAtTimelineBottom = true
-        userMovedAwayFromTimelineBottom = false
-        viewModel.followConversationLatest()
-        composerSendBottomScrollRequest &+= 1
-    }
-
-    private func openComposerCustomEmojiPicker() {
-        guard composer.editSession == nil, let viewModel, viewModel.canSendCustomEmoji else { return }
-        let emoji = viewModel.customEmojiSendables
-        guard !emoji.isEmpty else { return }
-        composer.customEmojiPicker = ConversationComposerState.CustomEmojiPicker(emoji: emoji)
-    }
-
-    /// Reports a size rejection whose message is still in the composer.
-    private func presentComposerSizeRejection(_ rejection: OutgoingSendSizeRejection) {
-        Haptics.error()
-        let notice = ConversationSendRecovery.notice(for: rejection, restored: true)
-        appState.present(.error(notice.title, message: notice.message))
-    }
-
-    private func recoverSizeRejectedSend(
-        _ staged: StagedOutgoingSend,
-        rejection: OutgoingSendSizeRejection,
-        tapped: ConversationComposerContents,
-        mentionState: ComposerMentionDraftState
-    ) {
-        guard let viewModel else { return }
-        let restored = ConversationSendRecovery.restoredContents(
-            after: rejection,
-            tapped: tapped,
-            current: ConversationComposerContents(
-                draft: composer.draft,
-                mediaDrafts: composer.mediaDrafts,
-                replyTargetMessageIdHex: viewModel.replyTargetMessageIdHex
-            ),
-            isEditing: composer.editSession != nil
-        )
-        if let restored {
-            viewModel.restoreComposerMentionDraftState(mentionState)
-            viewModel.restoreReplyTarget(messageIdHex: restored.replyTargetMessageIdHex)
-            composer.mediaDrafts = restored.mediaDrafts
-            composer.draft = restored.draft
-            refreshComposerTextOverage()
-        }
-        viewModel.settleSizeRejectedSend(staged, rejection: rejection, restoredToComposer: restored != nil)
-    }
-
-    private func admitSendOrWarn() -> Bool {
-        if viewModel?.canSendMessages == true { return true }
-        if let message = viewModel?.sendBlockedMessage { appState.present(.warning(message)) }
-        return false
-    }
-
     private func handleComposerAvailabilityChange(composerHidden: Bool) {
         guard composerHidden else { return }
-        cancelEdit()
+        editing.cancel()
         composer.dictation.cancel()
         if let recording = composer.voiceRecorder.finishIfActive() {
-            addVoiceRecording(recording)
+            voiceInput.addRecording(recording)
         }
         composer.showCameraCapture = false
         composer.showPhotoLibraryPicker = false
@@ -4635,520 +3840,38 @@ struct ConversationView: View {
         appState.canUseRuntimeForLocalForegroundWork && !appState.isRuntimeWarmingUp
     }
 
-    @discardableResult
-    private func restorePersistedDraft(surfacesTransientFailures: Bool = true) async -> ConversationDraftLoadResult? {
-        guard let draftAccountRef, let viewModel else { return nil }
-        let draftBeforeLoad = composer.draft
-        let mediaIDsBeforeLoad = composer.mediaDrafts.map(\.id)
-        let replyBeforeLoad = viewModel.replyTargetMessageIdHex
-        let result = await appState.conversationDraftStore.loadSnapshot(
-            accountRef: draftAccountRef,
-            groupIdHex: chat.groupIdHex,
-            surfacesTransientFailures: surfacesTransientFailures
-        )
-        // Transient and cancelled results are retried by the caller, and writes
-        // keep the draft's files meanwhile. After a failed read nothing could
-        // show or remove them, so writes stop keeping them.
-        guard result.hydratesComposer, !Task.isCancelled, composer.editSession == nil else {
-            if result == .failed { composer.draftHydrationFailed = true }
-            return result
-        }
-        composer.didRestorePersistedDraft = true
-        composer.draftHydrationFailed = false
-        guard case .loaded(let loaded) = result, let snapshot = loaded else {
-            guard composer.draft == draftBeforeLoad,
-                  composer.mediaDrafts.map(\.id) == mediaIDsBeforeLoad,
-                  viewModel.replyTargetMessageIdHex == replyBeforeLoad
-            else { return result }
-            composer.draft = ""
-            composer.mediaDrafts.removeAll()
-            viewModel.restoreReplyTarget(messageIdHex: nil)
-            return result
-        }
-        guard !Task.isCancelled else { return result }
-        guard composer.draft == draftBeforeLoad,
-              composer.mediaDrafts.map(\.id) == mediaIDsBeforeLoad,
-              viewModel.replyTargetMessageIdHex == replyBeforeLoad
-        else {
-            // Edited while loading: the edit wins, but the saved attachments
-            // stay. Leaving one out would have MDK delete its file.
-            // Attachments removed during the read stay removed.
-            let removed = Set(mediaIDsBeforeLoad).subtracting(composer.mediaDrafts.map(\.id))
-            let merged = ConversationDraftHydrationGate.attachments(
-                composer: composer.mediaDrafts, loaded: snapshot.mediaAttachments.filter { !removed.contains($0.id) })
-            if merged.map(\.id) != composer.mediaDrafts.map(\.id) {
-                composer.mediaDrafts = merged
-                persistCurrentDraft()
-            }
-            return result
-        }
-        let mentionState = ComposerMentionDraftState(
-            canonicalText: snapshot.canonicalText,
-            mentionDisplayName: { appState.mentionDisplayName(for: $0) }
-        )
-        viewModel.restoreComposerMentionDraftState(mentionState)
-        viewModel.restoreReplyTarget(messageIdHex: snapshot.replyToMessageIdHex)
-        composer.mediaDrafts = snapshot.mediaAttachments
-        composer.draft = mentionState.draft
-        refreshComposerTextOverage()
-        return result
-    }
-
-    private func resolveDraftConflict(keepLocal: Bool) {
-        guard let accountRef = draftAccountRef else { return }
-        let targetGroupIdHex = chat.groupIdHex
-        Task {
-            do {
-                try await appState.conversationDraftStore.resolveConflict(
-                    accountRef: accountRef,
-                    groupIdHex: targetGroupIdHex,
-                    keepLocal: keepLocal
-                )
-                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
-                if !keepLocal {
-                    await restorePersistedDraft()
-                } else if composer.editSession == nil,
-                          !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || !composer.mediaDrafts.isEmpty
-                            || viewModel?.replyTargetMessageIdHex != nil {
-                    persistCurrentDraft()
-                }
-            } catch {
-                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
-                appState.present(UserFacingError.toast(title: L10n.string("Draft changed"), error: error))
-            }
-        }
-    }
-
     private func reconcileDraftMediaUploads() {
         viewModel?.reconcileDraftMediaUploads(composer.mediaDrafts + (composer.editSession?.preservedMediaDrafts ?? []))
     }
 
-    private func persistComposerChange(text: String? = nil) {
-        guard ConversationDraftHydrationGate.countsAsComposerChange(
-            isHydrated: composer.didRestorePersistedDraft,
-            alreadyChanged: composer.composerChangedBeforeDraftRestore,
-            composerIsEmpty: (text ?? composer.draft).isEmpty && composer.mediaDrafts.isEmpty
-                && viewModel?.replyTargetMessageIdHex == nil
-        ) else { return }
-        if !composer.didRestorePersistedDraft { composer.composerChangedBeforeDraftRestore = true }
-        persistCurrentDraft(text: text)
-    }
+    // These only refer to the composer, so they're made on each use.
 
-    private func persistCurrentDraft(text: String? = nil) {
-        let text = text ?? composer.draft
-        let mentionState = viewModel?.composerMentionDraftState(for: text)
-            ?? ComposerMentionDraftState(draft: text, selectedMentions: [])
-        persistDraft(
-            mentionState,
-            mediaAttachments: composer.mediaDrafts,
-            replyToMessageIdHex: viewModel?.replyTargetMessageIdHex
+    private var drafts: ComposerDrafts {
+        ComposerDrafts(
+            composer: composer,
+            store: appState.conversationDraftStore,
+            toasts: appState.toastState,
+            key: draftAccountRef.map { ConversationDraftKey(accountRef: $0, groupIdHex: chat.groupIdHex) },
+            chat: { viewModel },
+            mentionDisplayName: { appState.mentionDisplayName(for: $0) }
         )
     }
 
-    private func persistDraft(
-        _ mentionState: ComposerMentionDraftState,
-        mediaAttachments: [MediaDraftAttachment],
-        replyToMessageIdHex: String?
-    ) {
-        guard viewModel?.isLocallyReset != true, let draftAccountRef else { return }
-        // An untouched composer that never hydrated (runtime still resuming)
-        // must not overwrite or delete the saved draft.
-        guard composer.didRestorePersistedDraft || composer.composerChangedBeforeDraftRestore else { return }
-        appState.conversationDraftStore.setDraft(
-            ConversationDraftSnapshot(
-                canonicalText: mentionState.canonicalText,
-                replyToMessageIdHex: replyToMessageIdHex,
-                mediaAttachments: mediaAttachments
+    private var attachments: ComposerAttachments {
+        ComposerAttachments(
+            composer: composer,
+            toasts: appState.toastState,
+            analytics: appState.productAnalytics,
+            navigation: appState.navigation,
+            chat: .init(
+                takesMedia: { viewModel?.canAddMediaAttachments == true },
+                admitsAttachments: { viewModel?.composerAdmitsNewAttachments == true },
+                isOnScreen: { isConversationOnScreen },
+                incomingFileRoute: { incomingFileRoute }
             ),
-            accountRef: draftAccountRef,
-            groupIdHex: chat.groupIdHex,
-            keepsSavedFiles: keepsSavedDraftFiles
+            requestFocus: requestComposerFocus,
+            dismissKeyboard: dismissKeyboard
         )
-    }
-
-    /// Whether the composer has the saved draft (or it couldn't be read). Until
-    /// then it may be typed in, but sends nothing and takes no attachments: a
-    /// send would claim or clear a draft whose files it doesn't show, and an
-    /// attachment added now would have to be merged with the saved ones.
-    private var composerHasSavedDraft: Bool { !keepsSavedDraftFiles }
-
-    /// Until the composer has the saved draft, a write it makes keeps the
-    /// draft's files: leaving one out would have MDK delete it.
-    private var keepsSavedDraftFiles: Bool {
-        ConversationDraftHydrationGate.keepsSavedFiles(
-            isHydrated: composer.didRestorePersistedDraft,
-            hydrationFailed: composer.draftHydrationFailed
-        )
-    }
-
-    private func takePhoto() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            appState.present(.warning(L10n.string("Camera is not available on this device")))
-            return
-        }
-        composer.showCameraCapture = true
-    }
-
-    private func openPhotoLibrary() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        composer.showPhotoLibraryPicker = true
-    }
-
-    private func receiveDroppedFiles(_ urls: [URL]) -> Bool {
-        let fileURLs = ChatSplitSelection.droppedFileURLs(urls)
-        guard !fileURLs.isEmpty, composer.editSession == nil, canBeginMediaSelection() else { return false }
-        addFileAttachments(fileURLs)
-        return true
-    }
-
-    private func openFileImporter() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        composer.fileProductTicket = appState.productAnalytics.ticket()
-        composer.showFileImporter = true
-    }
-
-    private func openLocationPicker() {
-        guard composer.editSession == nil else { return }
-        guard admitSendOrWarn() else { return }
-        composer.showLocationPicker = true
-    }
-
-    private func openPollComposer() {
-        guard composer.editSession == nil,
-              let viewModel,
-              viewModel.canCreatePolls,
-              let accountRef = appState.activeAccountRef
-        else { return }
-        composer.pollComposerSession = PollComposerSession(accountRef: accountRef)
-    }
-
-    private func openContactPicker() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        composer.showContactPicker = true
-    }
-
-    private func openUserPicker() {
-        guard composer.editSession == nil else { return }
-        guard admitSendOrWarn() else { return }
-        composer.showUserPicker = true
-    }
-
-    private func openGiphySearch() {
-        guard composer.editSession == nil else { return }
-        guard admitSendOrWarn() else { return }
-        guard GiphyBuildConfig.current().isAvailable else {
-            appState.present(.warning(L10n.string("GIF search isn't configured in this build.")))
-            return
-        }
-        composer.showGiphySearch = true
-    }
-
-    private func sendGiphyResult(_ result: GiphySearchResult) {
-        guard admitSendOrWarn(), let viewModel else { return }
-        Task { await viewModel.sendPreparedComposerText(result.media.wireText) }
-    }
-
-    private func pasteImage(_ image: UIImage) {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        addCameraImage(image)
-    }
-
-    private func pasteFiles(_ items: [ComposerPastedFileItem]) {
-        guard !items.isEmpty, composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        let maxSlots = remainingMediaDraftSlots
-        let taskID = UUID()
-        let finishPreparing = beginAttachmentPreparation()
-        let task = Task { @MainActor in
-            defer {
-                finishPreparing()
-                composer.pasteFileTasks.removeValue(forKey: taskID)
-            }
-            let staging = await ComposerPasteFileImporter.stageFiles(items, maxFiles: maxSlots)
-            defer {
-                if let stagingDirectory = staging.stagingDirectory {
-                    ComposerPasteFileImporter.removeStagingDirectory(stagingDirectory)
-                }
-            }
-            guard !Task.isCancelled, composerTakesIncomingFiles else { return }
-            if let firstFailure = staging.firstFailure {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: firstFailure))
-            }
-            if staging.hadOverflow, remainingMediaDraftSlots >= staging.stagedURLs.count {
-                presentMaxAttachmentWarning()
-            }
-            guard !staging.stagedURLs.isEmpty else { return }
-            var addedCount = 0
-            let adding = addFileAttachments(
-                staging.stagedURLs,
-                onlyWhileTakingIncomingFiles: true,
-                onCommitted: { addedCount += 1 }
-            )
-            if let adding {
-                _ = await withTaskCancellationHandler {
-                    await adding.value
-                } onCancel: {
-                    adding.cancel()
-                }
-            }
-            guard !Task.isCancelled else { return }
-            if addedCount > 0 {
-                UIAccessibility.post(
-                    notification: .announcement,
-                    argument: L10n.plural("%lld attachments added", Int64(addedCount))
-                )
-            }
-        }
-        composer.pasteFileTasks[taskID] = task
-    }
-
-    private func sendSharedLocation(latitude: Double, longitude: Double) {
-        guard let viewModel, viewModel.canSendMessages else { return }
-        let text = SharedLocationText.value(latitude: latitude, longitude: longitude)
-        Task { await viewModel.sendPreparedComposerText(text) }
-    }
-
-    private func sendSharedUser(name: String?, npub: String) {
-        guard let viewModel, viewModel.canSendMessages,
-              let text = SharedUserText.value(name: name, npub: npub) else { return }
-        Task { await viewModel.sendPreparedComposerText(text) }
-    }
-
-    private func addContactCard(_ contact: CNContact) {
-        let finishPreparing = beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            do {
-                let data = try ContactCardExport.data(for: contact)
-                let attachment = try await MediaDraftProcessor.preparedAttachment(
-                    from: data,
-                    fileName: ContactCardExport.fileName(for: contact),
-                    typeIdentifier: "public.vcard"
-                )
-                try appendMediaDraft(attachment)
-            } catch is CancellationError {
-                return
-            } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add contact"), error: error))
-            }
-        }
-    }
-
-    private func addCameraImage(_ image: UIImage) {
-        let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
-            do {
-                let attachment = try await MediaDraftProcessor.preparedAttachment(from: image, fileName: nil)
-                if try appendMediaDraft(attachment) { outcome = .success }
-            } catch is CancellationError {
-                return
-            } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-            }
-        }
-    }
-
-    private func addCameraCapture(_ capture: CameraCapture) {
-        let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
-            do {
-                let attachment: MediaDraftAttachment
-                switch capture.content {
-                case .photo(let data):
-                    attachment = try await MediaDraftProcessor.preparedAttachment(
-                        from: data,
-                        fileName: "camera.jpg",
-                        typeIdentifier: UTType.jpeg.identifier
-                    )
-                case .video(let url):
-                    defer { try? FileManager.default.removeItem(at: url) }
-                    attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
-                }
-                if try appendMediaDraft(attachment) { outcome = .success }
-            } catch is CancellationError {
-                return
-            } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-            }
-        }
-    }
-
-    private func addPhotoLibrarySelections(_ selections: [PhotoLibrarySelection]) {
-        guard let viewModel, viewModel.canAddMediaAttachments else {
-            appState.present(.warning(L10n.string("Media is not available in this group")))
-            return
-        }
-        guard remainingMediaDraftSlots > 0 else {
-            presentMaxAttachmentWarning()
-            return
-        }
-
-        let selected = Array(selections.prefix(remainingMediaDraftSlots))
-        guard !selected.isEmpty else { return }
-        if selected.count < selections.count {
-            presentMaxAttachmentWarning()
-        }
-
-        let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.libraryPrepare, since: timing, outcome: outcome) }
-            var prepared: [MediaDraftAttachment] = []
-            for selection in selected {
-                do {
-                    let attachment = try await MediaDraftProcessor.preparedAttachment(
-                        from: selection.data,
-                        fileName: selection.fileName,
-                        typeIdentifier: selection.typeIdentifier
-                    )
-                    prepared.append(attachment)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-                }
-            }
-            guard !prepared.isEmpty else { return }
-            if appendPreparedVisualDrafts(prepared), prepared.count == selected.count { outcome = .success }
-        }
-    }
-
-    private func appendPreparedVisualDrafts(_ attachments: [MediaDraftAttachment]) -> Bool {
-        guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return false }
-        let availableSlots = max(0, MediaDraftProcessor.maxAttachmentCount - composer.mediaDrafts.count)
-        let slotted = Array(attachments.prefix(availableSlots))
-        guard !slotted.isEmpty else {
-            presentMaxAttachmentWarning()
-            return false
-        }
-        let (accepted, refused) = MediaFileUploadLimit.admitting(slotted, alongside: composer.mediaDrafts)
-        composer.mediaDrafts.append(contentsOf: accepted)
-        if slotted.count < attachments.count {
-            presentMaxAttachmentWarning()
-        }
-        if refused > 0 {
-            presentBatchLimitWarning()
-        }
-        requestComposerFocus()
-        return accepted.count == attachments.count
-    }
-
-    private func addFileImporterResult(_ result: Result<[URL], Error>) {
-        let outcome: ProductOutcome
-        switch result {
-        case .success(let urls): outcome = urls.isEmpty ? .cancelled : .success
-        case .failure(let error): outcome = (error as NSError).code == NSUserCancelledError ? .cancelled : .failure
-        }
-        appState.productAnalytics.record(.attachment(.picker, outcome), ticket: composer.fileProductTicket)
-        composer.fileProductTicket = nil
-        switch result {
-        case .success(let urls):
-            addFileAttachments(urls)
-        case .failure(let error):
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-        }
-    }
-
-    @discardableResult
-    private func addFileAttachments(
-        _ urls: [URL],
-        onlyWhileTakingIncomingFiles: Bool = false,
-        onCommitted: (@MainActor () -> Void)? = nil
-    ) -> Task<[URL], Never>? {
-        guard let viewModel, viewModel.canAddMediaAttachments else {
-            appState.present(.warning(L10n.string("Media is not available in this group")))
-            return nil
-        }
-        guard remainingMediaDraftSlots > 0 else {
-            presentMaxAttachmentWarning()
-            return nil
-        }
-        let selected = Array(urls.prefix(remainingMediaDraftSlots))
-        if selected.count < urls.count {
-            presentMaxAttachmentWarning()
-        }
-
-        // Keep-first audio policy for every file source (drop, importer, incoming files):
-        // a second audio file is skipped with the notice below, never replacing the first.
-        let finishPreparing = beginAttachmentPreparation()
-        return Task { @MainActor in
-            defer { finishPreparing() }
-            var skippedAudio = false
-            defer {
-                if skippedAudio {
-                    appState.present(.warning(L10n.string("A message can carry one audio file, so only the first was added")))
-                }
-            }
-            for (index, url) in selected.enumerated() {
-                if Task.isCancelled { return Array(selected[index...]) }
-                let isSecurityScoped = url.startAccessingSecurityScopedResource()
-                defer {
-                    if isSecurityScoped {
-                        url.stopAccessingSecurityScopedResource()
-                    }
-                }
-                let source = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
-                let kind = MediaDraftProcessor.kind(
-                    for: source?.contentType?.identifier,
-                    fileName: source?.name ?? url.lastPathComponent
-                )
-                if kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
-                    skippedAudio = true
-                    continue
-                }
-                if let size = source?.fileSize,
-                   MediaDraftProcessor.sendsSourceBytes(kind),
-                   !MediaFileUploadLimit.fits(size, alongside: MediaDraftProcessor.draftsKept(
-                       composer.mediaDrafts, addingAudio: kind == .audio
-                   ).map(\.data.count)) {
-                    presentBatchLimitWarning()
-                    continue
-                }
-                do {
-                    let attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
-                    if Task.isCancelled { return Array(selected[index...]) }
-                    if onlyWhileTakingIncomingFiles, !composerTakesIncomingFiles { return Array(selected[index...]) }
-                    if attachment.kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
-                        skippedAudio = true
-                        continue
-                    }
-                    if try appendMediaDraft(attachment) {
-                        onCommitted?()
-                    }
-                } catch is CancellationError {
-                    return Array(selected[index...])
-                } catch {
-                    appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-                }
-            }
-            return []
-        }
-    }
-
-    private var composerTakesIncomingFiles: Bool {
-        viewModel != nil && isConversationOnScreen && composer.editSession == nil && composerHasSavedDraft
-            && viewModel?.composerAdmitsNewAttachments != false
-    }
-
-    private var acceptsIncomingFiles: Bool {
-        composerTakesIncomingFiles && incomingFileRoute.map(appState.navigation.hasIncomingFiles(for:)) == true
     }
 
     private var incomingFileRoute: VisibleChatRoute? {
@@ -5156,329 +3879,52 @@ struct ConversationView: View {
         return VisibleChatRoute(accountRef: draftAccountRef, groupIdHex: chat.groupIdHex)
     }
 
-    private func attachIncomingFiles() {
-        guard acceptsIncomingFiles, let route = incomingFileRoute else { return }
-        let urls = appState.navigation.takeIncomingFiles(for: route)
-        guard !urls.isEmpty else { return }
-        let adding = addFileAttachments(urls, onlyWhileTakingIncomingFiles: true)
-        Task {
-            let unreached = await adding?.value ?? []
-            appState.navigation.returnIncomingFiles(unreached, to: route)
-            let handled = urls.filter { !unreached.contains($0) }
-            await Task.detached(priority: .utility) { IncomingFileInbox.remove(handled) }.value
-        }
-    }
-
-    private var composerDictationBinding: ComposerDictationBinding? {
-        guard ComposerDictationSupport.isSupportedOS, composer.dictationPreferences.isEnabled else { return nil }
-        return ComposerDictationBinding(
-            state: composer.dictation.state,
-            transcript: composer.dictation.transcript,
-            onBegin: beginDictation,
-            onDrag: { composer.dictation.updateDrag($0) },
-            onEnd: { composer.dictation.endPress() },
-            onCancel: { composer.dictation.cancel() },
-            onStop: { composer.dictation.stopLocked() },
-            sendsOnFinish: ComposerDictationPresentation.sendsOnFinish(
-                isEditing: composer.editSession != nil,
-                composerAtHoldStart: composer.dictationBaseline,
-                composerNow: composerHoldSnapshot
-            )
+    private var editing: ComposerEditing {
+        ComposerEditing(
+            composer: composer,
+            chat: { viewModel },
+            cancelRecording: { voiceInput.cancelRecording() },
+            requestFocus: requestComposerFocus
         )
     }
 
-    private func beginDictation(keyboardLanguage: String?, locked: Bool) {
-        // A second hold during locked dictation must not move the running
-        // session's baseline.
-        guard !composer.voiceRecorder.isActive, !composer.dictation.isActive else { return }
-        voicePlayback.stop()
-        let languages = DictationLocalePolicy.candidateIdentifiers(
-            lastKeyboardLanguage: keyboardLanguage,
-            activeKeyboardLanguages: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage),
-            preferredLanguages: Locale.preferredLanguages
-        )
-        composer.dictationBaseline = composerHoldSnapshot
-        composer.dictation.begin(
-            localeIdentifiers: languages,
-            locked: locked,
-            onFinish: finishDictation,
-            onError: presentDictationError
+    private var sending: ComposerSending {
+        ComposerSending(
+            composer: composer,
+            drafts: drafts,
+            editing: editing,
+            analytics: appState.productAnalytics,
+            viewModel: { viewModel },
+            activeAccountRef: { appState.activeAccountRef },
+            followLatest: followLatest
         )
     }
 
-    /// Dictation is the fast path: what was said goes out at once. Editing a
-    /// sent message only fills the field, since saving is a separate decision.
-    private var composerHoldSnapshot: ComposerHoldSnapshot {
-        ComposerHoldSnapshot(
-            draft: composer.draft,
-            attachmentIDs: composer.mediaDrafts.map(\.id),
-            replyTargetMessageIdHex: viewModel?.replyTargetMessageIdHex
-        )
+    /// Shows the newest messages again, as after a send.
+    private func followLatest() {
+        isAtTimelineBottom = true
+        userMovedAwayFromTimelineBottom = false
+        viewModel?.followConversationLatest()
+        composerSendBottomScrollRequest &+= 1
     }
 
-    private func finishDictation(_ result: DictationResult) {
-        let composerNow = composerHoldSnapshot
-        let merged = DictationTextMerge.merged(draft: composer.draft, transcript: result.text)
-        guard merged != composer.draft else {
-            if !result.isComplete {
-                appState.present(.error(L10n.string("Couldn't dictate")))
-            }
-            return
-        }
-        composer.draft = merged
-        if !result.isComplete {
-            appState.present(.warning(
-                L10n.string("Dictation stopped early"),
-                message: L10n.string("Check the message before sending.")
-            ))
-        }
-        guard ComposerDictationPresentation.sendsOnFinish(
-            isEditing: composer.editSession != nil,
-            isComplete: result.isComplete,
-            composerAtHoldStart: composer.dictationBaseline,
-            composerNow: composerNow
-        ) else { return }
-        // The text stays in the composer; say why it wasn't sent.
-        if composer.editSession == nil, composer.preparingAttachmentCount > 0 {
-            appState.present(.warning(
-                L10n.string("Message not sent yet"),
-                message: L10n.string("Send it once the attachments finish preparing.")
-            ))
-            return
-        }
-        send()
-    }
-
-    private func presentDictationError(_ error: Error) {
-        guard case DictationFailure.modelDownloading = error else {
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't dictate"), error: error))
-            return
-        }
-        appState.present(.warning(L10n.string("Getting dictation ready"), message: error.localizedDescription))
-        guard #available(iOS 26.0, *),
-              composer.dictationInstallWatch == nil,
-              let install = DictationModelInstaller.shared.currentInstall
-        else { return }
-        composer.dictationInstallWatch = Task { @MainActor in
-            let status = await install.value
-            composer.dictationInstallWatch = nil
-            guard !Task.isCancelled else { return }
-            switch status {
-            case .ready:
-                appState.present(.success(L10n.string("Dictation is ready")))
-            case .failed:
-                appState.present(.error(L10n.string("Couldn't download the speech model")))
-            default:
-                // Still downloading in iOS: the next hold reports it again.
-                break
-            }
-        }
-    }
-
-    private func beginVoicePress() {
-        guard !composer.dictation.isActive else { return }
-        guard canBeginMediaSelection() else { return }
-        voicePlayback.stop()
-        composer.retireVoicePreparation()
-        composer.voiceBaseline = composerHoldSnapshot
-        composer.voiceRecorder.beginPress { error in
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't record audio"), error: error))
-        } onLimitReached: { result in
-            addVoiceRecording(result)
-        }
-    }
-
-    private func updateVoiceDrag(_ translation: CGSize) {
-        composer.voiceRecorder.updateDrag(translation)
-    }
-
-    private func endVoicePress() {
-        let shouldDismissKeyboard = composer.voiceRecorder.hasStartedRecording
-        let result = composer.voiceRecorder.endPress()
-        if shouldDismissKeyboard {
-            dismissKeyboard()
-        }
-        guard let result else { return }
-        addVoiceRecording(result, sendsWhenReady: true)
-    }
-
-    private func reviewLockedVoiceRecording() {
-        guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
-        dismissKeyboard()
-        addVoiceRecording(result, sendsWhenReady: false)
-    }
-
-    private func stopLockedVoiceRecording() {
-        guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
-        dismissKeyboard()
-        addVoiceRecording(result, sendsWhenReady: true)
-    }
-
-    private func cancelVoiceRecording() {
-        let shouldDismissKeyboard = composer.voiceRecorder.hasStartedRecording
-        composer.voiceRecorder.cancel()
-        composer.retireVoicePreparation()
-        if shouldDismissKeyboard {
-            dismissKeyboard()
-        }
-    }
-
-    private var currentVoicePreparationOrigin: VoiceRecordingPreparationOrigin {
-        VoiceRecordingPreparationOrigin(
-            accountRef: appState.activeAccountRef,
-            groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
-            runtimeGeneration: appState.runtimeGeneration
-        )
-    }
-
-    /// A finished hold sends its recording, like dictation, unless something
-    /// else changed the composer meanwhile; a locked Stop stages the recording
-    /// into the existing playable audio draft for review before sending.
-    private func addVoiceRecording(_ result: VoiceRecordingResult, sendsWhenReady: Bool = false) {
-        composer.retireVoicePreparation()
-        let generation = composer.voicePreparationGeneration
-        let baseline = composer.voiceBaseline
-        let origin = currentVoicePreparationOrigin
-        let finishPreparing = beginAttachmentPreparation()
-        composer.voicePreparationTask = Task { @MainActor in
-            defer {
-                finishPreparing()
-                if composer.voicePreparationGeneration == generation {
-                    composer.voicePreparationTask = nil
-                }
-            }
-            do {
-                guard !Task.isCancelled else {
-                    try? FileManager.default.removeItem(at: result.url)
-                    return
-                }
-                let attachment = try await MediaDraftProcessor.preparedVoiceAttachment(from: result)
-                // Released before the send below, which would otherwise wait on this file.
-                finishPreparing()
-                let disposition = VoiceRecordingPreparationPolicy.disposition(
-                    sendsWhenReady: sendsWhenReady,
-                    isEditing: composer.editSession != nil,
-                    originAtStart: origin,
-                    originNow: currentVoicePreparationOrigin,
-                    composerAtHoldStart: baseline,
-                    composerNow: composerHoldSnapshot,
-                    tokenMatches: !Task.isCancelled && composer.voicePreparationGeneration == generation
+    private var voiceInput: ComposerVoiceInput {
+        ComposerVoiceInput(
+            composer: composer,
+            toasts: appState.toastState,
+            attachments: attachments,
+            voicePlayback: voicePlayback,
+            origin: {
+                VoiceRecordingPreparationOrigin(
+                    accountRef: appState.activeAccountRef,
+                    groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
+                    runtimeGeneration: appState.runtimeGeneration
                 )
-                switch disposition {
-                case .discardStale:
-                    return
-                case .stageForReview:
-                    _ = try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "")
-                case .stageAndSend:
-                    if try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "") {
-                        send()
-                    }
-                }
-            } catch is CancellationError {
-                try? FileManager.default.removeItem(at: result.url)
-                return
-            } catch {
-                guard composer.voicePreparationGeneration == generation,
-                      currentVoicePreparationOrigin == origin else { return }
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-            }
-        }
-    }
-
-    /// Counts an accepted attachment as preparing until the returned closure runs. Idempotent.
-    private func beginAttachmentPreparation() -> () -> Void {
-        composer.preparingAttachmentCount += 1
-        var finished = false
-        return {
-            guard !finished else { return }
-            finished = true
-            composer.preparingAttachmentCount -= 1
-        }
-    }
-
-    private var remainingMediaDraftSlots: Int {
-        max(0, MediaDraftProcessor.maxAttachmentCount - composer.mediaDrafts.count)
-    }
-
-    private func canBeginMediaSelection() -> Bool {
-        // A custom emoji send in flight owns the composer until it settles.
-        guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return false }
-        guard let viewModel, viewModel.canAddMediaAttachments else {
-            appState.present(.warning(L10n.string("Media is not available in this group")))
-            return false
-        }
-        guard remainingMediaDraftSlots > 0 else {
-            presentMaxAttachmentWarning()
-            return false
-        }
-        return true
-    }
-
-    @discardableResult
-    private func appendMediaDraft(
-        _ attachment: MediaDraftAttachment,
-        draftAtHoldStart: String = ""
-    ) throws -> Bool {
-        // A file that finished preparing during an edit is refused with a notice:
-        // an audio draft clears the composer text, which during an edit is the message being edited.
-        guard composer.editSession == nil else {
-            appState.present(.warning(L10n.string("Couldn't add attachment")))
-            return false
-        }
-        guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return false }
-        let kept = MediaDraftProcessor.draftsKept(composer.mediaDrafts, addingAudio: attachment.kind == .audio)
-        guard kept.count < MediaDraftProcessor.maxAttachmentCount else {
-            presentMaxAttachmentWarning()
-            return false
-        }
-        guard MediaFileUploadLimit.admitting([attachment], alongside: kept).refused == 0 else {
-            presentBatchLimitWarning()
-            return false
-        }
-        composer.mediaDrafts = kept + [attachment]
-        if attachment.kind == .audio {
-            composer.draft = VoiceNoteDraftText.draftAfterAttaching(
-                current: composer.draft,
-                atHoldStart: draftAtHoldStart
-            )
-            dismissKeyboard()
-            return true
-        }
-        requestComposerFocus()
-        return true
-    }
-
-    private func removeMediaDraft(_ id: MediaDraftAttachment.ID) {
-        composer.retireVoicePreparation()
-        composer.mediaDrafts.removeAll { $0.id == id }
-    }
-
-    private func previewPreparedMedia(_ id: MediaDraftAttachment.ID) {
-        composer.mediaSelection = ComposerMediaSelection(
-            attachments: composer.mediaDrafts,
-            initialItemID: id
+            },
+            replyTargetMessageIdHex: { viewModel?.replyTargetMessageIdHex },
+            send: { sending.send() },
+            dismissKeyboard: dismissKeyboard
         )
-    }
-
-    private func applyComposerMediaSelection(
-        _ selection: ComposerMediaSelection,
-        includedItemIDs: Set<MediaDraftAttachment.ID>
-    ) {
-        composer.mediaDrafts = selection.applying(
-            includedItemIDs: includedItemIDs,
-            to: composer.mediaDrafts
-        )
-    }
-
-    private func presentBatchLimitWarning() {
-        appState.present(UserFacingError.toast(
-            title: L10n.string("Couldn't add attachment"),
-            error: MediaFileUploadFailure.exceedsTransferLimit(attachmentCount: 2)
-        ))
-    }
-
-    private func presentMaxAttachmentWarning() {
-        appState.present(.warning(L10n.plural("You can send up to %lld attachments at once", Int64(MediaDraftProcessor.maxAttachmentCount))))
     }
 
     /// Opens a navigation epoch for the pop and dismisses input chrome once
@@ -5722,7 +4168,7 @@ struct ConversationView: View {
 
     private func beginMessageSelection(with record: AppMessageRecordFfi) {
         guard !record.messageIdHex.isEmpty else { return }
-        cancelEdit()
+        editing.cancel()
         viewModel?.replyingTo = nil
         dismissKeyboard()
         isSelectingMessages = true
@@ -5764,7 +4210,7 @@ struct ConversationView: View {
             allDeletable: records.allSatisfy {
                 // Must stay in lockstep with the selection bar's gate — a
                 // divergence turns an enabled Delete into a silent no-op.
-                viewModel.deleteCapability(for: $0).canDeleteForEveryone
+                viewModel.moderation.deleteCapability(for: $0).canDeleteForEveryone
                     && !viewModel.isDeleted($0.messageIdHex)
             }
         ) else { return }
@@ -5774,7 +4220,7 @@ struct ConversationView: View {
         Task { @MainActor in
             for record in records {
                 guard !Task.isCancelled else { break }
-                _ = await viewModel.deleteMessageForEveryone(record)
+                _ = await viewModel.moderation.deleteForEveryone(record)
             }
             guard batchDeleteOperationID == operationID else { return }
             batchDeleteOperationID = nil
@@ -5787,7 +4233,7 @@ struct ConversationView: View {
         for record: AppMessageRecordFfi,
         viewModel: ConversationViewModel
     ) -> some View {
-        let capability = viewModel.deleteCapability(for: record)
+        let capability = viewModel.moderation.deleteCapability(for: record)
         switch MessageDeletePresentation.supportingCopy(
             capability: capability,
             isMine: viewModel.isMessageMine(record)
@@ -6250,8 +4696,8 @@ struct ConversationView: View {
                 myAccountId: viewModel.myAccountId
             ),
             canViewEditHistory: viewModel.hasEditHistory(record.messageIdHex),
-            canDelete: viewModel.deleteCapability(for: record).canDelete,
-            canReport: viewModel.canReport(record),
+            canDelete: viewModel.moderation.deleteCapability(for: record).canDelete,
+            canReport: viewModel.moderation.canReport(record),
             canBlock: canBlockAuthor(of: record, viewModel: viewModel),
             canViewVotes: canViewPollVotes(for: record, viewModel: viewModel),
             canOpenGIF: canOpenGIF, speechActionCount: speechActions(for: record, in: viewModel).count
@@ -6259,7 +4705,7 @@ struct ConversationView: View {
     }
 
     private func canBlockAuthor(of record: AppMessageRecordFfi, viewModel: ConversationViewModel) -> Bool {
-        viewModel.canBlockAuthor(of: record)
+        viewModel.moderation.canBlockAuthor(of: record)
             && MessageActionsReconnect.offersBlock(
                 canMutate: blockedUsers.canMutate, isLoaded: blockedUsers.isLoaded,
                 hasPendingChange: blockedUsers.isSaving || blockedUsers.uncertainIntent != nil
@@ -6311,10 +4757,7 @@ struct ConversationView: View {
     }
 
     private func forwardingContext(for viewModel: ConversationViewModel) -> MediaForwardingContext {
-        MediaForwardingContext(viewModel: viewModel) {
-            if let forwardDestinationProvider { return try await forwardDestinationProvider() }
-            return try await viewModel.forwardDestinations()
-        }
+        MediaForwardingContext(viewModel: viewModel) { try await viewModel.forwarding.destinations() }
     }
 
     private var currentVoicePlaybackScope: VoicePlaybackScope {
@@ -6383,8 +4826,6 @@ struct ConversationView: View {
         var attachmentLookup: [VoicePlaybackItemKey: (item: MessageMediaAttachment, sender: String)] = [:]
         let rows: [VoiceAutoplayRow] = model.timeline.map { row in
             switch row.kind {
-            case .systemEvent:
-                return VoiceAutoplayRow(messageIdHex: row.id, kind: .skippable)
             case .message(let record, let status):
                 let projected = VoiceNoteAutoplayPolicy.row(
                     for: record,
@@ -6515,8 +4956,8 @@ struct ConversationView: View {
                 myAccountId: viewModel.myAccountId
             ),
             canViewEditHistory: viewModel.hasEditHistory(record.messageIdHex),
-            canDelete: viewModel.deleteCapability(for: record).canDelete,
-            canReport: viewModel.canReport(record),
+            canDelete: viewModel.moderation.deleteCapability(for: record).canDelete,
+            canReport: viewModel.moderation.canReport(record),
             canBlock: canBlockAuthor(of: record, viewModel: viewModel),
             canViewVotes: canViewPollVotes(for: record, viewModel: viewModel),
             onOpenGIF: onOpenGIF,
@@ -6618,97 +5059,6 @@ struct ConversationView: View {
 
 }
 
-/// Tracks only visibility edge changes so scrolling does not publish every
-/// row's frame through SwiftUI preferences on each display refresh.
-final class TimelineVisibilityStore {
-    private(set) var visibleRowKeys: Set<String> = []
-
-    @discardableResult
-    func set(_ rowKey: String, isVisible: Bool) -> Bool {
-        if isVisible {
-            return visibleRowKeys.insert(rowKey).inserted
-        }
-        return visibleRowKeys.remove(rowKey) != nil
-    }
-}
-
-// Only the positioning task needs to restart when the target is re-aimed.
-@Observable
-@MainActor
-private final class TimelinePositionRequest {
-    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
-    // https://github.com/swiftlang/swift/issues/88036
-    nonisolated deinit {}
-
-    var generation = 0
-}
-
-private struct TimelinePositionTask: ViewModifier {
-    let request: TimelinePositionRequest
-    let action: @MainActor () async -> Void
-
-    func body(content: Content) -> some View {
-        content.task(id: request.generation) { await action() }
-    }
-}
-
-private struct TimelineRowVisibilityModifier: ViewModifier {
-    let rowKey: String
-    let store: TimelineVisibilityStore
-    let onBecameVisible: () -> Void
-    var onBecameHidden: () -> Void = {}
-    /// Every row-level visibility flip, including ones the shared store
-    /// doesn't report (relative timestamps track their own rows).
-    var onVisibilityChange: (Bool) -> Void = { _ in }
-
-    // Only media views that read this object need a new body when visibility changes.
-    @State private var visibility = TimelineRowVisibility()
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.timelineRowVisibility, visibility)
-            .onScrollVisibilityChange(
-                threshold: TimelineViewportVisibility.minimumVisibleFraction
-            ) { nextIsVisible in
-                guard nextIsVisible != visibility.isVisible else { return }
-                visibility.isVisible = nextIsVisible
-                onVisibilityChange(nextIsVisible)
-                guard store.set(rowKey, isVisible: nextIsVisible) else { return }
-                if nextIsVisible {
-                    onBecameVisible()
-                } else {
-                    onBecameHidden()
-                }
-            }
-            // A lazy timeline can drop a row in a jump, before it is seen leaving.
-            .onDisappear {
-                guard visibility.isVisible else { return }
-                visibility.isVisible = false
-                onVisibilityChange(false)
-                if store.set(rowKey, isVisible: false) { onBecameHidden() }
-            }
-    }
-}
-
-/// Keeps scroll-target visibility out of SwiftUI state invalidation. The
-/// values are consumed only by the scroll callbacks that drive initial
-/// positioning, so publishing each row-edge transition would needlessly
-/// rebuild the whole conversation while the user drags.
-final class TimelineTargetVisibilityStore {
-    private(set) var visibleTargetIDs: Set<String> = []
-
-    func replace(with visibleTargetIDs: Set<String>) {
-        guard self.visibleTargetIDs != visibleTargetIDs else { return }
-        self.visibleTargetIDs = visibleTargetIDs
-    }
-}
-
-/// The latest overscroll past the bottom, read when the opening position
-/// settles. Kept out of SwiftUI state for the same reason as target visibility.
-final class TimelineOverscrollStore {
-    var pastBottom: CGFloat = 0
-}
-
 /// Re-runs queued message actions when the readiness they wait for changes or an
 /// overlay closes, and when the earliest deadline passes.
 private struct PendingMessageActionResumer: ViewModifier {
@@ -6762,122 +5112,6 @@ struct RowFramesKey: PreferenceKey {
     static let defaultValue: [RowFramePreference] = []
     static func reduce(value: inout [RowFramePreference], nextValue: () -> [RowFramePreference]) {
         value.append(contentsOf: nextValue())
-    }
-}
-
-@MainActor
-final class TimelineKeyboardDismissController: NSObject, UIGestureRecognizerDelegate {
-    var onTap: () -> Void
-    private(set) weak var installedScrollView: UIScrollView?
-
-    lazy var recognizer: UITapGestureRecognizer = {
-        let recognizer = UITapGestureRecognizer(
-            target: self,
-            action: #selector(handleRecognizedTap)
-        )
-        recognizer.cancelsTouchesInView = false
-        recognizer.delaysTouchesBegan = false
-        recognizer.delaysTouchesEnded = false
-        recognizer.delegate = self
-        return recognizer
-    }()
-
-    init(onTap: @escaping () -> Void) {
-        self.onTap = onTap
-    }
-
-    func install(on scrollView: UIScrollView?) {
-        guard installedScrollView !== scrollView else { return }
-        installedScrollView?.removeGestureRecognizer(recognizer)
-        installedScrollView = scrollView
-        scrollView?.addGestureRecognizer(recognizer)
-    }
-
-    func uninstall() {
-        install(on: nil)
-    }
-
-    @objc func handleRecognizedTap() {
-        onTap()
-    }
-
-    func gestureRecognizer(
-        _: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        !Self.isCompetingTimelineGesture(otherGestureRecognizer)
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        gestureRecognizer === recognizer
-            && Self.isCompetingTimelineGesture(otherGestureRecognizer)
-    }
-
-    private static func isCompetingTimelineGesture(_ recognizer: UIGestureRecognizer) -> Bool {
-        recognizer is UIPanGestureRecognizer || recognizer is UILongPressGestureRecognizer
-    }
-}
-
-private struct TimelineKeyboardDismissInstaller: UIViewRepresentable {
-    let onTap: () -> Void
-
-    func makeCoordinator() -> TimelineKeyboardDismissController {
-        TimelineKeyboardDismissController(onTap: onTap)
-    }
-
-    func makeUIView(context: Context) -> TimelineKeyboardDismissAttachmentView {
-        let view = TimelineKeyboardDismissAttachmentView()
-        view.controller = context.coordinator
-        return view
-    }
-
-    func updateUIView(_ uiView: TimelineKeyboardDismissAttachmentView, context: Context) {
-        context.coordinator.onTap = onTap
-        uiView.controller = context.coordinator
-        uiView.resolveScrollView()
-    }
-
-    static func dismantleUIView(
-        _ uiView: TimelineKeyboardDismissAttachmentView,
-        coordinator: TimelineKeyboardDismissController
-    ) {
-        uiView.controller = nil
-        coordinator.uninstall()
-    }
-}
-
-final class TimelineKeyboardDismissAttachmentView: UIView {
-    weak var controller: TimelineKeyboardDismissController?
-
-    override func didMoveToSuperview() {
-        super.didMoveToSuperview()
-        resolveScrollView()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        resolveScrollView()
-        DispatchQueue.main.async { [weak self] in
-            self?.resolveScrollView()
-        }
-    }
-
-    func resolveScrollView() {
-        controller?.install(on: enclosingScrollView())
-    }
-
-    private func enclosingScrollView() -> UIScrollView? {
-        var candidate = superview
-        while let view = candidate {
-            if let scrollView = view as? UIScrollView {
-                return scrollView
-            }
-            candidate = view.superview
-        }
-        return nil
     }
 }
 

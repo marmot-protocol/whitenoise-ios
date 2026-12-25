@@ -7,8 +7,7 @@ nonisolated enum SharedGroupsProjection {
     struct SharedGroup: Equatable, Hashable, Identifiable {
         let groupIdHex: String
         let title: String
-        let avatarUrl: String?
-        let imageHashHex: String?
+        let avatar: ChatAvatar
         let memberCount: Int
         let isDirectMessage: Bool
 
@@ -37,8 +36,7 @@ nonisolated enum SharedGroupsProjection {
                 SharedGroup(
                     groupIdHex: snapshot.groupIdHex,
                     title: snapshot.title,
-                    avatarUrl: snapshot.avatarUrl,
-                    imageHashHex: snapshot.imageHashHex,
+                    avatar: snapshot.avatar,
                     memberCount: snapshot.memberIdsHex.count,
                     isDirectMessage: snapshot.sanitizedName == nil
                         && snapshot.memberIdsHex.count == 2
@@ -73,8 +71,7 @@ nonisolated enum SharedGroupsProjection {
                 SharedGroup(
                     groupIdHex: snapshot.groupIdHex,
                     title: snapshot.title,
-                    avatarUrl: snapshot.avatarUrl,
-                    imageHashHex: snapshot.imageHashHex,
+                    avatar: snapshot.avatar,
                     memberCount: snapshot.memberIdsHex.count,
                     isDirectMessage: false
                 )

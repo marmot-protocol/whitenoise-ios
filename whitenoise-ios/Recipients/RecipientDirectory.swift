@@ -85,7 +85,7 @@ nonisolated enum GroupMembershipPageLoader {
 
 /// The MDK reads the directory projects people from, bound to one runtime.
 nonisolated struct RecipientDirectoryReads: Sendable {
-    var chatList: @Sendable (_ accountRef: String) async throws -> [ChatListRowFfi]
+    var chatList: @Sendable (_ accountRef: String) async throws -> [PresentedChatRowFfi]
     var memberIdsPage: @Sendable (_ accountRef: String, _ groupIdsHex: [String]) async throws -> [AppGroupMemberIdsFfi]
     var memberIds: @Sendable (_ accountRef: String, _ groupIdHex: String) async throws -> [String]
     var adminIds: @Sendable (_ accountRef: String, _ groupIdHex: String) async throws -> [String]
@@ -94,7 +94,9 @@ nonisolated struct RecipientDirectoryReads: Sendable {
     static func live(_ appState: AppState) throws -> RecipientDirectoryReads {
         let client = try appState.currentMarmotClient()
         return RecipientDirectoryReads(
-            chatList: { accountRef in try await client.chatList(accountRef: accountRef, includeArchived: true) },
+            chatList: { accountRef in
+                try await client.presentedChatList(accountRef: accountRef, includeArchived: true).rows
+            },
             memberIdsPage: { accountRef, groupIdsHex in
                 try await client.groupMemberIdsPage(accountRef: accountRef, groupIdsHex: groupIdsHex)
             },
@@ -347,13 +349,13 @@ final class RecipientDirectory {
         let startedAt = ContinuousClock.now
         let rows = try await reads.chatList(accountRef)
         let membership = try await GroupMembershipPageLoader.load(
-            groupIdsHex: rows.map(\.groupIdHex),
+            groupIdsHex: rows.map(\.row.groupIdHex),
             pageRead: { groupIdsHex in try await reads.memberIdsPage(accountRef, groupIdsHex) },
             fallbackRead: { groupIdHex in try await reads.memberIds(accountRef, groupIdHex) }
         )
         var adminIdsByGroupId = membership.adminIdsByGroupId
         if includeAdminMetadata {
-            let fallbackRows = rows.filter { adminIdsByGroupId[$0.groupIdHex] == nil }
+            let fallbackRows = rows.map(\.row).filter { adminIdsByGroupId[$0.groupIdHex] == nil }
             let fallbackAdmins = try await loadAdminIds(
                 reads: reads,
                 accountRef: accountRef,
@@ -368,13 +370,12 @@ final class RecipientDirectory {
             "membership_projection groups=\(rows.count, privacy: .public) pages=\(membership.pageReadCount, privacy: .public) fallbacks=\(membership.fallbackReadCount, privacy: .public) admin_enrichment=\(includeAdminMetadata, privacy: .public) duration_ms=\(elapsedMs, format: .fixed(precision: 0), privacy: .public)"
         )
 
-        return rows.map { row in
-            RecipientGroupSnapshot(
-                row: row,
-                memberIdsHex: membership.memberIdsByGroupId[row.groupIdHex] ?? [],
-                adminIdsHex: includeAdminMetadata
-                    ? adminIdsByGroupId[row.groupIdHex] ?? []
-                    : []
+        return rows.map { prepared in
+            let groupIdHex = prepared.row.groupIdHex
+            return RecipientGroupSnapshot(
+                prepared,
+                memberIdsHex: membership.memberIdsByGroupId[groupIdHex] ?? [],
+                adminIdsHex: includeAdminMetadata ? adminIdsByGroupId[groupIdHex] ?? [] : []
             )
         }
     }

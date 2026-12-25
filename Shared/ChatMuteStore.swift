@@ -1,4 +1,5 @@
 import Foundation
+import MarmotKit
 
 /// Per-chat notification delivery mode, mirroring the tri-state control the
 /// details screens expose. Raw values are persisted; do not rename cases.
@@ -310,6 +311,42 @@ nonisolated enum ChatMuteStore {
     static func setNotifyMode(_ mode: ChatNotifyMode, accountIdHex: String, groupIdHex: String) {
         guard let defaults else { return }
         setNotifyMode(mode, accountIdHex: accountIdHex, groupIdHex: groupIdHex, defaults: defaults)
+    }
+
+    /// Carries a chat's settings over to the group that replaces it, also while
+    /// the chat is closed: the replacement's first push must already follow them.
+    /// Reads the group only if the chat has settings of its own and its row in
+    /// the chat list doesn't rule out a replacement.
+    static func followReplacement(
+        accountIdHex: String,
+        groupIdHex: String,
+        defaults: UserDefaults? = ChatMuteStore.defaults,
+        listRow: () async throws -> ChatListRowFfi?,
+        group: () async throws -> AppGroupRecordFfi
+    ) async {
+        guard let defaults,
+              notifyMode(accountIdHex: accountIdHex, groupIdHex: groupIdHex,
+                         in: notifyModeSnapshot(defaults: defaults)) != .all
+        else { return }
+        if let row = try? await listRow(),
+           row.groupIdHex == groupIdHex, row.lifecycleState != .reinitialized { return }
+        guard let record = try? await group() else { return }
+        carryOver(accountIdHex: accountIdHex, from: groupIdHex, to: record, defaults: defaults)
+    }
+
+    /// `record` is the group MDK returned for `groupIdHex`: the replacement once
+    /// it has joined, before that the old group, which names it.
+    static func carryOver(
+        accountIdHex: String,
+        from groupIdHex: String,
+        to record: AppGroupRecordFfi,
+        defaults: UserDefaults? = ChatMuteStore.defaults
+    ) {
+        if record.groupIdHex != groupIdHex {
+            migrateGroup(accountIdHex: accountIdHex, from: groupIdHex, to: record.groupIdHex, defaults: defaults)
+        } else if record.reinitialized, let successorID = record.successorGroupIdHex {
+            copyGroup(accountIdHex: accountIdHex, from: groupIdHex, to: successorID, defaults: defaults)
+        }
     }
 
     /// Copies per-chat mute and notify-mode preferences to a ReInit successor

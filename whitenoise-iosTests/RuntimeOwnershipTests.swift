@@ -408,6 +408,89 @@ struct RuntimeOwnershipTests {
         await appState.startRuntimeSuspension().value
     }
 
+    /// Suspension can close the runtime under the send itself, or under the
+    /// question of what became of a send that had just failed.
+    @Test(arguments: [false, true])
+    func aSendCutOffBySuspensionIsSettledByTheRebuiltRuntime(whileAsking: Bool) async throws {
+        let appState = try TestRuntimeScope.own(AppState.test(
+            client: TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true),
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        ))
+        await appState.bootstrap()
+        _ = try await appState.createIdentity()
+        let timeline = TimelineStore(appState: appState, groupIdHex: hex("aa"))
+        let marmot = ComposerMarmotDouble()
+        let composer = ComposerModel(
+            appState: appState, groupIdHex: hex("aa"), timelineStore: timeline, marmotCalls: marmot.calls)
+        composer.canSendMessages = { true }
+        let cutOff = TestLatch()
+        func suspend() async {
+            await appState.startRuntimeSuspension().value
+            cutOff.signal()
+        }
+        marmot.sendText = { _, _, _, _ in
+            if !whileAsking { await suspend() }
+            throw ForegroundRuntimeMutationError.runtimeUnavailable
+        }
+        // Like the live read: no runtime, no answer. MDK never admitted the send.
+        marmot.localSendStatus = { _, _, _ in
+            if !cutOff.isSignalled { await suspend() }
+            _ = try appState.currentMarmotClient()
+            return nil
+        }
+
+        let send = Task { await composer.send("cut off") }
+        try await cutOff.wait()
+        await appState.startForegroundActivation().value
+        await send.value
+
+        let row = try #require(timeline.timeline.first)
+        #expect(timeline.failedTransientRecord(rowId: row.id) != nil)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    /// MDK stopped waiting for its worker, which may still take the send. Once
+    /// that runtime is gone, MDK's answer is final.
+    @Test func aSendMDKMayStillTakeIsSettledWhenTheChatReconnectsToANewRuntime() async throws {
+        let appState = try TestRuntimeScope.own(AppState.test(
+            client: TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true),
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        ))
+        await appState.bootstrap()
+        let account = try await appState.createIdentity()
+        let groupID = try await appState.currentMarmotClient().createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Chat", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        let marmot = ComposerMarmotDouble()
+        marmot.sendText = { _, _, _, _ in throw MarmotKitError.AccountWorkerResponseTimedOut }
+        var questions = 0
+        marmot.localSendStatus = { _, _, _ in questions += 1; return nil }
+        let chat = ConversationViewModel(
+            appState: appState, group: group(name: "Chat", id: groupID), composerMarmotCalls: marmot.calls)
+        chat.composer.canSendMessages = { true }
+        func hasFailed() throws -> Bool {
+            let row = try #require(chat.timelineStore.timeline.first)
+            return chat.timelineStore.failedTransientRecord(rowId: row.id) != nil
+        }
+
+        await chat.composer.send("slow")
+        await chat.start()
+        try await eventually { questions == 2 }
+        #expect(try !hasFailed())
+
+        await appState.startRuntimeSuspension().value
+        await appState.startForegroundActivation().value
+        await chat.start()
+        try await eventually { questions == 3 }
+        #expect(try hasFailed())
+
+        await appState.startRuntimeSuspension().value
+    }
+
     @Test func runtimeLeaseRejectsASecondOwnerUntilTheFinalHandleDrops() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("MarmotLeaseTests-\(UUID().uuidString)", isDirectory: true)
@@ -443,31 +526,58 @@ struct RuntimeOwnershipTests {
         try await replacement.shutdownAndClose()
     }
 
-    @Test func notificationActionContentionFailsImmediatelyAndReleasesSuspensionGate() async throws {
+    /// The notification extension usually has the database open only for a moment.
+    @Test func notificationActionWaitsUntilTheDatabaseIsFree() async throws {
         var initialClient: MarmotClient? = try TestRuntimeScope.own(
             MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = try #require(initialClient?.rootPath)
+        let relayUrls = try #require(initialClient?.relayUrls)
+        let attempts = Mutex(0)
         let appState = AppState.test(
             client: initialClient,
             notifications: runtimeOwnershipDeniedNotifications(),
-            runtimeClientFactory: { _, _, _, _ in
-                throw MarmotKitError.RuntimeBusy
-            }
+            runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                guard attempts.withLock({ $0 += 1; return $0 }) > 3 else { throw MarmotKitError.RuntimeBusy }
+                return try TestRuntimeScope.own(
+                    MarmotClient(
+                        rootPath: rootPath, relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence, telemetryConfig: telemetryConfig),
+                    ownsRoot: false, retainingClient: false)
+            },
+            runtimeRetrySleeper: AppStateTestResources.immediateRetry
         )
         initialClient = nil
         appState.setAppSceneActive(true)
         await appState.bootstrap()
         await appState.startRuntimeSuspension().value
 
-        do {
-            _ = try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: UUID())
-            Issue.record("Expected notification action contention to fall back")
-        } catch let error as NotificationActionError {
-            guard case .runtimeUnavailable = error else {
-                Issue.record("Unexpected notification action error")
-                return
-            }
-        }
+        let lease = try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: UUID())
+        #expect(lease.ownsEphemeralRuntime)
+        #expect(attempts.withLock { $0 } == 4)
+        await appState.runtimeLifecycle.suspendRuntimeAfterNotificationAction(lease)
+    }
 
+    @Test func notificationActionStopsWaitingForTheDatabaseWhenItsTimeIsUp() async throws {
+        var initialClient: MarmotClient? = try TestRuntimeScope.own(
+            MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let sleeper = ControlledSleeper()
+        let appState = AppState.test(
+            client: initialClient,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { _, _, _, _ in throw MarmotKitError.RuntimeBusy },
+            runtimeRetrySleeper: { try await sleeper.sleep($0) }
+        )
+        initialClient = nil
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        await appState.startRuntimeSuspension().value
+
+        let actionID = UUID()
+        let start = Task { try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: actionID) }
+        try await eventually { sleeper.sleepingCount == 1 }
+        start.cancel()
+
+        await #expect(throws: NotificationActionError.runtimeUnavailable) { _ = try await start.value }
         #expect(!appState.runtimeLifecycle.isRuntimeSuspendingNow)
         #expect(appState.client == nil)
         #expect(appState.runtimeSuspendedForBackground)

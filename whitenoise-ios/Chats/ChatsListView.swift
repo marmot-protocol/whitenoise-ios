@@ -89,6 +89,7 @@ struct ChatsListView: View {
     /// An admin's step-down before leaving is a group change MDK can refuse.
     @State private var leaveAdvisoryPrompter = GroupChangeAdvisoryPrompter()
     @State private var bulkDeleteInProgress = false
+    @State private var bulkArchiveInProgress = false
     @State private var bulkLeave = ChatListBulkLeaveState()
     @State private var showBulkLeaveConfirmation = false
     @State private var bulkLeaveRequest: BulkLeaveRequest?
@@ -1140,7 +1141,8 @@ struct ChatsListView: View {
             if let target = pendingSingleDelete {
                 Button("Delete Chat", role: .destructive) {
                     pendingSingleDelete = nil
-                    Task { _ = await deleteLocal(groupIdHex: target.id) }
+                    guard let context = chatActionContext else { return }
+                    Task { _ = await deleteLocal(groupIdHex: target.id, context: context) }
                 }
             }
             Button("Cancel", role: .cancel) { pendingSingleDelete = nil }
@@ -1259,7 +1261,7 @@ struct ChatsListView: View {
     private var selectionMode: Bool { chatListEditMode.isEditing }
 
     private var selectionMutationInProgress: Bool {
-        bulkDeleteInProgress || bulkLeave.isBusy
+        bulkDeleteInProgress || bulkArchiveInProgress || bulkLeave.isBusy
     }
 
     private var selectionAnimation: Animation? {
@@ -1320,17 +1322,20 @@ struct ChatsListView: View {
         let archiveAction = ChatListSelection.bulkArchiveAction(archivedFlags: items.map(\.isArchived))
         let departureActions = items.map(\.departureAction)
         let canDeleteLocally = ChatListSelection.canDeleteLocally(departureActions)
+        let context = chatActionContext
 
         return ChatListSelectionBar(count: items.count) {
             selectionAction(
                 archiveAction == .unarchive ? "Unarchive" : "Archive",
                 systemImage: archiveAction == .unarchive ? "tray.and.arrow.up" : "archivebox"
             ) {
-                let archived = archiveAction == .archive
-                for id in items.map(\.id) {
-                    await setArchived(groupIdHex: id, archived: archived)
+                guard let context else { return }
+                bulkArchiveInProgress = true
+                defer { bulkArchiveInProgress = false }
+                await runBulkAction(items, in: context, failureTitle: L10n.string("Some chats couldn’t be updated")) {
+                    await setArchived(groupIdHex: $0, archived: archiveAction == .archive, context: context,
+                                      presentsFailure: false)
                 }
-                endSelectionMode()
             }
             .disabled(selectionMutationInProgress || items.contains {
                 guard let actions = $0.actions else { return false }
@@ -1356,7 +1361,7 @@ struct ChatsListView: View {
                         titleVisibility: .visible
                     ) {
                         Button("Delete Chats", role: .destructive) {
-                            startBulkDelete(items)
+                            if let context { startBulkDelete(items, in: context) }
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
@@ -1774,10 +1779,9 @@ struct ChatsListView: View {
             if let target = muteTarget(groupIds: [item.id], fromSelection: false) {
                 updateMute(.unmute, target: target)
             }
-        case .archive:
-            Task { await setArchived(groupIdHex: item.id, archived: true) }
-        case .unarchive:
-            Task { await setArchived(groupIdHex: item.id, archived: false) }
+        case .archive, .unarchive:
+            guard let context = chatActionContext else { return }
+            Task { await setArchived(groupIdHex: item.id, archived: action == .archive, context: context) }
         case .leave:
             let target = ChatListLeavePresentation.Target(
                 groupIdHex: item.id,
@@ -1973,45 +1977,74 @@ struct ChatsListView: View {
         ))
     }
 
+    /// The profile and runtime a chat action starts in. The action keeps this
+    /// profile even if another one becomes active while it runs.
+    private var chatActionContext: ChatLeaveOperation.Context? {
+        appState.activeAccountRef.map {
+            ChatLeaveOperation.Context(accountRef: $0, runtimeGeneration: appState.runtimeGeneration)
+        }
+    }
+
+    /// Whether the list on screen is still the one an action started from. It
+    /// binds to a new profile a moment after that profile becomes active.
+    private func showsList(of context: ChatLeaveOperation.Context) -> Bool {
+        appState.activeAccountRef == context.accountRef && viewModel?.currentAccount == context.accountRef
+    }
+
     @MainActor
-    private func startBulkDelete(_ items: [ChatsListViewModel.Item]) {
+    private func startBulkDelete(_ items: [ChatsListViewModel.Item], in context: ChatLeaveOperation.Context) {
         guard !bulkDeleteInProgress else { return }
-        let targets = items.map { LocalDeleteTarget(id: $0.id, title: $0.title) }
         bulkDeleteInProgress = true
         Task { @MainActor in
             defer { bulkDeleteInProgress = false }
-            var failedIds = Set<String>()
-            for target in targets {
-                let deleted = await deleteLocal(groupIdHex: target.id, presentsFailure: false)
-                if !deleted { failedIds.insert(target.id) }
+            await runBulkAction(items, in: context, failureTitle: L10n.string("Some chats couldn’t be deleted")) {
+                await deleteLocal(groupIdHex: $0, context: context, presentsFailure: false)
             }
-            guard !failedIds.isEmpty else {
-                endSelectionMode()
-                return
-            }
-            selectedChatIds = failedIds
-            Haptics.error()
-            appState.present(.error(
-                L10n.string("Some chats couldn’t be deleted"),
-                message: L10n.plural("%lld chats remain. Try again.", Int64(failedIds.count))
-            ))
         }
+    }
+
+    /// Runs `action` on each selected chat while the profile they were selected
+    /// in is active. The rest are reported, and stay selected in that profile.
+    private func runBulkAction(
+        _ items: [ChatsListViewModel.Item],
+        in context: ChatLeaveOperation.Context,
+        failureTitle: String,
+        action: (_ groupIdHex: String) async -> Bool
+    ) async {
+        let unfinished = await ChatListSelection.runInTurn(
+            items.map(\.id), isCurrent: { leaveContextIsCurrent(context) }, action: action
+        )
+        let isSameProfile = appState.activeAccountRef == context.accountRef
+        guard !unfinished.isEmpty else {
+            if isSameProfile { endSelectionMode() }
+            return
+        }
+        if isSameProfile { selectedChatIds = Set(unfinished) }
+        Haptics.error()
+        appState.present(.error(
+            failureTitle,
+            message: L10n.plural("%lld chats remain. Try again.", Int64(unfinished.count))
+        ))
     }
 
     @MainActor
     @discardableResult
-    private func deleteLocal(groupIdHex: String, presentsFailure: Bool = true) async -> Bool {
+    private func deleteLocal(
+        groupIdHex: String,
+        context: ChatLeaveOperation.Context,
+        presentsFailure: Bool = true
+    ) async -> Bool {
         guard !deletingChatIds.contains(groupIdHex) else { return false }
-        guard let ref = appState.activeAccountRef else { return false }
         deletingChatIds.insert(groupIdHex)
         defer { deletingChatIds.remove(groupIdHex) }
         do {
             let client = try appState.currentMarmotClient()
             _ = try await client.deleteGroupLocal(
-                accountRef: ref,
+                accountRef: context.accountRef,
                 groupIdHex: groupIdHex
             )
             appState.attachmentPolicyBridge.refreshContactsIfChanged()
+            guard showsList(of: context) else { return true }
             viewModel?.removeChatListRow(groupIdHex: groupIdHex)
             path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
             Haptics.warning()
@@ -2277,22 +2310,32 @@ struct ChatsListView: View {
     }
 
     @MainActor
-    private func setArchived(groupIdHex: String, archived: Bool) async {
-        guard let ref = appState.activeAccountRef else { return }
+    @discardableResult
+    private func setArchived(
+        groupIdHex: String,
+        archived: Bool,
+        context: ChatLeaveOperation.Context,
+        presentsFailure: Bool = true
+    ) async -> Bool {
         do {
             let client = try appState.currentMarmotClient()
             let updated = try await client.setGroupArchived(
-                accountRef: ref,
+                accountRef: context.accountRef,
                 groupIdHex: groupIdHex,
                 archived: archived
             )
+            guard showsList(of: context) else { return true }
             // The chats subscription only fires on transport events, not local
             // projection writes, so reflect the archive change immediately.
             viewModel?.applyLocalGroupChange(updated)
             Haptics.success()
+            return true
         } catch {
-            Haptics.error()
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't archive chat"), error: error))
+            if presentsFailure {
+                Haptics.error()
+                appState.present(UserFacingError.toast(title: L10n.string("Couldn't archive chat"), error: error))
+            }
+            return false
         }
     }
 }
@@ -2419,9 +2462,6 @@ private struct ChatDestinationConversation: View, Equatable {
             initialUnreadMessageIdHex: target.unreadMessageIdHex,
             initialAppState: appState,
             openPerformance: performance,
-            forwardDestinationProvider: {
-                try await viewModel.forwardDestinations(excludingGroupIdHex: target.groupIdHex)
-            },
             onChatListRowUpdated: { viewModel.enqueueChatListRowUpdate($0) },
             onGroupChanged: { viewModel.applyLocalGroupChange($0) },
             onGroupLeft: onGroupLeft,

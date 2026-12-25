@@ -1,3 +1,4 @@
+import Combine
 import Observation
 import UIKit
 import MarmotKit
@@ -7,12 +8,6 @@ import MarmotKit
 // shortcode and the image's SHA-256. MDK authorizes and validates every
 // image; its bytes come from a public URL the pack's author chose, so loading
 // one discloses this device's IP address to that server.
-
-/// The account and runtime sticker state is read under.
-nonisolated struct StickerScope: Hashable, Sendable {
-    let accountRef: String
-    let runtimeGeneration: Int
-}
 
 /// One sticker's immutable identity: pack, shortcode and image hash.
 nonisolated struct StickerKey: Hashable, Sendable {
@@ -178,10 +173,12 @@ nonisolated struct StickerDefaultPackLedger {
     }
 }
 
-/// Loads and caches decoded sticker images for one account and runtime.
+/// Loads sticker images for the active account and keeps them for all its chats.
 ///
-/// MDK keeps no copy of a sticker image, so this keeps a bounded in-memory
-/// cache. Concurrent requests for one sticker share one download. A failed
+/// MDK keeps no copy, and each download shows this device's IP address to the
+/// pack's server. So what was downloaded stays in memory until the account
+/// changes. Decoded images are far larger and go when the app leaves the
+/// foreground. Concurrent requests for one sticker share one download. A failed
 /// load stays failed until an explicit retry, so a broken sticker never
 /// re-dials its server from scrolling.
 @MainActor
@@ -194,111 +191,150 @@ final class StickerAssetStore {
         let sticker: StickerFfi
     }
 
+    /// Values by sticker. The oldest go once their total cost passes the limit.
+    private struct Bounded<Value> {
+        let limit: Int
+        private var values: [StickerKey: (value: Value, cost: Int)] = [:]
+        private var order: [StickerKey] = []
+        private var cost = 0
+
+        init(limit: Int) { self.limit = limit }
+
+        subscript(sticker: StickerKey) -> Value? { values[sticker]?.value }
+
+        mutating func insert(_ value: Value, for sticker: StickerKey, cost newCost: Int) {
+            if let replaced = values.updateValue((value, newCost), forKey: sticker) {
+                cost -= replaced.cost
+            } else {
+                order.append(sticker)
+            }
+            cost += newCost
+            while cost > limit, let oldest = order.first {
+                order.removeFirst()
+                cost -= values.removeValue(forKey: oldest)?.cost ?? 0
+            }
+        }
+
+        mutating func removeAll() { self = Bounded(limit: limit) }
+    }
+
     static let imageLimit = 96
     /// Large enough for a timeline sticker at 3x.
     static let pixelSize = 480
 
-    private struct Key: Hashable {
-        let scope: StickerScope
-        let sticker: StickerKey
-    }
-
-    private let scopeProvider: @MainActor () -> StickerScope?
+    private let scopeProvider: @MainActor () -> LibraryScope?
     private let fetch: Fetch
     private let decode: Decode
-    private var scope: StickerScope?
-    private var images: [Key: Loaded] = [:]
-    private var order: [Key] = []
-    private var failures: Set<Key> = []
-    private var inFlight: [Key: Task<Loaded?, Never>] = [:]
+    private var scope: LibraryScope?
+    private var images = Bounded<Loaded>(limit: StickerAssetStore.imageLimit)
+    private var downloads: Bounded<StickerAssetFfi>
+    private var failures: Set<StickerKey> = []
+    private var inFlight: [StickerKey: Task<Loaded?, Never>] = [:]
+    /// Moves on when loads under way no longer count.
+    private var epoch = 0
+    private var memoryObserver: AnyCancellable?
 
     init(
-        scopeProvider: @escaping @MainActor () -> StickerScope?,
+        scopeProvider: @escaping @MainActor () -> LibraryScope?,
         fetch: @escaping Fetch,
         decode: @escaping Decode = { data, pixelSize in
             await MessageMediaThumbnailDecoder.image(data: data, maxPixelSize: pixelSize, scale: 3)
-        }
+        },
+        downloadByteLimit: Int = 16 * 1024 * 1024,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.scopeProvider = scopeProvider
         self.fetch = fetch
         self.decode = decode
+        downloads = Bounded(limit: downloadByteLimit)
+        memoryObserver = notificationCenter.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .merge(with: notificationCenter.publisher(for: UIApplication.didReceiveMemoryWarningNotification))
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.images.removeAll() } }
     }
 
-    var currentScope: StickerScope? {
+    var currentScope: LibraryScope? {
         scopeProvider()
     }
 
     /// Read-only cache lookup for SwiftUI view bodies. Never mutates store state;
-    /// returns nil if the active scope has moved past what was last synced.
+    /// returns nil if the account has changed since the store last looked.
     func cachedIfSynced(_ sticker: StickerKey) -> Loaded? {
-        guard let scope, scopeProvider() == scope else { return nil }
-        return images[Key(scope: scope, sticker: sticker)]
+        guard let scope, scopeProvider()?.accountRef == scope.accountRef else { return nil }
+        return images[sticker]
     }
 
     func cached(_ sticker: StickerKey) -> Loaded? {
-        guard let scope = syncedScope() else { return nil }
-        return images[Key(scope: scope, sticker: sticker)]
+        guard syncedScope() != nil else { return nil }
+        return images[sticker]
+    }
+
+    /// Whether the sticker can be shown without contacting its server.
+    func isDownloaded(_ sticker: StickerKey) -> Bool {
+        syncedScope() != nil && downloads[sticker] != nil
     }
 
     func hasFailed(_ sticker: StickerKey) -> Bool {
-        guard let scope = syncedScope() else { return false }
-        return failures.contains(Key(scope: scope, sticker: sticker))
+        syncedScope() != nil && failures.contains(sticker)
     }
 
-    /// The sticker's image, downloading it unless it already failed.
-    func image(for sticker: StickerKey) async -> Loaded? {
+    /// The sticker's image, downloading it unless it already failed. Without
+    /// `mayDownload` it never contacts the sticker's server.
+    func image(for sticker: StickerKey, mayDownload: Bool = true) async -> Loaded? {
         guard let scope = syncedScope() else { return nil }
-        let key = Key(scope: scope, sticker: sticker)
-        if let cached = images[key] { return cached }
-        guard !failures.contains(key) else { return nil }
-        return await load(key)
+        if let cached = images[sticker] { return cached }
+        guard mayDownload ? !failures.contains(sticker) : downloads[sticker] != nil else { return nil }
+        return await load(sticker, in: scope)
     }
 
     /// Clears an earlier failure and downloads again, for an explicit tap.
     func retry(_ sticker: StickerKey) async -> Loaded? {
-        guard let scope = syncedScope() else { return nil }
-        let key = Key(scope: scope, sticker: sticker)
-        failures.remove(key)
+        guard syncedScope() != nil else { return nil }
+        failures.remove(sticker)
         return await image(for: sticker)
     }
 
-    private func load(_ key: Key) async -> Loaded? {
-        let task = inFlight[key] ?? Task { [fetch, decode] in
-            do {
-                let asset = try await fetch(key.scope.accountRef, key.sticker.ref)
-                guard let image = await decode(asset.bytes, Self.pixelSize) else { return nil }
-                return Loaded(image: image, sticker: asset.sticker)
-            } catch {
-                return nil
+    func clear() {
+        images.removeAll()
+        downloads.removeAll()
+        endLoads()
+    }
+
+    private func endLoads() {
+        failures.removeAll()
+        inFlight.values.forEach { $0.cancel() }
+        inFlight.removeAll()
+        epoch += 1
+    }
+
+    private func load(_ sticker: StickerKey, in scope: LibraryScope) async -> Loaded? {
+        let epoch = epoch
+        // Taken now: another download may push it out before the task runs.
+        let downloaded = downloads[sticker]
+        let task = inFlight[sticker] ?? Task {
+            var file = downloaded
+            if file == nil {
+                file = try? await fetch(scope.accountRef, sticker.ref)
+                if let file, epoch == self.epoch { downloads.insert(file, for: sticker, cost: file.bytes.count) }
             }
+            guard let file, let image = await decode(file.bytes, Self.pixelSize) else { return nil }
+            return Loaded(image: image, sticker: file.sticker)
         }
-        inFlight[key] = task
+        inFlight[sticker] = task
         let loaded = await task.value
-        if inFlight[key] == task { inFlight[key] = nil }
-        guard scopeProvider() == key.scope else { return nil }
+        guard syncedScope() == scope, epoch == self.epoch else { return nil }
+        inFlight[sticker] = nil
         if let loaded {
-            store(loaded, for: key)
+            images.insert(loaded, for: sticker, cost: 1)
         } else {
-            failures.insert(key)
+            failures.insert(sticker)
         }
         return loaded
     }
 
-    private func store(_ loaded: Loaded, for key: Key) {
-        if images.updateValue(loaded, forKey: key) == nil { order.append(key) }
-        while order.count > Self.imageLimit {
-            images[order.removeFirst()] = nil
-        }
-    }
-
-    private func syncedScope() -> StickerScope? {
+    private func syncedScope() -> LibraryScope? {
         let current = scopeProvider()
         if current != scope {
-            images.removeAll()
-            order.removeAll()
-            failures.removeAll()
-            inFlight.values.forEach { $0.cancel() }
-            inFlight.removeAll()
+            if current?.accountRef == scope?.accountRef { endLoads() } else { clear() }
             scope = current
         }
         return current
@@ -308,105 +344,35 @@ final class StickerAssetStore {
 /// The account's sticker packs as the picker and timeline need them.
 @Observable
 @MainActor
-final class StickerLibrary {
+final class StickerLibrary: InstalledLibrary<[StickerPackFfi]> {
     typealias Packs = @MainActor (_ accountRef: String, _ installedOnly: Bool, _ search: String?) async throws -> [StickerPackFfi]
     typealias Sync = @MainActor (_ accountRef: String) async throws -> Void
     typealias PackAction = @MainActor (_ accountRef: String, _ input: String) async throws -> StickerPackFfi
     typealias Uninstall = @MainActor (_ accountRef: String, _ input: String) async throws -> Void
     typealias ShareLink = @MainActor (_ accountRef: String, _ coordinate: String) async throws -> String
 
-    private(set) var installed: [StickerPackFfi] = []
-    private(set) var installedCoordinates: Set<String> = []
-    private(set) var hasLoadedInstalled = false
-    private(set) var isSyncing = false
+    var installed: [StickerPackFfi] { contents }
     private(set) var isInstallingDefaults = false
 
-    @ObservationIgnored private let scopeProvider: @MainActor () -> StickerScope?
     @ObservationIgnored private let packs: Packs
-    @ObservationIgnored private let syncPacks: Sync
     @ObservationIgnored private let fetchPack: PackAction
     @ObservationIgnored private let install: PackAction
     @ObservationIgnored private let uninstall: Uninstall
     @ObservationIgnored private let shareLink: ShareLink
     @ObservationIgnored private let defaultPackLedger: StickerDefaultPackLedger
-    @ObservationIgnored private var installingDefaults: (scope: StickerScope, task: Task<Void, Never>)?
-    @ObservationIgnored private var scope: StickerScope?
-    @ObservationIgnored private var loadingInstalled: Task<Void, Never>?
-    /// A reload after a change failed, so the list on screen may be stale.
-    @ObservationIgnored private var installedNeedsReload = false
-    @ObservationIgnored private var syncedScope: StickerScope?
-    @ObservationIgnored private var syncing: (scope: StickerScope, task: Task<Void, Error>)?
+    @ObservationIgnored private var installingDefaults: (scope: LibraryScope, task: Task<Void, Never>)?
 
-    init(scopeProvider: @escaping @MainActor () -> StickerScope?, packs: @escaping Packs, sync: @escaping Sync,
+    init(scopeProvider: @escaping @MainActor () -> LibraryScope?, packs: @escaping Packs, sync: @escaping Sync,
          fetchPack: @escaping PackAction, install: @escaping PackAction, uninstall: @escaping Uninstall,
          shareLink: @escaping ShareLink, defaultPackLedger: StickerDefaultPackLedger = StickerDefaultPackLedger()) {
-        self.scopeProvider = scopeProvider
         self.packs = packs
-        self.syncPacks = sync
         self.fetchPack = fetchPack
         self.install = install
         self.uninstall = uninstall
         self.shareLink = shareLink
         self.defaultPackLedger = defaultPackLedger
-    }
-
-    /// Read-only, so a view body can ask without changing observed state.
-    /// Reads the observed set first: `scope` is not observed, so a body that
-    /// stopped at the scope check would miss the first load.
-    func isInstalled(_ coordinate: String) -> Bool {
-        let contains = installedCoordinates.contains(coordinate)
-        return contains && scopeProvider() == scope
-    }
-
-    /// Reads the installed packs once per account and runtime.
-    func loadInstalledIfNeeded() async {
-        guard currentScope() != nil else { return }
-        if hasLoadedInstalled && !installedNeedsReload { return }
-        if let loadingInstalled { return await loadingInstalled.value }
-        let task = Task { await reloadInstalled() }
-        loadingInstalled = task
-        await task.value
-        loadingInstalled = nil
-    }
-
-    func reloadInstalled() async {
-        guard let scope = currentScope() else { return }
-        let packs = try? await packs(scope.accountRef, true, nil)
-        guard currentScope() == scope else { return }
-        guard let packs else {
-            installedNeedsReload = true
-            return
-        }
-        installed = packs
-        installedCoordinates = Set(packs.map(\.coordinate))
-        hasLoadedInstalled = true
-        installedNeedsReload = false
-    }
-
-    /// Refreshes discovery and the installed list from relays, once per
-    /// account and runtime unless forced by pull to refresh. The installed
-    /// packs on screen stay usable if it fails.
-    /// A caller arriving while a sync runs waits for it and gets its outcome.
-    func sync(force: Bool = false) async throws {
-        guard let scope = currentScope() else { return }
-        if let running = syncing, running.scope == scope {
-            try await running.task.value
-            if !force { return }
-        }
-        guard force || syncedScope != scope else { return }
-        let task = Task { [syncPacks] in try await syncPacks(scope.accountRef) }
-        syncing = (scope, task)
-        isSyncing = true
-        defer {
-            if syncing?.task == task {
-                syncing = nil
-                isSyncing = false
-            }
-        }
-        try await task.value
-        guard currentScope() == scope else { return }
-        syncedScope = scope
-        await reloadInstalled()
+        super.init(scopeProvider: scopeProvider, empty: [], coordinates: { $0.map(\.coordinate) },
+                   read: { try await packs($0, true, nil) }, refresh: sync)
     }
 
     /// Installs White Noise's default packs the account hasn't had yet. Waits
@@ -449,18 +415,13 @@ final class StickerLibrary {
     }
 
     func discover(search: String?) async throws -> [StickerPackFfi] {
-        guard let scope = currentScope() else { throw CancellationError() }
         let query = search?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let found = try await packs(scope.accountRef, false, query?.isEmpty == false ? query : nil)
-        guard currentScope() == scope else { throw CancellationError() }
+        let found = try await inScope { try await packs($0, false, query?.isEmpty == false ? query : nil) }
         return StickerPackPresentation.discoverable(found, installed: installedCoordinates)
     }
 
     func lookUp(_ input: String) async throws -> StickerPackFfi {
-        guard let scope = currentScope() else { throw CancellationError() }
-        let pack = try await fetchPack(scope.accountRef, input)
-        guard currentScope() == scope else { throw CancellationError() }
-        return pack
+        try await inScope { try await fetchPack($0, input) }
     }
 
     func install(_ pack: StickerPackFfi) async throws {
@@ -483,27 +444,14 @@ final class StickerLibrary {
 
     /// MDK's Sonar link for `pack`, built offline with up to eight safe relay hints.
     func shareURL(for pack: StickerPackFfi) async throws -> URL {
-        guard let scope = currentScope() else { throw CancellationError() }
-        let link = try await shareLink(scope.accountRef, pack.coordinate)
-        guard currentScope() == scope else { throw CancellationError() }
+        let link = try await inScope { try await shareLink($0, pack.coordinate) }
         guard let url = URL(string: link) else { throw URLError(.badURL) }
         return url
     }
 
-    private func currentScope() -> StickerScope? {
-        let current = scopeProvider()
-        if current != scope {
-            scope = current
-            installed = []
-            installedCoordinates = []
-            hasLoadedInstalled = false
-            loadingInstalled?.cancel()
-            loadingInstalled = nil
-            installedNeedsReload = false
-            installingDefaults?.task.cancel()
-            installingDefaults = nil
-            isInstallingDefaults = false
-        }
-        return current
+    override func scopeDidChange() {
+        installingDefaults?.task.cancel()
+        installingDefaults = nil
+        isInstallingDefaults = false
     }
 }

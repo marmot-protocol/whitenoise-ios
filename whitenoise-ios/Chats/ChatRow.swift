@@ -24,8 +24,7 @@ struct ChatRow: View {
                 seed: item.avatarSeed,
                 title: title,
                 pictureURL: avatarURLForDisplay,
-                profileAccountIdHex: item.directPeerAccountIdHex,
-                allowsGroupAvatarURL: item.isDirectMessage == false,
+                profileAccountIdHex: item.avatarOwnerAccountIdHex,
                 loadPriority: .chatList,
                 nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
@@ -403,21 +402,6 @@ nonisolated struct ChatRowPreviewPresentation: Equatable {
     }
 }
 
-struct MentionBadge: View {
-    var body: some View {
-        Image(systemName: MentionBadgePresentation.systemImageName)
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(.white)
-            .frame(width: 20, height: 20)
-            .background(Circle().fill(Color.orange))
-            .accessibilityLabel(Text(verbatim: "Unread mention"))
-    }
-}
-
-nonisolated enum MentionBadgePresentation {
-    static let systemImageName = "at"
-}
-
 nonisolated enum MuteBadgePresentation {
     static let systemImageName = "bell.slash.fill"
 }
@@ -451,20 +435,14 @@ struct AvatarBubble: View {
     let title: String
     var pictureURL: URL? = nil
     var profileAccountIdHex: String? = nil
-    var groupAvatarIdHex: String? = nil
     var pictureImage: UIImage? = nil
     var placeholderSystemImage: String? = nil
 
     private var resolvedRemoteOwner: AvatarRemoteImageOwner? {
-        if let ownerAccountId = Hex.normalized32Bytes(profileAccountIdHex)
+        let ownerAccountId = Hex.normalized32Bytes(profileAccountIdHex)
             ?? Hex.normalized32Bytes(seed)
-            ?? NostrProfileReference.pubkeyHex(fromBech32: seed) {
-            return .profileAccount(ownerAccountId)
-        }
-        if let groupAvatarIdHex, !groupAvatarIdHex.isEmpty {
-            return .groupAvatar(groupAvatarIdHex)
-        }
-        return nil
+            ?? NostrProfileReference.pubkeyHex(fromBech32: seed)
+        return ownerAccountId.map(AvatarRemoteImageOwner.profileAccount)
     }
 
     var body: some View {
@@ -527,7 +505,6 @@ struct GroupAvatarBubble: View {
     let title: String
     var pictureURL: URL? = nil
     var profileAccountIdHex: String? = nil
-    var allowsGroupAvatarURL: Bool = true
     var loadPriority: GroupAvatarLoadPriority = .foreground
     var nativeAsset: AvatarAssetFfi?
     var usesNativeAsset = false
@@ -565,7 +542,6 @@ struct GroupAvatarBubble: View {
                 title: title,
                 pictureURL: pictureURL,
                 profileAccountIdHex: profileAccountIdHex,
-                groupAvatarIdHex: allowsGroupAvatarURL && profileAccountIdHex == nil ? groupIdHex : nil,
                 pictureImage: image(for: request)
             )
             .task(id: request) {
@@ -652,8 +628,6 @@ enum AvatarRemoteImageOwner: Hashable, Sendable {
     /// A 64-char lowercase hex account whose kind:0 `picture` URL is shown.
     /// Never falls back to the signed-in account or an unauthenticated host fetch.
     case profileAccount(String)
-    /// A multi-member group's own legacy `avatarUrl` (not a peer kind:0 profile).
-    case groupAvatar(String)
     /// The signed-in (or pre-account sign-up) user's own profile picture preview.
     case ownDraft
 }
@@ -673,8 +647,6 @@ struct AvatarRemoteImage: View {
         switch owner {
         case .profileAccount(let accountIdHex):
             return (activeAccount, accountIdHex)
-        case .groupAvatar(let groupIdHex):
-            return (activeAccount, "group:\(groupIdHex.lowercased())")
         case .ownDraft:
             return (activeAccount, activeAccount)
         }
@@ -691,10 +663,6 @@ struct AvatarRemoteImage: View {
             ownerAccountIdHex = hex
             isOwnAccount = false
             groupId = environmentGroupIdHex
-        case .groupAvatar(let id):
-            ownerAccountIdHex = nil
-            isOwnAccount = false
-            groupId = id
         case .ownDraft:
             ownerAccountIdHex = activeAccountIdHex
             isOwnAccount = true
@@ -798,10 +766,6 @@ struct AvatarRemoteImage: View {
                         url: url.absoluteString,
                         maxBytes: UInt64(RemoteImageFetch.maximumImageBytes)
                     )
-                }
-            case .groupAvatar:
-                fetch = { url in
-                    try await RemoteImageFetch.imageData(for: url)
                 }
             case .ownDraft:
                 fetch = { url in
