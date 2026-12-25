@@ -724,10 +724,11 @@ struct MessageDeletionTests {
         let me = hex("11")
         let group = groupRecord(id: hex("aa"), name: "Media test")
         let bytes = Data("photo in a message".utf8)
-        let hash = await MediaPlaintextHash.digest(bytes)
+        let encrypted = await MediaPlaintextHash.digest(Data("the same photo, encrypted".utf8))
         let photo = MediaAttachmentReferenceFfi(
-            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/\(hash)")],
-            ciphertextSha256: hash, plaintextSha256: hash, nonceHex: String(repeating: "2", count: 24),
+            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/\(encrypted)")],
+            ciphertextSha256: encrypted, plaintextSha256: await MediaPlaintextHash.digest(bytes),
+            nonceHex: String(repeating: "2", count: 24),
             fileName: "photo.jpg", mediaType: "image/jpeg", version: .v2, sourceEpoch: 0, dim: nil, thumbhash: nil)
         let message = appRecord(id: hex("88"), groupId: group.groupIdHex, sender: me, direction: "sent")
         var row = timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1)

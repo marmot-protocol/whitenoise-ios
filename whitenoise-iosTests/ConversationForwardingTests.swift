@@ -20,7 +20,7 @@ struct ConversationForwardingTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func everyReachableChatGetsTheTextsInOrder() async throws {
+    func everyReachableChatGetsTheTexts() async throws {
         try await withTestClient { client in
             let watchdog = MarmotFixtureWatchdog.start("Forwarding did not complete", breaking: client)
             defer { watchdog.cancel() }
@@ -56,7 +56,8 @@ struct ConversationForwardingTests {
             #expect(result.successfulGroupIds == targets)
             #expect(result.failedGroupIds == unknown)
             for target in targets {
-                #expect(try await texts(in: target) == ["first", "second"])
+                // MDK orders messages of the same second by their random ids.
+                #expect(try await texts(in: target).sorted() == ["first", "second"])
             }
             #expect(try await texts(in: source).isEmpty)
         }
