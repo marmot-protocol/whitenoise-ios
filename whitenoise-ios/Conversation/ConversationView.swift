@@ -3887,9 +3887,7 @@ struct ConversationView: View {
         }
         // The event that says Marmot now has a durable row for the tail. A
         // just-sent message's mark can be rejected before this lands, and the
-        // `timeline.last?.id` handler can't cover it: the optimistic row keeps
-        // its temp id until Marmot mirrors it, and on `.published` the id
-        // changes before Marmot will accept the mark.
+        // `timeline.last?.id` handler can't cover it: the row keeps its temp id.
         // A page that just landed put new rows beside the ones on screen.
         prefetchNearbyMedia(viewModel: viewModel)
         guard !userMovedAwayFromTimelineBottom, isInitialTimelinePositionSettled else { return }

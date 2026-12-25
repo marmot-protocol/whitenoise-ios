@@ -1887,66 +1887,6 @@ struct ConversationTimelineProjectionTests {
         }
     }
 
-    @Test func successfulSendAckDoesNotFlashFailedWhileDeliveredProjectionCatchesUp() throws {
-        let sender = hex("11")
-        let groupIdHex = hex("aa")
-        let messageId = hex("b8")
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: group(name: "", id: groupIdHex)
-        )
-        let pending = AppMessageRecordFfi(
-            messageIdHex: "",
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: sender,
-            plaintext: "published",
-            kind: MessageSemantics.kindChat,
-            tags: [],
-            recordedAt: 10,
-            receivedAt: 10
-        )
-
-        viewModel.applyPendingOutgoingMessage(tempId: "pending-ack", record: pending)
-        viewModel.confirmSent(tempId: "pending-ack", record: pending, messageId: messageId)
-
-        let localProjection = timelineRecord(
-            messageIdHex: messageId,
-            sourceMessageIdHex: .some(nil),
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: sender,
-            plaintext: pending.plaintext,
-            timelineAt: 10
-        )
-        viewModel.show(TimelinePageFfi(messages: [localProjection], hasMoreBefore: false, hasMoreAfter: false))
-
-        let rowId = viewModel.displayID(for: messageId)
-        func status() -> MessageStatus? {
-            viewModel.timeline.compactMap { item -> MessageStatus? in
-                guard item.id == rowId, case .message(_, let status) = item.kind else { return nil }
-                return status
-            }.first
-        }
-
-        #expect(status() == .sent)
-        #expect(!viewModel.canRetryFailedSend(rowId: rowId))
-
-        viewModel.show(TimelinePageFfi(messages: [localProjection], hasMoreBefore: false, hasMoreAfter: false))
-        #expect(status() == .sent)
-
-        let deliveredProjection = timelineRecord(
-            messageIdHex: messageId,
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: sender,
-            plaintext: pending.plaintext,
-            timelineAt: 10
-        )
-        viewModel.show(TimelinePageFfi(messages: [deliveredProjection], hasMoreBefore: false, hasMoreAfter: false))
-        #expect(status() == .sent)
-    }
-
     @Test func failedSendRowSupportsRetryGatingAndDiscard() throws {
         let sender = hex("11")
         let groupIdHex = hex("aa")
@@ -2136,7 +2076,7 @@ struct ConversationTimelineProjectionTests {
         #expect(messages.first?.2 == projected.timelineAt)
     }
 
-    @Test func projectedOutgoingMessageReplacesConfirmedTransientWithoutServerId() throws {
+    @Test func projectedOutgoingMessageReplacesAcceptedTransientWithoutServerId() throws {
         let sender = hex("11")
         let groupIdHex = hex("aa")
         let viewModel = ConversationViewModel(
@@ -2148,7 +2088,7 @@ struct ConversationTimelineProjectionTests {
             direction: "sent",
             groupIdHex: groupIdHex,
             sender: sender,
-            plaintext: "confirmed without id",
+            plaintext: "accepted without id",
             kind: MessageSemantics.kindChat,
             tags: [],
             recordedAt: 10,
@@ -2164,9 +2104,9 @@ struct ConversationTimelineProjectionTests {
         )
 
         viewModel.applyPendingOutgoingMessage(tempId: "pending-1", record: pending)
-        viewModel.confirmSent(tempId: "pending-1", record: pending, messageId: nil)
-        projected.clientToken = "pending-1"
         viewModel.timelineStore.markLocalSendSubmitted(tempId: "pending-1")
+        viewModel.timelineStore.acceptLocalSend(tempId: "pending-1", clientToken: "pending-1")
+        projected.clientToken = "pending-1"
         viewModel.show(TimelinePageFfi(messages: [projected], hasMoreBefore: false, hasMoreAfter: false))
 
         let messages = viewModel.timeline.compactMap { item -> (String, MessageStatus, UInt64)? in
@@ -2178,112 +2118,6 @@ struct ConversationTimelineProjectionTests {
         #expect(messages.first?.0 == projected.messageIdHex)
         #expect(messages.first?.1 == .sent)
         #expect(messages.first?.2 == projected.timelineAt)
-    }
-
-    @MainActor
-    @Test func confirmSentWithoutServerIdPreservesPendingMediaOnRecreatedRow() throws {
-        let sender = hex("11")
-        let groupIdHex = hex("aa")
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: group(name: "", id: groupIdHex)
-        )
-        let tempId = "pending-media-1"
-        let tempRowId = "msg:\(tempId)"
-        let pending = AppMessageRecordFfi(
-            messageIdHex: "",
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: sender,
-            plaintext: "",
-            kind: MessageSemantics.kindChat,
-            tags: [],
-            recordedAt: 10,
-            receivedAt: 10
-        )
-        let attachment = MessageMediaAttachment(
-            id: "\(tempRowId):0",
-            reference: nil,
-            fileName: "a.jpg",
-            mediaType: "image/jpeg",
-            dim: "640x480",
-            localData: Data([0xDE, 0xAD, 0xBE, 0xEF])
-        )
-
-        // Mirror sendMedia's optimistic setup: stage the local attachment bytes
-        // under the temp row, then add the transient bubble.
-        viewModel.timelineStore.mediaProjections.setPending([attachment], forRowId: tempRowId)
-        viewModel.applyPendingOutgoingMessage(tempId: tempId, record: pending)
-
-        // uploadMedia succeeded but returned no message id.
-        viewModel.confirmSent(tempId: tempId, record: pending, messageId: nil)
-
-        // The transient row is recreated under the same id (no server id), and the
-        // just-sent attachment must still resolve instead of vanishing.
-        #expect(viewModel.timelineStore.mediaProjections.pending(forRowId: tempRowId) == [attachment])
-
-        let mediaRow = try #require(viewModel.timeline.first { $0.id == tempRowId })
-        #expect(viewModel.mediaItems(for: mediaRow) == [attachment])
-    }
-
-    @MainActor
-    @Test func authoritativeMediaRowReleasesConfirmedPendingBytes() throws {
-        let sender = hex("11")
-        let groupIdHex = hex("aa")
-        let messageId = hex("b2")
-        let tempId = "pending-media-real-id"
-        let tempRowId = "msg:\(tempId)"
-        let realRowId = tempRowId
-        let reference = encryptedMediaReference(
-            fileName: "canonical.jpg",
-            plaintextByte: "31",
-            ciphertextByte: "41",
-            sourceEpoch: 42
-        )
-        let pending = AppMessageRecordFfi(
-            messageIdHex: "",
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: sender,
-            plaintext: "",
-            kind: MessageSemantics.kindChat,
-            tags: [MessageSemantics.imetaTag(for: reference)],
-            recordedAt: 10,
-            receivedAt: 10
-        )
-        let localAttachment = MessageMediaAttachment(
-            id: "local",
-            reference: nil,
-            fileName: "local.jpg",
-            mediaType: "image/jpeg",
-            dim: "640x480",
-            localData: Data([0xDE, 0xAD, 0xBE, 0xEF])
-        )
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: group(name: "", id: groupIdHex)
-        )
-
-        viewModel.timelineStore.mediaProjections.setPending([localAttachment], forRowId: tempRowId)
-        viewModel.applyPendingOutgoingMessage(tempId: tempId, record: pending)
-        viewModel.confirmSent(tempId: tempId, record: pending, messageId: messageId)
-        #expect(viewModel.timelineStore.mediaProjections.pending(forRowId: realRowId) == [localAttachment])
-
-        let authoritative = timelineRecord(
-            messageIdHex: messageId,
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: sender,
-            plaintext: "",
-            tags: pending.tags,
-            timelineAt: 20,
-            media: [reference]
-        )
-        viewModel.show(TimelinePageFfi(messages: [authoritative], hasMoreBefore: false, hasMoreAfter: false))
-
-        #expect(viewModel.timelineStore.mediaProjections.pending(forRowId: realRowId) == nil)
-        let mediaRow = try #require(viewModel.timeline.first { $0.id == realRowId })
-        #expect(viewModel.mediaItems(for: mediaRow).map(\.fileName) == ["canonical.jpg"])
     }
 
     @Test func projectedOutgoingMessageUsesExactTokenForIdenticalContent() throws {

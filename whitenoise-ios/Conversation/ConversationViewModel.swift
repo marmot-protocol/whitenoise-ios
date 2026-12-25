@@ -1287,10 +1287,6 @@ final class ConversationViewModel {
         timelineStore.applyPendingOutgoingMessage(tempId: tempId, record: record)
     }
 
-    func confirmSent(tempId: String, record: AppMessageRecordFfi, messageId: String?) {
-        timelineStore.confirmSent(tempId: tempId, record: record, messageId: messageId)
-    }
-
     private func resetOptimisticState() {
         composer.clearAllFailedRetryState()
         timelineStore.resetOptimisticState()

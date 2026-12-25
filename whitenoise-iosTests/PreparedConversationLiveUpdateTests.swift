@@ -71,11 +71,11 @@ struct PreparedConversationLiveUpdateTests {
         if case .message(_, let status) = model.timeline[1].kind { #expect(status == .sent) }
         // The send response is authoritative: the durable row adopts the
         // bubble's display id so the row keeps its SwiftUI identity.
-        model.confirmSent(tempId: "one", record: pending, messageId: "new")
+        model.timelineStore.acceptLocalSend(tempId: "one", clientToken: "one", messageIdHex: "new")
         #expect(model.timeline.map(\.id) == ["msg:old", "msg:one", "msg:two"])
         #expect(model.protocolID(forDisplayID: "msg:one") == "new")
         // Callback first: the local echo holds the row until MDK mirrors it.
-        model.confirmSent(tempId: "two", record: pending, messageId: "second")
+        model.timelineStore.acceptLocalSend(tempId: "two", clientToken: "two", messageIdHex: "second")
         install([old, new])
         #expect(model.timeline.map(\.id) == ["msg:old", "msg:one", "msg:two"])
         let second = record("second", 0)
@@ -119,8 +119,7 @@ struct PreparedConversationLiveUpdateTests {
         install([old, second])
         #expect(model.timeline.map(\.id) == ["msg:old", "msg:two"])
         model.applyPendingOutgoingMessage(tempId: "accepted", record: pending)
-        model.timelineStore.confirmSent(tempId: "accepted", record: pending, messageId: "accepted-id", published: false)
-        #expect(model.timelineStore.undeliveredDurableMessageId(rowId: "msg:accepted") == "accepted-id")
+        model.timelineStore.acceptLocalSend(tempId: "accepted", clientToken: "accepted", messageIdHex: "accepted-id")
         install([old, second])
         #expect(model.timeline.contains { $0.id == "msg:accepted" })
         var accepted = record("accepted-id", 3)
@@ -128,6 +127,7 @@ struct PreparedConversationLiveUpdateTests {
         install([old, second, accepted])
         #expect(model.timeline.last?.id == "msg:accepted")
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .sending) }
+        #expect(model.timelineStore.undeliveredDurableMessageId(rowId: "msg:accepted") == "accepted-id")
         accepted.sourceMessageIdHex = "source"
         install([old, second, accepted])
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .sent) }
@@ -135,11 +135,10 @@ struct PreparedConversationLiveUpdateTests {
         install([old, second, accepted])
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .failed) }
         // A late successful callback must not overwrite canonical invalidation.
-        model.confirmSent(tempId: "accepted", record: pending, messageId: "accepted-id")
+        model.timelineStore.acceptLocalSend(tempId: "accepted", clientToken: "accepted", messageIdHex: "accepted-id")
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .failed) }
         model.applyPendingOutgoingMessage(tempId: "unknown", record: pending)
-        model.timelineStore.acceptSend(tempId: "unknown", record: pending, summary: SendSummaryFfi(
-            published: 0, messageIds: [], acceptDisposition: .completionUnknown, maintenanceDisposition: .ready))
+        model.timelineStore.markSendCompletionUnknown(tempId: "unknown")
         install([old, second, accepted])
         #expect(model.timelineStore.localSendPhase(rowID: "msg:unknown") == .completionUnknown)
         #expect(model.timelineStore.failedTransientRecord(rowId: "msg:unknown") == nil)
@@ -158,7 +157,7 @@ struct PreparedConversationLiveUpdateTests {
             mediaType: "image/jpeg", dim: nil, localData: Data([1, 2, 3]))
         model.timelineStore.mediaProjections.setPending([media], forRowId: "msg:photo")
         model.applyPendingOutgoingMessage(tempId: "photo", record: pending)
-        model.confirmSent(tempId: "photo", record: pending, messageId: "photo-id")
+        model.timelineStore.acceptLocalSend(tempId: "photo", clientToken: "photo", messageIdHex: "photo-id")
         install([old, second, accepted])
         // Locally picked bytes stay on the row until MDK mirrors the record.
         #expect(model.timelineStore.mediaProjections.pending(forRowId: "msg:photo")?.count == 1)
@@ -195,12 +194,12 @@ struct PreparedConversationLiveUpdateTests {
         #expect(model.timeline.count == 200)
         #expect(model.timeline.last?.id == "msg:incoming")
         model.applyPendingOutgoingMessage(tempId: "tail-send", record: pending)
-        model.confirmSent(tempId: "tail-send", record: pending, messageId: "tail-durable")
+        model.timelineStore.acceptLocalSend(tempId: "tail-send", clientToken: "tail-send", messageIdHex: "tail-durable")
         install(Array(fullWindow.dropFirst(2)) + [record("incoming", 200), record("tail-durable", 201)])
         #expect(model.timeline.count == 200)
         #expect(model.timeline.last?.id == "msg:tail-send")
         model.timelineStore.resetOptimisticState()
-        model.confirmSent(tempId: "unknown", record: pending, messageId: "late")
+        model.timelineStore.acceptLocalSend(tempId: "unknown", clientToken: "unknown", messageIdHex: "late")
         #expect(!model.timeline.contains { $0.id == "msg:unknown" })
         for index in 0..<TimelineStore.maximumLocalEchoes {
             model.applyPendingOutgoingMessage(tempId: "bounded-\(index)", record: pending)
@@ -210,7 +209,7 @@ struct PreparedConversationLiveUpdateTests {
         #expect(model.timelineStore.canStageOutgoingMessage)
     }
 
-    @Test func clearingConfirmedLocalEchoesRestoresObservedSendCapacity() {
+    @Test func clearingAcceptedLocalEchoesRestoresObservedSendCapacity() {
         let state = AppState.test()
         let model = ConversationViewModel(appState: state, group: group(name: "Team"))
         let store = model.timelineStore
@@ -220,7 +219,7 @@ struct PreparedConversationLiveUpdateTests {
         for index in 0..<TimelineStore.maximumLocalEchoes {
             let id = "pending-\(index)"
             model.applyPendingOutgoingMessage(tempId: id, record: pending)
-            store.confirmSent(tempId: id, record: pending, messageId: "confirmed-\(index)", published: false)
+            store.acceptLocalSend(tempId: id, clientToken: id, messageIdHex: "accepted-\(index)")
         }
         let invalidated = Mutex(false)
         let canStage = withObservationTracking {

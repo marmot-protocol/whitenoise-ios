@@ -36,10 +36,10 @@ Overlays must be minimal diffs over the mirrored row. They are cleared or pruned
 
 These are presentation work, not protocol/storage truth:
 
-- Loaded-window sort/reply ordering (`ConversationViewModel.normalizedTimeline`).
+- Local sends placed after the window's rows (`TimelineStore.orderedTimeline`); the rows themselves keep the window's order.
 - Markdown display blocks built from Rust `contentTokens`; no display-time `parseMarkdown` call.
 - `MessageMediaAttachment` display models built from mirrored media references.
-- Reaction tally folding of Rust summaries plus local optimistic add/remove overlays.
+- The window's reaction preview plus local optimistic add/remove overlays.
 - Deleted-message set union of Rust tombstones plus local optimistic tombstones.
 
 ## Source guards
