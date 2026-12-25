@@ -4663,17 +4663,23 @@ struct ConversationView: View {
     private var attachments: ComposerAttachments {
         ComposerAttachments(
             composer: composer,
-            appState: appState,
+            toasts: appState.toastState,
+            analytics: appState.productAnalytics,
+            navigation: appState.navigation,
             chat: .init(
-                accountRef: draftAccountRef,
-                groupIdHex: chat.groupIdHex,
                 takesMedia: { viewModel?.canAddMediaAttachments == true },
                 admitsAttachments: { viewModel?.composerAdmitsNewAttachments == true },
-                isOnScreen: { isConversationOnScreen }
+                isOnScreen: { isConversationOnScreen },
+                incomingFileRoute: { incomingFileRoute }
             ),
             requestFocus: requestComposerFocus,
             dismissKeyboard: dismissKeyboard
         )
+    }
+
+    private var incomingFileRoute: VisibleChatRoute? {
+        guard let draftAccountRef, draftAccountRef == appState.activeAccountRef else { return nil }
+        return VisibleChatRoute(accountRef: draftAccountRef, groupIdHex: chat.groupIdHex)
     }
 
     private func openLocationPicker() {

@@ -7,20 +7,22 @@ import UniformTypeIdentifiers
 /// from the composer's menu, paste, drop, and files shared into the app.
 @MainActor
 struct ComposerAttachments {
-    /// The chat the message is for.
+    /// The chat the message is for, read whenever it's needed.
     struct Chat {
-        /// The account and group the composer was opened for.
-        let accountRef: String?
-        let groupIdHex: String
         /// Whether its messages can carry media.
         let takesMedia: () -> Bool
         /// False while a custom emoji send owns the composer.
         let admitsAttachments: () -> Bool
         let isOnScreen: () -> Bool
+        /// Where files shared into the app wait for this chat, or nil while
+        /// another profile is active.
+        let incomingFileRoute: () -> VisibleChatRoute?
     }
 
     let composer: ConversationComposerState
-    let appState: AppState
+    let toasts: ToastState
+    let analytics: ProductAnalyticsRecorder
+    let navigation: NavigationState
     let chat: Chat
     let requestFocus: () -> Void
     let dismissKeyboard: () -> Void
@@ -29,7 +31,7 @@ struct ComposerAttachments {
         guard composer.editSession == nil else { return }
         guard canBeginSelection() else { return }
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            appState.present(.warning(L10n.string("Camera is not available on this device")))
+            toasts.present(.warning(L10n.string("Camera is not available on this device")))
             return
         }
         composer.showCameraCapture = true
@@ -44,7 +46,7 @@ struct ComposerAttachments {
     func openFileImporter() {
         guard composer.editSession == nil else { return }
         guard canBeginSelection() else { return }
-        composer.fileProductTicket = appState.productAnalytics.ticket()
+        composer.fileProductTicket = analytics.ticket()
         composer.showFileImporter = true
     }
 
@@ -83,7 +85,7 @@ struct ComposerAttachments {
             }
             guard !Task.isCancelled, takesIncomingFiles else { return }
             if let firstFailure = staging.firstFailure {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: firstFailure))
+                toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: firstFailure))
             }
             if staging.hadOverflow, remainingSlots >= staging.stagedURLs.count {
                 presentMaxAttachmentWarning()
@@ -135,36 +137,36 @@ struct ComposerAttachments {
             } catch is CancellationError {
                 return
             } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add contact"), error: error))
+                toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add contact"), error: error))
             }
         }
     }
 
     private func addCameraImage(_ image: UIImage) {
-        let timing = appState.productAnalytics.beginTiming()
+        let timing = analytics.beginTiming()
         let finishPreparing = composer.beginAttachmentPreparation()
         Task { @MainActor in
             defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
+            defer { analytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
             do {
                 let attachment = try await MediaDraftProcessor.preparedAttachment(from: image, fileName: nil)
                 if append(attachment) { outcome = .success }
             } catch is CancellationError {
                 return
             } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
+                toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
             }
         }
     }
 
     func addCameraCapture(_ capture: CameraCapture) {
-        let timing = appState.productAnalytics.beginTiming()
+        let timing = analytics.beginTiming()
         let finishPreparing = composer.beginAttachmentPreparation()
         Task { @MainActor in
             defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
+            defer { analytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
             do {
                 let attachment: MediaDraftAttachment
                 switch capture.content {
@@ -182,7 +184,7 @@ struct ComposerAttachments {
             } catch is CancellationError {
                 return
             } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
+                toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
             }
         }
     }
@@ -196,12 +198,12 @@ struct ComposerAttachments {
             presentMaxAttachmentWarning()
         }
 
-        let timing = appState.productAnalytics.beginTiming()
+        let timing = analytics.beginTiming()
         let finishPreparing = composer.beginAttachmentPreparation()
         Task { @MainActor in
             defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.libraryPrepare, since: timing, outcome: outcome) }
+            defer { analytics.recordTiming(.libraryPrepare, since: timing, outcome: outcome) }
             var prepared: [MediaDraftAttachment] = []
             for selection in selected {
                 do {
@@ -214,7 +216,7 @@ struct ComposerAttachments {
                 } catch is CancellationError {
                     return
                 } catch {
-                    appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
+                    toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
                 }
             }
             guard !prepared.isEmpty else { return }
@@ -247,13 +249,13 @@ struct ComposerAttachments {
         case .success(let urls): outcome = urls.isEmpty ? .cancelled : .success
         case .failure(let error): outcome = (error as NSError).code == NSUserCancelledError ? .cancelled : .failure
         }
-        appState.productAnalytics.record(.attachment(.picker, outcome), ticket: composer.fileProductTicket)
+        analytics.record(.attachment(.picker, outcome), ticket: composer.fileProductTicket)
         composer.fileProductTicket = nil
         switch result {
         case .success(let urls):
             addFiles(urls)
         case .failure(let error):
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
+            toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
         }
     }
 
@@ -277,7 +279,7 @@ struct ComposerAttachments {
             var skippedAudio = false
             defer {
                 if skippedAudio {
-                    appState.present(.warning(L10n.string("A message can carry one audio file, so only the first was added")))
+                    toasts.present(.warning(L10n.string("A message can carry one audio file, so only the first was added")))
                 }
             }
             for (index, url) in selected.enumerated() {
@@ -319,7 +321,7 @@ struct ComposerAttachments {
                 } catch is CancellationError {
                     return Array(selected[index...])
                 } catch {
-                    appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
+                    toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
                 }
             }
             return []
@@ -331,22 +333,17 @@ struct ComposerAttachments {
     }
 
     var acceptsIncomingFiles: Bool {
-        takesIncomingFiles && incomingFileRoute.map(appState.navigation.hasIncomingFiles(for:)) == true
-    }
-
-    private var incomingFileRoute: VisibleChatRoute? {
-        guard let accountRef = chat.accountRef, accountRef == appState.activeAccountRef else { return nil }
-        return VisibleChatRoute(accountRef: accountRef, groupIdHex: chat.groupIdHex)
+        takesIncomingFiles && chat.incomingFileRoute().map(navigation.hasIncomingFiles(for:)) == true
     }
 
     func attachIncomingFiles() {
-        guard acceptsIncomingFiles, let route = incomingFileRoute else { return }
-        let urls = appState.navigation.takeIncomingFiles(for: route)
+        guard acceptsIncomingFiles, let route = chat.incomingFileRoute() else { return }
+        let urls = navigation.takeIncomingFiles(for: route)
         guard !urls.isEmpty else { return }
         let adding = addFiles(urls, onlyWhileTakingIncomingFiles: true)
         Task {
             let unreached = await adding?.value ?? []
-            appState.navigation.returnIncomingFiles(unreached, to: route)
+            navigation.returnIncomingFiles(unreached, to: route)
             let handled = urls.filter { !unreached.contains($0) }
             await Task.detached(priority: .utility) { IncomingFileInbox.remove(handled) }.value
         }
@@ -361,7 +358,7 @@ struct ComposerAttachments {
     /// audio draft clears the composer text, which is then the message being edited.
     private func admitsPreparedAttachments() -> Bool {
         guard composer.editSession == nil else {
-            appState.present(.warning(L10n.string("Couldn't add attachment")))
+            toasts.present(.warning(L10n.string("Couldn't add attachment")))
             return false
         }
         return chat.admitsAttachments() && composer.hasSavedDraft
@@ -420,7 +417,7 @@ struct ComposerAttachments {
     /// Says why when the chat takes no media or the message is full.
     private func hasRoomForMore() -> Bool {
         guard chat.takesMedia() else {
-            appState.present(.warning(L10n.string("Media is not available in this group")))
+            toasts.present(.warning(L10n.string("Media is not available in this group")))
             return false
         }
         guard remainingSlots > 0 else {
@@ -431,13 +428,13 @@ struct ComposerAttachments {
     }
 
     private func presentBatchLimitWarning() {
-        appState.present(UserFacingError.toast(
+        toasts.present(UserFacingError.toast(
             title: L10n.string("Couldn't add attachment"),
             error: MediaFileUploadFailure.exceedsTransferLimit(attachmentCount: 2)
         ))
     }
 
     private func presentMaxAttachmentWarning() {
-        appState.present(.warning(L10n.plural("You can send up to %lld attachments at once", Int64(MediaDraftProcessor.maxAttachmentCount))))
+        toasts.present(.warning(L10n.plural("You can send up to %lld attachments at once", Int64(MediaDraftProcessor.maxAttachmentCount))))
     }
 }

@@ -7,15 +7,17 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class ComposerAttachmentsTests {
-    private let appState = AppState.test()
     private let composer = ConversationComposerState()
+    private let toasts = ToastState()
+    private let navigation = NavigationState()
     private let route = VisibleChatRoute(accountRef: "me", groupIdHex: hex("aa"))
     private let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("ComposerAttachmentsTests-\(UUID().uuidString)", isDirectory: true)
 
     init() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        appState.activeAccountRef = route.accountRef
+        // A notice then stays until the next one.
+        toasts.setVisible(false)
         composer.didRestorePersistedDraft = true
     }
 
@@ -27,9 +29,9 @@ final class ComposerAttachmentsTests {
         isOnScreen: @escaping () -> Bool = { true }
     ) -> ComposerAttachments {
         ComposerAttachments(
-            composer: composer, appState: appState,
-            chat: .init(accountRef: route.accountRef, groupIdHex: route.groupIdHex, takesMedia: takesMedia,
-                        admitsAttachments: admitsAttachments, isOnScreen: isOnScreen),
+            composer: composer, toasts: toasts, analytics: ProductAnalyticsRecorder(), navigation: navigation,
+            chat: .init(takesMedia: takesMedia, admitsAttachments: admitsAttachments, isOnScreen: isOnScreen,
+                        incomingFileRoute: { [route] in route }),
             requestFocus: {}, dismissKeyboard: {})
     }
 
@@ -50,7 +52,7 @@ final class ComposerAttachmentsTests {
     }
 
     private var names: [String] { composer.mediaDrafts.map(\.fileName) }
-    private var notice: String? { appState.toastState.activeToast?.title }
+    private var notice: String? { toasts.activeToast?.title }
 
     private func finishPreparing() async throws {
         try await eventually { composer.preparingAttachmentCount == 0 }
@@ -78,13 +80,14 @@ final class ComposerAttachmentsTests {
     }
 
     @Test func aFileThatWouldMakeTheMessageTooLargeIsLeftOut() async throws {
-        let size = MediaDraftProcessor.maxAttachmentBytes - 1_000
-        let fitting = Int(maxFileMediaCiphertextBytes()) / size
-        let large = try (0...fitting).map { try file("\($0).pdf", size: size) }
-        attachments().addFiles(large + [try file("small.txt")])
+        let almostEverything = try file("first.pdf", size: Int(maxFileMediaCiphertextBytes()) - 500)
+        composer.mediaDrafts = [MediaDraftAttachment(
+            fileName: "first.pdf", mediaType: "application/pdf",
+            data: try Data(contentsOf: almostEverything, options: .alwaysMapped), dim: nil)]
+        attachments().addFiles([try file("large.txt", size: 600), try file("small.txt")])
         try await finishPreparing()
 
-        #expect(names == (0..<fitting).map { "\($0).pdf" } + ["small.txt"])
+        #expect(names == ["first.pdf", "small.txt"])
         #expect(notice == L10n.string("Couldn't add attachment"))
     }
 
@@ -127,12 +130,15 @@ final class ComposerAttachmentsTests {
             provider: try #require(NSItemProvider(contentsOf: try file("report.pdf"))),
             classification: .supportedFile(typeIdentifier: UTType.pdf.identifier, kind: .document),
             suggestedName: "report.pdf")
-        attachments().pasteFiles([item])
-        composer.pasteFileTasks.values.forEach { $0.cancel() }
+        var isOnScreen = true
+        let attachments = attachments(isOnScreen: { isOnScreen })
+        attachments.pasteFiles([item])
+        isOnScreen = false
         try await finishPreparing()
         #expect(names.isEmpty)
 
-        attachments().pasteFiles([item])
+        isOnScreen = true
+        attachments.pasteFiles([item])
         try await finishPreparing()
         #expect(names == ["report.pdf"])
         #expect(composer.pasteFileTasks.isEmpty)
@@ -140,7 +146,7 @@ final class ComposerAttachmentsTests {
 
     @Test func filesSharedIntoTheAppWaitForTheComposer() async throws {
         let files = [try file("one.txt"), try file("two.txt")]
-        appState.navigation.returnIncomingFiles(files, to: route)
+        navigation.returnIncomingFiles(files, to: route)
         composer.didRestorePersistedDraft = false
         #expect(!attachments().acceptsIncomingFiles)
         composer.didRestorePersistedDraft = true
@@ -150,18 +156,18 @@ final class ComposerAttachmentsTests {
         attachments().attachIncomingFiles()
         try await eventually { files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) } }
         #expect(names == ["one.txt", "two.txt"])
-        #expect(!appState.navigation.hasIncomingFiles(for: route))
+        #expect(!navigation.hasIncomingFiles(for: route))
     }
 
     @Test func sharedFilesTheChatDidNotGetToAreKept() async throws {
         let files = [try file("one.txt"), try file("two.txt")]
-        appState.navigation.returnIncomingFiles(files, to: route)
+        navigation.returnIncomingFiles(files, to: route)
         // The chat leaves the screen once it has the first file.
         attachments(isOnScreen: { [composer] in composer.mediaDrafts.isEmpty }).attachIncomingFiles()
-        try await eventually { appState.navigation.hasIncomingFiles(for: route) }
+        try await eventually { navigation.hasIncomingFiles(for: route) }
 
         #expect(names == ["one.txt"])
-        #expect(appState.navigation.takeIncomingFiles(for: route) == [files[1]])
+        #expect(navigation.takeIncomingFiles(for: route) == [files[1]])
         #expect(FileManager.default.fileExists(atPath: files[1].path))
     }
 }
