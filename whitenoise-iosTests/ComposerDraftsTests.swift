@@ -94,16 +94,34 @@ struct ComposerDraftsTests {
         #expect(await savedText() == "Mine")
     }
 
-    @Test(arguments: [true, false]) func aConflictEndsWithTheChosenDraft(keepsMine: Bool) async throws {
-        try await save("Saved elsewhere")
-        composer.didRestorePersistedDraft = true
-        composer.draft = "Mine"
-        drafts.resolveConflict(keepLocal: keepsMine)
+    @Test(.marmotRuntimeConcurrencyLimit) func aConflictEndsWithTheChosenDraft() async throws {
+        try await withOwnChat { client, appState, key in
+            let store = appState.conversationDraftStore
+            let drafts = ComposerDrafts(
+                composer: composer, store: store, toasts: ToastState(), key: key, chat: { chat }, mentionDisplayName: { _ in nil })
+            await drafts.restore()
+            for keepsMine in [true, false] {
+                // Another device changes the draft while this one is typing.
+                let saved = try await client.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+                store.receiveSelection(
+                    try await client.saveMessageDraftIfRevision(
+                        accountRef: key.accountRef, revision: saved.revision,
+                        snapshot: ConversationDraftSnapshot(
+                            canonicalText: "Theirs \(keepsMine)", replyToMessageIdHex: nil, mediaAttachments: [])),
+                    accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+                composer.draft = "Mine \(keepsMine)"
+                drafts.noteChange()
+                await store.flush()
+                #expect(drafts.isConflicted)
 
-        let chosen = keepsMine ? "Mine" : "Saved elsewhere"
-        try await eventually {
-            let saved = await savedText()
-            return saved == chosen && composer.draft == chosen
+                drafts.resolveConflict(keepLocal: keepsMine)
+                let chosen = keepsMine ? "Mine true" : "Theirs false"
+                try await eventually {
+                    await store.flush()
+                    return try await client.savedDraftText(key) == chosen && composer.draft == chosen
+                }
+                #expect(!drafts.isConflicted)
+            }
         }
     }
 
@@ -114,18 +132,4 @@ struct ComposerDraftsTests {
         drafts.save()
         #expect(await savedText() == nil)
     }
-}
-
-@MainActor
-private final class ComposerChatDouble: ComposerChat {
-    var isLocallyReset = false
-    private(set) var replyTargetMessageIdHex: String?
-    private(set) var mentions: ComposerMentionDraftState?
-
-    func restoreReplyTarget(messageIdHex: String?) { replyTargetMessageIdHex = messageIdHex }
-    func restoreComposerMentionDraftState(_ state: ComposerMentionDraftState) { mentions = state }
-    func composerMentionDraftState(for draft: String) -> ComposerMentionDraftState {
-        ComposerMentionDraftState(draft: draft, selectedMentions: [])
-    }
-    func preparedComposerText(_ text: String) -> String? { text }
 }

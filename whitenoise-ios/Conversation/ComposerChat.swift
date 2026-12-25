@@ -1,4 +1,5 @@
 import Foundation
+import MarmotKit
 
 /// What the message being written shares with its chat: whom its text mentions,
 /// and the message it replies to.
@@ -12,6 +13,9 @@ protocol ComposerChat: AnyObject {
     func restoreComposerMentionDraftState(_ state: ComposerMentionDraftState)
     /// The text as it's sent, with its mentions written out.
     func preparedComposerText(_ text: String) -> String?
+    /// A sent message's text as it's edited, with its mentions by name.
+    func editingText(for message: AppMessageRecordFfi) -> String
+    func editMessage(_ message: AppMessageRecordFfi, content: String) async -> Bool
 }
 
 extension ConversationViewModel: ComposerChat {}
