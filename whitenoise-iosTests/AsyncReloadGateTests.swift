@@ -132,9 +132,10 @@ struct AsyncReloadGateTests {
         #expect(dataSource.presentedToasts.last?.message?.contains("wss://retired-b.example") == true)
         #expect(dataSource.presentedToasts.last?.message?.contains("wss://retired-a.example") == false)
 
+        // Another app can publish the list with its addresses written differently.
         let adding = RelaysViewModel()
-        adding.lists = relayLists(retired)
-        #expect(await adding.save(retired + ["wss://new.example"], using: dataSource))
+        adding.lists = relayLists(["WSS://Retired-A.Example", retired[1]])
+        #expect(await adding.save(adding.currentRelays + ["wss://new.example"], using: dataSource))
         #expect(dataSource.saveRequests.last == ["wss://new.example"])
     }
 
@@ -148,10 +149,34 @@ struct AsyncReloadGateTests {
         #expect(await !model.save(["wss://good.example", retired[0]], using: dataSource))
         #expect(model.saveError?.contains("retired-a.example") == true)
 
+        // It's in the account's other list, not in the one it is being added to.
+        model.lists = relayLists(
+            bootstrapRelays: [], nip65: ["wss://good.example", retired[0]], inbox: ["wss://good.example"])
+        #expect(await !model.save(["wss://good.example", retired[0]], to: .inbox, using: dataSource))
+
         model.lists = relayLists(retired)
         #expect(await !model.save([retired[1]], using: dataSource))
         #expect(model.saveError == L10n.string("Keep at least one relay."))
         #expect(dataSource.saveRequests.isEmpty)
+    }
+
+    /// Each confirmation replaces the one before it.
+    @Test func aQueuedDeleteStillNamesTheRelaysTheFirstOneLeftOut() async {
+        let dataSource = RelaysViewModelDataSourceStub()
+        dataSource.classify = { classify($0, retired: ["wss://retired.example"]) }
+        dataSource.saveResponses = [.suspended, .suspended]
+        let model = RelaysViewModel()
+        model.lists = relayLists(["wss://a.example", "wss://retired.example", "wss://b.example", "wss://c.example"])
+
+        model.deleteRelays(at: IndexSet(integer: 0), using: dataSource)
+        await dataSource.waitUntilSaveCallCount(1)
+        model.deleteRelays(at: IndexSet(integer: 2), using: dataSource)
+        dataSource.completeNextSave(with: relayLists(["wss://b.example", "wss://c.example"]))
+        await dataSource.waitUntilSaveCallCount(2)
+        dataSource.completeNextSave(with: relayLists(["wss://c.example"]))
+        await dataSource.waitUntilPresentedToastCount(2)
+
+        #expect(dataSource.presentedToasts.last?.message?.contains("wss://retired.example") == true)
     }
 
     private func classify(_ endpoints: [String], retired: [String]) -> [RelayEndpointClassificationFfi] {

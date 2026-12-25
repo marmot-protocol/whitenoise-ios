@@ -252,6 +252,9 @@ final class RelaysViewModel {
     private var reloadRequestedAfterSave = false
     @ObservationIgnored private var externalChangePending = false
     private var queuedRelayDeletes: [QueuedRelayDelete] = []
+    /// Unusable relays left out by the save under way and the deletes queued
+    /// behind it. Each confirmation replaces the last, so every one names them all.
+    @ObservationIgnored private var unusableRelaysRemoved: [String] = []
 
     var isSaving: Bool { actionGate.isRunning }
 
@@ -308,6 +311,7 @@ final class RelaysViewModel {
         listsStale = false
         externalChangePending = false
         queuedRelayDeletes.removeAll()
+        unusableRelaysRemoved = []
         lists = nil
         loadError = nil
         saveError = nil
@@ -952,21 +956,22 @@ final class RelaysViewModel {
 
         saveError = nil
         saveErrorTarget = nil
+        let alreadyListed = Set(self.relays(for: target))
 
         do {
             let classifications = try await dataSource.classifyRelayEndpoints(locallyNormalized)
-            let (normalized, leftOut) = try RelayEndpointPreflight.validatedRelays(
-                inputs: locallyNormalized,
-                classifications: classifications,
-                alreadyListed: Set(self.relays(for: target))
-            )
-            guard !normalized.isEmpty else { throw RelayEndpointPreflight.NoRelayLeft() }
             guard dataSource.activeAccountRef == accountRef, !listsStale else {
                 requestReloadAfterSave()
                 actionGate.end()
                 await drainDeferredReload(using: dataSource)
                 return false
             }
+            let (normalized, leftOut) = try RelayEndpointPreflight.validatedRelays(
+                inputs: locallyNormalized,
+                classifications: classifications,
+                alreadyListed: alreadyListed
+            )
+            guard !normalized.isEmpty else { throw RelayEndpointPreflight.NoRelayLeft() }
             let savedLists = try await dataSource.saveAccountRelayLists(
                 accountRef: accountRef,
                 relays: normalized,
@@ -984,11 +989,12 @@ final class RelaysViewModel {
             repairOutcome = nil
             repairNotice = nil
             Haptics.success()
-            dataSource.present(leftOut.isEmpty
+            unusableRelaysRemoved += leftOut
+            dataSource.present(unusableRelaysRemoved.isEmpty
                 ? .success(L10n.string("Relay lists updated"))
                 : .warning(L10n.string("Relay lists updated"), message: L10n.formatted(
                     "Unusable relays also removed: %@",
-                    leftOut.map(RelaySettings.editableRelayDisplay).joined(separator: ", ")
+                    unusableRelaysRemoved.map(RelaySettings.editableRelayDisplay).joined(separator: ", ")
                 )))
             // Safety net for accounts without a running worker (which don't emit RelayHealthChanged).
             // Keep actionGate held through the health refresh so any RelayHealthChanged
@@ -998,6 +1004,7 @@ final class RelaysViewModel {
             actionGate.end()
             await drainDeferredReload(using: dataSource)
             await drainQueuedRelayDeletes(using: dataSource)
+            unusableRelaysRemoved = []
             return true
         } catch {
             if let failure = error as? RelaySettingsSaveFailure,
