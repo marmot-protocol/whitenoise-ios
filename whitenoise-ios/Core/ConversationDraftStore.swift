@@ -1513,7 +1513,6 @@ final class ConversationDraftStore {
         selected: SelectedMessageDraftFfi,
         pending: PendingWrite
     ) async throws -> SelectedMessageDraftFfi {
-        let held = MessageDraftAttachmentInputs.fileBackedIDs(in: selected)
         let draftIDs = selected.draft?.mediaAttachments.map(\.id) ?? []
         // MDK keeps what a save leaves out. A composer that has the draft
         // removes what it no longer shows; one that hasn't received it
@@ -1525,7 +1524,8 @@ final class ConversationDraftStore {
                 accountRef: key.accountRef,
                 revision: selected.revision,
                 snapshot: snapshot,
-                retainedIDs: held,
+                // An id never names other bytes, so what the draft holds stays.
+                retainedIDs: Set(draftIDs),
                 removingUnnamed: removing
             )
         case .delete where pending.keepsSavedFiles && !draftIDs.isEmpty:
@@ -1533,8 +1533,7 @@ final class ConversationDraftStore {
             return try await client.saveMessageDraftIfRevision(
                 accountRef: key.accountRef,
                 revision: selected.revision,
-                snapshot: ConversationDraftSnapshot(canonicalText: "", replyToMessageIdHex: nil, mediaAttachments: []),
-                retainedIDs: held
+                snapshot: ConversationDraftSnapshot(canonicalText: "", replyToMessageIdHex: nil, mediaAttachments: [])
             )
         case .delete:
             return try await client.clearMessageDraftIfRevision(

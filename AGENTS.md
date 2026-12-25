@@ -299,12 +299,12 @@ opened it). Cancel a copy only through its `MediaFileTransferControlFfi`, never 
 cancelling the awaiting task.
 Only bytes MDK has no slot for (an outgoing draft) use the host export.
 Outgoing attachments may reach MDK's 512 MiB blob limit. Read picked files through
-`PickedMediaFile` (an unlinked, mapped clone), never into resident memory. MDK copies
-an inline draft attachment's bytes on each save, so one over `maxDraftAttachmentBytes`
-goes into the draft as a file: `ConversationDraftStore.stageLargeAttachments` has
-MDK copy it in (`stageMessageDraftAttachmentFile`, one write at a time per draft),
-and saves keep it by id (`saveMessageDraftInputsIfRevision`, `.retained`), never
-inline. Since MarmotKit 0.19.0 a save keeps every attachment it doesn't name, so
+`PickedMediaFile` (an unlinked, mapped clone), never into resident memory. A draft save
+sends only new attachments inline and keeps those the draft holds by id
+(`saveMessageDraftInputsIfRevision`, `.retained`). MDK still reads the inline ones on
+each save, so one over `maxDraftAttachmentBytes` goes into the draft as a file:
+`ConversationDraftStore.stageLargeAttachments` has MDK copy it in
+(`stageMessageDraftAttachmentFile`, one write at a time per draft). Since MarmotKit 0.19.0 a save keeps every attachment it doesn't name, so
 one the user removed from the composer is sent as `.removed`
 (`MessageDraftAttachmentInputs.inputs(removingUnnamed:)`); never list kept ids. A reopened draft reads it back in chunks into a mapped private copy. Until
 the copy lands, or if it fails, the attachment is left out of saves and its message

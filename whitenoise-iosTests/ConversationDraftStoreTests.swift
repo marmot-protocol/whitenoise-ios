@@ -694,6 +694,43 @@ struct ConversationDraftStoreBindingTests {
         }
     }
 
+    /// An id never names other bytes, so different ones here show whether a
+    /// save sent them again.
+    @Test func typingDoesNotSaveTheAttachmentsAgain() async throws {
+        try await withTestClient { client in
+            let store = ConversationDraftStore(legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let state = AppState.test(client: client, conversationDraftStore: store)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Saving a draft did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(accountRef: account.label, name: "Drafts",
+                memberRefs: [], options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0))
+                .requireCreated().groupIdHex
+            func photo(_ id: String, _ bytes: String) -> MediaDraftAttachment {
+                MediaDraftAttachment(id: id, fileName: "\(id).jpg", mediaType: "image/jpeg", data: Data(bytes.utf8), dim: nil)
+            }
+            /// The caption, then each photo's bytes, as MDK holds them after the save.
+            @MainActor func save(_ caption: String, _ photos: [MediaDraftAttachment]) async throws -> [String] {
+                store.setDraft(
+                    ConversationDraftSnapshot(canonicalText: caption, replyToMessageIdHex: nil, mediaAttachments: photos),
+                    accountRef: account.label, groupIdHex: groupIdHex)
+                await store.flush()
+                let selected = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+                let saved = try #require(try await client.hydrateSelectedDraft(accountRef: account.label, selected: selected))
+                return [saved.content] + saved.mediaAttachments.map { String(decoding: $0.plaintext, as: UTF8.self) }
+            }
+
+            #expect(try await save("a", [photo("1", "one")]) == ["a", "one"])
+            #expect(try await save("ab", [photo("1", "again")]) == ["ab", "one"])
+            // A new one still arrives, and in its place.
+            #expect(try await save("ab", [photo("2", "two"), photo("1", "again")]) == ["ab", "two", "one"])
+        }
+    }
+
     @Test func restoringDraftAttachmentsPreservesExactStoredIDsAcrossCaseAndFormat() async throws {
         let lowercaseUUID = "550e8400-e29b-41d4-a716-446655440000"
         let nonUUID = "external-attachment-1"

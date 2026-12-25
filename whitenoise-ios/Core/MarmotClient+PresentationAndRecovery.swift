@@ -84,8 +84,8 @@ extension MarmotClient {
         }.value
     }
 
-    /// Saves `snapshot`, keeping each attachment MDK holds as a file by its
-    /// id (`retainedIDs`) and leaving out large ones it doesn't hold yet. MDK
+    /// Saves `snapshot`, keeping each attachment the draft holds by its id
+    /// (`retainedIDs`) and leaving out large ones it doesn't hold yet. MDK
     /// keeps the draft's other attachments unless they're in `removing`.
     func saveMessageDraftIfRevision(accountRef: String, revision: MessageDraftRevisionFfi,
         snapshot: ConversationDraftSnapshot, retainedIDs: Set<String> = [],
