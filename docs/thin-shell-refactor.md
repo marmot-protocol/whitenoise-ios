@@ -443,7 +443,8 @@ whole chat or app state. Code moves without changing what it does.
 | Window session | `ConversationViewModel` | open, last |
 | The composer's attachments | `ConversationView` | `ComposerAttachments` |
 | Dictation and voice recording | `ConversationView` | `ComposerVoiceInput` |
-| Header, scrolling, sheets, message actions, the rest of the composer, reading aloud and transcripts | `ConversationView` | open |
+| Drafts of the message being written | `ConversationView` | `ComposerDrafts` |
+| Header, scrolling, sheets, message actions, sending, reading aloud and transcripts | `ConversationView` | open |
 | Profile removal, event routing, push defaults, sign-up and recovery | `AppState` | open |
 
 ---
