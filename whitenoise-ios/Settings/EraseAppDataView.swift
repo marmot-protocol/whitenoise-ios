@@ -58,7 +58,7 @@ struct EraseAppDataView: View {
                             Text(busy ? "Erasing…" : isRecovery ? "Retry" : "Erase").frame(maxWidth: .infinity)
                         }
                     }
-                    .wnPrimaryButtonStyle(.destructive).controlSize(.large).tint(.red)
+                    .wnPrimaryButtonStyle().controlSize(.large).tint(.red)
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                     .disabled(
                         busy

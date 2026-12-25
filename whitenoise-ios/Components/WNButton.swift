@@ -198,12 +198,10 @@ private struct WNPrimaryButtonStyle: PrimitiveButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
 
-    let emphasis: WNButton.Emphasis
-
     @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
         let button = Button(role: configuration.role, action: configuration.trigger) {
-            configuration.label.foregroundStyle(labelColor)
+            configuration.label.foregroundStyle(labelColor(for: configuration.role))
         }
         if #available(iOS 26.0, *) {
             button.buttonStyle(.glassProminent)
@@ -212,10 +210,10 @@ private struct WNPrimaryButtonStyle: PrimitiveButtonStyle {
         }
     }
 
-    private var labelColor: Color {
+    private func labelColor(for role: ButtonRole?) -> Color {
         // The system's white stays on red.
-        if emphasis == .destructive, isEnabled { return .white }
-        return WNButton.Metrics.contentColor(emphasis: emphasis, colorScheme: colorScheme, isEnabled: isEnabled)
+        if role == .destructive, isEnabled { return .white }
+        return WNButton.Metrics.contentColor(emphasis: .primary, colorScheme: colorScheme, isEnabled: isEnabled)
     }
 }
 
@@ -303,15 +301,15 @@ extension View {
         } else {
             switch emphasis {
             case .primary, .destructive:
-                wnPrimaryButtonStyle(emphasis)
+                wnPrimaryButtonStyle()
             case .secondary:
                 wnSecondaryButtonStyle()
             }
         }
     }
 
-    func wnPrimaryButtonStyle(_ emphasis: WNButton.Emphasis = .primary) -> some View {
-        buttonStyle(WNPrimaryButtonStyle(emphasis: emphasis))
+    func wnPrimaryButtonStyle() -> some View {
+        buttonStyle(WNPrimaryButtonStyle())
     }
 
     @ViewBuilder

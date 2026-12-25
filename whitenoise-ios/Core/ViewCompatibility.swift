@@ -186,7 +186,7 @@ struct FullScreenConfirmationDialog: View {
                             .font(.headline)
                             .wnButtonLabelSizing(.large)
                     }
-                    .wnPrimaryButtonStyle(.destructive)
+                    .wnPrimaryButtonStyle()
                     .wnButtonChrome(emphasis: .destructive)
                     .controlSize(.extraLarge)
                     .wnButtonSizing(.large)

@@ -100,32 +100,48 @@ struct WNButtonTests {
     }
 
     /// The system's prominent style draws a label white, also on the accent of
-    /// dark mode, which is white too.
+    /// dark mode, which is white too. White is right only on a red button.
     @MainActor
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
-    func aPlainLabelStaysLegibleInThePrimaryStyle(style: UIUserInterfaceStyle) async throws {
+    func thePrimaryStyleColorsAPlainLabelToFitItsButton(style: UIUserInterfaceStyle) async throws {
+        let plain = try await drawnLuminances(of: .init(role: nil, style: style))
+        #expect(WCAGContrast.ratio(plain.label, plain.fill) >= 4.5, "\(plain)")
+
+        let red = try await drawnLuminances(of: .init(role: .destructive, style: style))
+        #expect(red.label > red.fill, "\(red)")
+    }
+
+    private struct DrawnButton {
+        let role: ButtonRole?
+        let style: UIUserInterfaceStyle
+    }
+
+    /// With a square as its label, a button shows the label's color in the
+    /// middle and its fill around that.
+    @MainActor
+    private func drawnLuminances(of button: DrawnButton) async throws -> (label: CGFloat, fill: CGFloat) {
         let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
-        // With a square as its label, the button shows the label's color in the
-        // middle and the fill around it.
-        let button = Button {} label: { Rectangle().frame(width: 40, height: 40) }
+        let view = Button(role: button.role) {} label: { Rectangle().frame(width: 40, height: 40) }
             .wnPrimaryButtonStyle()
+            .tint(button.role == .destructive ? .red : nil)
             .frame(width: bounds.width, height: bounds.height)
             .ignoresSafeArea()
-        try await withHostedWindow(UIHostingController(rootView: button), frame: bounds, style: style) { window in
+        return try await withHostedWindow(
+            UIHostingController(rootView: view), frame: bounds, style: button.style
+        ) { window in
             let image = try #require(UIGraphicsImageRenderer(bounds: bounds).image { _ in
                 window.drawHierarchy(in: bounds, afterScreenUpdates: true)
             }.cgImage)
             func luminance(x: CGFloat) throws -> CGFloat {
-                var pixel = [UInt8](repeating: 0, count: 4)
                 let context = try #require(CGContext(
-                    data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
                 context.draw(image, in: bounds.offsetBy(dx: -x, dy: -bounds.midY))
-                let color = pixel.map { CGFloat($0) / 255 }
-                return WCAGContrast.relativeLuminance(UIColor(red: color[0], green: color[1], blue: color[2], alpha: 1))
+                let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+                return WCAGContrast.relativeLuminance(UIColor(
+                    red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[2]) / 255, alpha: 1))
             }
-            let ratio = WCAGContrast.ratio(try luminance(x: 50), try luminance(x: 25))
-            #expect(ratio >= 4.5, "label contrast \(ratio)")
+            return (label: try luminance(x: 50), fill: try luminance(x: 25))
         }
     }
 
