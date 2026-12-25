@@ -1479,7 +1479,7 @@ iOS 26 and UIKit takes over the navigation bar when a native field activates.
 - [ ] B sends a message; A and C both receive it; the sender bubble
       shows B's display name (when projected via kind:0).
 - [ ] A invites a 4th member (D); A/B/C see the roster grow plus an
-      inline "Membership changed" system row.
+      inline row that says who added D.
 - [ ] Group Details: an admin can add members using npub/hex/profile
       links, promote a member, remove admin status, and remove a member.
 - [ ] Group Details: a non-admin sees the member list but no add/manage

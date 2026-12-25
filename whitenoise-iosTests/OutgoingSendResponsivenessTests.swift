@@ -86,6 +86,7 @@ struct OutgoingSendResponsivenessTests {
         try await submission.value
         #expect(harness.statuses == [.failed])
         #expect(harness.store.failedTransientRecord(rowId: "msg:\(staged.tempId)") != nil)
+        #expect(harness.viewModel.error == nil)
     }
 
     @Test func aBlockedPublicationKeepsTheBubbleVisible() async throws {
@@ -228,6 +229,82 @@ struct OutgoingSendResponsivenessTests {
         let retried = await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)")
         #expect(retried)
         #expect(tokens == [staged.clientToken, staged.clientToken])
+    }
+
+    @Test func aSendWhoseStatusCouldNotBeReadIsSettledByALaterRead() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        var tokens: [String] = []
+        harness.marmot.sendText = { _, _, _, token in
+            tokens.append(token)
+            throw MarmotKitError.Runtime(details: "relay disconnected")
+        }
+        harness.marmot.localSendStatus = { _, _, _ in throw MarmotKitError.Runtime(details: "database is locked") }
+        let staged = try #require(harness.composer.stage(text: "unsettled"))
+        await harness.composer.submit(staged)
+        #expect(harness.statuses == [.sending])
+
+        // MDK never took it.
+        harness.marmot.localSendStatus = { _, _, _ in nil }
+        await harness.composer.settleUnknownSends()
+        #expect(harness.statuses == [.failed])
+
+        harness.marmot.sendText = { _, _, _, token in
+            tokens.append(token)
+            return accepted(hexId(25), token: token)
+        }
+        #expect(await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+        #expect(tokens == [staged.clientToken, staged.clientToken])
+    }
+
+    @Test func aSendMDKTookIsNeverMarkedNotDelivered() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        harness.marmot.sendText = { _, _, _, _ in throw MarmotKitError.Runtime(details: "relay disconnected") }
+        harness.marmot.localSendStatus = { _, _, _ in throw MarmotKitError.Runtime(details: "database is locked") }
+        let staged = try #require(harness.composer.stage(text: "taken"))
+        await harness.composer.submit(staged)
+
+        harness.marmot.localSendStatus = { _, _, _ in .queued(messageIdHex: hexId(26)) }
+        await harness.composer.settleUnknownSends()
+        // It is settled, so MDK isn't asked again.
+        harness.marmot.localSendStatus = { _, _, _ in Issue.record("asked again"); return nil }
+        await harness.composer.settleUnknownSends()
+        #expect(harness.statuses == [.sending])
+
+        harness.installWindow([harness.ownRecord(id: hexId(26), text: "taken", timelineAt: 14, delivered: true)])
+        #expect(harness.rowIDs == ["msg:\(staged.tempId)"])
+        #expect(harness.statuses == [.sent])
+    }
+
+    /// The chat's own `error` is for one that couldn't load, and is shown only
+    /// while the timeline is empty.
+    @Test func retryingOfflineSaysSoAndKeepsTheMessage() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        harness.marmot.sendText = { _, _, _, _ in throw MarmotKitError.Runtime(details: "relay disconnected") }
+        let staged = try #require(harness.composer.stage(text: "keep me"))
+        await harness.composer.submit(staged)
+        #expect(harness.viewModel.error == nil)
+
+        harness.composer.isOnline = { false }
+        let retried = await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)")
+        #expect(!retried)
+        #expect(harness.statuses == [.failed])
+        #expect(harness.appState.activeToast?.title == L10n.string("You're offline. Try again once you're connected."))
+        #expect(harness.viewModel.error == nil)
+    }
+
+    @Test func anOversizedFirstMessageLeavesAnEmptyChatEmpty() throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let staged = try #require(harness.composer.stage(text: "too long"))
+
+        harness.viewModel.settleSizeRejectedSend(staged, rejection: .text, restoredToComposer: true)
+
+        #expect(harness.rowIDs.isEmpty)
+        #expect(harness.appState.activeToast != nil)
+        #expect(harness.viewModel.error == nil)
     }
 
     @Test func retryingARejectedSendMintsAFreshClientToken() async throws {
@@ -501,6 +578,78 @@ struct OutgoingSendResponsivenessTests {
         await harness.composer.submit(staged) { submitAccepted = $0 }
 
         #expect(submitAccepted == false)
+    }
+
+    // MARK: - Reconnecting the open chat
+
+    @Test func aPhotoStillUploadingWhenTheChatReconnectsIsSent() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let uploading = TestLatch()
+        let uploaded = TestLatch()
+        harness.marmot.uploadMedia = { _, _, _, _ in
+            uploading.signal()
+            try await uploaded.wait()
+            return MediaUploadSubmissionFfi(
+                upload: MediaUploadResultFfi(attachments: [MediaUploadAttachmentResultFfi(
+                    reference: mediaReference(plaintextSha256: hexId(41)), encryptedSizeBytes: 64)], sent: nil),
+                acceptance: nil
+            )
+        }
+        var sentTokens: [String] = []
+        harness.marmot.sendDraft = { _, _, _, token in
+            sentTokens.append(token)
+            return accepted(hexId(40), token: token)
+        }
+        let photo = MediaDraftAttachment(fileName: "photo.jpg", mediaType: "image/jpeg", data: Data([1, 2, 3]), dim: nil)
+        let staged = try #require(harness.composer.stage(text: "", attachments: [photo]))
+        let send = Task {
+            await harness.composer.submit(staged, draftRevision: MessageDraftRevisionFfi(noPointer: .init()))
+        }
+        try await uploading.wait()
+
+        // What the screen does on the way back from Chat Info or the Home Screen.
+        await harness.viewModel.start()
+        uploaded.signal()
+        _ = await send.value
+
+        #expect(sentTokens == [staged.clientToken])
+        #expect(harness.rowIDs == ["msg:\(staged.tempId)"])
+    }
+
+    @Test func aFailedBubbleKeepsItsRetryWhenTheChatReconnects() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        var tokens: [String] = []
+        harness.marmot.sendText = { _, _, _, token in
+            tokens.append(token)
+            guard tokens.count > 1 else { throw MarmotKitError.Runtime(details: "relay disconnected") }
+            return accepted(hexId(42), token: token)
+        }
+        let staged = try #require(harness.composer.stage(text: "try again"))
+        await harness.composer.submit(staged)
+
+        await harness.viewModel.start()
+
+        #expect(harness.statuses == [.failed])
+        #expect(await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+        #expect(tokens == [staged.clientToken, staged.clientToken])
+    }
+
+    @Test func startingTheChatForAnotherProfileRetiresTheFirstOnesSends() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let staged = try #require(harness.composer.stage(text: "first profile"))
+
+        harness.appState.activeAccountRef = "another-account"
+        await harness.viewModel.start()
+        #expect(harness.rowIDs.isEmpty)
+
+        harness.appState.activeAccountRef = "account-ref"
+        await harness.viewModel.start()
+        // The double records an issue if this reaches the SDK.
+        await harness.composer.submit(staged)
+        #expect(harness.rowIDs.isEmpty)
     }
 }
 

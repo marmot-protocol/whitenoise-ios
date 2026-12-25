@@ -425,6 +425,10 @@ struct PresentedChatListTests {
         #expect(model.item(groupIdHex: "ended")?.avatarsHeld == true)
         #expect(model.item(groupIdHex: "direct")?.avatarsHeld == false)
         #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == false)
+        // MDK names a peer for both groups of two, but only one shows their picture.
+        #expect(model.item(groupIdHex: "direct")?.directPeerAccountIdHex == peer)
+        #expect(model.item(groupIdHex: "direct")?.avatarOwnerAccountIdHex == nil)
+        #expect(model.item(groupIdHex: "pictured")?.avatarOwnerAccountIdHex == peer)
         model.applyBlockedAccounts([peer], account: "owner")
         #expect(model.item(groupIdHex: "direct")?.avatarsHeld == true)
         #expect(model.item(groupIdHex: "pictured")?.avatarsHeld == true)

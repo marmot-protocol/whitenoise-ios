@@ -360,8 +360,6 @@ struct NewMessageScreen: View {
 /// shared with one person. It stays outside a navigation container because the
 /// sheet has no nested navigation state.
 struct ConversationChooserView: View {
-    @Environment(AppState.self) private var appState
-
     let presentation: ConversationChooserPresentation
     let onOpen: (ConversationChoice) -> Void
     let onStartNew: () -> Void
@@ -419,26 +417,12 @@ struct ConversationChooserView: View {
     }
 
     private func conversationRow(_ choice: ConversationChoice) -> some View {
-        let isNamed = choice.name != nil
-        let title = choice.name ?? L10n.string("Conversation")
-        let groupAvatarURL = ContentSanitizer.imageURL(choice.avatarUrl)
-        let pictureURL = groupAvatarURL
-            ?? (isNamed || choice.pendingConfirmation
-                ? nil
-                : appState.avatarURL(forAccountIdHex: presentation.targetAccountIdHex))
-
-        return HStack(spacing: 12) {
-            GroupAvatarBubble(
-                groupIdHex: choice.groupIdHex,
-                imageHashHex: choice.imageHashHex,
-                seed: isNamed ? choice.groupIdHex : presentation.targetAccountIdHex,
-                title: isNamed ? title : presentation.recipientName,
-                pictureURL: pictureURL
-            )
-            .frame(width: 44, height: 44)
+        HStack(spacing: 12) {
+            NativeAvatarBubble(choice.avatar, title: choice.name ?? presentation.recipientName)
+                .frame(width: 44, height: 44)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(title)
+                Text(choice.name ?? L10n.string("Conversation"))
                     .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)

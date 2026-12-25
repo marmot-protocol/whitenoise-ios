@@ -1,8 +1,8 @@
 import Foundation
 import MarmotKit
 
-/// Pure decisions for the foreground expiration sweep: which accounts and
-/// groups to visit and whether a pass may touch the runtime at all.
+/// Pure decisions for the foreground expiration sweep: which accounts to visit
+/// and whether a pass may touch the runtime at all.
 nonisolated enum MessageRetentionSweepPolicy {
 
     static let sweepIntervalNanoseconds: UInt64 = 30_000_000_000
@@ -46,20 +46,11 @@ nonisolated enum MessageRetentionSweepPolicy {
     static func sweepAccountRefs(from accounts: [AccountSummaryFfi]) -> [String] {
         accounts.filter { !$0.signedOut }.map(\.label)
     }
-
-    static func sweepGroupIds(from groups: [AppGroupRecordFfi]) -> [String] {
-        var seen = Set<String>()
-        return groups
-            .filter { $0.disappearingMessageSecs > 0 && seen.insert($0.groupIdHex).inserted }
-            .map(\.groupIdHex)
-    }
 }
 
 nonisolated enum MessageRetentionSweep {
     struct Outcome {
         var prunedGroupIds: Set<String> = []
-        var prunedMessageCount: UInt64 = 0
-        var mediaPlaintextHashes: Set<String> = []
         var requiresFullMediaPurge = false
         var hadFailure = false
     }
@@ -69,24 +60,19 @@ nonisolated enum MessageRetentionSweep {
     /// bytes; a media expiry also clears legacy host caches without scanning history.
     static func run(
         client: MarmotClient,
-        groupsByAccountRef: [String: [AppGroupRecordFfi]],
+        accountRefs: [String],
         nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000)
     ) async -> Outcome {
         var outcome = Outcome()
-        for accountRef in groupsByAccountRef.keys.sorted() {
+        for accountRef in accountRefs {
             guard !Task.isCancelled else { break }
-            guard !Task.isCancelled,
-                  let report = try? await client.sweepExpiredRetention(
-                    accountRef: accountRef,
-                    nowMs: nowMs
-                  )
+            guard let report = try? await client.sweepExpiredRetention(accountRef: accountRef, nowMs: nowMs)
             else { continue }
             for group in report.groups {
                 if group.status == .failed { outcome.hadFailure = true }
                 let ciphertextHashes = Set(group.mediaCiphertextSha256.map { $0.lowercased() })
                 if group.prunedMessages > 0 || !ciphertextHashes.isEmpty {
                     outcome.prunedGroupIds.insert(group.groupIdHex)
-                    outcome.prunedMessageCount &+= group.prunedMessages
                 }
                 if !ciphertextHashes.isEmpty { outcome.requiresFullMediaPurge = true }
             }
@@ -94,57 +80,42 @@ nonisolated enum MessageRetentionSweep {
         return outcome
     }
 
-    /// One-shot snapshot loading for background maintenance. The foreground
-    /// sweeper retains its subscriptions separately across periodic passes.
-    static func loadGroupSnapshots(
-        client: MarmotClient,
-        accountRefs: [String]
-    ) async -> [String: [AppGroupRecordFfi]] {
-        var groupsByAccountRef: [String: [AppGroupRecordFfi]] = [:]
-        for accountRef in accountRefs {
-            guard !Task.isCancelled else { break }
-            guard let subscription = try? await client.subscribeChats(
-                accountRef: accountRef,
-                includeArchived: true
-            ) else { continue }
-            groupsByAccountRef[accountRef] = await client.chatsSubscriptionSnapshot(subscription)
-        }
-        return groupsByAccountRef
-    }
-}
-
-/// Retains one live group subscription and folds its updates into the initial
-/// one-shot snapshot. `ChatsSubscription.snapshot()` is consumed exactly once;
-/// later sweep passes read this cache while the update task keeps it current.
-@MainActor
-private final class MessageRetentionGroupSubscription {
-    private var groupsById: [String: AppGroupRecordFfi]
-    private var updateTask: Task<Void, Never>?
-
-    init(subscription: ChatsSubscription, initialGroups: [AppGroupRecordFfi]) {
-        groupsById = Dictionary(
-            initialGroups.map { ($0.groupIdHex, $0) },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        updateTask = Task { [weak self, subscription] in
-            for await group in SubscriptionDriver.chats(subscription) {
-                guard !Task.isCancelled else { return }
-                self?.groupsById[group.groupIdHex] = group
+    /// The app's decrypted files are copies of attachments MDK stores. MDK
+    /// records each one it lets go of, for example because its message or chat
+    /// was deleted. By then nothing says which file it was, so all of them go,
+    /// and the others are read from MDK again. Returns false if the files are
+    /// still to be cleared.
+    @concurrent
+    static func followMediaRemovals(
+        of accounts: [AccountSummaryFfi],
+        purge: Bool = false,
+        cachesDirectory: URL,
+        read: @Sendable (_ accountRef: String, _ cursor: String?) async throws -> AttachmentBodyRemovalPageFfi
+    ) async -> Bool {
+        let known = MessageMediaCache.removalCursors(cachesDirectory: cachesDirectory)
+        // Only what this pass has read is saved. A profile that is gone can't
+        // come back that way, and one that couldn't be read starts over.
+        var reached: [String: String] = [:]
+        var purge = purge
+        for account in accounts where !account.signedOut {
+            var cursor = known[account.accountIdHex]
+            var hasMore = true
+            while hasMore, !Task.isCancelled, let page = try? await read(account.label, cursor) {
+                purge = purge || page.resetRequired || !page.removals.isEmpty
+                cursor = page.nextCursor
+                reached[account.accountIdHex] = cursor
+                hasMore = page.hasMore
             }
         }
-    }
-
-    deinit {
-        updateTask?.cancel()
-    }
-
-    var groups: [AppGroupRecordFfi] {
-        Array(groupsById.values)
-    }
-
-    func cancel() {
-        updateTask?.cancel()
-        updateTask = nil
+        guard !Task.isCancelled else { return !purge }
+        if purge {
+            guard MessageMediaCache.purgeAllDecryptedMedia(cachesDirectory: cachesDirectory) else { return false }
+        } else if reached == known {
+            return true
+        }
+        guard !Task.isCancelled else { return true }
+        MessageMediaCache.saveRemovalCursors(reached, cachesDirectory: cachesDirectory)
+        return true
     }
 }
 
@@ -158,17 +129,31 @@ final class MessageRetentionSweeper {
     typealias Sleep = @MainActor (_ nanoseconds: UInt64) async throws -> Void
     /// The production interval wait.
     nonisolated static let taskSleep: Sleep = { try await Task.sleep(nanoseconds: $0) }
+    /// Reads a page of MDK's record of removed attachments.
+    typealias ReadMediaRemovals = @Sendable (
+        _ client: MarmotClient, _ accountRef: String, _ cursor: String?
+    ) async throws -> AttachmentBodyRemovalPageFfi
+    nonisolated static let liveMediaRemovals: ReadMediaRemovals = {
+        try await $0.attachmentRemovals(accountRef: $1, cursor: $2)
+    }
 
     private var sweepTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Error>?
-    private var groupSubscriptionsByAccountRef: [String: MessageRetentionGroupSubscription] = [:]
-    private var pendingMediaPlaintextHashes: Set<String> = []
+    private var wakeRequested = false
     private var pendingFullMediaPurge = false
     private weak var appState: AppState?
     private let sleep: Sleep
+    private let cachesDirectory: URL?
+    private let readMediaRemovals: ReadMediaRemovals
 
-    init(sleep: @escaping Sleep = MessageRetentionSweeper.taskSleep) {
+    init(
+        sleep: @escaping Sleep = MessageRetentionSweeper.taskSleep,
+        cachesDirectory: URL? = MessageMediaCache.defaultCachesDirectory,
+        readMediaRemovals: @escaping ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals
+    ) {
         self.sleep = sleep
+        self.cachesDirectory = cachesDirectory
+        self.readMediaRemovals = readMediaRemovals
     }
 
     deinit {
@@ -179,12 +164,12 @@ final class MessageRetentionSweeper {
         self.appState = appState
         guard appState.phase == .ready else { return }
         let previousTask = sweepTask
+        // Its sleep is a task of its own, so cancelling the loop doesn't end it.
+        sleepTask?.cancel()
         previousTask?.cancel()
-        cancelGroupSubscriptions()
         sweepTask = Task { [weak self] in
             // Drain the prior loop so two passes can never overlap.
             await previousTask?.value
-            self?.cancelGroupSubscriptions()
             await self?.runSweepLoop()
         }
     }
@@ -193,7 +178,6 @@ final class MessageRetentionSweeper {
         sleepTask?.cancel()
         sleepTask = nil
         sweepTask?.cancel()
-        cancelGroupSubscriptions()
     }
 
     func cancel() async {
@@ -202,24 +186,24 @@ final class MessageRetentionSweeper {
         let task = sweepTask
         sweepTask = nil
         task?.cancel()
-        cancelGroupSubscriptions()
         await task?.value
-        if sweepTask == nil {
-            cancelGroupSubscriptions()
-        }
     }
 
     /// Wakes a sleeping sweeper immediately so it re-queries
     /// `nextRetentionSweepDue` after a send, sync, retention change, read mark,
-    /// or block-list change that may have introduced an earlier deadline.
+    /// or block-list change that may have introduced an earlier deadline, and
+    /// clears the media of a deleted message. During a pass it asks for another.
     func reschedule() {
+        wakeRequested = true
         sleepTask?.cancel()
     }
 
     private func runSweepLoop() async {
         while !Task.isCancelled {
+            wakeRequested = false
             let wakeDelay = await sweepOnce()
             guard !Task.isCancelled else { return }
+            if wakeRequested { continue }
             let waiter = Task { [sleep] in
                 try await sleep(wakeDelay)
             }
@@ -245,36 +229,16 @@ final class MessageRetentionSweeper {
               ),
               let client = try? appState.currentMarmotClient()
         else { return MessageRetentionSweepPolicy.sweepIntervalNanoseconds }
-        if pendingFullMediaPurge {
-            if await MessageMediaCache.purgeAllDecryptedMedia() {
-                pendingFullMediaPurge = false
-                pendingMediaPlaintextHashes.removeAll()
-            }
-        } else if !pendingMediaPlaintextHashes.isEmpty,
-                  await MessageMediaCache.removeCachedData(
-                    forPlaintextHashes: pendingMediaPlaintextHashes
-                  ) {
-            pendingMediaPlaintextHashes.removeAll()
-        }
         let accountRefs = MessageRetentionSweepPolicy.sweepAccountRefs(from: appState.accounts)
         guard !accountRefs.isEmpty else { return MessageRetentionSweepPolicy.idlePollIntervalNanoseconds }
-        let groupsByAccountRef = await groupSnapshots(client: client, accountRefs: accountRefs)
-        let outcome = await MessageRetentionSweep.run(
-            client: client,
-            groupsByAccountRef: groupsByAccountRef
-        )
-        if outcome.requiresFullMediaPurge {
-            if await MessageMediaCache.purgeAllDecryptedMedia() {
-                pendingFullMediaPurge = false
-                pendingMediaPlaintextHashes.removeAll()
-            } else {
-                pendingFullMediaPurge = true
-            }
-        } else if !outcome.mediaPlaintextHashes.isEmpty,
-                  !(await MessageMediaCache.removeCachedData(
-                    forPlaintextHashes: outcome.mediaPlaintextHashes
-                  )) {
-            pendingMediaPlaintextHashes.formUnion(outcome.mediaPlaintextHashes)
+        let outcome = await MessageRetentionSweep.run(client: client, accountRefs: accountRefs)
+        if let cachesDirectory {
+            pendingFullMediaPurge = await !MessageRetentionSweep.followMediaRemovals(
+                of: appState.accounts,
+                purge: pendingFullMediaPurge || outcome.requiresFullMediaPurge,
+                cachesDirectory: cachesDirectory,
+                read: { [readMediaRemovals] in try await readMediaRemovals(client, $0, $1) }
+            )
         }
         if !Task.isCancelled, !outcome.prunedGroupIds.isEmpty {
             appState.noteRetentionSweepCompleted(prunedGroupIds: outcome.prunedGroupIds)
@@ -305,49 +269,5 @@ final class MessageRetentionSweeper {
             hadFailure: hadFailure,
             nowMs: nowMs
         )
-    }
-
-    private func groupSnapshots(
-        client: MarmotClient,
-        accountRefs: [String]
-    ) async -> [String: [AppGroupRecordFfi]] {
-        let currentAccounts = Set(accountRefs)
-        let removedAccountRefs = groupSubscriptionsByAccountRef.keys.filter {
-            !currentAccounts.contains($0)
-        }
-        for accountRef in removedAccountRefs {
-            groupSubscriptionsByAccountRef.removeValue(forKey: accountRef)?.cancel()
-        }
-
-        var groupsByAccountRef: [String: [AppGroupRecordFfi]] = [:]
-        for accountRef in accountRefs {
-            guard !Task.isCancelled else { break }
-            let state: MessageRetentionGroupSubscription
-            if let existing = groupSubscriptionsByAccountRef[accountRef] {
-                state = existing
-            } else {
-                guard let created = try? await client.subscribeChats(
-                    accountRef: accountRef,
-                    includeArchived: true
-                ) else { continue }
-                let initialGroups = await client.chatsSubscriptionSnapshot(created)
-                guard !Task.isCancelled else { break }
-                let createdState = MessageRetentionGroupSubscription(
-                    subscription: created,
-                    initialGroups: initialGroups
-                )
-                groupSubscriptionsByAccountRef[accountRef] = createdState
-                state = createdState
-            }
-            groupsByAccountRef[accountRef] = state.groups
-        }
-        return groupsByAccountRef
-    }
-
-    private func cancelGroupSubscriptions() {
-        for state in groupSubscriptionsByAccountRef.values {
-            state.cancel()
-        }
-        groupSubscriptionsByAccountRef.removeAll()
     }
 }

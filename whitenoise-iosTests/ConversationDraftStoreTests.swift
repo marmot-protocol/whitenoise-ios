@@ -694,6 +694,43 @@ struct ConversationDraftStoreBindingTests {
         }
     }
 
+    /// An id never names other bytes, so different ones here show whether a
+    /// save sent them again.
+    @Test func typingDoesNotSaveTheAttachmentsAgain() async throws {
+        try await withTestClient { client in
+            let store = ConversationDraftStore(legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let state = AppState.test(client: client, conversationDraftStore: store)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Saving a draft did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(accountRef: account.label, name: "Drafts",
+                memberRefs: [], options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0))
+                .requireCreated().groupIdHex
+            func photo(_ id: String, _ bytes: String) -> MediaDraftAttachment {
+                MediaDraftAttachment(id: id, fileName: "\(id).jpg", mediaType: "image/jpeg", data: Data(bytes.utf8), dim: nil)
+            }
+            /// The caption, then each photo's bytes, as MDK holds them after the save.
+            @MainActor func save(_ caption: String, _ photos: [MediaDraftAttachment]) async throws -> [String] {
+                store.setDraft(
+                    ConversationDraftSnapshot(canonicalText: caption, replyToMessageIdHex: nil, mediaAttachments: photos),
+                    accountRef: account.label, groupIdHex: groupIdHex)
+                await store.flush()
+                let selected = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+                let saved = try #require(try await client.hydrateSelectedDraft(accountRef: account.label, selected: selected))
+                return [saved.content] + saved.mediaAttachments.map { String(decoding: $0.plaintext, as: UTF8.self) }
+            }
+
+            #expect(try await save("a", [photo("1", "one")]) == ["a", "one"])
+            #expect(try await save("ab", [photo("1", "again")]) == ["ab", "one"])
+            // A new one still arrives, and in its place.
+            #expect(try await save("ab", [photo("2", "two"), photo("1", "again")]) == ["ab", "two", "one"])
+        }
+    }
+
     @Test func restoringDraftAttachmentsPreservesExactStoredIDsAcrossCaseAndFormat() async throws {
         let lowercaseUUID = "550e8400-e29b-41d4-a716-446655440000"
         let nonUUID = "external-attachment-1"
@@ -752,6 +789,11 @@ struct ConversationDraftStoreBindingTests {
                 }
                 return try await ComposerMarmotCalls.live.sendDraft(appState, accountRef, revision, attachments, token)
             }
+            var statusIsUnreadable = false
+            calls.localSendStatus = { appState, accountRef, groupIdHex, token in
+                if statusIsUnreadable { throw MarmotKitError.Runtime(details: "database is locked") }
+                return try await ComposerMarmotCalls.live.localSendStatus(appState, accountRef, groupIdHex, token)
+            }
             let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
             let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
             composer.canSendMessages = { true }
@@ -770,6 +812,23 @@ struct ConversationDraftStoreBindingTests {
 
             failDraftSend = false
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
+
+            // The same if MDK couldn't say at first whether it took the send.
+            // Other text: MDK refuses the same message twice in one second.
+            failDraftSend = true
+            statusIsUnreadable = true
+            let unsettledDraft = ConversationDraftSnapshot(canonicalText: "retry this one too", replyToMessageIdHex: nil, mediaAttachments: [])
+            let unsettledRevision = try await store.prepareSend(unsettledDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            let unsettled = try #require(composer.stage(text: "retry this one too"))
+            await composer.submit(unsettled, draftRevision: unsettledRevision) { accepted in
+                await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+            }
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(unsettled.tempId)") == nil)
+            statusIsUnreadable = false
+            await composer.settleUnknownSends()
+            failDraftSend = false
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(unsettled.tempId)"))
             #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
 
             // Newer revision with identical text: after "OK" fails, the user composes and saves
@@ -839,8 +898,7 @@ struct ConversationDraftStoreBindingTests {
                     converge: { client, accountRef, groupIdHex in
                         try await client.retryGroupConvergence(accountRef: accountRef, groupIdHex: groupIdHex)
                     },
-                    sleep: { _ in },
-                    refresh: { _ in }
+                    sleep: { _ in }
                 ),
                 composerMarmotCalls: calls
             )
@@ -950,14 +1008,12 @@ struct ConversationDraftStoreBindingTests {
                 return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("aa"))
             }
 
-            var lastError: String?
             let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
             let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
             composer.canSendMessages = { true }
             composer.canSendMediaAttachments = { true }
             composer.isOnline = { true }
             composer.currentGroupEpoch = { 0 }
-            composer.onError = { lastError = $0 }
 
             let album = ConversationDraftSnapshot(canonicalText: "two photos", replyToMessageIdHex: nil, mediaAttachments: [photoA, photoB])
             let revision = try await store.prepareSend(album, accountRef: account.label, groupIdHex: groupIdHex)
@@ -981,9 +1037,8 @@ struct ConversationDraftStoreBindingTests {
 
             // After MediaReferenceStaleEpoch, the next retry must re-upload fresh references instead of reusing stale ones.
             draftSendError = nil
-            lastError = nil
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
-            #expect(lastError == nil)
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(staged.tempId)") == nil)
             #expect(uploadCalls == 2)
             #expect(draftTokens == [staged.clientToken, staged.clientToken, staged.clientToken])
         }
@@ -1307,76 +1362,5 @@ struct ConversationDraftStoreBindingTests {
 
     private func textSnapshot(_ text: String) -> ConversationDraftSnapshot {
         ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: [])
-    }
-}
-
-@MainActor
-private final class DraftPersistenceProbe: ConversationDraftPersistence {
-    private var drafts: [ConversationDraftKey: MessageDraftFfi] = [:]
-    private(set) var summaryLoadCount = 0
-    private(set) var persistCount = 0
-    var beforePersist: (() async -> Void)?
-    var loadError: Error?
-    private(set) var deleteCount = 0
-    private var clock: Int64 = 0
-
-    func loadMessageDraftSummaries(accountRef: String) async throws -> [MessageDraftSummaryFfi] {
-        summaryLoadCount += 1
-        return drafts.compactMap { key, draft in
-            guard key.accountRef == accountRef else { return nil }
-            return MessageDraftSummaryFfi(
-                groupIdHex: draft.groupIdHex,
-                content: draft.content,
-                replyToMessageIdHex: draft.replyToMessageIdHex,
-                mediaAttachments: draft.mediaAttachments.map {
-                    MessageDraftAttachmentSummaryFfi(
-                        id: $0.id,
-                        fileName: $0.fileName,
-                        mediaType: $0.mediaType,
-                        plaintextSize: UInt64($0.plaintext.count)
-                    )
-                },
-                createdAtMs: draft.createdAtMs,
-                updatedAtMs: draft.updatedAtMs
-            )
-        }
-    }
-
-    func loadMessageDraft(
-        accountRef: String,
-        groupIdHex: String
-    ) async throws -> MessageDraftFfi? {
-        if let loadError { throw loadError }
-        return draft(accountRef: accountRef, groupIdHex: groupIdHex)
-    }
-
-    func persistMessageDraft(
-        accountRef: String,
-        groupIdHex: String,
-        snapshot: ConversationDraftSnapshot
-    ) async throws -> MessageDraftFfi {
-        persistCount += 1
-        await beforePersist?()
-        clock += 1
-        let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
-        let saved = MessageDraftFfi(
-            groupIdHex: groupIdHex,
-            content: snapshot.canonicalText,
-            replyToMessageIdHex: snapshot.replyToMessageIdHex,
-            mediaAttachments: snapshot.mediaAttachments.map(\.messageDraftAttachment),
-            createdAtMs: drafts[key]?.createdAtMs ?? clock,
-            updatedAtMs: clock
-        )
-        drafts[key] = saved
-        return saved
-    }
-
-    func deletePersistedMessageDraft(accountRef: String, groupIdHex: String) async throws {
-        deleteCount += 1
-        drafts[ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)] = nil
-    }
-
-    func draft(accountRef: String, groupIdHex: String) -> MessageDraftFfi? {
-        drafts[ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)]
     }
 }

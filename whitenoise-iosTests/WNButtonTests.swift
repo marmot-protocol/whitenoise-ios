@@ -99,6 +99,52 @@ struct WNButtonTests {
         #expect(ratio >= 4.5, "primary glyph contrast \(ratio) in \(scheme)")
     }
 
+    /// The system's prominent style draws a label white, also on the accent of
+    /// dark mode, which is white too. White is right only on a red button.
+    @MainActor
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func thePrimaryStyleColorsAPlainLabelToFitItsButton(style: UIUserInterfaceStyle) async throws {
+        let plain = try await drawnLuminances(of: .init(role: nil, style: style))
+        #expect(WCAGContrast.ratio(plain.label, plain.fill) >= 4.5, "\(plain)")
+
+        let red = try await drawnLuminances(of: .init(role: .destructive, style: style))
+        #expect(red.label > red.fill, "\(red)")
+    }
+
+    private struct DrawnButton {
+        let role: ButtonRole?
+        let style: UIUserInterfaceStyle
+    }
+
+    /// With a square as its label, a button shows the label's color in the
+    /// middle and its fill around that.
+    @MainActor
+    private func drawnLuminances(of button: DrawnButton) async throws -> (label: CGFloat, fill: CGFloat) {
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let view = Button(role: button.role) {} label: { Rectangle().frame(width: 40, height: 40) }
+            .wnPrimaryButtonStyle()
+            .tint(button.role == .destructive ? .red : nil)
+            .frame(width: bounds.width, height: bounds.height)
+            .ignoresSafeArea()
+        return try await withHostedWindow(
+            UIHostingController(rootView: view), frame: bounds, style: button.style
+        ) { window in
+            let image = try #require(UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }.cgImage)
+            func luminance(x: CGFloat) throws -> CGFloat {
+                let context = try #require(CGContext(
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: bounds.offsetBy(dx: -x, dy: -bounds.midY))
+                let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+                return WCAGContrast.relativeLuminance(UIColor(
+                    red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[2]) / 255, alpha: 1))
+            }
+            return (label: try luminance(x: 50), fill: try luminance(x: 25))
+        }
+    }
+
     /// The asset-catalog AccentColor is the only place the catalog is tied to
     /// the code accent.
     @MainActor

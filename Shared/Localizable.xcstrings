@@ -594,6 +594,996 @@
         }
       }
     },
+    "Hide on This Device" : {
+      "comment" : "Button to dismiss the compromise warning on this device only.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Gerät ausblenden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar en este dispositivo"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Piilota tällä laitteella"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer sur cet appareil"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nascondi su questo dispositivo"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar neste dispositivo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрыть на этом устройстве"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu Cihazda Gizle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上隐藏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上隱藏"
+          }
+        }
+      }
+    },
+    "Hides this warning on this device only. It doesn’t remove a device, reject a sign-in, or change your key." : {
+      "comment" : "Footer explaining what Hide on This Device does.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blendet diese Warnung nur auf diesem Gerät aus. Dadurch wird kein Gerät entfernt, keine Anmeldung abgelehnt und dein Schlüssel nicht geändert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oculta este aviso solo en este dispositivo. No elimina ningún dispositivo, no rechaza un inicio de sesión ni cambia tu clave."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Piilottaa tämän varoituksen vain tältä laitteelta. Se ei poista laitetta, hylkää kirjautumista eikä vaihda avaintasi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masque cet avertissement uniquement sur cet appareil. Cela ne supprime aucun appareil, ne refuse aucune connexion et ne change pas votre clé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nasconde questo avviso solo su questo dispositivo. Non rimuove alcun dispositivo, non rifiuta un accesso e non cambia la tua chiave."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oculta este aviso apenas neste dispositivo. Isso não remove um dispositivo, não recusa um acesso nem altera sua chave."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрывает это предупреждение только на этом устройстве. Оно не удаляет устройства, не отклоняет вход и не меняет ваш ключ."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu uyarıyı yalnızca bu cihazda gizler. Bir cihazı kaldırmaz, oturum açmayı reddetmez veya anahtarınızı değiştirmez."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅在此设备上隐藏此警告。它不会移除设备、拒绝登录或更改你的密钥。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅在此裝置上隱藏此警告。它不會移除裝置、拒絕登入或變更你的金鑰。"
+          }
+        }
+      }
+    },
+    "It’s removed from your devices and from every chat it can be removed from, and stops getting messages in those chats. A chat admin can remove it from any chat that still includes it. If this device was lost or stolen, whoever has it may still have your key. To use it again, sign in on it and link it anew." : {
+      "comment" : "Confirmation alert message when removing a linked device.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es wird aus deinen Geräten und aus jedem Chat entfernt, aus dem es entfernt werden kann, und erhält in diesen Chats keine Nachrichten mehr. Ein Chat-Admin kann es aus allen übrigen Chats entfernen. Falls dieses Gerät verloren ging oder gestohlen wurde, hat die Person, die es besitzt, möglicherweise noch deinen Schlüssel. Um es wieder zu nutzen, melde dich darauf an und verknüpfe es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se eliminará de tus dispositivos y de cada chat del que pueda eliminarse, y dejará de recibir mensajes en esos chats. Un administrador del chat puede eliminarlo de cualquier chat en el que siga estando. Si perdiste o te robaron este dispositivo, quien lo tenga podría seguir teniendo tu clave. Para volver a usarlo, inicia sesión en él y vincúlalo de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se poistetaan laitteistasi ja jokaisesta keskustelusta, josta se voidaan poistaa, eikä se enää saa viestejä niissä keskusteluissa. Keskustelun ylläpitäjä voi poistaa sen keskusteluista, joissa se vielä on. Jos tämä laite katosi tai varastettiin, sen haltijalla voi yhä olla avaimesi. Käyttääksesi sitä uudelleen kirjaudu sillä sisään ja linkitä se uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il est supprimé de vos appareils et de chaque discussion dont il peut être retiré, et ne reçoit plus de messages dans ces discussions. Un administrateur peut le retirer des discussions qui l’incluent encore. Si cet appareil a été perdu ou volé, la personne qui le détient possède peut-être encore votre clé. Pour le réutiliser, reconnectez-vous dessus et associez-le à nouveau."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viene rimosso dai tuoi dispositivi e da ogni chat da cui può essere rimosso, e smette di ricevere messaggi in quelle chat. Un amministratore può rimuoverlo dalle chat che lo includono ancora. Se questo dispositivo è stato smarrito o rubato, chi lo possiede potrebbe avere ancora la tua chiave. Per usarlo di nuovo, accedi su di esso e collegalo nuovamente."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele é removido dos seus dispositivos e de todas as conversas de onde puder ser removido, deixando de receber mensagens nessas conversas. Um administrador pode removê-lo de qualquer conversa em que ainda esteja. Se este dispositivo foi perdido ou roubado, quem está com ele ainda pode ter sua chave. Para usá-lo novamente, entre nele e vincule-o de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оно будет удалено из списка ваших устройств и из всех чатов, откуда его можно удалить, и перестанет получать там сообщения. Администратор чата может удалить его из оставшихся чатов. Если это устройство было потеряно или украдено, у того, кто им владеет, всё ещё может быть ваш ключ. Чтобы использовать его снова, войдите на нём и привяжите заново."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazlarınızdan ve çıkarılabileceği tüm sohbetlerden kaldırılır ve bu sohbetlerde artık mesaj almaz. Bir sohbet yöneticisi hâlâ bulunduğu sohbetlerden onu çıkarabilir. Bu cihaz kaybolduysa veya çalındıysa, elinde bulunduran kişi anahtarınıza hâlâ sahip olabilir. Yeniden kullanmak için cihazda oturum açıp tekrar bağlayın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备将从你的设备列表以及所有可移除它的聊天中移除，并不再接收这些聊天的消息。聊天管理员可以从仍包含它的聊天中将其移除。如果此设备丢失或被盗，持有者可能仍拥有你的密钥。如需再次使用，请在该设备上登录并重新关联。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "該裝置將從你的裝置列表以及所有可移除它的聊天中移除，並不再接收這些聊天的訊息。聊天管理員可以從仍包含它的聊天中將其移除。如果此裝置遺失或遭竊，持有者可能仍擁有你的金鑰。若要再次使用，請在該裝置上登入並重新連結。"
+          }
+        }
+      }
+    },
+    "New sign-in to review" : {
+      "comment" : "Title for a single unrecognized sign-in alert banner or notification.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Anmeldung prüfen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuevo inicio de sesión por revisar"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uusi kirjautuminen tarkistettavana"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nouvelle connexion à vérifier"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuovo accesso da verificare"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Novo acesso para revisar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новый вход для проверки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İncelenecek yeni oturum açma"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有新的登录需要检查"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有新的登入需要檢查"
+          }
+        }
+      }
+    },
+    "Open White Noise to see what happened and what to do." : {
+      "comment" : "Neutral notification body for a key-compromise warning.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne White Noise, um zu sehen, was passiert ist und was zu tun ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre White Noise para ver qué ocurrió y qué hacer."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avaa White Noise nähdäksesi, mitä tapahtui ja mitä tehdä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrez White Noise pour voir ce qui s’est passé et quoi faire."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri White Noise per vedere cos’è successo e cosa fare."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abra o White Noise para ver o que aconteceu e o que fazer."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откройте White Noise, чтобы узнать, что произошло и что делать."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne olduğunu ve ne yapmanız gerektiğini görmek için White Noise’u açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 White Noise 查看发生了什么以及如何处理。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟 White Noise 查看發生了什麼以及如何處理。"
+          }
+        }
+      }
+    },
+    "Review Devices" : {
+      "comment" : "Primary action in compromise warning sheet to open Devices.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geräte prüfen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisar dispositivos"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarkista laitteet"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifier les appareils"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controlla dispositivi"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisar dispositivos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверить устройства"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihazları İncele"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查设备"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檢查裝置"
+          }
+        }
+      }
+    },
+    "Says it’s: %@" : {
+      "comment" : "Frames a sign-in's untrusted self-reported client name as a claim.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gibt sich aus als: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dice ser: %@"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Väittää olevansa: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se présente comme : %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dichiara di essere: %@"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diz ser: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Называет себя: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kendini şöyle tanıtıyor: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自称：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自稱：%@"
+          }
+        }
+      }
+    },
+    "Security check needed" : {
+      "comment" : "Neutral notification title and lock-screen placeholder for a key-compromise warning.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sicherheitsprüfung erforderlich"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisión de seguridad necesaria"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turvatarkistus tarvitaan"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérification de sécurité nécessaire"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controllo di sicurezza necessario"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verificação de segurança necessária"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Требуется проверка безопасности"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Güvenlik kontrolü gerekli"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要进行安全检查"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要進行安全檢查"
+          }
+        }
+      }
+    },
+    "Security Warning" : {
+      "comment" : "Navigation title of the compromise warning sheet.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sicherheitswarnung"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aviso de seguridad"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turvavaroitus"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avertissement de sécurité"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avviso di sicurezza"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aviso de segurança"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Предупреждение безопасности"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Güvenlik Uyarısı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全警告"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全警告"
+          }
+        }
+      }
+    },
+    "Security warning" : {
+      "comment" : "Accessibility label for the compromise warning badge on Settings → Devices.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sicherheitswarnung"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aviso de seguridad"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turvavaroitus"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avertissement de sécurité"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avviso di sicurezza"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aviso de segurança"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Предупреждение безопасности"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Güvenlik uyarısı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全警告"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全警告"
+          }
+        }
+      }
+    },
+    "Sign-in to review" : {
+      "comment" : "Generic lock-screen placeholder and badge accessibility label for an unrecognized sign-in.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anmeldung prüfen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicio de sesión por revisar"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kirjautuminen tarkistettavana"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connexion à vérifier"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accesso da verificare"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acesso para revisar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вход для проверки"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İncelenecek oturum açma"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录待检查"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登入待檢查"
+          }
+        }
+      }
+    },
+    "What to do" : {
+      "comment" : "Section heading for compromise warning recovery steps.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Was du tun solltest"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qué hacer"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mitä tehdä"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Marche à suivre"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cosa fare"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que fazer"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Что делать"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne yapmalısınız"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应对步骤"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "因應步驟"
+          }
+        }
+      }
+    },
+    "Your key can sign in anywhere and can’t be changed or cancelled. White Noise keeps unknown devices out of your linked devices, but it can’t lock them out." : {
+      "comment" : "Compromise warning explainer stating key limitations honestly without claiming the account is secured or blocked.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit deinem Schlüssel kann man sich überall anmelden, und er kann weder geändert noch widerrufen werden. White Noise hält unbekannte Geräte aus deinen verknüpften Geräten fern, kann sie aber nicht aussperren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu clave puede iniciar sesión en cualquier lugar y no se puede cambiar ni cancelar. White Noise mantiene los dispositivos desconocidos fuera de tus dispositivos vinculados, pero no puede expulsarlos."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avaimellasi voi kirjautua minne tahansa, eikä sitä voi vaihtaa tai peruuttaa. White Noise pitää tuntemattomat laitteet poissa linkitetyistä laitteistasi, mutta ei voi sulkea niitä ulos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre clé peut se connecter n’importe où et ne peut être ni modifiée ni annulée. White Noise tient les appareils inconnus à l’écart de vos appareils associés, mais ne peut pas les empêcher de se connecter."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La tua chiave può accedere ovunque e non può essere cambiata o annullata. White Noise tiene i dispositivi sconosciuti fuori dai tuoi dispositivi collegati, ma non può impedirne l’accesso."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sua chave pode entrar em qualquer lugar e não pode ser alterada ou cancelada. O White Noise mantém dispositivos desconhecidos fora dos seus dispositivos vinculados, mas não pode impedi-los de entrar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "С вашим ключом можно войти где угодно, и его нельзя изменить или отозвать. White Noise не добавляет неизвестные устройства в список связанных, но не может закрыть им доступ."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anahtarınız her yerde oturum açabilir ve değiştirilemez ya da iptal edilemez. White Noise bilinmeyen cihazları bağlı cihazlarınızın dışında tutar ancak erişimlerini kesemez."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的密钥可以在任何地方登录，且无法更改或撤销。White Noise 会将未知设备排除在你的已关联设备之外，但无法阻止其登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的金鑰可以在任何地方登入，且無法變更或撤銷。White Noise 會將未知裝置排除在你的已連結裝置之外，但無法阻止其登入。"
+          }
+        }
+      }
+    },
+    "“%@” can’t show new messages. Open the chat and tap Retry." : {
+      "comment" : "Toast message under 'A chat needs a repair', with the chat's name. Retry is the button label in that chat's banner.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ kann keine neuen Nachrichten anzeigen. Öffne den Chat und tippe auf „Erneut versuchen“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” no puede mostrar mensajes nuevos. Abre el chat y toca Reintentar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "”%@” ei voi näyttää uusia viestejä. Avaa keskustelu ja napauta Yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %@ » ne peut pas afficher les nouveaux messages. Ouvrez la discussion et touchez Réessayer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” non può mostrare i nuovi messaggi. Apri la chat e tocca Riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” não consegue mostrar novas mensagens. Abra o chat e toque em Tentar novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» не может показать новые сообщения. Откройте чат и нажмите «Повторить»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” yeni mesajları gösteremiyor. Sohbeti açın ve Yeniden dene’ye dokunun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”无法显示新消息。请打开该聊天并点按“重试”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」無法顯示新訊息。請打開該聊天並點一下「重試」。"
+          }
+        }
+      }
+    },
+    "A chat needs a repair" : {
+      "comment" : "Toast title when this device couldn't load one of the user's chats.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Chat muss repariert werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un chat necesita una reparación"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelu on korjattava"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une discussion doit être réparée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una chat deve essere riparata"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um chat precisa de reparo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чат нужно восстановить"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir sohbetin onarılması gerekiyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一个聊天需要修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一個聊天需要修復"
+          }
+        }
+      }
+    },
     "All Chats" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -801,6 +1791,72 @@
         }
       }
     },
+    "Deletion requested" : {
+      "comment" : "Shown after a relay accepted the request to delete a key package. The relays decide whether they remove it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Löschung angefordert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminación solicitada"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poistoa pyydetty"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suppression demandée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminazione richiesta"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exclusão solicitada"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удаление запрошено"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Silme istendi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已请求删除"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已要求刪除"
+          }
+        }
+      }
+    },
     "Double-tap a message to react with this emoji." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -998,138 +2054,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "依聊天篩選"
-          }
-        }
-      }
-    },
-    "Hide on This Device" : {
-      "comment" : "Button to dismiss the compromise warning on this device only.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auf diesem Gerät ausblenden"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar en este dispositivo"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Piilota tällä laitteella"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Masquer sur cet appareil"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nascondi su questo dispositivo"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar neste dispositivo"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скрыть на этом устройстве"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu Cihazda Gizle"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此设备上隐藏"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此裝置上隱藏"
-          }
-        }
-      }
-    },
-    "Hides this warning on this device only. It doesn’t remove a device, reject a sign-in, or change your key." : {
-      "comment" : "Footer explaining what Hide on This Device does.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Blendet diese Warnung nur auf diesem Gerät aus. Dadurch wird kein Gerät entfernt, keine Anmeldung abgelehnt und dein Schlüssel nicht geändert."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Oculta este aviso solo en este dispositivo. No elimina ningún dispositivo, no rechaza un inicio de sesión ni cambia tu clave."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Piilottaa tämän varoituksen vain tältä laitteelta. Se ei poista laitetta, hylkää kirjautumista eikä vaihda avaintasi."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Masque cet avertissement uniquement sur cet appareil. Cela ne supprime aucun appareil, ne refuse aucune connexion et ne change pas votre clé."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nasconde questo avviso solo su questo dispositivo. Non rimuove alcun dispositivo, non rifiuta un accesso e non cambia la tua chiave."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Oculta este aviso apenas neste dispositivo. Isso não remove um dispositivo, não recusa um acesso nem altera sua chave."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скрывает это предупреждение только на этом устройстве. Оно не удаляет устройства, не отклоняет вход и не меняет ваш ключ."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu uyarıyı yalnızca bu cihazda gizler. Bir cihazı kaldırmaz, oturum açmayı reddetmez veya anahtarınızı değiştirmez."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅在此设备上隐藏此警告。它不会移除设备、拒绝登录或更改你的密钥。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅在此裝置上隱藏此警告。它不會移除裝置、拒絕登入或變更你的金鑰。"
           }
         }
       }
@@ -1395,68 +2319,68 @@
         }
       }
     },
-    "It’s removed from your devices and from every chat it can be removed from, and stops getting messages in those chats. A chat admin can remove it from any chat that still includes it. If this device was lost or stolen, whoever has it may still have your key. To use it again, sign in on it and link it anew." : {
-      "comment" : "Confirmation alert message when removing a linked device.",
+    "Load older messages" : {
+      "comment" : "Button in a chat whose most recent messages are all hidden. Loads messages from further back.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Es wird aus deinen Geräten und aus jedem Chat entfernt, aus dem es entfernt werden kann, und erhält in diesen Chats keine Nachrichten mehr. Ein Chat-Admin kann es aus allen übrigen Chats entfernen. Falls dieses Gerät verloren ging oder gestohlen wurde, hat die Person, die es besitzt, möglicherweise noch deinen Schlüssel. Um es wieder zu nutzen, melde dich darauf an und verknüpfe es erneut."
+            "value" : "Ältere Nachrichten laden"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se eliminará de tus dispositivos y de cada chat del que pueda eliminarse, y dejará de recibir mensajes en esos chats. Un administrador del chat puede eliminarlo de cualquier chat en el que siga estando. Si perdiste o te robaron este dispositivo, quien lo tenga podría seguir teniendo tu clave. Para volver a usarlo, inicia sesión en él y vincúlalo de nuevo."
+            "value" : "Cargar mensajes anteriores"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se poistetaan laitteistasi ja jokaisesta keskustelusta, josta se voidaan poistaa, eikä se enää saa viestejä niissä keskusteluissa. Keskustelun ylläpitäjä voi poistaa sen keskusteluista, joissa se vielä on. Jos tämä laite katosi tai varastettiin, sen haltijalla voi yhä olla avaimesi. Käyttääksesi sitä uudelleen kirjaudu sillä sisään ja linkitä se uudelleen."
+            "value" : "Lataa vanhempia viestejä"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Il est supprimé de vos appareils et de chaque discussion dont il peut être retiré, et ne reçoit plus de messages dans ces discussions. Un administrateur peut le retirer des discussions qui l’incluent encore. Si cet appareil a été perdu ou volé, la personne qui le détient possède peut-être encore votre clé. Pour le réutiliser, reconnectez-vous dessus et associez-le à nouveau."
+            "value" : "Charger les messages plus anciens"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Viene rimosso dai tuoi dispositivi e da ogni chat da cui può essere rimosso, e smette di ricevere messaggi in quelle chat. Un amministratore può rimuoverlo dalle chat che lo includono ancora. Se questo dispositivo è stato smarrito o rubato, chi lo possiede potrebbe avere ancora la tua chiave. Per usarlo di nuovo, accedi su di esso e collegalo nuovamente."
+            "value" : "Carica messaggi meno recenti"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ele é removido dos seus dispositivos e de todas as conversas de onde puder ser removido, deixando de receber mensagens nessas conversas. Um administrador pode removê-lo de qualquer conversa em que ainda esteja. Se este dispositivo foi perdido ou roubado, quem está com ele ainda pode ter sua chave. Para usá-lo novamente, entre nele e vincule-o de novo."
+            "value" : "Carregar mensagens mais antigas"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Оно будет удалено из списка ваших устройств и из всех чатов, откуда его можно удалить, и перестанет получать там сообщения. Администратор чата может удалить его из оставшихся чатов. Если это устройство было потеряно или украдено, у того, кто им владеет, всё ещё может быть ваш ключ. Чтобы использовать его снова, войдите на нём и привяжите заново."
+            "value" : "Загрузить более старые сообщения"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cihazlarınızdan ve çıkarılabileceği tüm sohbetlerden kaldırılır ve bu sohbetlerde artık mesaj almaz. Bir sohbet yöneticisi hâlâ bulunduğu sohbetlerden onu çıkarabilir. Bu cihaz kaybolduysa veya çalındıysa, elinde bulunduran kişi anahtarınıza hâlâ sahip olabilir. Yeniden kullanmak için cihazda oturum açıp tekrar bağlayın."
+            "value" : "Daha eski mesajları yükle"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "该设备将从你的设备列表以及所有可移除它的聊天中移除，并不再接收这些聊天的消息。聊天管理员可以从仍包含它的聊天中将其移除。如果此设备丢失或被盗，持有者可能仍拥有你的密钥。如需再次使用，请在该设备上登录并重新关联。"
+            "value" : "加载更早的消息"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "該裝置將從你的裝置列表以及所有可移除它的聊天中移除，並不再接收這些聊天的訊息。聊天管理員可以從仍包含它的聊天中將其移除。如果此裝置遺失或遭竊，持有者可能仍擁有你的金鑰。若要再次使用，請在該裝置上登入並重新連結。"
+            "value" : "載入較舊的訊息"
           }
         }
       }
@@ -1810,68 +2734,68 @@
         }
       }
     },
-    "New sign-in to review" : {
-      "comment" : "Title for a single unrecognized sign-in alert banner or notification.",
+    "New messages can’t be shown yet" : {
+      "comment" : "Banner title in a chat this device couldn't load. New messages are stored but not shown until the chat is repaired.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Neue Anmeldung prüfen"
+            "value" : "Neue Nachrichten können noch nicht angezeigt werden"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nuevo inicio de sesión por revisar"
+            "value" : "Aún no se pueden mostrar los mensajes nuevos"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uusi kirjautuminen tarkistettavana"
+            "value" : "Uusia viestejä ei voi vielä näyttää"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nouvelle connexion à vérifier"
+            "value" : "Impossible d’afficher les nouveaux messages pour l’instant"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nuovo accesso da verificare"
+            "value" : "I nuovi messaggi non possono ancora essere mostrati"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Novo acesso para revisar"
+            "value" : "Ainda não é possível mostrar as novas mensagens"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Новый вход для проверки"
+            "value" : "Новые сообщения пока нельзя показать"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "İncelenecek yeni oturum açma"
+            "value" : "Yeni mesajlar henüz gösterilemiyor"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有新的登录需要检查"
+            "value" : "暂时无法显示新消息"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有新的登入需要檢查"
+            "value" : "暫時無法顯示新訊息"
           }
         }
       }
@@ -2160,68 +3084,68 @@
         }
       }
     },
-    "Open White Noise to see what happened and what to do." : {
-      "comment" : "Neutral notification body for a key-compromise warning.",
+    "One of your chats can’t show new messages. Open the chat and tap Retry." : {
+      "comment" : "Toast message under 'A chat needs a repair'. Retry is the button label in that chat's banner.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Öffne White Noise, um zu sehen, was passiert ist und was zu tun ist."
+            "value" : "Einer deiner Chats kann keine neuen Nachrichten anzeigen. Öffne den Chat und tippe auf „Erneut versuchen“."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abre White Noise para ver qué ocurrió y qué hacer."
+            "value" : "Uno de tus chats no puede mostrar mensajes nuevos. Abre el chat y toca Reintentar."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Avaa White Noise nähdäksesi, mitä tapahtui ja mitä tehdä."
+            "value" : "Yksi keskusteluistasi ei voi näyttää uusia viestejä. Avaa keskustelu ja napauta Yritä uudelleen."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ouvrez White Noise pour voir ce qui s’est passé et quoi faire."
+            "value" : "L’une de vos discussions ne peut pas afficher les nouveaux messages. Ouvrez-la et touchez Réessayer."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apri White Noise per vedere cos’è successo e cosa fare."
+            "value" : "Una delle tue chat non può mostrare i nuovi messaggi. Apri la chat e tocca Riprova."
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abra o White Noise para ver o que aconteceu e o que fazer."
+            "value" : "Um dos seus chats não consegue mostrar novas mensagens. Abra o chat e toque em Tentar novamente."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Откройте White Noise, чтобы узнать, что произошло и что делать."
+            "value" : "Один из ваших чатов не может показать новые сообщения. Откройте чат и нажмите «Повторить»."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ne olduğunu ve ne yapmanız gerektiğini görmek için White Noise’u açın."
+            "value" : "Sohbetlerinizden biri yeni mesajları gösteremiyor. Sohbeti açın ve Yeniden dene’ye dokunun."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 White Noise 查看发生了什么以及如何处理。"
+            "value" : "你的一个聊天无法显示新消息。请打开该聊天并点按“重试”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟 White Noise 查看發生了什麼以及如何處理。"
+            "value" : "你的一個聊天無法顯示新訊息。請打開該聊天並點一下「重試」。"
           }
         }
       }
@@ -2357,68 +3281,134 @@
         }
       }
     },
-    "Review Devices" : {
-      "comment" : "Primary action in compromise warning sheet to open Devices.",
+    "Recent messages are hidden" : {
+      "comment" : "Shown in the middle of a chat instead of its messages, when all of the most recent ones are hidden because the user blocked their senders or deleted them only for themselves. A button below it loads older messages.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Geräte prüfen"
+            "value" : "Neuere Nachrichten sind ausgeblendet"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Revisar dispositivos"
+            "value" : "Los mensajes recientes están ocultos"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tarkista laitteet"
+            "value" : "Viimeisimmät viestit on piilotettu"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vérifier les appareils"
+            "value" : "Les messages récents sont masqués"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Controlla dispositivi"
+            "value" : "I messaggi recenti sono nascosti"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Revisar dispositivos"
+            "value" : "As mensagens recentes estão ocultas"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Проверить устройства"
+            "value" : "Последние сообщения скрыты"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cihazları İncele"
+            "value" : "Son mesajlar gizli"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "检查设备"
+            "value" : "最近的消息已隐藏"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "檢查裝置"
+            "value" : "最近的訊息已隱藏"
+          }
+        }
+      }
+    },
+    "Relays may still keep this key package." : {
+      "comment" : "Below “Deletion requested”. A relay that accepted the request can still keep the package.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relays können dieses Schlüsselpaket trotzdem behalten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los relays aún pueden conservar este paquete de claves."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Releet voivat silti säilyttää tämän avainpaketin."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les relais peuvent encore conserver ce paquet de clés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I relay possono comunque conservare questo pacchetto di chiavi."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os relays ainda podem manter este pacote de chaves."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Реле всё ещё могут хранить этот пакет ключей."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktarıcılar bu anahtar paketini yine de saklayabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中继可能仍会保留此密钥包。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中繼可能仍會保留此金鑰套件。"
           }
         }
       }
@@ -2553,72 +3543,6 @@
         }
       }
     },
-    "Says it’s: %@" : {
-      "comment" : "Frames a sign-in's untrusted self-reported client name as a claim.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gibt sich aus als: %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dice ser: %@"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Väittää olevansa: %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se présente comme : %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dichiara di essere: %@"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diz ser: %@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Называет себя: %@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kendini şöyle tanıtıyor: %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自称：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自稱：%@"
-          }
-        }
-      }
-    },
     "Search files" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2690,266 +3614,68 @@
         }
       }
     },
-    "Security check needed" : {
-      "comment" : "Neutral notification title and lock-screen placeholder for a key-compromise warning.",
+    "Some chats couldn’t be updated" : {
+      "comment" : "Toast title when archiving or unarchiving several selected chats didn't finish. The message says how many are left.",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sicherheitsprüfung erforderlich"
+            "value" : "Einige Chats konnten nicht aktualisiert werden"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Revisión de seguridad necesaria"
+            "value" : "Algunos chats no se pudieron actualizar"
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Turvatarkistus tarvitaan"
+            "value" : "Joitakin keskusteluja ei voitu päivittää"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vérification de sécurité nécessaire"
+            "value" : "Certaines discussions n’ont pas pu être mises à jour"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Controllo di sicurezza necessario"
+            "value" : "Impossibile aggiornare alcune chat"
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Verificação de segurança necessária"
+            "value" : "Não foi possível atualizar alguns chats"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Требуется проверка безопасности"
+            "value" : "Некоторые чаты не удалось обновить"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Güvenlik kontrolü gerekli"
+            "value" : "Bazı sohbetler güncellenemedi"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需要进行安全检查"
+            "value" : "有些聊天无法更新"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需要進行安全檢查"
-          }
-        }
-      }
-    },
-    "Security Warning" : {
-      "comment" : "Navigation title of the compromise warning sheet.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sicherheitswarnung"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de seguridad"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Turvavaroitus"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avertissement de sécurité"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avviso di sicurezza"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de segurança"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Предупреждение безопасности"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Güvenlik Uyarısı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        }
-      }
-    },
-    "Security warning" : {
-      "comment" : "Accessibility label for the compromise warning badge on Settings → Devices.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sicherheitswarnung"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de seguridad"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Turvavaroitus"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avertissement de sécurité"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avviso di sicurezza"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aviso de segurança"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Предупреждение безопасности"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Güvenlik uyarısı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全警告"
-          }
-        }
-      }
-    },
-    "Sign-in to review" : {
-      "comment" : "Generic lock-screen placeholder and badge accessibility label for an unrecognized sign-in.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anmeldung prüfen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inicio de sesión por revisar"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kirjautuminen tarkistettavana"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connexion à vérifier"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Accesso da verificare"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Acesso para revisar"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вход для проверки"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "İncelenecek oturum açma"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "登录待检查"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "登入待檢查"
+            "value" : "有些聊天無法更新"
           }
         }
       }
@@ -3016,138 +3742,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "輕點開啟"
-          }
-        }
-      }
-    },
-    "What to do" : {
-      "comment" : "Section heading for compromise warning recovery steps.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Was du tun solltest"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Qué hacer"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mitä tehdä"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Marche à suivre"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cosa fare"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "O que fazer"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Что делать"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ne yapmalısınız"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "应对步骤"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "因應步驟"
-          }
-        }
-      }
-    },
-    "Your key can sign in anywhere and can’t be changed or cancelled. White Noise keeps unknown devices out of your linked devices, but it can’t lock them out." : {
-      "comment" : "Compromise warning explainer stating key limitations honestly without claiming the account is secured or blocked.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit deinem Schlüssel kann man sich überall anmelden, und er kann weder geändert noch widerrufen werden. White Noise hält unbekannte Geräte aus deinen verknüpften Geräten fern, kann sie aber nicht aussperren."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tu clave puede iniciar sesión en cualquier lugar y no se puede cambiar ni cancelar. White Noise mantiene los dispositivos desconocidos fuera de tus dispositivos vinculados, pero no puede expulsarlos."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avaimellasi voi kirjautua minne tahansa, eikä sitä voi vaihtaa tai peruuttaa. White Noise pitää tuntemattomat laitteet poissa linkitetyistä laitteistasi, mutta ei voi sulkea niitä ulos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Votre clé peut se connecter n’importe où et ne peut être ni modifiée ni annulée. White Noise tient les appareils inconnus à l’écart de vos appareils associés, mais ne peut pas les empêcher de se connecter."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La tua chiave può accedere ovunque e non può essere cambiata o annullata. White Noise tiene i dispositivi sconosciuti fuori dai tuoi dispositivi collegati, ma non può impedirne l’accesso."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sua chave pode entrar em qualquer lugar e não pode ser alterada ou cancelada. O White Noise mantém dispositivos desconhecidos fora dos seus dispositivos vinculados, mas não pode impedi-los de entrar."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "С вашим ключом можно войти где угодно, и его нельзя изменить или отозвать. White Noise не добавляет неизвестные устройства в список связанных, но не может закрыть им доступ."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anahtarınız her yerde oturum açabilir ve değiştirilemez ya da iptal edilemez. White Noise bilinmeyen cihazları bağlı cihazlarınızın dışında tutar ancak erişimlerini kesemez."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的密钥可以在任何地方登录，且无法更改或撤销。White Noise 会将未知设备排除在你的已关联设备之外，但无法阻止其登录。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的金鑰可以在任何地方登入，且無法變更或撤銷。White Noise 會將未知裝置排除在你的已連結裝置之外，但無法阻止其登入。"
           }
         }
       }
@@ -23820,73 +24414,6 @@
         }
       }
     },
-    "Add more" : {
-      "comment" : "Label for a button that adds more media attachments.",
-      "extractionState" : "manual",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fügen Sie weitere hinzu"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Añadir más"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lisää muita"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ajouter plus"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aggiungi altro"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adicionar mais"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Добавить еще"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Daha fazlasını ekle"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加更多"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加更多"
-          }
-        }
-      }
-    },
     "Add Option" : {
       "comment" : "Button that adds another poll option.",
       "extractionState" : "manual",
@@ -35887,136 +36414,6 @@
         }
       }
     },
-    "Chat archived" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat archiviert"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat archivado"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keskustelu arkistoitu"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Discussion archivée"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat archiviata"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bate-papo arquivado"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Чат в архиве"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sohbet arşivlendi"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聊天记录已存档"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聊天記錄已存檔"
-          }
-        }
-      }
-    },
-    "Chat created" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat erstellt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat creado"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keskustelu luotu"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat créé"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat creata"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bate-papo criado"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Чат создан"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sohbet oluşturuldu"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聊天已创建"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聊天已創建"
-          }
-        }
-      }
-    },
     "Chat Debug Mode" : {
       "comment" : "A Developer Tools toggle that adds technical details to conversations.",
       "extractionState" : "manual",
@@ -36632,71 +37029,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "聊天中繼站"
-          }
-        }
-      }
-    },
-    "Chat unarchived" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat nicht archiviert"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat desarchivado"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keskustelu palautettu arkistosta"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat non archivé"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chat non archiviata"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bate-papo desarquivado"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Чат разархивирован"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sohbet arşivden çıkarıldı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聊天未存档"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聊天未存檔"
           }
         }
       }
@@ -56146,77 +56478,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "建立示範環境"
-          }
-        }
-      }
-    },
-    "Create group with %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gruppe mit %@ erstellen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create group with %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crear grupo con %@"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Luo ryhmä käyttäjän %@ kanssa"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Créer un groupe avec %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crea un gruppo con %@"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Criar grupo com %@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создать группу с %@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ ile grup oluştur"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "与%@创建群组"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "與%@建立群組"
           }
         }
       }
@@ -88395,71 +88656,6 @@
         }
       }
     },
-    "Key package deleted" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Schlüsselpaket gelöscht"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paquete de llaves eliminado"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avainpaketti poistettu"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paquet de clés supprimé"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pacchetto chiavi eliminato"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pacote de chaves excluído"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Пакет ключей удалён"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anahtar paketi silindi"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "密钥包已删除"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "金鑰套件已刪除"
-          }
-        }
-      }
-    },
     "Key package republished" : {
       "comment" : "Text of a toast message when a key package is republished.",
       "extractionState" : "stale",
@@ -99663,71 +99859,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "成員的已連結裝置現在可以加入此聊天。"
-          }
-        }
-      }
-    },
-    "Membership changed" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mitgliedschaft geändert"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Membresía cambiada"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jäsenyys muuttui"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L'adhésion a changé"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L'appartenenza è cambiata"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Associação alterada"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Членство изменено"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Üyelik değişti"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "成员资格已变更"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "成員資格已變更"
           }
         }
       }
@@ -132917,71 +133048,6 @@
         }
       }
     },
-    "Renamed to %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Umbenannt in %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Renombrado a %@"
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nimi vaihdettu: %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Renommé %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rinominato in %@"
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Renomeado para %@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Переименовано в %@."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ olarak yeniden adlandırıldı"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重命名为%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新命名為%@"
-          }
-        }
-      }
-    },
     "Repeated link requests: someone may have your key" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -162782,6 +162848,72 @@
         }
       }
     },
+    "The repair didn’t work. New messages are still being kept." : {
+      "comment" : "Banner body after Retry could not repair a chat this device couldn't load.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Reparatur hat nicht funktioniert. Neue Nachrichten werden weiterhin aufbewahrt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La reparación no funcionó. Los mensajes nuevos se siguen conservando."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Korjaus ei onnistunut. Uudet viestit säilytetään edelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La réparation n’a pas fonctionné. Les nouveaux messages sont toujours conservés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La riparazione non è riuscita. I nuovi messaggi vengono ancora conservati."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O reparo não funcionou. As novas mensagens continuam sendo guardadas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Восстановить чат не удалось. Новые сообщения по-прежнему сохраняются."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onarım işe yaramadı. Yeni mesajlar saklanmaya devam ediyor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复未成功。新消息仍会保留。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修復未成功。新訊息仍會保留。"
+          }
+        }
+      }
+    },
     "The runtime isn't running." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -164690,6 +164822,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在思考"
+          }
+        }
+      }
+    },
+    "This device couldn’t load the chat. New messages are being kept and will appear once it’s repaired." : {
+      "comment" : "Banner body under 'New messages can’t be shown yet', next to a Retry button that repairs the chat.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Gerät konnte den Chat nicht laden. Neue Nachrichten werden aufbewahrt und erscheinen, sobald er repariert ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo no pudo cargar el chat. Los mensajes nuevos se conservan y aparecerán cuando se repare."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämä laite ei voinut ladata keskustelua. Uudet viestit säilytetään, ja ne tulevat näkyviin, kun keskustelu on korjattu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil n’a pas pu charger la discussion. Les nouveaux messages sont conservés et s’afficheront une fois la discussion réparée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo dispositivo non è riuscito a caricare la chat. I nuovi messaggi vengono conservati e appariranno quando sarà riparata."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo não conseguiu carregar o chat. As novas mensagens estão sendo guardadas e aparecerão quando ele for reparado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось загрузить чат на этом устройстве. Новые сообщения сохраняются и появятся, когда чат будет восстановлен."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu cihaz sohbeti yükleyemedi. Yeni mesajlar saklanıyor ve sohbet onarılınca görünecek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备无法载入该聊天。新消息会保留，修复后即会显示。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置無法載入該聊天。新訊息會保留，修復後即會顯示。"
           }
         }
       }
@@ -177551,6 +177749,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不支援的事件"
+          }
+        }
+      }
+    },
+    "Unusable relays also removed: %@" : {
+      "comment" : "Toast message after the user changed a relay list. The placeholder is one or more relay addresses that were already in the list, can no longer be used, and were removed with this change.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht nutzbare Relays ebenfalls entfernt: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "También se quitaron relés que ya no se pueden usar: %@"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Myös käyttökelvottomat releet poistettiin: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relais inutilisables également retirés : %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rimossi anche i relay inutilizzabili: %@"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relays inutilizáveis também removidos: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Также удалены непригодные релеи: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanılamayan aktarıcılar da kaldırıldı: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同时移除了无法使用的中继：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同時移除了無法使用的中繼：%@"
           }
         }
       }

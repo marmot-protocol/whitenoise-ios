@@ -1662,7 +1662,92 @@ extension DeviceLinkStoreTests {
             #expect(!exitState.blocksAccountWork)
             #expect(exitStore.pendingCompromiseModal(for: exitState) == nil)
             exitRelease.signal()
-            await signOutTask.value
+            _ = await signOutTask.value
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func clearingActiveAccountAlertStatePreservesAnotherProfilesPendingNotification() async throws {
+        try await withTestClient { client in
+            let authEntered = TestLatch()
+            let authRelease = TestLatch()
+            let scheduledIDs = Mutex<[String]>([])
+            let notifications = AppNotifications(
+                authorizationStatusProvider: {
+                    authEntered.signal()
+                    try? await authRelease.wait()
+                    return .authorized
+                },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { _ in },
+                notificationRequestScheduler: { request in
+                    scheduledIDs.withLock { $0.append(request.identifier) }
+                }
+            )
+            let state = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: state)
+            let f = DeviceLinkStoreFixture(client: client, state: state)
+            let store = f.makeStore()
+
+            // Initial refresh establishes primary scope without pending alerts.
+            await store.refresh(using: state)
+
+            // Secondary receives a new sign-in while primary is active; pause inside authorization check.
+            let secondarySignIn = unrecognizedSignIn(
+                slot: hex("b1"),
+                beforeThisDevice: false,
+                signedIn: true,
+                state: .prompt
+            )
+            f.signInsByAccount[f.secondary.label] = [secondarySignIn]
+
+            let secondaryNotifyTask = Task { @MainActor in
+                await store.refresh(using: state)
+            }
+            try await authEntered.wait()
+
+            // Active primary is cleared/unlinked: primary presentation clears, but secondary's pending notification continues.
+            store.clearAccountAlertState(accountIdHex: f.primary.accountIdHex, notifications: notifications)
+            #expect(!store.isAvailable)
+
+            authRelease.signal()
+            await secondaryNotifyTask.value
+            #expect(scheduledIDs.withLock { $0.count } == 1)
+
+            // Global clear() (used on runtime replacement / erasure) still invalidates another profile's pending notification.
+            let globalEntered = TestLatch()
+            let globalRelease = TestLatch()
+            let globalScheduled = Mutex<[String]>([])
+            let globalNotifications = AppNotifications(
+                authorizationStatusProvider: {
+                    globalEntered.signal()
+                    try? await globalRelease.wait()
+                    return .authorized
+                },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { _ in },
+                notificationRequestScheduler: { request in
+                    globalScheduled.withLock { $0.append(request.identifier) }
+                }
+            )
+            let globalState = AppState.test(client: client, notifications: globalNotifications)
+            globalNotifications.configure(appState: globalState)
+            let globalFixture = DeviceLinkStoreFixture(client: client, state: globalState)
+            let globalStore = globalFixture.makeStore()
+            await globalStore.refresh(using: globalState)
+
+            globalFixture.signInsByAccount[globalFixture.secondary.label] = [secondarySignIn]
+            let globalNotifyTask = Task { @MainActor in
+                await globalStore.refresh(using: globalState)
+            }
+            try await globalEntered.wait()
+
+            globalStore.clear()
+            globalRelease.signal()
+            await globalNotifyTask.value
+            #expect(globalScheduled.withLock { $0.isEmpty })
         }
     }
 }

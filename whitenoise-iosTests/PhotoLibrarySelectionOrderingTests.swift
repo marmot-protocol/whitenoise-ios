@@ -4,11 +4,73 @@ import SwiftUI
 import UIKit
 import AVFoundation
 import Combine
+import PhotosUI
 import Synchronization
 @testable import whitenoise_ios
 @testable import MarmotKit
 
 struct PhotoLibrarySelectionOrderingTests {
+
+    /// The picker closes before its items load, and one in iCloud downloads
+    /// first. Send waits on this count, so it can't leave a picked photo behind.
+    @MainActor
+    @Test(arguments: [true, false])
+    func pickedItemsHoldSendUntilTheyArriveOrFail(isReadable: Bool) async throws {
+        let photo = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jpg")
+        try Data([1, 2, 3]).write(to: photo)
+        defer { try? FileManager.default.removeItem(at: photo) }
+        let downloaded = TestLatch()
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(for: .jpeg, visibility: .all) { completion in
+            Task {
+                try? await downloaded.wait()
+                completion(isReadable ? photo : nil, false, isReadable ? nil : CocoaError(.fileNoSuchFile))
+            }
+            return nil
+        }
+        let composer = ConversationComposerState()
+        var countAtSelection: Int?
+        var countAtError: Int?
+        let coordinator = coordinator(
+            for: composer,
+            onSelection: { countAtSelection = composer.preparingAttachmentCount },
+            onError: { countAtError = composer.preparingAttachmentCount }
+        )
+
+        coordinator.load([provider])
+        #expect(composer.preparingAttachmentCount == 1)
+
+        downloaded.signal()
+        try await eventually { composer.preparingAttachmentCount == 0 }
+        // Still counted at the hand-over, so there is no gap before the
+        // composer counts what it received.
+        #expect(countAtSelection == (isReadable ? 1 : nil))
+        #expect(countAtError == (isReadable ? nil : 1))
+    }
+
+    @MainActor
+    @Test func closingThePickerWithoutAPhotoLeavesSendAvailable() {
+        let composer = ConversationComposerState()
+        let picker = PHPickerViewController(configuration: PHPickerConfiguration())
+        coordinator(for: composer).picker(picker, didFinishPicking: [])
+        #expect(composer.preparingAttachmentCount == 0)
+    }
+
+    @MainActor
+    private func coordinator(
+        for composer: ConversationComposerState,
+        onSelection: @escaping () -> Void = {},
+        onError: @escaping () -> Void = {}
+    ) -> PhotoLibraryPickerView.Coordinator {
+        PhotoLibraryPickerView.Coordinator(
+            budget: PhotoLibrarySelection.maxTotalSelectionBytes,
+            onLoading: { composer.beginAttachmentPreparation() },
+            onSelection: { _ in onSelection() },
+            onError: { _ in onError() },
+            onDismiss: {},
+            analytics: AppState.test().productAnalytics
+        )
+    }
 
     @Test func compactingLoadedSelectionsPreservesPickerOrder() {
         let first = PhotoLibrarySelection(data: Data([1]), fileName: "first.jpg")

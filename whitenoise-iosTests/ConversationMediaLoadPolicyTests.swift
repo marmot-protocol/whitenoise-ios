@@ -93,6 +93,7 @@ struct ConversationMediaLoadPolicyTests {
         direct.applyBlockedAuthors([])
         #expect(!direct.avatarsHeld)
         #expect(direct.selectedAvatarURL != nil)
+        #expect(direct.headerAvatarOwnerAccountIdHex == peer)
 
         direct.applyBlockedAuthors([peer])
         #expect(direct.avatarsHeld)
@@ -101,7 +102,11 @@ struct ConversationMediaLoadPolicyTests {
         #expect(direct.identityAvatarAsset(for: member) == stored)
 
         let shared = ConversationViewModel(appState: appState, group: group(name: "shared", id: hex("cd")))
-        shared.installConversationWindow(conversationWindowSnapshot(groupIdHex: hex("cd")))
+        // A group of two with a picture of its own.
+        var pair = conversationWindowSnapshot(groupIdHex: hex("cd"))
+        pair.header.selected.peerId = peer
+        shared.installConversationWindow(pair)
+        #expect(shared.headerAvatarOwnerAccountIdHex == nil)
         shared.applyBlockedAuthors([peer])
         #expect(!shared.avatarsHeld)
         #expect(!shared.fetchesAvatar(for: peer) && shared.fetchesAvatar(for: member))

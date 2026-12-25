@@ -115,10 +115,6 @@ final class ConversationMediaProjectionCache {
 
     // MARK: Resolved references (ingest write-path)
 
-    func setReferences(_ references: [MediaAttachmentReferenceFfi], forMessageId messageIdHex: String) {
-        setOutcomes(Self.accepted(references), forMessageId: messageIdHex)
-    }
-
     func setOutcomes(_ outcomes: [MediaAttachmentOutcomeFfi], forMessageId messageIdHex: String, sourceMessageId: String? = nil) {
         sourceIDs[messageIdHex] = sourceMessageId
         referencesByMessageId[messageIdHex] = outcomes

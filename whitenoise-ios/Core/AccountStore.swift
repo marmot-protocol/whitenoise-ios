@@ -20,6 +20,8 @@ final class AccountStore {
     private(set) var returnsToSettingsAfterSelection = false
 
     @ObservationIgnored private let defaults: UserDefaults
+    /// Runs on every change of the active account, signing out included.
+    @ObservationIgnored var activeAccountDidChange: (() -> Void)?
 
     /// All accounts known to marmot-app, refreshed after every account-changing call.
     var accounts: [AccountSummaryFfi] = []
@@ -40,6 +42,7 @@ final class AccountStore {
                 // resurrects the signed-out account from UserDefaults.
                 defaults.removeObject(forKey: Self.activeAccountKey)
             }
+            if activeAccountRef != oldValue { activeAccountDidChange?() }
         }
     }
 

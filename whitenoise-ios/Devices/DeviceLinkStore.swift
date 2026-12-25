@@ -643,7 +643,7 @@ final class DeviceLinkStore {
         updatePromptPresentation()
     }
 
-    func clear(keepingPresentation: Bool = false) {
+    func clear(keepingPresentation: Bool = false, invalidatingAllNotifications: Bool = true) {
         if !keepingPresentation {
             if sheet != nil { sheet = nil }
             pendingLinkStoppedAlert = false
@@ -669,10 +669,12 @@ final class DeviceLinkStore {
         if isAvailable { isAvailable = false }
         if scope != nil { scope = nil }
         tickets = [:]
-        otherProfileTickets = [:]
-        otherProfileSignInTickets = [:]
-        otherProfileCompromiseTickets = [:]
-        invalidateAllSecurityNotifications()
+        if invalidatingAllNotifications {
+            otherProfileTickets = [:]
+            otherProfileSignInTickets = [:]
+            otherProfileCompromiseTickets = [:]
+            invalidateAllSecurityNotifications()
+        }
     }
 
     func clearAccountAlertState(accountIdHex: String, notifications: AppNotifications) {
@@ -683,7 +685,7 @@ final class DeviceLinkStore {
         otherProfileSignInTickets.removeValue(forKey: accountIdHex)
         otherProfileCompromiseTickets.removeValue(forKey: accountIdHex)
         if accountIdHex == scope?.accountIdHex {
-            clear()
+            clear(invalidatingAllNotifications: false)
         }
         compromiseModalDismissalRevision &+= 1
     }

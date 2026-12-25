@@ -494,7 +494,7 @@ struct MediaAcquisitionIntentTests {
             }
         }
         let staleEpoch = MessageMediaCache.currentProducerEpoch() - 1
-        await #expect(throws: CancellationError.self) {
+        await #expect(throws: MessageMediaCache.Cleared.self) {
             _ = try await MessageMediaCache.streamAndStore(
                 for: reference,
                 byteCount: UInt64(payload.count),
@@ -506,14 +506,30 @@ struct MediaAcquisitionIntentTests {
                 return AttachmentLocalBytesFfi(available: true, bytes: start < end ? payload[start..<end] : Data())
             }
         }
+        // Another file is removed while this one is being written.
+        await #expect(throws: MessageMediaCache.Cleared.self) {
+            _ = try await MessageMediaCache.streamAndStore(
+                for: reference,
+                byteCount: UInt64(payload.count),
+                cachesDirectory: cachesDirectory,
+                producerGeneration: MessageMediaCache.currentProducerEpoch()
+            ) { offset, limit in
+                if offset == 0 {
+                    MessageMediaCache.removeCachedData(
+                        forPlaintextHashes: [badReference.plaintextSha256], cachesDirectory: cachesDirectory)
+                }
+                let start = Int(offset)
+                let end = min(payload.count, start + Int(limit))
+                return AttachmentLocalBytesFfi(available: true, bytes: start < end ? payload[start..<end] : Data())
+            }
+        }
         let entries = try FileManager.default.contentsOfDirectory(atPath: encryptedDir.path)
         #expect(entries == [url.lastPathComponent])
     }
 
     /// Runs an async cache stream with a freshly read producer epoch. Other
     /// parallel suites bump the process-global epoch via purges and sign-out
-    /// wipes; retry only when `CancellationError` coincides with an observed
-    /// epoch bump so a real failure while the epoch held still surfaces.
+    /// wipes, which rejects the stream; every other failure still surfaces.
     private static func withFreshProducerEpoch<Result>(
         _ operation: (Int) async throws -> Result
     ) async throws -> Result {
@@ -521,11 +537,11 @@ struct MediaAcquisitionIntentTests {
             let epoch = MessageMediaCache.currentProducerEpoch()
             do {
                 return try await operation(epoch)
-            } catch is CancellationError where MessageMediaCache.currentProducerEpoch() != epoch {
+            } catch is MessageMediaCache.Cleared {
                 continue
             }
         }
-        throw CancellationError()
+        throw MessageMediaCache.Cleared()
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)

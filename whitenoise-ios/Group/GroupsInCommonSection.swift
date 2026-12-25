@@ -62,16 +62,10 @@ struct GroupsInCommonRow: View {
                 HStack {
                     HStack(spacing: -10) {
                         ForEach(groups.prefix(3)) { group in
-                            GroupAvatarBubble(
-                                groupIdHex: group.groupIdHex,
-                                imageHashHex: group.imageHashHex,
-                                seed: group.groupIdHex,
-                                title: group.title,
-                                pictureURL: ContentSanitizer.imageURL(group.avatarUrl)
-                            )
-                            .frame(width: 32, height: 32)
-                            .background(Color(uiColor: .systemGray5), in: Circle())
-                            .overlay { Circle().stroke(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 2) }
+                            NativeAvatarBubble(group.avatar, title: group.title)
+                                .frame(width: 32, height: 32)
+                                .background(Color(uiColor: .systemGray5), in: Circle())
+                                .overlay { Circle().stroke(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 2) }
                         }
                         if groups.count > 3 {
                             Text("+\(groups.count - 3)")
@@ -134,14 +128,8 @@ private struct ProfileGroupSummaryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            GroupAvatarBubble(
-                groupIdHex: group.groupIdHex,
-                imageHashHex: group.imageHashHex,
-                seed: group.groupIdHex,
-                title: group.title,
-                pictureURL: ContentSanitizer.imageURL(group.avatarUrl)
-            )
-            .frame(width: 40, height: 40)
+            NativeAvatarBubble(group.avatar, title: group.title)
+                .frame(width: 40, height: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.title)
                     .font(.headline)

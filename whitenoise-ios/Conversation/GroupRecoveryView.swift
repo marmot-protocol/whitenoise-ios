@@ -51,6 +51,13 @@ struct GroupRecoveryView: View {
             if let arriving = HistoryImportPresentation.arrivingNotice(appState.deviceLinks.historyImports[groupID]) {
                 HistoryImportArrivingBanner(message: arriving)
             }
+            if let reason = model.setAsideReason {
+                SetAsideChatBanner(reason: reason, isRepairing: model.isRepairing, error: model.repairError) {
+                    Task {
+                        if await model.repair(using: appState, groupID: groupID) { await onRejoined() }
+                    }
+                }
+            }
             if model.syncParked {
                 GroupSyncParkedBanner(isRetrying: model.isRetryingSync, error: model.syncRetryError) {
                     Task { await model.retrySync(using: appState, groupID: groupID) }
@@ -154,6 +161,57 @@ struct GroupRecoveryView: View {
             }
             .appAppearance()
         }
+    }
+}
+
+/// A chat MDK set aside because it couldn't load it. New messages are kept but
+/// not shown until Retry, or a restart, brings the chat back.
+struct SetAsideChatBanner: View {
+    let reason: AppGroupHydrationQuarantineReasonFfi
+    let isRepairing: Bool
+    let error: String?
+    let onRetry: () -> Void
+
+    private var offersRetry: Bool { QuarantinedGroupPresentation.reason(reason).allowsRetry }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(offersRetry ? L10n.string("New messages can’t be shown yet") : L10n.string("Restart White Noise"))
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(error ?? message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            if offersRetry {
+                Button(action: onRetry) {
+                    if isRepairing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel(Text("Retrying"))
+                    } else {
+                        Text("Retry")
+                    }
+                }
+                .font(.footnote.weight(.semibold))
+                .disabled(isRepairing)
+            }
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var message: String {
+        offersRetry
+            ? L10n.string("This device couldn’t load the chat. New messages are being kept and will appear once it’s repaired.")
+            : L10n.string("A chat couldn't return to its latest state. Restart the app to restore it.")
     }
 }
 
@@ -303,6 +361,17 @@ struct ReinitSuccessorNotReceivedBanner: View {
             isDismissing: false, error: nil
         ) {}
         GroupCommitRefusalBanner(message: "", isDismissing: true, error: nil) {}
+    }
+    .padding()
+}
+
+#Preview("Set aside") {
+    VStack(spacing: 12) {
+        SetAsideChatBanner(reason: .openMlsLoadFailed, isRepairing: false, error: nil) {}
+        SetAsideChatBanner(reason: .openMlsLoadFailed, isRepairing: true, error: nil) {}
+        SetAsideChatBanner(reason: .openMlsLoadFailed, isRepairing: false,
+                           error: "The repair didn’t work. New messages are still being kept.") {}
+        SetAsideChatBanner(reason: .rewindRestoreFailed, isRepairing: false, error: nil) {}
     }
     .padding()
 }

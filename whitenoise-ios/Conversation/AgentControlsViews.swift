@@ -688,7 +688,7 @@ struct AgentSessionControlsSheet: View {
     @State private var slashCommandsExpanded = false
 
     private var sessions: [AgentItemProjection] {
-        viewModel.latestAgentSessions
+        viewModel.agents.latestSessions
     }
 
     private var sessionSelection: AgentSessionSelection {
@@ -700,7 +700,7 @@ struct AgentSessionControlsSheet: View {
     }
 
     private func participant(for agentPubkeyHex: String) -> AgentChatParticipant? {
-        viewModel.agentChatParticipants.first {
+        viewModel.agents.participants.first {
             $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
         }
     }
@@ -743,7 +743,7 @@ struct AgentSessionControlsSheet: View {
                         let trimmed = customSettingValue.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty {
                             Task {
-                                await viewModel.sendAgentSetSetting(
+                                await viewModel.agents.sendSetting(
                                     agentPubkeyHex: target.agent,
                                     setting: target.setting,
                                     value: trimmed
@@ -805,7 +805,7 @@ struct AgentSessionControlsSheet: View {
         let agent = projection.sender
         let currentParticipant = participant(for: agent)
         let pendingSessionRequests = currentParticipant?.sessionRequests ?? []
-        let newSessionPending = viewModel.agentInteractions.isControlDisabled(
+        let newSessionPending = viewModel.agents.interactions.isControlDisabled(
             key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)
         )
         let isViewerOwner = AgentRightsPresentation.isViewerOwner(
@@ -875,7 +875,7 @@ struct AgentSessionControlsSheet: View {
                     }
                 }
 
-                if let liveness = viewModel.latestAgentLiveness(forAgent: agent)?.livenessBody {
+                if let liveness = viewModel.agents.liveness(ofAgent: agent)?.livenessBody {
                     livenessRow(liveness)
                 }
 
@@ -903,7 +903,7 @@ struct AgentSessionControlsSheet: View {
                             if pending.statusUnknown, viewModel.canSendMessages {
                                 Spacer(minLength: 4)
                                 Button(L10n.string("Retry")) {
-                                    Task { await viewModel.recheckAgentRequestStatus(forKey: pending.key) }
+                                    Task { await viewModel.agents.recheckRequestStatus(forKey: pending.key) }
                                 }
                                 .font(.caption.weight(.semibold))
                             }
@@ -912,7 +912,7 @@ struct AgentSessionControlsSheet: View {
                 }
 
                 Button {
-                    Task { await viewModel.sendAgentNewSession(agentPubkeyHex: agent) }
+                    Task { await viewModel.agents.sendNewSession(agentPubkeyHex: agent) }
                 } label: {
                     HStack {
                         Label(L10n.string("New Session"), systemImage: "plus.bubble")
@@ -936,11 +936,11 @@ struct AgentSessionControlsSheet: View {
             if !session.actions.isEmpty {
                 Section(L10n.string("Actions")) {
                     ForEach(session.actions) { action in
-                        let pending = viewModel.agentInteractions.isControlDisabled(
+                        let pending = viewModel.agents.interactions.isControlDisabled(
                             key: AgentInteractionStore.ownActionKey(agentPubkeyHex: agent, actionId: action.id)
                         )
                         Button {
-                            Task { await viewModel.sendAgentOwnAction(agentPubkeyHex: agent, action: action) }
+                            Task { await viewModel.agents.sendOwnAction(agentPubkeyHex: agent, action: action) }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1059,7 +1059,7 @@ struct AgentSessionControlsSheet: View {
         setting: AgentItemBody.SessionSetting,
         isPermissionSetting: Bool
     ) -> some View {
-        let pending = viewModel.agentInteractions.isControlDisabled(
+        let pending = viewModel.agents.interactions.isControlDisabled(
             key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: setting.id)
         )
         if let options = setting.options, !options.isEmpty {
@@ -1071,7 +1071,7 @@ struct AgentSessionControlsSheet: View {
                         selectedRawValue: setting.value,
                         onSelect: { rawOption in
                             Task {
-                                await viewModel.sendAgentSetSetting(
+                                await viewModel.agents.sendSetting(
                                     agentPubkeyHex: agent,
                                     setting: setting,
                                     value: rawOption
@@ -1093,7 +1093,7 @@ struct AgentSessionControlsSheet: View {
                     ForEach(options, id: \.self) { option in
                         Button {
                             Task {
-                                await viewModel.sendAgentSetSetting(
+                                await viewModel.agents.sendSetting(
                                     agentPubkeyHex: agent,
                                     setting: setting,
                                     value: option
@@ -1386,11 +1386,11 @@ private struct AgentSubagentThreadContent: View {
     @State private var nestedTaskId: String?
 
     private var taskProjection: AgentItemProjection? {
-        viewModel.agentItemProjection(forMessageId: taskMessageIdHex)
+        viewModel.agents.item(forMessageId: taskMessageIdHex)
     }
 
     private var threadItems: [TimelineItem] {
-        viewModel.subagentThreadItems(forTaskMessageId: taskMessageIdHex)
+        viewModel.agents.subagentThreadItems(forTaskMessageId: taskMessageIdHex)
     }
 
     var body: some View {
@@ -1459,7 +1459,7 @@ private struct AgentSubagentThreadContent: View {
     }
 
     private func taskHeader(_ task: AgentItemProjection) -> some View {
-        let stopPending = viewModel.agentInteractions.isControlDisabled(
+        let stopPending = viewModel.agents.interactions.isControlDisabled(
             key: AgentInteractionStore.stopKey(agentPubkeyHex: task.sender, targetEventIdHex: task.messageIdHex)
         )
         return HStack(spacing: 10) {
@@ -1473,10 +1473,10 @@ private struct AgentSubagentThreadContent: View {
             }
             Spacer(minLength: 8)
             AgentItemStateBadge(state: task.item.state)
-            if task.item.state == .running, viewModel.canSendMessages, viewModel.canInterruptAgent(task.sender) {
+            if task.item.state == .running, viewModel.canSendMessages, viewModel.agents.canInterrupt(task.sender) {
                 Button {
                     Task {
-                        await viewModel.sendAgentInterrupt(
+                        await viewModel.agents.sendInterrupt(
                             agentPubkeyHex: task.sender,
                             targetEventIdHex: task.messageIdHex
                         )
@@ -1508,9 +1508,9 @@ private struct AgentSubagentThreadContent: View {
     @ViewBuilder
     private func threadRow(for item: TimelineItem) -> some View {
         if case .message(let record, _) = item.kind {
-            if let projection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
+            if let projection = viewModel.agents.item(forMessageId: record.messageIdHex) {
                 let subagentSummary = projection.isSubagentTask
-                    ? viewModel.subagentThreadSummary(forTaskMessageId: projection.messageIdHex)
+                    ? viewModel.agents.subagentThread(forTaskMessageId: projection.messageIdHex)
                     : nil
                 AgentItemRow(
                     projection: projection,
@@ -1518,24 +1518,24 @@ private struct AgentSubagentThreadContent: View {
                     formatGeneration: appState.markdownTimestampClock.formatGeneration,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: false,
-                    isTwoPersonChat: viewModel.isTwoPersonChat,
+                    isTwoPersonChat: viewModel.agents.isTwoPersonChat,
                     canInteract: viewModel.canSendMessages,
-                    pendingRequest: viewModel.agentInteractions.pendingRequest(forItemEventId: projection.messageIdHex),
-                    stopPending: viewModel.agentInteractions.isControlDisabled(
+                    pendingRequest: viewModel.agents.interactions.pendingRequest(forItemEventId: projection.messageIdHex),
+                    stopPending: viewModel.agents.interactions.isControlDisabled(
                         key: AgentInteractionStore.stopKey(
                             agentPubkeyHex: projection.sender,
                             targetEventIdHex: projection.messageIdHex
                         )
                     ),
-                    answeredByName: viewModel.answeredByDisplayName(for: projection),
+                    answeredByName: viewModel.agents.answeredByName(for: projection),
                     subagentSummary: subagentSummary,
-                    pendingSubagentRequests: viewModel.agentInteractions.pendingRequests(for: subagentSummary),
+                    pendingSubagentRequests: viewModel.agents.interactions.pendingRequests(for: subagentSummary),
                     onApproveChoice: { choice, target in
-                        Task { await viewModel.sendAgentApprovalChoice(choice, for: target) }
+                        Task { await viewModel.agents.sendApprovalChoice(choice, for: target) }
                     },
                     onAnswerQuestion: { answers, target, secret, summary in
                         Task {
-                            await viewModel.sendAgentQuestionAnswers(
+                            await viewModel.agents.sendQuestionAnswers(
                                 answers,
                                 for: target,
                                 containsSecret: secret,
@@ -1545,7 +1545,7 @@ private struct AgentSubagentThreadContent: View {
                     },
                     onStop: { target in
                         Task {
-                            await viewModel.sendAgentInterrupt(
+                            await viewModel.agents.sendInterrupt(
                                 agentPubkeyHex: target.sender,
                                 targetEventIdHex: target.messageIdHex
                             )
@@ -1557,15 +1557,15 @@ private struct AgentSubagentThreadContent: View {
                     },
                     onInsertDraftText: onInsertDraftText,
                     onRecheckPendingStatus: { key in
-                        Task { await viewModel.recheckAgentRequestStatus(forKey: key) }
+                        Task { await viewModel.agents.recheckRequestStatus(forKey: key) }
                     },
-                    canInterrupt: viewModel.canInterruptAgent(projection.sender),
+                    canInterrupt: viewModel.agents.canInterrupt(projection.sender),
                     waitingForText: {
                         switch projection.body {
                         case .approval:
-                            return viewModel.waitingForText(for: projection, isApproval: true)
+                            return viewModel.agents.waitingForText(for: projection, isApproval: true)
                         case .question:
-                            return viewModel.waitingForText(for: projection, isApproval: false)
+                            return viewModel.agents.waitingForText(for: projection, isApproval: false)
                         default:
                             return nil
                         }

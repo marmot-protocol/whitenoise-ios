@@ -276,21 +276,6 @@ struct CustomEmojiResolverTests {
         #expect(CustomEmojiDisplayText.runs(in: blocks) == ["Title", "quoted :a:", "code :b:"])
     }
 
-    @Test func legacySummaryNamesTheEarliestActiveReaction() {
-        let target = String(repeating: "aa", count: 32)
-        let summary = TimelineReactionSummaryFfi(
-            byEmoji: [TimelineReactionEmojiFfi(emoji: ":cat:", count: 2, senders: ["a", "b"])],
-            userReactions: [
-                TimelineUserReactionFfi(reactionMessageIdHex: "later", targetMessageIdHex: target, sender: "a", emoji: ":cat:", reactedAt: 20),
-                TimelineUserReactionFfi(reactionMessageIdHex: "earliest", targetMessageIdHex: target, sender: "b", emoji: ":cat:", reactedAt: 10),
-                TimelineUserReactionFfi(reactionMessageIdHex: "other", targetMessageIdHex: target, sender: "b", emoji: "👍", reactedAt: 1),
-            ])
-        let details = ConversationViewModel.reactionDetails(for: target, summary: summary, optimisticRemovals: [],
-            optimisticRecords: [:], deletedMessageIds: [], me: "a")
-        #expect(details.reactionMessageIdHex(for: ":cat:") == "earliest")
-        #expect(details.tallies.first?.reactionMessageIdHex == "earliest")
-    }
-
     // MARK: Catalog, scope, presentation
 
     @Test func catalogDeduplicatesAndSortsByShortcode() {

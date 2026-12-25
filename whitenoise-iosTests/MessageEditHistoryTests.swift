@@ -136,10 +136,10 @@ struct ConversationEditRecordsSourcingTests {
         let invalidated = record(id: hex("40"), sender: target.sender, text: "gone", at: 5)
 
         // Insert out of order to prove the cache re-sorts.
-        _ = cache.setRecord(second, invalidated: false, deleted: false)
-        _ = cache.setRecord(first, invalidated: false, deleted: false)
-        _ = cache.setRecord(wrongAuthor, invalidated: false, deleted: false)
-        _ = cache.setRecord(invalidated, invalidated: true, deleted: false)
+        cache.setRecord(second, invalidated: false, deleted: false)
+        cache.setRecord(first, invalidated: false, deleted: false)
+        cache.setRecord(wrongAuthor, invalidated: false, deleted: false)
+        cache.setRecord(invalidated, invalidated: true, deleted: false)
 
         let edits = cache.editRecords(for: target)
         #expect(edits.map(\.plaintext) == ["first", "second"])

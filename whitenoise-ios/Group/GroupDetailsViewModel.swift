@@ -1167,7 +1167,7 @@ final class GroupDetailsViewModel {
             transcriptExportURL = url
             showTranscriptShareSheet = true
         } catch is CancellationError {
-            // The export task can be cancelled while the detached worker is paging history.
+            // The export can be cancelled while it pages through the history.
         } catch {
             transcriptExportError = UserFacingError.message(for: error)
         }

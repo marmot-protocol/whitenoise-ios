@@ -566,3 +566,17 @@ struct NativeAvatarBubble: View {
         return nil
     }
 }
+
+extension NativeAvatarBubble {
+    init(_ avatar: ChatAvatar, title: String) {
+        self.init(
+            seed: avatar.seed,
+            title: title,
+            asset: avatar.asset,
+            ownerAccountIdHex: avatar.ownerAccountIdHex,
+            groupIdHex: avatar.groupIdHex,
+            fallbackRemoteURL: avatar.remoteURL,
+            fallbackImageHashHex: avatar.imageHashHex
+        )
+    }
+}

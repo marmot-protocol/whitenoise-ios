@@ -99,7 +99,7 @@ struct EmojiSetPresentationTests {
 @MainActor
 struct EmojiSetLibraryTests {
     @MainActor final class Harness {
-        var scope: EmojiSetScope? = EmojiSetScope(accountRef: "alice", runtimeGeneration: 1)
+        var scope: LibraryScope? = LibraryScope(accountRef: "alice", runtimeGeneration: 1)
         var installedSets: [EmojiSetFfi] = [emojiSet("mine", installed: installedEmojiSetState())]
         var discovered: [EmojiSetFfi] = [emojiSet("fresh")]
         var syncs: [String?] = []
@@ -183,7 +183,7 @@ struct EmojiSetLibraryTests {
         #expect(harness.library.isInstalled(mine))
         #expect(harness.library.currentInstalledEmoji.map(\.shortcode) == ["blob_wave", "blob_nap"])
 
-        harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(!harness.library.isInstalled(mine))
         #expect(harness.library.currentInstalledEmoji.isEmpty)
         await harness.library.loadInstalledIfNeeded()
@@ -265,7 +265,7 @@ struct EmojiSetLibraryTests {
         let library = harness.library
         let install = Task { try await library.install(harness.discovered[0]) }
         try await eventually { harness.installGate != nil }
-        harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         await library.loadInstalledIfNeeded()
         #expect(harness.lastControl?.isCancelled() == true)
         #expect(library.installProgress.isEmpty)
@@ -297,7 +297,7 @@ struct EmojiSetLibraryTests {
         #expect(harness.localReads == 1)
         #expect(harness.previewFetches == 0)
 
-        harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(images.cached(stored, pixelSize: 40) == nil)
     }
 
@@ -315,7 +315,7 @@ struct EmojiSetLibraryTests {
         #expect(harness.library.isInstalled(mine))
         #expect(harness.library.installedCoordinates == [mine])
 
-        harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(!harness.library.isInstalled(mine))
     }
 
@@ -335,7 +335,7 @@ struct EmojiSetLibraryTests {
         #expect(images.cachedImageIfSynced(first, pixelSize: 40) == nil)
         #expect(images.cachedImageIfSynced(second, pixelSize: 40) != nil)
 
-        harness.scope = EmojiSetScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(images.cachedImageIfSynced(second, pixelSize: 40) == nil)
     }
 }

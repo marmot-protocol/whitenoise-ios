@@ -152,16 +152,14 @@ nonisolated enum RemoteImageFetch {
 }
 
 nonisolated enum RemoteImageDecoder {
-    /// The formats a peer's image may decode as. ImageIO reads many more (TIFF,
-    /// RAW, PSD, OpenEXR, JPEG 2000, ICNS and others); keeping sender bytes away
-    /// from those codecs narrows what an image shown without a tap can reach.
-    private static let allowedRemoteImageTypes = AllowedImageFormat.allowedTypeIdentifiers
-
     /// The largest first frame a peer's image may declare, read from its header
     /// before ImageIO decodes any pixels. Leaves room for camera originals and
     /// panoramas while refusing decompression bombs.
     static let maxRemoteImagePixels = 100_000_000
 
+    /// The formats a peer's image may decode as. ImageIO reads many more (TIFF,
+    /// RAW, PSD, OpenEXR, JPEG 2000, ICNS and others); keeping sender bytes away
+    /// from those codecs narrows what an image shown without a tap can reach.
     static func isAllowedRemoteImageType(_ typeIdentifier: CFString?) -> Bool {
         AllowedImageFormat.isAllowedTypeIdentifier(typeIdentifier)
     }

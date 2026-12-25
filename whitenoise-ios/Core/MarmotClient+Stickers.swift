@@ -5,11 +5,10 @@ import MarmotKit
 /// installed list (kind 10031) and validation of every downloaded image;
 /// `stickerPacks` is a synchronous storage read, so it runs off the main actor.
 extension MarmotClient {
+    @concurrent
     func stickerPacks(accountRef: String, installedOnly: Bool, search: String? = nil,
                       limit: UInt32? = nil) async throws -> [StickerPackFfi] {
-        try await Task.detached(priority: .userInitiated) { [marmot] in
-            try marmot.stickerPacks(accountRef: accountRef, installedOnly: installedOnly, search: search, limit: limit)
-        }.value
+        try marmot.stickerPacks(accountRef: accountRef, installedOnly: installedOnly, search: search, limit: limit)
     }
 
     func syncStickerPacks(accountRef: String) async throws -> StickerSyncResultFfi {
@@ -44,9 +43,8 @@ extension MarmotClient {
     }
 
     /// A Sonar viewer link for a pack, built locally with MDK's safe relay hints.
+    @concurrent
     func stickerPackShareLink(accountRef: String, coordinate: String) async throws -> String {
-        try await Task.detached(priority: .userInitiated) { [marmot] in
-            try marmot.stickerPackShareLink(accountRef: accountRef, coordinate: coordinate)
-        }.value
+        try marmot.stickerPackShareLink(accountRef: accountRef, coordinate: coordinate)
     }
 }

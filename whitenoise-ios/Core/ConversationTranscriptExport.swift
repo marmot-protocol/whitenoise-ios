@@ -7,7 +7,7 @@ nonisolated protocol ConversationTranscriptTimelineReading {
 
 nonisolated extension Marmot: ConversationTranscriptTimelineReading {}
 
-/// Builds a chronological JSON dump of inner Marmot/Nostr app events for debugging.
+/// Builds a JSON dump of inner Marmot/Nostr app events, in the chat's order, for debugging.
 nonisolated enum ConversationTranscriptExport {
     static let pageLimit: UInt32 = 200
     private static let protectedAttributes: [FileAttributeKey: Any] = [
@@ -87,7 +87,8 @@ nonisolated enum ConversationTranscriptExport {
         accountRef: String,
         groupIdHex: String
     ) throws -> [TimelineMessageRecordFfi] {
-        var collected: [TimelineMessageRecordFfi] = []
+        // Newest page first, each oldest row first.
+        var pages: [[TimelineMessageRecordFfi]] = []
         var before: UInt64?
         var beforeMessageId: String?
 
@@ -110,8 +111,8 @@ nonisolated enum ConversationTranscriptExport {
                 )
             )
             try Task.checkCancellation()
-            guard page.hasMoreBefore, let oldest = page.messages.last else {
-                collected.append(contentsOf: page.messages)
+            guard page.hasMoreBefore, let oldest = page.messages.first else {
+                pages.append(page.messages)
                 break
             }
 
@@ -121,15 +122,14 @@ nonisolated enum ConversationTranscriptExport {
                 break
             }
 
-            collected.append(contentsOf: page.messages)
+            pages.append(page.messages)
             before = nextBefore
             beforeMessageId = nextBeforeMessageId
         }
 
-        // Page order, newest page first. `makeDocument` owns the chronological
-        // sort; sorting here too would be a redundant O(n log n) pass over
-        // every record's full payload.
-        return collected
+        // MDK's order is the one on screen. Timestamps can't restore it, as they
+        // can run backwards between epochs.
+        return Array(pages.reversed().joined())
     }
 
     static func makeDocument(
@@ -137,8 +137,7 @@ nonisolated enum ConversationTranscriptExport {
         messages: [TimelineMessageRecordFfi],
         exportedAt: Date = Date()
     ) -> Document {
-        let ordered = sortChronologically(messages)
-        let events = ordered.enumerated().map { index, record in
+        let events = messages.enumerated().map { index, record in
             Event(
                 index: index,
                 messageIdHex: record.messageIdHex,
@@ -184,15 +183,6 @@ nonisolated enum ConversationTranscriptExport {
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         try? FileManager.default.setAttributes(protectedAttributes, ofItemAtPath: url.path)
         return url
-    }
-
-    private static func sortChronologically(_ messages: [TimelineMessageRecordFfi]) -> [TimelineMessageRecordFfi] {
-        messages.sorted { lhs, rhs in
-            if lhs.timelineAt == rhs.timelineAt {
-                return lhs.messageIdHex < rhs.messageIdHex
-            }
-            return lhs.timelineAt < rhs.timelineAt
-        }
     }
 
     private static func iso8601Timestamp(_ date: Date) -> String {

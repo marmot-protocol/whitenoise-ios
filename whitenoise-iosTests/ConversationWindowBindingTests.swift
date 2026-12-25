@@ -611,6 +611,21 @@ struct ConversationWindowBindingTests {
                         && model.projectedReactionDetails(for: id)?.groups.isEmpty == true
                 }
                 await model.prepareForLocalGroupRemoval()
+
+                // This window is behind: it lists a reaction MDK no longer has.
+                let behind = ConversationViewModel(appState: state, group: model.group)
+                @MainActor func show(_ reactions: [TimelineReactionEmojiFfi]) {
+                    behind.show(TimelinePageFfi(messages: [timelineRecord(
+                        messageIdHex: id, groupIdHex: created.groupIdHex, timelineAt: 1,
+                        reactions: TimelineReactionSummaryFfi(byEmoji: reactions, userReactions: []))],
+                        hasMoreBefore: false, hasMoreAfter: false))
+                }
+                show([TimelineReactionEmojiFfi(emoji: "👍", count: 1, senders: [account.accountIdHex])])
+                await behind.toggleReaction("👍", on: message)
+                #expect(behind.reactions(for: id).isEmpty)
+                #expect(state.activeToast == nil)
+                show([])
+                #expect(!behind.timelineStore.reactionProjections.hasOptimistic)
             } catch {
                 await model.prepareForLocalGroupRemoval()
                 throw error
@@ -618,4 +633,145 @@ struct ConversationWindowBindingTests {
         }
     }
 
+    /// The one message that can be shown is further back than the 200 rows MDK
+    /// keeps loaded. Until it is reached, the chat has to follow new messages.
+    @Test func aChatWhoseRecentMessagesAreAllHiddenShowsOlderOnes() async throws {
+        try await withTestClient { client in
+            let state = AppState.test(client: client)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Looking for older messages did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.accountStore.accounts = [account]
+            state.activeAccountRef = account.label
+            let chat = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label, name: "Hidden", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            func send(_ text: String) async throws -> String {
+                try await ComposerMarmotCalls.live.sendText(state, account.label, chat, text, text).messageIdHex
+            }
+            /// Messages of the same second have no set order.
+            func waitForTheNextSecond() async throws {
+                let second = Int(Date().timeIntervalSince1970)
+                try await eventually { Int(Date().timeIntervalSince1970) > second }
+            }
+            _ = try await send("still here")
+            try await waitForTheNextSecond()
+            defer { MessageHideStore.clearAll(accountRef: account.label) }
+            for index in 0..<230 {
+                MessageHideStore.hideMessage(
+                    accountRef: account.label, groupIdHex: chat, messageIdHex: try await send("hidden \(index)"))
+            }
+
+            let model = ConversationViewModel(appState: state, group: group(name: "Hidden", id: chat))
+            @MainActor func shown() -> [String] { model.timeline.compactMap(\.sentText) }
+            @MainActor func deleteShownMessagesForMe() async {
+                for case .message(let record, _) in model.timeline.map(\.kind) { await model.moderation.deleteForMe(record) }
+            }
+            /// What the screen shows, and does then, while there are no rows.
+            @MainActor func emptyState() -> ConversationEmptyState? {
+                guard model.timeline.isEmpty else { return nil }
+                return .resolve(
+                    hasError: model.error != nil, isLoading: model.isLoading, isRuntimeWarmingUp: false,
+                    hasMoreBefore: model.hasMoreBefore, hasMoreAfter: model.hasMoreAfter,
+                    olderSearch: model.olderSearch.phase)
+            }
+            do {
+                await model.start()
+                try await eventually { emptyState() == .lookingForOlder }
+
+                await model.lookForOlderVisibleMessage(pages: 1)
+                #expect(emptyState() == .olderLeft)
+                try await waitForTheNextSecond()
+                _ = try await send("new")
+                try await eventually { shown() == ["new"] }
+                await deleteShownMessagesForMe()
+                #expect(emptyState() == .olderLeft)
+
+                // One page is only enough from where the search stopped.
+                model.olderSearch.resume()
+                #expect(emptyState() == .lookingForOlder)
+                await model.lookForOlderVisibleMessage(pages: 1)
+                #expect(shown().contains("still here"))
+
+                await deleteShownMessagesForMe()
+                #expect(!model.hasMoreBefore && model.hasMoreAfter)
+                #expect(emptyState() == .lookingForOlder)
+                await model.lookForOlderVisibleMessage()
+                #expect(emptyState() == .empty)
+                try await waitForTheNextSecond()
+                _ = try await send("newest")
+                try await eventually { shown() == ["newest"] }
+
+                model.applyBlockedAuthors([])
+                #expect(model.olderSearch.phase == .finished)
+                model.applyBlockedAuthors([hex("ff")])
+                #expect(model.olderSearch.phase == .looking)
+
+                await deleteShownMessagesForMe()
+                await model.jumpToConversationMessage(hex("ff"))
+                try await eventually { emptyState() == .error }
+                // What Retry does.
+                await model.start()
+                try await eventually { emptyState() == .lookingForOlder }
+                await model.prepareForLocalGroupRemoval()
+            } catch {
+                await model.prepareForLocalGroupRemoval()
+                throw error
+            }
+        }
+    }
+}
+
+@MainActor
+struct OlderMessageSearchRestartTests {
+    private let blocked = hex("22")
+    private let model = ConversationViewModel(appState: AppState.test(), group: group(name: "Chat"))
+
+    /// Ten messages of someone blocked, and these.
+    private func install(_ shown: [String]) {
+        let hidden = (0..<10).map { timelineRecord(messageIdHex: hex("a\($0)"), sender: blocked, timelineAt: UInt64($0)) }
+        let others = shown.map { timelineRecord(messageIdHex: hex($0), timelineAt: 50) }
+        model.installConversationWindow(conversationWindowSnapshot(messages: (hidden + others).map { conversationMessage($0) }))
+    }
+
+    /// A search that found nothing doesn't count anymore once the window has
+    /// moved past a message that arrived since.
+    @Test func aShownMessageThatLeavesTheWindowStartsTheSearchOver() async {
+        model.applyBlockedAuthors([blocked])
+        install([])
+        await model.lookForOlderVisibleMessage()
+        #expect(model.olderSearch.phase == .finished)
+
+        install(["bb"])
+        #expect(model.timeline.count == 1 && model.olderSearch.phase == .finished)
+        let generation = model.olderSearch.generation
+        install([])
+        #expect(model.timeline.isEmpty && model.olderSearch.phase == .looking)
+        #expect(model.olderSearch.generation != generation)
+    }
+
+    /// Going on where the search ended saves reading everything again.
+    @Test func aMessageHiddenByTheUserKeepsTheSearchsPlace() async {
+        model.applyBlockedAuthors([blocked])
+        install([])
+        await model.lookForOlderVisibleMessage()
+        install(["bb"])
+
+        model.timelineStore.setHiddenMessageIds([hex("bb")])
+        #expect(model.timeline.isEmpty)
+        install(["bb"])
+        #expect(model.olderSearch.phase == .finished)
+    }
+}
+
+private extension TimelineItem {
+    var sentText: String? {
+        guard case .message(let record, _) = kind else { return nil }
+        return record.plaintext
+    }
 }
