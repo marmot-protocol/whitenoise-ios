@@ -30,7 +30,7 @@ PR. Paths are relative to `whitenoise-ios/` unless they start with `Shared/`.
 | Text, secure or multi-line input | `WNInput`, with `surface: .filled` inside a card (C06) and `.wnInputRow()` in a form row | `Components/WNInput.swift` |
 | Help or an error under an input | `WNInputWithFooter` or `.wnInputFooter(isError:)` (C08) | `Components/WNInputFooter.swift` |
 | Search | `WNSearchBar` pinned to the bottom with its close button; `WNSearchField` anywhere else (C02) | `Components/WNSearchBar.swift` |
-| On/off | `WNToggle`: when on, black in light mode and neutral gray in dark mode, never green (C12) | `Components/WNToggle.swift` |
+| On/off | `WNToggle` (C12) | `Components/WNToggle.swift` |
 | Pick one value | Native `Picker`; `.wnPalettePicker()` to switch between two or three modes of one screen | `Components/WNPalettePicker.swift` |
 
 ## Rows

@@ -89,7 +89,8 @@ If you can't confirm an API exists, say so; never invent one.
 
 ## 6. Polish checklist
 
-- [ ] Every region is a system component or one from `components.md`.
+- [ ] Every region is a system component, one from `components.md`, or a component this screen already
+      has. A new custom view has a stated reason (§4).
 - [ ] Nothing is filler; same role, same component, size and style.
 - [ ] Spacing from containers or the 0–24 scale; no literal frames or radii without existing metrics
       or a guide rule.
@@ -97,8 +98,8 @@ If you can't confirm an API exists, say so; never invent one.
 - [ ] Long names, long text and many items don't break the layout, on iPhone and at iPad widths.
 - [ ] Light and Dark both work, with the same sizes and positions (R03).
 - [ ] iOS 18 fallbacks for every newer API.
-- [ ] Touch targets are at least 44 points (C02, R04). Nothing important is reachable only by swipe
-      or long press.
+- [ ] Touch targets are at least 44 points (C02, R04), except the reaction strip (R05).
+      Nothing important is reachable only by swipe or long press.
 - [ ] The keyboard never covers the field or its action, and tapping outside dismisses it (K01–K04).
 - [ ] Sheets keep Back, Cancel and unsaved input as the flow did before (N01, E06).
 - [ ] Copy follows W01–W06 and goes through the string catalogs.

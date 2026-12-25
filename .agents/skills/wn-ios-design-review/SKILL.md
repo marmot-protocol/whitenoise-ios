@@ -37,12 +37,13 @@ Choose the guide rules for the requested screen or change.
 
 Apply these checks to the changed lines, or to the named screen when reviewing it directly.
 
-1. **Native first.** Is each region a system component or one from
-   [components.md](../wn-ios-design/components.md)? For each custom control: which system or
-   White Noise component does it imitate, and why wasn't that used?
+1. **Native first.** Is each region a system component, one from
+   [components.md](../wn-ios-design/components.md), or a component made for this screen? For each
+   custom control: which system or White Noise component does it imitate, and is there a good reason
+   it isn't that one?
 2. **iPhone and iPad fit.** Back and swipe-to-dismiss, sheet heights, safe areas, keyboard, touch
-   targets of at least 44 points, and another way to reach anything offered by swipe or long press.
-   At iPad widths, the sidebar and detail behavior in L01–L09.
+   targets of at least 44 points (except the reaction strip, R05), and another way to reach anything
+   offered by swipe or long press. At iPad widths, the sidebar and detail behavior in L01–L09.
 3. **Identity.** Monochrome roles in light and dark, text styles, glass only on controls.
 4. **Restraint and consistency** (`wn-ios-design` §3): filler; one role with two looks; spacing off
    the 0–24 scale or the same relationship spaced two ways; literal frames or radii without existing
