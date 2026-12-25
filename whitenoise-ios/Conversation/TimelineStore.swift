@@ -74,6 +74,9 @@ final class TimelineStore {
     private(set) var timeline: [TimelineItem] = []
     /// Coarse invalidation token for projection data read through methods.
     private(set) var timelineProjectionGeneration = 0
+    /// Increments only when the set of inline custom-emoji candidates across
+    /// timeline rows changes, so composer observers ignore ordinary messages.
+    private(set) var customEmojiCatalogRevision = 0
     private(set) var hasMoreBefore = false
     private(set) var hasMoreAfter = false
     private(set) var isLoading = false
@@ -1819,6 +1822,9 @@ final class TimelineStore {
             withMutation(keyPath: \.canStageOutgoingMessage) { lastPublishedCapacity = capacity }
         }
         timelineProjectionGeneration += 1
+        if customEmojiCatalogRevision != mediaProjections.customEmojiRevision {
+            customEmojiCatalogRevision = mediaProjections.customEmojiRevision
+        }
         onAgentProjectionUpdated?()
         relativeTimestampRefresh.reschedule()
     }

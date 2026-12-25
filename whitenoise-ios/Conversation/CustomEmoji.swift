@@ -145,7 +145,7 @@ nonisolated enum CustomEmojiText {
 
     private static func forEachMatch(
         in text: String,
-        resolvable: Set<CustomEmojiShortcode>,
+        resolvable: Set<CustomEmojiShortcode>?,
         _ body: (Range<String.Index>, CustomEmojiShortcode) -> Bool
     ) {
         let utf8 = text.utf8
@@ -175,7 +175,7 @@ nonisolated enum CustomEmojiText {
                         || text.index(after: end) == afterClose
                     if isStandaloneClose {
                         let candidate = CustomEmojiShortcode(validatedName: String(text[nameStart..<end]))
-                        if resolvable.contains(candidate) {
+                        if resolvable?.contains(candidate) ?? true {
                             guard body(index..<afterClose, candidate) else { return }
                             index = afterClose
                             continue
@@ -187,6 +187,18 @@ nonisolated enum CustomEmojiText {
                 index = utf8.index(after: end)
             }
         }
+    }
+
+    /// True when `text` contains at least one syntactically balanced `:shortcode:`
+    /// token, so ordinary colons like `"10:30"` or `"https://..."` skip custom emoji work.
+    static func containsShortcodeCandidate(in text: String) -> Bool {
+        guard text.utf8.contains(0x3A) else { return false }
+        var found = false
+        forEachMatch(in: text, resolvable: nil) { _, _ in
+            found = true
+            return false
+        }
+        return found
     }
 
     /// Distinct resolvable shortcodes that occur in `text`.

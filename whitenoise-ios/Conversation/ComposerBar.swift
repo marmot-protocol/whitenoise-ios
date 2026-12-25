@@ -340,7 +340,8 @@ struct ComposerBar: View {
     @State private var loadedChatEmojiImages: [CustomEmojiImageKey: UIImage] = [:]
     @State private var loadedInstalledEmojiImages: [InstalledComposerEmojiKey: UIImage] = [:]
     @State private var cachedCustomEmojiSendables: [CustomEmojiSendable] = []
-    @State private var cachedSendablesScope: CustomEmojiScope?
+    @State private var cachedChatScope: CustomEmojiScope?
+    @State private var cachedSetScope: EmojiSetScope?
     @State private var cachedSendablesRevision: ConversationViewModel.CustomEmojiCatalogRevision?
     @ScaledMetric(relativeTo: .body)
     private var fieldFontSize = BottomInputChromeLayout.fieldFontSize
@@ -1029,8 +1030,12 @@ struct ComposerBar: View {
     }
 
     private var composerCustomEmojiUsed: [CustomEmojiSendable] {
-        guard customEmojiAvailable, draft.utf8.contains(0x3A) else { return [] }
-        let sendables = cachedSendablesScope == customEmojiStore?.currentScope && !cachedCustomEmojiSendables.isEmpty
+        guard customEmojiAvailable, CustomEmojiText.containsShortcodeCandidate(in: draft) else { return [] }
+        let isCacheValid = cachedChatScope == customEmojiStore?.currentScope
+            && cachedSetScope == emojiSetImages?.currentScope
+            && cachedSendablesRevision == customEmojiCatalogRevision
+            && !cachedCustomEmojiSendables.isEmpty
+        let sendables = isCacheValid
             ? cachedCustomEmojiSendables
             : CustomEmojiBuiltins.all.map(CustomEmojiSendable.init(builtin:))
         return CustomEmojiSendCatalog.used(in: draft, sendables: sendables)
@@ -1040,7 +1045,8 @@ struct ComposerBar: View {
         let policyRevision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(
             allowingAutomaticLoads: allowsAutomaticMediaLoads
         )
-        let colonCount = customEmojiAvailable && draft.utf8.contains(0x3A)
+        let hasShortcodeCandidate = customEmojiAvailable && CustomEmojiText.containsShortcodeCandidate(in: draft)
+        let colonCount = hasShortcodeCandidate
             ? draft.utf8.reduce(0) { $0 + ($1 == 0x3A ? 1 : 0) }
             : 0
         return ComposerCustomEmojiTaskID(
@@ -1093,16 +1099,20 @@ struct ComposerBar: View {
         let setScope = emojiSetImages?.currentScope
         loadedChatEmojiImages = loadedChatEmojiImages.filter { $0.key.scope == chatScope }
         loadedInstalledEmojiImages = loadedInstalledEmojiImages.filter { $0.key.scope == setScope }
-        if cachedSendablesScope != chatScope || cachedSendablesRevision != customEmojiCatalogRevision {
+        if cachedChatScope != chatScope
+            || cachedSetScope != setScope
+            || cachedSendablesRevision != customEmojiCatalogRevision {
             cachedCustomEmojiSendables = []
-            cachedSendablesScope = chatScope
+            cachedChatScope = chatScope
+            cachedSetScope = setScope
             cachedSendablesRevision = customEmojiCatalogRevision
         }
 
-        guard customEmojiAvailable, draft.utf8.contains(0x3A) else { return }
+        guard customEmojiAvailable, CustomEmojiText.containsShortcodeCandidate(in: draft) else { return }
         if cachedCustomEmojiSendables.isEmpty {
             cachedCustomEmojiSendables = resolveCustomEmojiSendables()
-            cachedSendablesScope = chatScope
+            cachedChatScope = chatScope
+            cachedSetScope = setScope
             cachedSendablesRevision = customEmojiCatalogRevision
         }
 

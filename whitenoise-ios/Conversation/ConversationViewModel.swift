@@ -353,16 +353,18 @@ final class ConversationViewModel {
         }
     )
     struct CustomEmojiCatalogRevision: Equatable {
-        let timelineGeneration: Int
+        let timelineCustomEmojiRevision: Int
         let reactionArtworkCount: Int
-        let installedEmojiCount: Int
+        let installedEmojiRevision: Int
+        let installedEmojiScope: EmojiSetScope?
     }
 
     var customEmojiCatalogRevision: CustomEmojiCatalogRevision {
         CustomEmojiCatalogRevision(
-            timelineGeneration: timelineStore.timelineProjectionGeneration,
+            timelineCustomEmojiRevision: timelineStore.customEmojiCatalogRevision,
             reactionArtworkCount: reactionArtwork.count,
-            installedEmojiCount: appState?.emojiSetLibrary.installedEmoji.count ?? 0
+            installedEmojiRevision: appState?.emojiSetLibrary.installedRevision ?? 0,
+            installedEmojiScope: appState?.emojiSetLibrary.images.currentScope
         )
     }
 

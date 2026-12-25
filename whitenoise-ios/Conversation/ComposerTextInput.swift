@@ -161,13 +161,18 @@ struct ComposerTextInput: UIViewRepresentable {
             uiView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: activeFont)
             uiView.invalidateNaturalContentHeightCache()
         }
-        if uiView.markedTextRange == nil,
-           !CustomEmojiComposerAttributedText.matches(
-               attributedText: uiView.attributedText,
-               draft: text,
-               images: customEmojiImages,
-               font: activeFont
-           ) {
+        let currentAttributed = uiView.attributedText ?? NSAttributedString()
+        let currentPlainText = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+        let isExternalDraftChange = currentPlainText != text
+        if isExternalDraftChange, uiView.markedTextRange != nil {
+            uiView.unmarkText()
+        }
+        if isExternalDraftChange || (uiView.markedTextRange == nil && !CustomEmojiComposerAttributedText.matches(
+            attributedText: currentAttributed,
+            draft: text,
+            images: customEmojiImages,
+            font: activeFont
+        )) {
             context.coordinator.applyCustomEmoji(
                 for: text,
                 images: customEmojiImages,
@@ -237,6 +242,8 @@ struct ComposerTextInput: UIViewRepresentable {
         private var lastKeyboardLanguage: String?
         private var dictationPressOrigin: CGPoint = .zero
         private var dictationActionInstalled = false
+
+        private var isReconcilingCustomEmoji = false
 
         init(parent: ComposerTextInput) {
             self.parent = parent
@@ -368,6 +375,9 @@ struct ComposerTextInput: UIViewRepresentable {
             in textView: ImagePasteTextView,
             maximumHeight: CGFloat
         ) {
+            guard !isReconcilingCustomEmoji else { return }
+            isReconcilingCustomEmoji = true
+            defer { isReconcilingCustomEmoji = false }
             let currentAttributed = textView.attributedText ?? NSAttributedString()
             let wasAtEnd = textView.selectedRange.length == 0
                 && textView.selectedRange.location == currentAttributed.length
@@ -471,6 +481,26 @@ struct ComposerTextInput: UIViewRepresentable {
             )
             if textView.typingAttributes[.attachment] != nil, let font = textView.font {
                 textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: font)
+            }
+            if !isReconcilingCustomEmoji,
+               let imagePasteTextView = textView as? ImagePasteTextView,
+               imagePasteTextView.markedTextRange == nil {
+                let activeFont = imagePasteTextView.font ?? .systemFont(ofSize: parent.fontSize)
+                let currentPlainText = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+                if !CustomEmojiComposerAttributedText.matches(
+                    attributedText: currentAttributed,
+                    draft: currentPlainText,
+                    images: parent.customEmojiImages,
+                    font: activeFont
+                ) {
+                    applyCustomEmoji(
+                        for: currentPlainText,
+                        images: parent.customEmojiImages,
+                        font: activeFont,
+                        in: imagePasteTextView,
+                        maximumHeight: parent.maximumHeight
+                    )
+                }
             }
             (textView as? ImagePasteTextView)?.revealSelectionAfterLayout()
         }

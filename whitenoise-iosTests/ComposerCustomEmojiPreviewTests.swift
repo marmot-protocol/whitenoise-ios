@@ -213,4 +213,69 @@ struct ComposerCustomEmojiPreviewTests {
         let rescaled = storage.attribute(.attachment, at: 3, effectiveRange: nil) as? CustomEmojiTextAttachment
         #expect(rescaled?.bounds.width == CustomEmojiTextAttachment.side(for: UIFont.systemFont(ofSize: 24)))
     }
+
+    @Test func containsShortcodeCandidateIgnoresOrdinaryColons() {
+        #expect(!CustomEmojiText.containsShortcodeCandidate(in: ""))
+        #expect(!CustomEmojiText.containsShortcodeCandidate(in: "10:30"))
+        #expect(!CustomEmojiText.containsShortcodeCandidate(in: "https://example.com/a:b"))
+        #expect(!CustomEmojiText.containsShortcodeCandidate(in: "Note: hello world"))
+        #expect(CustomEmojiText.containsShortcodeCandidate(in: ":marmot_angry:"))
+        #expect(CustomEmojiText.containsShortcodeCandidate(in: "Hi :party:!"))
+    }
+
+    @Test func externalDraftChangeDuringIMEUnmarksAndSyncsAndSelectionReconciles() async throws {
+        let angry = try #require(CustomEmojiShortcode("marmot_angry"))
+        let image = makeTestImage()
+
+        final class BindingBox {
+            var text = ""
+            var focused = false
+        }
+        let box = BindingBox()
+        let textBinding = Binding(get: { box.text }, set: { box.text = $0 })
+        let focusedBinding = Binding(get: { box.focused }, set: { box.focused = $0 })
+
+        let makeRoot = {
+            ComposerTextInput(
+                text: textBinding,
+                isFocused: focusedBinding,
+                fontSize: 17,
+                focusRequest: 0,
+                customEmojiImages: [angry: image],
+                onPasteImage: { _ in }
+            )
+            .frame(width: 260)
+        }
+
+        let controller = UIHostingController(rootView: makeRoot())
+        try await withHostedWindow(
+            controller,
+            frame: CGRect(x: 0, y: 0, width: 390, height: 844),
+            awaitingFirstUpdate: false
+        ) { _ in
+            let textView = try #require(findTextView(in: controller.view))
+
+            // Simulate active IME marked text, then an external draft clear (e.g. Send).
+            textView.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+            #expect(textView.markedTextRange != nil)
+            box.text = ""
+            controller.rootView = makeRoot()
+            controller.view.layoutIfNeeded()
+            #expect(textView.markedTextRange == nil)
+            #expect(textView.text == "")
+
+            // Simulate IME confirming :marmot_angry: where selection callback runs after unmarkText.
+            textView.textStorage.replaceCharacters(
+                in: NSRange(location: 0, length: textView.textStorage.length),
+                with: NSAttributedString(
+                    string: ":marmot_angry:",
+                    attributes: CustomEmojiComposerAttributedText.baseAttributes(font: UIFont.systemFont(ofSize: 17))
+                )
+            )
+            textView.selectedRange = NSRange(location: 14, length: 0)
+            textView.delegate?.textViewDidChangeSelection?(textView)
+            #expect(textView.attributedText.length == 1)
+            #expect(textView.attributedText.attribute(.attachment, at: 0, effectiveRange: nil) is CustomEmojiTextAttachment)
+        }
+    }
 }
