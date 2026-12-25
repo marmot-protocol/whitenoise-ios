@@ -486,31 +486,58 @@ struct RuntimeOwnershipTests {
         try await replacement.shutdownAndClose()
     }
 
-    @Test func notificationActionContentionFailsImmediatelyAndReleasesSuspensionGate() async throws {
+    /// The notification extension usually has the database open only for a moment.
+    @Test func notificationActionWaitsUntilTheDatabaseIsFree() async throws {
         var initialClient: MarmotClient? = try TestRuntimeScope.own(
             MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = try #require(initialClient?.rootPath)
+        let relayUrls = try #require(initialClient?.relayUrls)
+        let attempts = Mutex(0)
         let appState = AppState.test(
             client: initialClient,
             notifications: runtimeOwnershipDeniedNotifications(),
-            runtimeClientFactory: { _, _, _, _ in
-                throw MarmotKitError.RuntimeBusy
-            }
+            runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                guard attempts.withLock({ $0 += 1; return $0 }) > 3 else { throw MarmotKitError.RuntimeBusy }
+                return try TestRuntimeScope.own(
+                    MarmotClient(
+                        rootPath: rootPath, relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence, telemetryConfig: telemetryConfig),
+                    ownsRoot: false, retainingClient: false)
+            },
+            runtimeRetrySleeper: AppStateTestResources.immediateRetry
         )
         initialClient = nil
         appState.setAppSceneActive(true)
         await appState.bootstrap()
         await appState.startRuntimeSuspension().value
 
-        do {
-            _ = try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: UUID())
-            Issue.record("Expected notification action contention to fall back")
-        } catch let error as NotificationActionError {
-            guard case .runtimeUnavailable = error else {
-                Issue.record("Unexpected notification action error")
-                return
-            }
-        }
+        let lease = try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: UUID())
+        #expect(lease.ownsEphemeralRuntime)
+        #expect(attempts.withLock { $0 } == 4)
+        await appState.runtimeLifecycle.suspendRuntimeAfterNotificationAction(lease)
+    }
 
+    @Test func notificationActionStopsWaitingForTheDatabaseWhenItsTimeIsUp() async throws {
+        var initialClient: MarmotClient? = try TestRuntimeScope.own(
+            MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let sleeper = ControlledSleeper()
+        let appState = AppState.test(
+            client: initialClient,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { _, _, _, _ in throw MarmotKitError.RuntimeBusy },
+            runtimeRetrySleeper: { try await sleeper.sleep($0) }
+        )
+        initialClient = nil
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        await appState.startRuntimeSuspension().value
+
+        let actionID = UUID()
+        let start = Task { try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: actionID) }
+        try await eventually { sleeper.sleepingCount == 1 }
+        start.cancel()
+
+        await #expect(throws: NotificationActionError.runtimeUnavailable) { _ = try await start.value }
         #expect(!appState.runtimeLifecycle.isRuntimeSuspendingNow)
         #expect(appState.client == nil)
         #expect(appState.runtimeSuspendedForBackground)
