@@ -172,8 +172,7 @@ struct ConversationVoicePlaybackCoordinatorTests {
             ComposerAudioDraftInput(attachment: attachment, onRemove: {})
                 .environment(\.voicePlaybackCoordinator, coordinator)))
         try await withHostedWindow(host) { window in
-            let play = try #require(accessibilityElement(labeled: L10n.string("Play audio message"), in: host.view as Any))
-            #expect(play.accessibilityActivate())
+            try await press(L10n.string("Play audio message"), in: window)
             try await eventually { coordinator.isPlaying(.draft("d1")) }
 
             host.rootView = AnyView(EmptyView())

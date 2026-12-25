@@ -377,14 +377,8 @@ struct MessageDeletionTests {
                     return playback.activeKey == nil
                 }
             }
-            var button: NSObject?
-            try await eventually {
-                window.layoutIfNeeded()
-                button = accessibilityElement(labeled: L10n.string("Play audio message"), in: host.view as Any)
-                return button != nil
-            }
             // Without a runtime there is nothing to play, but the press arrives.
-            #expect(try #require(button).accessibilityActivate())
+            try await press(L10n.string("Play audio message"), in: window)
             let first = try key(model.entries[0])
             try await eventually { playback.didFail(first) }
 
