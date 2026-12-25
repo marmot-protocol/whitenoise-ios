@@ -124,7 +124,7 @@ struct ConversationTimelineProjectionTests {
     @MainActor
     private func readMarkerAppState() -> AppState {
         AppState.test(
-            notifications: AppNotifications(
+            notifications: AppNotifications.test(
                 deliveredNotificationDescriptorsProvider: { [] },
                 pendingNotificationRequestsRemover: { _ in },
                 deliveredNotificationIdentifiersRemover: { _ in }
@@ -593,7 +593,7 @@ struct ConversationTimelineProjectionTests {
 
     @Test func inFlightReadMarkPreservesOffWindowSavedMarkerReportedOnCompletion() async throws {
         let reconcileCount = Mutex(0)
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             deliveredNotificationDescriptorsProvider: {
                 reconcileCount.withLock { $0 += 1 }
                 return []
@@ -729,7 +729,7 @@ struct ConversationTimelineProjectionTests {
             isMessageNotification: true,
             isActionFailure: false
         )
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             deliveredNotificationDescriptorsProvider: {
                 let call = lookupCalls.withLock { count -> Int in
                     count += 1

@@ -83,7 +83,7 @@ struct NotificationActionRoutingTests {
         var scheduled: [UNNotificationRequest] = []
         let runtimeRequests = Mutex(0)
         let appState = AppState.test(
-            notifications: AppNotifications(notificationRequestScheduler: { scheduled.append($0) }),
+            notifications: AppNotifications.test(notificationRequestScheduler: { scheduled.append($0) }),
             runtimeClientFactory: { _, _, _, _ in
                 runtimeRequests.withLock { $0 += 1 }
                 throw NotificationActionError.runtimeUnavailable
