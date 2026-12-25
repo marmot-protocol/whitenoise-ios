@@ -694,7 +694,9 @@ final class ConversationComposerState {
     var mediaDrafts: [MediaDraftAttachment] = []
     /// Accepted attachments still being prepared. Send waits for them so its
     /// snapshot includes every file the composer accepted.
-    var preparingAttachmentCount = 0
+    private(set) var preparingAttachmentCount = 0
+    /// Those of them that the draft strip shows a loading tile for.
+    private(set) var loadingInStripCount = 0
     var dictation = ComposerDictationController()
     var dictationPreferences = ComposerDictationPreferenceStore.shared
     /// The composer when a dictation hold began, so one changed underneath it
@@ -737,6 +739,19 @@ final class ConversationComposerState {
     @ObservationIgnored var voicePreparationTask: Task<Void, Never>?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
     @ObservationIgnored var pasteFileTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// Counts an accepted attachment as preparing until the returned closure runs. Idempotent.
+    func beginAttachmentPreparation(showsInStrip: Bool = true) -> () -> Void {
+        preparingAttachmentCount += 1
+        if showsInStrip { loadingInStripCount += 1 }
+        var finished = false
+        return { [self] in
+            guard !finished else { return }
+            finished = true
+            preparingAttachmentCount -= 1
+            if showsInStrip { loadingInStripCount -= 1 }
+        }
+    }
 
     func retireVoicePreparation() {
         voicePreparationGeneration &+= 1
@@ -903,6 +918,7 @@ private struct ConversationComposerInputView: View {
                 submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
                 // An edit saves without the preparing attachments, so it isn't held back by them.
                 attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
+                showsLoadingAttachment: composer.loadingInStripCount > 0 && composer.editSession == nil,
                 submissionAccessibilityLabel: composer.editSession == nil
                     ? L10n.string("Send")
                     : L10n.string("Save edit"),
@@ -1084,6 +1100,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
                 PhotoLibraryPickerView(
                     selectionLimit: remainingMediaDraftSlots(),
                     budget: PhotoLibrarySelection.remainingBudget(alongside: composer.mediaDrafts),
+                    onLoading: { composer.beginAttachmentPreparation() },
                     onSelection: onPhotoLibrarySelection,
                     onError: { error in
                         appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
@@ -4845,7 +4862,7 @@ struct ConversationView: View {
         guard canBeginMediaSelection() else { return }
         let maxSlots = remainingMediaDraftSlots
         let taskID = UUID()
-        let finishPreparing = beginAttachmentPreparation()
+        let finishPreparing = composer.beginAttachmentPreparation()
         let task = Task { @MainActor in
             defer {
                 finishPreparing()
@@ -4902,7 +4919,7 @@ struct ConversationView: View {
     }
 
     private func addContactCard(_ contact: CNContact) {
-        let finishPreparing = beginAttachmentPreparation()
+        let finishPreparing = composer.beginAttachmentPreparation()
         Task { @MainActor in
             defer { finishPreparing() }
             do {
@@ -4923,7 +4940,7 @@ struct ConversationView: View {
 
     private func addCameraImage(_ image: UIImage) {
         let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = beginAttachmentPreparation()
+        let finishPreparing = composer.beginAttachmentPreparation()
         Task { @MainActor in
             defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
@@ -4941,7 +4958,7 @@ struct ConversationView: View {
 
     private func addCameraCapture(_ capture: CameraCapture) {
         let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = beginAttachmentPreparation()
+        let finishPreparing = composer.beginAttachmentPreparation()
         Task { @MainActor in
             defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
@@ -4985,7 +5002,7 @@ struct ConversationView: View {
         }
 
         let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = beginAttachmentPreparation()
+        let finishPreparing = composer.beginAttachmentPreparation()
         Task { @MainActor in
             defer { finishPreparing() }
             var outcome = HostPerformanceOutcomeFfi.failure
@@ -5011,7 +5028,7 @@ struct ConversationView: View {
     }
 
     private func appendPreparedVisualDrafts(_ attachments: [MediaDraftAttachment]) -> Bool {
-        guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return false }
+        guard admitsPreparedAttachments() else { return false }
         let availableSlots = max(0, MediaDraftProcessor.maxAttachmentCount - composer.mediaDrafts.count)
         let slotted = Array(attachments.prefix(availableSlots))
         guard !slotted.isEmpty else {
@@ -5067,7 +5084,7 @@ struct ConversationView: View {
 
         // Keep-first audio policy for every file source (drop, importer, incoming files):
         // a second audio file is skipped with the notice below, never replacing the first.
-        let finishPreparing = beginAttachmentPreparation()
+        let finishPreparing = composer.beginAttachmentPreparation()
         return Task { @MainActor in
             defer { finishPreparing() }
             var skippedAudio = false
@@ -5319,7 +5336,7 @@ struct ConversationView: View {
         let generation = composer.voicePreparationGeneration
         let baseline = composer.voiceBaseline
         let origin = currentVoicePreparationOrigin
-        let finishPreparing = beginAttachmentPreparation()
+        let finishPreparing = composer.beginAttachmentPreparation(showsInStrip: false)
         composer.voicePreparationTask = Task { @MainActor in
             defer {
                 finishPreparing()
@@ -5365,17 +5382,6 @@ struct ConversationView: View {
         }
     }
 
-    /// Counts an accepted attachment as preparing until the returned closure runs. Idempotent.
-    private func beginAttachmentPreparation() -> () -> Void {
-        composer.preparingAttachmentCount += 1
-        var finished = false
-        return {
-            guard !finished else { return }
-            finished = true
-            composer.preparingAttachmentCount -= 1
-        }
-    }
-
     private var remainingMediaDraftSlots: Int {
         max(0, MediaDraftProcessor.maxAttachmentCount - composer.mediaDrafts.count)
     }
@@ -5394,18 +5400,23 @@ struct ConversationView: View {
         return true
     }
 
+    /// An attachment that finished preparing during an edit is refused with a
+    /// notice: ending the edit restores the attachments from before it, and an
+    /// audio draft clears the composer text, which is then the message being edited.
+    private func admitsPreparedAttachments() -> Bool {
+        guard composer.editSession == nil else {
+            appState.present(.warning(L10n.string("Couldn't add attachment")))
+            return false
+        }
+        return viewModel?.composerAdmitsNewAttachments != false && composerHasSavedDraft
+    }
+
     @discardableResult
     private func appendMediaDraft(
         _ attachment: MediaDraftAttachment,
         draftAtHoldStart: String = ""
     ) throws -> Bool {
-        // A file that finished preparing during an edit is refused with a notice:
-        // an audio draft clears the composer text, which during an edit is the message being edited.
-        guard composer.editSession == nil else {
-            appState.present(.warning(L10n.string("Couldn't add attachment")))
-            return false
-        }
-        guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return false }
+        guard admitsPreparedAttachments() else { return false }
         let kept = MediaDraftProcessor.draftsKept(composer.mediaDrafts, addingAudio: attachment.kind == .audio)
         guard kept.count < MediaDraftProcessor.maxAttachmentCount else {
             presentMaxAttachmentWarning()
