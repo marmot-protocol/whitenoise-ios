@@ -38,22 +38,6 @@ struct MessageRetentionSweepTests {
         #expect(MessageRetentionSweepPolicy.sweepAccountRefs(from: accounts) == ["account-1", "account-3"])
     }
 
-    @Test func onlyRetentionEnabledGroupsAreSwept() {
-        let retentionOn = sweepTestGroup(groupIdHex: String(repeating: "aa", count: 32), retentionSeconds: 30)
-        let retentionOff = sweepTestGroup(groupIdHex: String(repeating: "bb", count: 32), retentionSeconds: 0)
-        let longRetention = sweepTestGroup(groupIdHex: String(repeating: "cc", count: 32), retentionSeconds: 2_592_000)
-        #expect(MessageRetentionSweepPolicy.sweepGroupIds(from: [retentionOn, retentionOff, longRetention]) == [
-            retentionOn.groupIdHex,
-            longRetention.groupIdHex,
-        ])
-        #expect(MessageRetentionSweepPolicy.sweepGroupIds(from: [retentionOff]).isEmpty)
-    }
-
-    @Test func duplicateGroupSnapshotsSweepOnce() {
-        let group = sweepTestGroup(groupIdHex: String(repeating: "aa", count: 32), retentionSeconds: 30)
-        #expect(MessageRetentionSweepPolicy.sweepGroupIds(from: [group, group]) == [group.groupIdHex])
-    }
-
     @Test func sweepIntervalIsPositive() {
         #expect(MessageRetentionSweepPolicy.sweepIntervalNanoseconds > 0)
     }
@@ -356,36 +340,6 @@ private func sweepTestAccount(label: String, signedOut: Bool) -> AccountSummaryF
         signedOut: signedOut,
         running: !signedOut,
         unlinked: false
-    )
-}
-
-private func sweepTestGroup(groupIdHex: String, retentionSeconds: UInt64) -> AppGroupRecordFfi {
-    AppGroupRecordFfi(
-        groupIdHex: groupIdHex,
-        endpoint: "",
-        name: "Sweep Test Group",
-        description: "",
-        admins: [],
-        relays: [],
-        nostrGroupIdHex: String(repeating: "cd", count: 32),
-        avatarUrl: nil,
-        avatarDim: nil,
-        avatarThumbhash: nil,
-        imageHashHex: nil,
-        encryptedMedia: AppGroupEncryptedMediaComponentFfi(
-            componentId: 0x8008,
-            component: "marmot.group.encrypted-media.v1",
-            required: true,
-            mediaFormat: EncryptedMediaVersionFfi.v1.wireValue,
-            allowedLocatorKinds: ["blossom-v1"],
-            defaultBlobEndpoints: []
-        ),
-        disappearingMessageSecs: retentionSeconds,
-        archived: false,
-        pendingConfirmation: false,
-        selfMembership: .member,
-        welcomerAccountIdHex: nil,
-        viaWelcomeMessageIdHex: nil
     )
 }
 

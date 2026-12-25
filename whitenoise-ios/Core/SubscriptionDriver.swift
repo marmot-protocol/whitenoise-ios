@@ -5,18 +5,6 @@ import MarmotKit
 /// `AsyncStream`s the SwiftUI view models can consume in `.task` modifiers.
 enum SubscriptionDriver {
 
-    static func chats(_ sub: ChatsSubscription) -> AsyncStream<AppGroupRecordFfi> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(128)) { continuation in
-            let task = Task {
-                while !Task.isCancelled, let next = await sub.next() {
-                    continuation.yield(next)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
     static func timelineMessageUpdates(_ sub: TimelineMessagesSubscription) -> AsyncStream<TimelineSubscriptionUpdateFfi> {
         AsyncStream(bufferingPolicy: .bufferingNewest(128)) { continuation in
             let task = Task {

@@ -1305,21 +1305,6 @@ nonisolated final class MarmotClient: Sendable {
         marmot.subscribeEvents()
     }
 
-    func subscribeChats(accountRef: String, includeArchived: Bool) async throws -> ChatsSubscription {
-        try await marmot.subscribeChats(accountRef: accountRef, includeArchived: includeArchived)
-    }
-
-    /// Materializes a chats subscription snapshot off the main actor.
-    /// `ChatsSubscription.snapshot()` is a synchronous UniFFI call backed by
-    /// local Marmot storage.
-    func chatsSubscriptionSnapshot(
-        _ subscription: ChatsSubscription
-    ) async -> [AppGroupRecordFfi] {
-        await Task.detached(priority: .utility) { [subscription] in
-            subscription.snapshot()
-        }.value
-    }
-
     func subscribeTimelineMessages(accountRef: String, groupIdHex: String?, limit: UInt32?) async throws -> TimelineMessagesSubscription {
         try await marmot.subscribeTimelineMessages(accountRef: accountRef, groupIdHex: groupIdHex, limit: limit)
     }
