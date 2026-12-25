@@ -99,6 +99,36 @@ struct WNButtonTests {
         #expect(ratio >= 4.5, "primary glyph contrast \(ratio) in \(scheme)")
     }
 
+    /// The system's prominent style draws a label white, also on the accent of
+    /// dark mode, which is white too.
+    @MainActor
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func aPlainLabelStaysLegibleInThePrimaryStyle(style: UIUserInterfaceStyle) async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        // With a square as its label, the button shows the label's color in the
+        // middle and the fill around it.
+        let button = Button {} label: { Rectangle().frame(width: 40, height: 40) }
+            .wnPrimaryButtonStyle()
+            .frame(width: bounds.width, height: bounds.height)
+            .ignoresSafeArea()
+        try await withHostedWindow(UIHostingController(rootView: button), frame: bounds, style: style) { window in
+            let image = try #require(UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }.cgImage)
+            func luminance(x: CGFloat) throws -> CGFloat {
+                var pixel = [UInt8](repeating: 0, count: 4)
+                let context = try #require(CGContext(
+                    data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: bounds.offsetBy(dx: -x, dy: -bounds.midY))
+                let color = pixel.map { CGFloat($0) / 255 }
+                return WCAGContrast.relativeLuminance(UIColor(red: color[0], green: color[1], blue: color[2], alpha: 1))
+            }
+            let ratio = WCAGContrast.ratio(try luminance(x: 50), try luminance(x: 25))
+            #expect(ratio >= 4.5, "label contrast \(ratio)")
+        }
+    }
+
     /// The asset-catalog AccentColor is the only place the catalog is tied to
     /// the code accent.
     @MainActor

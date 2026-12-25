@@ -191,6 +191,34 @@ struct WNButtonNavigationLink<Destination: View>: View {
     }
 }
 
+/// The system's prominent style, with a label that contrasts with the app's
+/// accent. The system draws it white, and the accent is white in dark mode. A
+/// label that sets its own color keeps it.
+private struct WNPrimaryButtonStyle: PrimitiveButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    let emphasis: WNButton.Emphasis
+
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        let button = Button(role: configuration.role, action: configuration.trigger) {
+            configuration.label.foregroundStyle(labelColor)
+        }
+        if #available(iOS 26.0, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var labelColor: Color {
+        // The system's white stays on red.
+        if emphasis == .destructive, isEnabled { return .white }
+        return WNButton.Metrics.contentColor(emphasis: emphasis, colorScheme: colorScheme, isEnabled: isEnabled)
+    }
+}
+
 private struct WNButtonChrome: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -275,20 +303,15 @@ extension View {
         } else {
             switch emphasis {
             case .primary, .destructive:
-                wnPrimaryButtonStyle()
+                wnPrimaryButtonStyle(emphasis)
             case .secondary:
                 wnSecondaryButtonStyle()
             }
         }
     }
 
-    @ViewBuilder
-    func wnPrimaryButtonStyle() -> some View {
-        if #available(iOS 26.0, *) {
-            buttonStyle(.glassProminent)
-        } else {
-            buttonStyle(.borderedProminent)
-        }
+    func wnPrimaryButtonStyle(_ emphasis: WNButton.Emphasis = .primary) -> some View {
+        buttonStyle(WNPrimaryButtonStyle(emphasis: emphasis))
     }
 
     @ViewBuilder
