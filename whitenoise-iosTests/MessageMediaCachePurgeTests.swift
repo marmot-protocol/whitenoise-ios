@@ -5,6 +5,20 @@ import Testing
 
 struct MessageMediaCachePurgeTests {
 
+    @Test func theEpochCanBeReadWhileAFileIsBeingWritten() {
+        let gate = DecryptedMediaFileGate()
+        let duringWrite = gate.write(from: gate.currentEpoch) { gate.currentEpoch }
+        #expect(duringWrite == gate.currentEpoch)
+    }
+
+    /// It may have read a file that the removal hadn't reached yet.
+    @Test func aProducerThatStartsDuringARemovalIsStaleAfterIt() {
+        let gate = DecryptedMediaFileGate()
+        let duringRemoval = gate.remove { gate.currentEpoch }
+        #expect(gate.write(from: duringRemoval) { true } == nil)
+        #expect(gate.write(from: gate.currentEpoch) { true } == true)
+    }
+
     @Test func targetedRemovalRejectsAProducerThatStartedBeforeDeletion() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("targeted-purge-race-\(UUID().uuidString)", isDirectory: true)

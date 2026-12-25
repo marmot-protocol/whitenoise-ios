@@ -512,8 +512,7 @@ struct MediaAcquisitionIntentTests {
 
     /// Runs an async cache stream with a freshly read producer epoch. Other
     /// parallel suites bump the process-global epoch via purges and sign-out
-    /// wipes; retry only when `CancellationError` coincides with an observed
-    /// epoch bump so a real failure while the epoch held still surfaces.
+    /// wipes, which rejects the stream; every other failure still surfaces.
     private static func withFreshProducerEpoch<Result>(
         _ operation: (Int) async throws -> Result
     ) async throws -> Result {
@@ -521,11 +520,11 @@ struct MediaAcquisitionIntentTests {
             let epoch = MessageMediaCache.currentProducerEpoch()
             do {
                 return try await operation(epoch)
-            } catch is CancellationError where MessageMediaCache.currentProducerEpoch() != epoch {
+            } catch is MessageMediaCache.Cleared {
                 continue
             }
         }
-        throw CancellationError()
+        throw MessageMediaCache.Cleared()
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
