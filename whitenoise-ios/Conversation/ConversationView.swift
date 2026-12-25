@@ -583,15 +583,6 @@ enum ConversationHeaderSecondary: Equatable {
     }
 }
 
-/// How far the search for a message behind the hidden ones has got.
-nonisolated enum OlderMessageSearch {
-    case looking
-    /// Enough pages for now. The user decides whether to go on.
-    case paused
-    /// Every older message is hidden too.
-    case finished
-}
-
 /// What the timeline area shows while it holds no rows. The `connecting` state
 /// distinguishes local runtime hydration after a background resume from a brief
 /// steady-state local read. Relay catch-up continues independently after this
@@ -607,10 +598,13 @@ nonisolated enum ConversationEmptyState: Equatable {
     case empty
 
     static func resolve(
-        hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool, hasMoreBefore: Bool, olderSearch: OlderMessageSearch
+        hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool,
+        hasMoreBefore: Bool, hasMoreAfter: Bool, olderSearch: OlderMessageSearch.Phase
     ) -> ConversationEmptyState {
         if hasError { return .error }
         if isLoading { return isRuntimeWarmingUp ? .connecting : .loading }
+        // Away from the newest messages, a search starts by going back to them.
+        if hasMoreAfter { return olderSearch == .paused ? .olderLeft : .lookingForOlder }
         guard hasMoreBefore else { return .empty }
         switch olderSearch {
         case .looking: return .lookingForOlder
@@ -2662,7 +2656,8 @@ struct ConversationView: View {
                     isLoading: loading,
                     isRuntimeWarmingUp: appState.isRuntimeWarmingUp,
                     hasMoreBefore: viewModel.hasMoreBefore,
-                    olderSearch: viewModel.olderSearch
+                    hasMoreAfter: viewModel.hasMoreAfter,
+                    olderSearch: viewModel.olderSearch.phase
                 )
                 emptyTimeline(state, viewModel: viewModel)
                     .onGeometryChange(for: Bool.self) { geometry in
@@ -3082,7 +3077,7 @@ struct ConversationView: View {
                 ContentUnavailableView {
                     Label("Recent messages are hidden", systemImage: "eye.slash")
                 } actions: {
-                    WNButton(title: "Load older messages", size: .compact) { viewModel.resumeLookingForOlder() }
+                    WNButton(title: "Load older messages", size: .compact) { viewModel.olderSearch.resume() }
                 }
             case .empty:
                 if viewModel.canInviteFromEmptyGroup {

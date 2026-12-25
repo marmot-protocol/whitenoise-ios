@@ -248,9 +248,7 @@ final class ConversationViewModel {
     @ObservationIgnored private var activationReadSequence = 0
     private(set) var isEnablingAccountDevices = false
     private(set) var isLoadingOlder = false
-    private(set) var olderSearch = OlderMessageSearch.looking
-    /// The oldest message that search has read.
-    @ObservationIgnored private var olderSearchPosition: (timelineAt: UInt64, messageIdHex: String)?
+    let olderSearch = OlderMessageSearch()
     private(set) var isLoadingNewer = false
     private(set) var error: String?
     private(set) var inviteActionInFlight: ConversationInviteAction?
@@ -1165,11 +1163,8 @@ final class ConversationViewModel {
         if blockListLoaded != (accountIdHexes != nil) { blockListLoaded = accountIdHexes != nil }
         let previous = timelineStore.blockedAuthorIds
         timelineStore.setBlockedAuthorIds(accountIdHexes ?? [])
-        if timelineStore.blockedAuthorIds != previous {
-            // Unblocking can bring back messages the search has passed.
-            olderSearch = .looking
-            olderSearchPosition = nil
-        }
+        // Unblocking can bring back messages the search has passed.
+        if timelineStore.blockedAuthorIds != previous { olderSearch.startOver() }
     }
 
     func record(for messageIdHex: String) -> AppMessageRecordFfi? {
@@ -2302,6 +2297,9 @@ final class ConversationViewModel {
         }
         timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: snapshot.messages.map(\.timeline),
             hasMoreBefore: snapshot.hasMoreBefore, hasMoreAfter: snapshot.hasMoreAfter))
+        // The reader is in the history now. If that empties, the way back to the
+        // newest messages comes before what an earlier search ended with.
+        if hasMoreAfter, !timeline.isEmpty { olderSearch.startOver() }
         if messagesChanged || !agentAutoExpandTracker.hasProcessedInitialWindow {
             let autoExpandRows = snapshot.messages.map { msg -> AgentAutoExpandTracker.WindowRow in
                 let timeline = msg.timeline
@@ -2691,47 +2689,31 @@ final class ConversationViewModel {
         await windowCommandTask?.value
     }
 
-    /// Goes to the newest message that can be shown when every loaded one is
-    /// hidden, for example because someone you blocked wrote them. Rows ask for
-    /// older pages themselves, but here there are none. The pages are read
-    /// beside the window, so new messages keep appearing in the meantime.
+    /// Goes to the newest message that can be shown when every loaded one is hidden.
     func lookForOlderVisibleMessage(pages: Int = TimelineInitialTargetPolicy.maximumHistoryPages) async {
-        await returnConversationToLatest()
-        for _ in 0..<pages {
-            guard timeline.isEmpty, error == nil, !Task.isCancelled else { return }
-            let loaded = conversationWindow?.messages.first?.timeline
-            guard let before = olderSearchPosition ?? loaded.map({ ($0.timelineAt, $0.messageIdHex) }),
-                  let page = try? await timelinePage(before: before) else { break }
-            guard timeline.isEmpty, error == nil, !Task.isCancelled else { return }
-            let found = timelineStore.newestVisibleRecord(in: page)
-            guard let reached = found ?? (page.hasMoreBefore ? page.messages.first : nil) else {
-                olderSearch = .finished
-                return
+        await olderSearch.run(in: OlderMessageSearch.Chat(
+            isEmpty: { self.timeline.isEmpty },
+            hasError: { self.error != nil },
+            hasMoreBefore: { self.hasMoreBefore },
+            hasMoreAfter: { self.hasMoreAfter },
+            oldestLoaded: { self.conversationWindow?.messages.first.map { .init($0.timeline) } },
+            returnToLatest: { await self.returnConversationToLatest() },
+            readPage: { try await self.timelinePage(before: $0) },
+            newestVisible: { self.timelineStore.newestVisibleRecord(in: $0) },
+            jump: { id in
+                await self.jumpToConversationMessage(id)
+                return self.conversationWindow?.messages.contains { $0.timeline.messageIdHex == id } == true
             }
-            olderSearchPosition = (reached.timelineAt, reached.messageIdHex)
-            guard let found else { continue }
-            await jumpToConversationMessage(found.messageIdHex)
-            guard timeline.isEmpty else {
-                olderSearchPosition = nil
-                return
-            }
-            // Its neighbors there hide it after all.
-            await returnConversationToLatest()
-        }
-        olderSearch = .paused
+        ), pages: pages)
     }
 
-    func resumeLookingForOlder() {
-        olderSearch = .looking
-    }
-
-    private func timelinePage(before: (timelineAt: UInt64, messageIdHex: String)) async throws -> TimelinePageFfi {
+    private func timelinePage(before position: OlderMessageSearch.Position) async throws -> TimelinePageFfi {
         guard let appState, let accountRef = appState.activeAccountRef else { throw CancellationError() }
         return try await appState.currentMarmotClient().timelineMessages(
             accountRef: accountRef,
             query: TimelineMessageQueryFfi(
                 groupIdHex: group.groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
-                before: before.timelineAt, beforeMessageId: before.messageIdHex, after: nil, afterMessageId: nil,
+                before: position.timelineAt, beforeMessageId: position.messageIdHex, after: nil, afterMessageId: nil,
                 limit: 100))
     }
 

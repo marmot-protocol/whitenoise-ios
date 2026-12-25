@@ -114,13 +114,21 @@ struct ConversationChromeTests {
         #expect(emptyState(olderSearch: .paused) == .empty)
     }
 
+    /// The reader can delete the only message shown in the history. The search
+    /// leads back to the newest messages, whatever an earlier one ended with.
+    @Test func anEmptiedHistoryIsNotAnEmptyChat() {
+        #expect(emptyState(hasMoreAfter: true) == .lookingForOlder)
+        #expect(emptyState(hasMoreAfter: true, olderSearch: .finished) == .lookingForOlder)
+        #expect(emptyState(hasMoreAfter: true, olderSearch: .paused) == .olderLeft)
+    }
+
     private func emptyState(
         hasError: Bool = false, isLoading: Bool = false, isRuntimeWarmingUp: Bool = false,
-        hasMoreBefore: Bool = false, olderSearch: OlderMessageSearch = .looking
+        hasMoreBefore: Bool = false, hasMoreAfter: Bool = false, olderSearch: OlderMessageSearch.Phase = .looking
     ) -> ConversationEmptyState {
         .resolve(
             hasError: hasError, isLoading: isLoading, isRuntimeWarmingUp: isRuntimeWarmingUp,
-            hasMoreBefore: hasMoreBefore, olderSearch: olderSearch)
+            hasMoreBefore: hasMoreBefore, hasMoreAfter: hasMoreAfter, olderSearch: olderSearch)
     }
 
     @Test func emptyGroupInviteRequiresConfirmedSoleMemberAdmin() {

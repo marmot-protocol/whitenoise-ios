@@ -657,37 +657,45 @@ struct ConversationWindowBindingTests {
             @MainActor func deleteShownMessagesForMe() async {
                 for case .message(let record, _) in model.timeline.map(\.kind) { await model.deleteMessageForMe(record) }
             }
+            /// What the screen shows, and does then, while there are no rows.
+            @MainActor func emptyState() -> ConversationEmptyState? {
+                guard model.timeline.isEmpty else { return nil }
+                return .resolve(
+                    hasError: model.error != nil, isLoading: model.isLoading, isRuntimeWarmingUp: false,
+                    hasMoreBefore: model.hasMoreBefore, hasMoreAfter: model.hasMoreAfter,
+                    olderSearch: model.olderSearch.phase)
+            }
             do {
                 await model.start()
-                try await eventually { !model.isLoading && model.hasMoreBefore }
-                #expect(model.timeline.isEmpty)
+                try await eventually { emptyState() == .lookingForOlder }
 
                 await model.lookForOlderVisibleMessage(pages: 1)
-                #expect(model.timeline.isEmpty)
-                #expect(model.olderSearch == .paused)
+                #expect(emptyState() == .olderLeft)
                 try await waitForTheNextSecond()
                 _ = try await send("new")
                 try await eventually { shown() == ["new"] }
                 await deleteShownMessagesForMe()
-                #expect(model.timeline.isEmpty)
+                #expect(emptyState() == .olderLeft)
 
-                model.resumeLookingForOlder()
-                #expect(model.olderSearch == .looking)
-                await model.lookForOlderVisibleMessage()
+                // One page is only enough from where the search stopped.
+                model.olderSearch.resume()
+                #expect(emptyState() == .lookingForOlder)
+                await model.lookForOlderVisibleMessage(pages: 1)
                 #expect(shown().contains("still here"))
 
                 await deleteShownMessagesForMe()
-                #expect(model.timeline.isEmpty)
+                #expect(!model.hasMoreBefore && model.hasMoreAfter)
+                #expect(emptyState() == .lookingForOlder)
                 await model.lookForOlderVisibleMessage()
-                #expect(model.olderSearch == .finished)
+                #expect(emptyState() == .empty)
                 try await waitForTheNextSecond()
                 _ = try await send("newest")
                 try await eventually { shown() == ["newest"] }
 
                 model.applyBlockedAuthors([])
-                #expect(model.olderSearch == .finished)
+                #expect(model.olderSearch.phase == .finished)
                 model.applyBlockedAuthors([hex("ff")])
-                #expect(model.olderSearch == .looking)
+                #expect(model.olderSearch.phase == .looking)
                 await model.prepareForLocalGroupRemoval()
             } catch {
                 await model.prepareForLocalGroupRemoval()
