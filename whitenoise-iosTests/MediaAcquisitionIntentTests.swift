@@ -506,6 +506,23 @@ struct MediaAcquisitionIntentTests {
                 return AttachmentLocalBytesFfi(available: true, bytes: start < end ? payload[start..<end] : Data())
             }
         }
+        // Another file is removed while this one is being written.
+        await #expect(throws: MessageMediaCache.Cleared.self) {
+            _ = try await MessageMediaCache.streamAndStore(
+                for: reference,
+                byteCount: UInt64(payload.count),
+                cachesDirectory: cachesDirectory,
+                producerGeneration: MessageMediaCache.currentProducerEpoch()
+            ) { offset, limit in
+                if offset == 0 {
+                    MessageMediaCache.removeCachedData(
+                        forPlaintextHashes: [badReference.plaintextSha256], cachesDirectory: cachesDirectory)
+                }
+                let start = Int(offset)
+                let end = min(payload.count, start + Int(limit))
+                return AttachmentLocalBytesFfi(available: true, bytes: start < end ? payload[start..<end] : Data())
+            }
+        }
         let entries = try FileManager.default.contentsOfDirectory(atPath: encryptedDir.path)
         #expect(entries == [url.lastPathComponent])
     }

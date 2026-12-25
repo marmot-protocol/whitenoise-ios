@@ -11,10 +11,17 @@ struct MessageMediaCachePurgeTests {
         #expect(duringWrite == gate.currentEpoch)
     }
 
-    /// It may have read a file that the removal hadn't reached yet.
-    @Test func aProducerThatStartsDuringARemovalIsStaleAfterIt() {
+    /// A reader that starts during a removal may get a file that is about to go.
+    @Test func nothingIsCurrentWhileFilesAreBeingRemoved() {
         let gate = DecryptedMediaFileGate()
-        let duringRemoval = gate.remove { gate.currentEpoch }
+        let before = gate.currentEpoch
+        #expect(gate.isCurrent(before))
+        let duringRemoval = gate.remove {
+            #expect(!gate.isCurrent(before))
+            #expect(!gate.isCurrent(gate.currentEpoch))
+            return gate.currentEpoch
+        }
+        #expect(gate.write(from: before) { true } == nil)
         #expect(gate.write(from: duringRemoval) { true } == nil)
         #expect(gate.write(from: gate.currentEpoch) { true } == true)
     }

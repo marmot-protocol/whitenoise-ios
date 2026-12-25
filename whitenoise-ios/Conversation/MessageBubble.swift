@@ -4689,7 +4689,7 @@ enum MessageVideoThumbnailDecoder {
         guard needsPoster || needsDuration else { return }
         let poster = needsPoster ? await thumbnail(url: url, maxPixelSize: size, scale: scale) : nil
         let time = needsDuration ? try? await AVURLAsset(url: url).load(.duration) : nil
-        guard !Task.isCancelled, epoch == MessageMediaCache.currentProducerEpoch(),
+        guard !Task.isCancelled, MessageMediaCache.isCurrent(epoch),
               revision == AttachmentPresentationState.shared.revision else { return }
         if let poster { store(poster, for: key, maxPixelSize: size) }
         if let time { store(duration: time.seconds, for: key) }

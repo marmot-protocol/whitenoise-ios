@@ -90,12 +90,17 @@ nonisolated enum MediaPlaintextHash {
 @MainActor
 protocol ConversationMediaCacheAccessing {
     var producerGeneration: Int { get }
+    func isCurrent(_ producerGeneration: Int) -> Bool
     func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data?
     func store(_ data: Data, for reference: MediaAttachmentReferenceFfi, producerGeneration: Int?) async
 }
 
 struct DefaultConversationMediaCache: ConversationMediaCacheAccessing {
     var producerGeneration: Int { MessageMediaCache.currentProducerEpoch() }
+
+    func isCurrent(_ producerGeneration: Int) -> Bool {
+        MessageMediaCache.isCurrent(producerGeneration)
+    }
 
     func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? {
         await MessageMediaCache.cachedData(for: reference)
@@ -369,7 +374,7 @@ final class ConversationMediaDownloader {
                    await MediaPlaintextHash.matches(cached, expectedSha256: reference.plaintextSha256) {
                     recordCacheRead(ProductAnalyticsRecorder.elapsedMilliseconds(from: cacheReadStartedAt, to: .now))
                     try Task.checkCancellation()
-                    guard !self.isStopped, self.cache.producerGeneration == producerEpoch else { throw CancellationError() }
+                    guard !self.isStopped, self.cache.isCurrent(producerEpoch) else { throw CancellationError() }
                     loadOutcome = .success
                     return cached
                 }
@@ -413,7 +418,7 @@ final class ConversationMediaDownloader {
                 guard !self.isStopped else { throw CancellationError() }
                 guard appState.activeAccountRef == accountRef, appState.client === client else { throw CancellationError() }
                 await self.cache.store(result.plaintext, for: reference, producerGeneration: producerEpoch)
-                guard self.cache.producerGeneration == producerEpoch else { throw CancellationError() }
+                guard self.cache.isCurrent(producerEpoch) else { throw CancellationError() }
                 loadOutcome = .success
                 return result.plaintext
             } catch {
@@ -529,7 +534,7 @@ final class ConversationMediaDownloader {
             let producerEpoch = cache.producerGeneration
             do {
                 let url = try await write(demand, producerEpoch)
-                if cache.producerGeneration == producerEpoch { return url }
+                if cache.isCurrent(producerEpoch) { return url }
             } catch is MessageMediaCache.Cleared {}
             guard isCurrent(), !Task.isCancelled else { break }
             // The bytes are on the device by now. A second Retry could restart

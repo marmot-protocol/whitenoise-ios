@@ -2708,8 +2708,14 @@ nonisolated final class DecryptedMediaFileGate: Sendable {
     private let fileWork = Mutex(())
     private let epoch = Atomic<Int>(0)
 
-    /// Never waits for file work: the main thread reads it for every send.
+    /// Never waits for file work: the main thread reads it for every send. It is
+    /// odd while files are being removed.
     var currentEpoch: Int { epoch.load(ordering: .sequentiallyConsistent) }
+
+    /// Whether no files were removed since `epoch`, nor are being removed now.
+    func isCurrent(_ epoch: Int) -> Bool {
+        epoch.isMultiple(of: 2) && epoch == currentEpoch
+    }
 
     func alone<Result: Sendable, Failure: Error>(_ work: () throws(Failure) -> Result) throws(Failure) -> Result {
         try fileWork.withLock { _ throws(Failure) in try work() }
@@ -2720,7 +2726,7 @@ nonisolated final class DecryptedMediaFileGate: Sendable {
         from producerEpoch: Int?, _ write: () throws(Failure) -> Result
     ) throws(Failure) -> Result? {
         try alone { () throws(Failure) -> Result? in
-            if let producerEpoch, producerEpoch != currentEpoch { return nil }
+            if let producerEpoch, !isCurrent(producerEpoch) { return nil }
             return try write()
         }
     }
@@ -3121,6 +3127,11 @@ nonisolated enum MessageMediaCache {
     /// epoch before touching the filesystem.
     static func currentProducerEpoch() -> Int {
         fileGate.currentEpoch
+    }
+
+    /// Whether what was read or made since `producerEpoch` may still be used.
+    static func isCurrent(_ producerEpoch: Int) -> Bool {
+        fileGate.isCurrent(producerEpoch)
     }
 
     static func removeCachedData(
