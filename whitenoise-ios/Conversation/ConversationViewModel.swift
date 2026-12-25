@@ -2281,7 +2281,7 @@ final class ConversationViewModel {
                 }
             }
             var attemptedRevision: ConversationWindowRevisionFfi?
-            let result = await ConversationCommandRunner.run(isCurrent: {
+            let result = await ConversationCommandRunner.run(command, isCurrent: {
                 guard self.windowSubscription === window, self.appState?.activeAccountRef == account,
                       self.navigationIntentRevision == intentRevision else { return false }
                 if case .page = command, self.isAwaitingPageCompletion { return false }

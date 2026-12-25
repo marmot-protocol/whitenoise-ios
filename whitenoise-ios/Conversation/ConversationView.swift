@@ -4008,6 +4008,7 @@ struct ConversationView: View {
         messageNavigationGeneration &+= 1
         messageNavigationTask?.cancel()
         messageNavigationTask = nil
+        viewModel?.supersedePendingConversationNavigation()
         cancelPendingBottomScroll()
         cancelPendingSearchMatchScroll()
         cancelActionFrameMeasurement()

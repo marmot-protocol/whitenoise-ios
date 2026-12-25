@@ -36,8 +36,10 @@ rows follow window eviction; absence before that handoff does not mean deletion.
 Viewport intent distinguishes following latest from reading history. Rejected stale
 commands retry against received revisions with a finite attempt budget. Timeout
 and NotReady can follow admission, so they await stream completion rather than
-replaying a page. Recoverable receive errors keep the same native handle; closure
-reopens using the current navigation intent.
+replaying a page. A jump or a return to latest leads to the same window however
+often it is sent, so NotReady repeats it for up to 30 seconds. Recoverable receive
+errors keep the same native handle; closure reopens using the current navigation
+intent.
 
 MarmotKit 0.10.0 supplies no pre-completion host send-correlation token. A durable
 row arriving before its send result can temporarily coexist with the local echo;
