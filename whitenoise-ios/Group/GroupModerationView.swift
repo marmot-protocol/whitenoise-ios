@@ -346,6 +346,7 @@ struct GroupModerationView: View {
     @State private var projectionRoute: AppState.GroupRecoveryUpdate?
     @State private var deleteTarget: GroupModerationModel.Entry?
     @State private var operation: Task<Void, Never>?
+    @State private var voicePlayback = ConversationVoicePlaybackCoordinator()
 
     init(conversation: ConversationViewModel, model: GroupModerationModel? = nil) {
         self.conversation = conversation
@@ -451,6 +452,10 @@ struct GroupModerationView: View {
             }
         }
         .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
+        .environment(\.voicePlaybackCoordinator, voicePlayback)
+        .onChange(of: model.entries.flatMap(\.mediaItems).map(\.id)) { _, shown in
+            if let active = voicePlayback.activeKey, !shown.contains(active.attachmentID) { voicePlayback.stop() }
+        }
         .navigationTitle("Moderation")
         .onAppear {
             guard let accountID = appState.activeAccount?.accountIdHex else { return }
@@ -474,6 +479,7 @@ struct GroupModerationView: View {
             Text("This removes the message for members using compatible clients. Older clients may retain it. Dismissing a report does not delete the message.")
         }
         .onDisappear {
+            voicePlayback.stop()
             operation?.cancel()
             if appState.moderationProjectionRoute?.id == projectionRoute?.id {
                 appState.moderationProjectionRoute = nil

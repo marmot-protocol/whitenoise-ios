@@ -3990,18 +3990,9 @@ private struct MessageAudioAttachmentView: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.voicePlaybackCoordinator) private var voicePlaybackCoordinator
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
-    @State private var player: AVAudioPlayer?
     @State private var prefetchedAudio: TimelineMediaTaskID?
-    @State private var isLoading = false
-    @State private var didFail = false
-    @State private var isPlaying = false
-    @State private var progress: CGFloat = 0
     @State private var durationSeconds: Double?
     @State private var waveformSamples: [CGFloat]
-    @State private var speedIndex = 0
-    @State private var progressTask: Task<Void, Never>?
-    @State private var playbackLoadTask: Task<Void, Never>?
-    @State private var audioSessionLease: VoiceAudioSession.Lease?
     @Environment(\.timelineRowVisibility) private var rowVisibility
     private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
@@ -4011,7 +4002,6 @@ private struct MessageAudioAttachmentView: View {
     private var speedBadgeWidth: CGFloat = 38
     @ScaledMetric(relativeTo: .caption)
     private var speedBadgeHeight: CGFloat = 28
-    private let speeds: [Float] = [1, 1.5, 2]
     private var playbackKey: VoicePlaybackItemKey {
         VoicePlaybackItemKey(messageIdHex: messageID, attachmentID: item.id)
     }
@@ -4019,23 +4009,23 @@ private struct MessageAudioAttachmentView: View {
         MessageAudioBubblePresentation.cacheKey(for: item)
     }
 
-    private var effectiveIsPlaying: Bool {
-        voicePlaybackCoordinator?.isPlaying(playbackKey) ?? isPlaying
+    private var isPlaying: Bool {
+        voicePlaybackCoordinator?.isPlaying(playbackKey) ?? false
     }
 
-    private var effectiveIsLoading: Bool {
-        voicePlaybackCoordinator?.isLoading(playbackKey) ?? isLoading
+    private var isLoading: Bool {
+        voicePlaybackCoordinator?.isLoading(playbackKey) ?? false
     }
 
-    private var effectiveDidFail: Bool {
-        voicePlaybackCoordinator?.didFail(playbackKey) ?? didFail
+    private var didFail: Bool {
+        voicePlaybackCoordinator?.didFail(playbackKey) ?? false
     }
 
-    private var effectiveProgress: CGFloat {
-        voicePlaybackCoordinator?.progress(for: playbackKey) ?? progress
+    private var progress: CGFloat {
+        voicePlaybackCoordinator?.progress(for: playbackKey) ?? 0
     }
 
-    private var effectiveDuration: Double? {
+    private var duration: Double? {
         voicePlaybackCoordinator?.duration(for: playbackKey) ?? durationSeconds ?? item.durationSeconds
     }
 
@@ -4066,10 +4056,10 @@ private struct MessageAudioAttachmentView: View {
         HStack(spacing: 0) {
             Button(action: togglePlayback) {
                 Group {
-                    if effectiveIsLoading || isUploading {
+                    if isLoading || isUploading {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: MessageAudioBubblePresentation.playbackIconName(isPlaying: effectiveIsPlaying, didFail: effectiveDidFail))
+                        Image(systemName: MessageAudioBubblePresentation.playbackIconName(isPlaying: isPlaying, didFail: didFail))
                             .font(.system(size: playIconSize, weight: .semibold))
                     }
                 }
@@ -4078,21 +4068,21 @@ private struct MessageAudioAttachmentView: View {
             }
             .buttonStyle(.plain)
             .disabled(isUploading)
-            .accessibilityLabel(isUploading ? L10n.string("Sending…") : effectiveIsPlaying ? L10n.string("Pause audio message") : L10n.string("Play audio message"))
+            .accessibilityLabel(isUploading ? L10n.string("Sending…") : isPlaying ? L10n.string("Pause audio message") : L10n.string("Play audio message"))
 
-            AudioWaveformView(samples: waveformSamples, progress: effectiveProgress,
+            AudioWaveformView(samples: waveformSamples, progress: progress,
                               barColor: foregroundColor.opacity(0.4), playedColor: foregroundColor, fitsAvailableWidth: true)
                 .frame(height: 32)
 
-            if let duration = effectiveDuration,
-               let remaining = MessageAudioBubblePresentation.durationLabel(duration * (1 - Double(effectiveProgress))) {
+            if let duration,
+               let remaining = MessageAudioBubblePresentation.durationLabel(duration * (1 - Double(progress))) {
                 Text(remaining)
                     .font(.caption.monospacedDigit())
                     .fixedSize()
                     .padding(.horizontal, 6)
             }
-            Button(action: cycleSpeed) {
-                Text(speedLabel)
+            Button { voicePlaybackCoordinator?.cycleSpeed() } label: {
+                Text(voicePlaybackCoordinator?.speedLabel ?? "1x")
                     .font(.caption.weight(.bold))
                     .frame(width: speedBadgeWidth, height: speedBadgeHeight)
                     .background(controlFill, in: Capsule())
@@ -4102,18 +4092,10 @@ private struct MessageAudioAttachmentView: View {
         }
         .foregroundStyle(foregroundColor)
         .frame(width: width)
-        .onDisappear {
-            if voicePlaybackCoordinator == nil {
-                stopPlayback()
-            }
-        }
         .task(id: prefetchID) {
             let request = prefetchID
             guard request.isVisible, prefetchedAudio != request else { return }
             await prefetchIfNeeded(request)
-        }
-        .onChange(of: isTimelineRowVisible) { _, isVisible in
-            if !isVisible, voicePlaybackCoordinator == nil { stopPlayback() }
         }
     }
 
@@ -4123,7 +4105,7 @@ private struct MessageAudioAttachmentView: View {
         if let metadata { applyMetadata(metadata) }
         // Metadata can come from a different message with the same audio.
         // Automatic acquisition belongs to this row’s original slot.
-        guard player == nil, !isLoading, allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(
+        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(
             .audio,
             senderAccountIdHex: mediaSenderAccountIdHex,
             isFromMe: isFromMe
@@ -4148,80 +4130,8 @@ private struct MessageAudioAttachmentView: View {
         isFromMe ? MessageBubblePalette.sentForeground.opacity(0.18) : Color.primary.opacity(0.08)
     }
 
-    private var speedLabel: String {
-        if let voicePlaybackCoordinator {
-            return voicePlaybackCoordinator.speedLabel
-        }
-        return switch speeds[speedIndex] {
-        case 1: "1x"
-        case 1.5: "1.5x"
-        default: "2x"
-        }
-    }
-
     private func togglePlayback() {
-        if let voicePlaybackCoordinator {
-            voicePlaybackCoordinator.togglePlayback(key: playbackKey, item: item, loader: onLoadMedia)
-            return
-        }
-        if isPlaying {
-            pausePlayback()
-            return
-        }
-        if player == nil || didFail {
-            // Store the load+play task so it can be cancelled when the view
-            // disappears mid-load; cancel any prior in-flight load first so we
-            // never stack redundant loads. Mirrors the `progressTask` pattern.
-            playbackLoadTask?.cancel()
-            playbackLoadTask = Task { await loadAndPlay() }
-        } else {
-            playLoadedAudio()
-        }
-    }
-
-    private func cycleSpeed() {
-        if let voicePlaybackCoordinator {
-            voicePlaybackCoordinator.cycleSpeed()
-            return
-        }
-        speedIndex = (speedIndex + 1) % speeds.count
-        player?.rate = speeds[speedIndex]
-        if isPlaying {
-            player?.play()
-            player?.rate = speeds[speedIndex]
-        }
-    }
-
-    private func loadAndPlay() async {
-        let demand = AttachmentDemand.userTap(afterFailure: didFail)
-        isLoading = true
-        didFail = false
-        defer { isLoading = false }
-        do {
-            let data = try await onLoadMedia.data(for: item, demand: demand)
-            // The view may have disappeared (and `stopPlayback` cancelled this
-            // task) while the decrypt/download was in flight. Bail before
-            // touching player state or acquiring the audio-session lease so a
-            // gone view never starts invisible, uncontrollable playback.
-            guard AudioPlaybackLoadOutcome.resolve(isCancelled: Task.isCancelled) == .proceed else { return }
-            let metadata = await audioMetadata(from: data)
-            let next = try await MessageAudioPlayerPreparer.preparedPlayer(from: data)
-            guard AudioPlaybackLoadOutcome.resolve(isCancelled: Task.isCancelled) == .proceed else { return }
-            player = next
-            let playableMetadata = MessageAudioMetadata(
-                durationSeconds: metadata.durationSeconds ?? next.duration,
-                samples: metadata.samples
-            )
-            MessageAudioMetadataCache.store(playableMetadata, for: metadataCacheKey)
-            applyMetadata(playableMetadata)
-            playLoadedAudio()
-        } catch {
-            // A cancelled load is an expected disappearance, not a failure;
-            // don't flip the bubble into the retry/failed state for it.
-            if Task.isCancelled { return }
-            didFail = true
-            isPlaying = false
-        }
+        voicePlaybackCoordinator?.togglePlayback(key: playbackKey, item: item, loader: onLoadMedia)
     }
 
     private var embeddedMetadata: MessageAudioMetadata? {
@@ -4260,96 +4170,6 @@ private struct MessageAudioAttachmentView: View {
         durationSeconds = metadata.durationSeconds
         waveformSamples = MediaWaveformAnalyzer.normalized(metadata.samples)
     }
-
-    private func playLoadedAudio() {
-        guard let player else { return }
-        do {
-            releaseAudioSession()
-            audioSessionLease = try VoiceAudioSession.configureForPlayback()
-        } catch {
-            failPlaybackStart()
-            return
-        }
-        if player.currentTime >= player.duration {
-            player.currentTime = 0
-        }
-        player.enableRate = true
-        player.rate = speeds[speedIndex]
-        guard player.play() else {
-            failPlaybackStart()
-            return
-        }
-        player.rate = speeds[speedIndex]
-        didFail = false
-        isPlaying = true
-        startProgressLoop()
-    }
-
-    private func pausePlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        player?.pause()
-        isPlaying = false
-        releaseAudioSession()
-    }
-
-    private func failPlaybackStart() {
-        progressTask?.cancel()
-        progressTask = nil
-        releaseAudioSession()
-        didFail = true
-        isPlaying = false
-    }
-
-    private func startProgressLoop() {
-        progressTask?.cancel()
-        progressTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                guard !Task.isCancelled else { return }
-                guard let player else { return }
-                let duration = max(0.01, player.duration)
-                progress = min(1, max(0, CGFloat(player.currentTime / duration)))
-                if !player.isPlaying {
-                    finishPlayback()
-                    if progress >= 0.995 {
-                        progress = 0
-                        player.currentTime = 0
-                    }
-                    return
-                }
-            }
-        }
-    }
-
-    private func finishPlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        isPlaying = false
-        releaseAudioSession()
-    }
-
-    private func stopPlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        // Cancel any in-flight load+play task. Without this, a load resolving
-        // after the view disappeared would start playback (and acquire the
-        // `.playback` lease) on a view that is no longer on screen.
-        playbackLoadTask?.cancel()
-        playbackLoadTask = nil
-        let shouldDeactivate = isPlaying || player?.isPlaying == true || audioSessionLease != nil
-        player?.stop()
-        isPlaying = false
-        if shouldDeactivate {
-            releaseAudioSession()
-        }
-    }
-
-    private func releaseAudioSession() {
-        VoiceAudioSession.deactivate(audioSessionLease)
-        audioSessionLease = nil
-    }
-
 }
 
 private struct MessageAudioMetadata: Sendable {
