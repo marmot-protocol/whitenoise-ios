@@ -71,14 +71,14 @@ struct HistoryNoticeAndPendingEditTests {
     @Test func storeTracksTheClientTokenOnlyUntilDelivery() {
         let store = TimelineStore(appState: nil, groupIdHex: Self.group)
         let id = String(repeating: "1", count: 64)
-        store.applyTimelineRecord(Self.record(id: id, delivered: false, token: "tok"))
+        store.show([Self.record(id: id, delivered: false, token: "tok")])
         #expect(store.unsettledClientToken(forMessageId: id) == "tok")
 
-        store.applyTimelineRecord(Self.record(id: id, delivered: true, token: "tok"))
+        store.show([Self.record(id: id, delivered: true, token: "tok")])
         #expect(store.unsettledClientToken(forMessageId: id) == nil)
 
         let received = String(repeating: "2", count: 64)
-        store.applyTimelineRecord(Self.record(id: received, direction: "received", delivered: false, token: "tok"))
+        store.show([Self.record(id: received, direction: "received", delivered: false, token: "tok")])
         #expect(store.unsettledClientToken(forMessageId: received) == nil)
     }
 
@@ -87,9 +87,7 @@ struct HistoryNoticeAndPendingEditTests {
     @Test func malformedPollRowsStayVisibleForTheUnsupportedState() {
         let store = TimelineStore(appState: nil, groupIdHex: Self.group)
         let id = String(repeating: "3", count: 64)
-        store.applyTimelineRecord(Self.record(id: id, kind: MessageSemantics.kindPoll, direction: "received",
-                                              delivered: true, token: nil),
-                                  updateTimeline: true)
+        store.show([Self.record(id: id, kind: MessageSemantics.kindPoll, direction: "received", delivered: true, token: nil)])
         #expect(store.poll(for: id) == nil)
         #expect(store.timeline.contains { item in
             if case .message(let record, _) = item.kind { return record.messageIdHex == id }

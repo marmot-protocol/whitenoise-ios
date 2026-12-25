@@ -71,11 +71,11 @@ struct PreparedConversationLiveUpdateTests {
         if case .message(_, let status) = model.timeline[1].kind { #expect(status == .sent) }
         // The send response is authoritative: the durable row adopts the
         // bubble's display id so the row keeps its SwiftUI identity.
-        model.confirmSent(tempId: "one", record: pending, messageId: "new")
+        model.timelineStore.acceptLocalSend(tempId: "one", clientToken: "one", messageIdHex: "new")
         #expect(model.timeline.map(\.id) == ["msg:old", "msg:one", "msg:two"])
         #expect(model.protocolID(forDisplayID: "msg:one") == "new")
         // Callback first: the local echo holds the row until MDK mirrors it.
-        model.confirmSent(tempId: "two", record: pending, messageId: "second")
+        model.timelineStore.acceptLocalSend(tempId: "two", clientToken: "two", messageIdHex: "second")
         install([old, new])
         #expect(model.timeline.map(\.id) == ["msg:old", "msg:one", "msg:two"])
         let second = record("second", 0)
@@ -119,8 +119,7 @@ struct PreparedConversationLiveUpdateTests {
         install([old, second])
         #expect(model.timeline.map(\.id) == ["msg:old", "msg:two"])
         model.applyPendingOutgoingMessage(tempId: "accepted", record: pending)
-        model.timelineStore.confirmSent(tempId: "accepted", record: pending, messageId: "accepted-id", published: false)
-        #expect(model.timelineStore.undeliveredDurableMessageId(rowId: "msg:accepted") == "accepted-id")
+        model.timelineStore.acceptLocalSend(tempId: "accepted", clientToken: "accepted", messageIdHex: "accepted-id")
         install([old, second])
         #expect(model.timeline.contains { $0.id == "msg:accepted" })
         var accepted = record("accepted-id", 3)
@@ -128,6 +127,7 @@ struct PreparedConversationLiveUpdateTests {
         install([old, second, accepted])
         #expect(model.timeline.last?.id == "msg:accepted")
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .sending) }
+        #expect(model.timelineStore.undeliveredDurableMessageId(rowId: "msg:accepted") == "accepted-id")
         accepted.sourceMessageIdHex = "source"
         install([old, second, accepted])
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .sent) }
@@ -135,11 +135,10 @@ struct PreparedConversationLiveUpdateTests {
         install([old, second, accepted])
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .failed) }
         // A late successful callback must not overwrite canonical invalidation.
-        model.confirmSent(tempId: "accepted", record: pending, messageId: "accepted-id")
+        model.timelineStore.acceptLocalSend(tempId: "accepted", clientToken: "accepted", messageIdHex: "accepted-id")
         if case .message(_, let status) = model.timeline.last?.kind { #expect(status == .failed) }
         model.applyPendingOutgoingMessage(tempId: "unknown", record: pending)
-        model.timelineStore.acceptSend(tempId: "unknown", record: pending, summary: SendSummaryFfi(
-            published: 0, messageIds: [], acceptDisposition: .completionUnknown, maintenanceDisposition: .ready))
+        model.timelineStore.markSendCompletionUnknown(tempId: "unknown")
         install([old, second, accepted])
         #expect(model.timelineStore.localSendPhase(rowID: "msg:unknown") == .completionUnknown)
         #expect(model.timelineStore.failedTransientRecord(rowId: "msg:unknown") == nil)
@@ -158,7 +157,7 @@ struct PreparedConversationLiveUpdateTests {
             mediaType: "image/jpeg", dim: nil, localData: Data([1, 2, 3]))
         model.timelineStore.mediaProjections.setPending([media], forRowId: "msg:photo")
         model.applyPendingOutgoingMessage(tempId: "photo", record: pending)
-        model.confirmSent(tempId: "photo", record: pending, messageId: "photo-id")
+        model.timelineStore.acceptLocalSend(tempId: "photo", clientToken: "photo", messageIdHex: "photo-id")
         install([old, second, accepted])
         // Locally picked bytes stay on the row until MDK mirrors the record.
         #expect(model.timelineStore.mediaProjections.pending(forRowId: "msg:photo")?.count == 1)
@@ -195,12 +194,12 @@ struct PreparedConversationLiveUpdateTests {
         #expect(model.timeline.count == 200)
         #expect(model.timeline.last?.id == "msg:incoming")
         model.applyPendingOutgoingMessage(tempId: "tail-send", record: pending)
-        model.confirmSent(tempId: "tail-send", record: pending, messageId: "tail-durable")
+        model.timelineStore.acceptLocalSend(tempId: "tail-send", clientToken: "tail-send", messageIdHex: "tail-durable")
         install(Array(fullWindow.dropFirst(2)) + [record("incoming", 200), record("tail-durable", 201)])
         #expect(model.timeline.count == 200)
         #expect(model.timeline.last?.id == "msg:tail-send")
         model.timelineStore.resetOptimisticState()
-        model.confirmSent(tempId: "unknown", record: pending, messageId: "late")
+        model.timelineStore.acceptLocalSend(tempId: "unknown", clientToken: "unknown", messageIdHex: "late")
         #expect(!model.timeline.contains { $0.id == "msg:unknown" })
         for index in 0..<TimelineStore.maximumLocalEchoes {
             model.applyPendingOutgoingMessage(tempId: "bounded-\(index)", record: pending)
@@ -210,7 +209,7 @@ struct PreparedConversationLiveUpdateTests {
         #expect(model.timelineStore.canStageOutgoingMessage)
     }
 
-    @Test func clearingConfirmedLocalEchoesRestoresObservedSendCapacity() {
+    @Test func clearingAcceptedLocalEchoesRestoresObservedSendCapacity() {
         let state = AppState.test()
         let model = ConversationViewModel(appState: state, group: group(name: "Team"))
         let store = model.timelineStore
@@ -220,7 +219,7 @@ struct PreparedConversationLiveUpdateTests {
         for index in 0..<TimelineStore.maximumLocalEchoes {
             let id = "pending-\(index)"
             model.applyPendingOutgoingMessage(tempId: id, record: pending)
-            store.confirmSent(tempId: id, record: pending, messageId: "confirmed-\(index)", published: false)
+            store.acceptLocalSend(tempId: id, clientToken: id, messageIdHex: "accepted-\(index)")
         }
         let invalidated = Mutex(false)
         let canStage = withObservationTracking {
@@ -314,11 +313,45 @@ struct PreparedConversationLiveUpdateTests {
         #expect(cache.preparedDetails(updated, target: "target", me: "me").totalReactionCount == 34)
     }
 
+    /// A local react or un-react lasts until the window agrees with it.
+    @Test func aWindowEndsOnlyTheLocalReactionsItConfirms() {
+        let cache = ConversationReactionProjectionCache()
+        func react(_ emoji: String, to target: String) {
+            cache.setRecord(AppMessageRecordFfi(
+                messageIdHex: target + emoji, direction: "sent", groupIdHex: "group", sender: "me", plaintext: emoji,
+                kind: MessageSemantics.kindReaction, tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, target])],
+                recordedAt: 1, receivedAt: 1
+            ), forKey: target + emoji)
+        }
+        func unreact(_ emoji: String, to target: String) {
+            cache.insertRemoval(ReactionRemoval(targetMessageIdHex: target, emoji: emoji, sender: "me"))
+        }
+        func window(_ mine: String...) -> ConversationReactionsFfi {
+            ConversationReactionsFfi(totalCount: UInt64(mine.count), totalKinds: UInt64(mine.count), items: mine.map {
+                ConversationReactionFfi(emoji: $0, count: 1, reactors: ["me"], viewerReacted: true, reactionMessageIdHex: nil)
+            }, omittedKinds: 0)
+        }
+        func shown(_ value: ConversationReactionsFfi, on target: String) -> [String: Int] {
+            let groups = cache.preparedDetails(value, target: target, me: "me").groups
+            return Dictionary(uniqueKeysWithValues: groups.map { ($0.emoji, $0.count) })
+        }
+        react("👍", to: "message"); react("🔥", to: "message"); react("👍", to: "other")
+        unreact("❤️", to: "message"); unreact("👀", to: "message"); unreact("❤️", to: "other")
+
+        // MDK has my 👍 and took my ❤️ back. It still lists my 👀, and has no 🔥 yet.
+        cache.installPrepared(window("👍", "👀"), target: "message", me: "me")
+
+        #expect(shown(window("👍", "👀"), on: "message") == ["👍": 1, "🔥": 1])
+        // I react with ❤️ again on another device, and take 👍 back there.
+        #expect(shown(window("❤️", "👀"), on: "message") == ["❤️": 1, "🔥": 1])
+        #expect(shown(window("❤️"), on: "other") == ["👍": 1])
+    }
+
     @Test func canonicalOrderCanRevisitCalendarDayWithoutDuplicateSectionIDs() {
         let cache = ConversationDaySectionProjectionCache()
-        let rows = [TimelineItem.systemEvent(id: "one", event: .groupCreated, timestamp: 1),
-                    TimelineItem.systemEvent(id: "two", event: .groupCreated, timestamp: 200_000),
-                    TimelineItem.systemEvent(id: "three", event: .groupCreated, timestamp: 2)]
+        let rows = [timelineRow("one", at: 1),
+                    timelineRow("two", at: 200_000),
+                    timelineRow("three", at: 2)]
         let projection = cache.headingsProjection(for: rows, generation: 1)
         #expect(projection.orderedHeaderIDs == rows.map(\.id))
         #expect(Set(projection.orderedHeaderIDs).count == 3)
@@ -328,10 +361,10 @@ struct PreparedConversationLiveUpdateTests {
     @Test func dayHeadingsProjectionCachePrecomputesHeadingsAndItemHeaderLookup() {
         let cache = ConversationDaySectionProjectionCache()
         let rows = [
-            TimelineItem.systemEvent(id: "day1-a", event: .groupCreated, timestamp: 100),
-            TimelineItem.systemEvent(id: "day1-b", event: .groupCreated, timestamp: 200),
-            TimelineItem.systemEvent(id: "day2-a", event: .groupCreated, timestamp: 200_000),
-            TimelineItem.systemEvent(id: "day2-b", event: .groupCreated, timestamp: 200_100),
+            timelineRow("day1-a", at: 100),
+            timelineRow("day1-b", at: 200),
+            timelineRow("day2-a", at: 200_000),
+            timelineRow("day2-b", at: 200_100),
         ]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
@@ -414,10 +447,7 @@ struct PreparedConversationLiveUpdateTests {
             identityLookups += 1
             return "Bob"
         }
-        store.applyTimelinePage(
-            TimelinePageFfi(messages: [plainMarkdown, builtinEmojiMarkdown, fallbackGroupSystem], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(messages: [plainMarkdown, builtinEmojiMarkdown, fallbackGroupSystem], hasMoreBefore: false, hasMoreAfter: false))
         let plainRow = try #require(store.timeline.first { $0.id == "msg:\(plainMarkdown.messageIdHex)" })
         let builtinRow = try #require(store.timeline.first { $0.id == "msg:\(builtinEmojiMarkdown.messageIdHex)" })
         let fallbackRow = try #require(store.timeline.first { $0.id == "msg:\(fallbackGroupSystem.messageIdHex)" })

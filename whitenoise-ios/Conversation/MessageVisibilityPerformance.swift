@@ -37,11 +37,6 @@ final class MessageVisibilityPerformance {
         pending[rowID] = Pending(operation: operation, start: start, ticket: ticket)
     }
 
-    func move(from oldID: String, to newID: String) {
-        guard oldID != newID, let value = pending.removeValue(forKey: oldID) else { return }
-        if pending[newID] == nil { pending[newID] = value }
-    }
-
     func takeVisible(_ rowIDs: Set<String>) -> [Sample] {
         guard !pending.isEmpty else { return [] }
         let end = now()

@@ -98,6 +98,19 @@ struct RuntimeConstructionRetryPolicy: Sendable {
     )
 }
 
+/// Whether a return to the app runs its foreground maintenance: relay
+/// catch-up, push registration and the disappearing-message sweep.
+nonisolated enum ForegroundReturnPolicy {
+    /// Control Center, the app switcher and permission prompts take less. The
+    /// runtime keeps running meanwhile, so nothing is missed.
+    static let briefInterruption = Duration.seconds(60)
+
+    static func runsMaintenance(isOwed: Bool, inactiveFor: Duration?) -> Bool {
+        guard !isOwed, let inactiveFor else { return true }
+        return inactiveFor >= briefInterruption
+    }
+}
+
 enum ForegroundRuntimeMutationError: LocalizedError {
     case runtimeUnavailable
 
@@ -250,6 +263,10 @@ final class RuntimeLifecycle {
     }
     private(set) var runtimeGeneration = 0
     @ObservationIgnored private var isBackgroundStorageCloseInProgress = false
+    /// Foreground maintenance was stopped, or turned away while the app was
+    /// inactive. The next return to the app makes up for it.
+    @ObservationIgnored private var owesForegroundMaintenance = false
+    @ObservationIgnored private var inactiveSince: ContinuousClock.Instant?
 
     @ObservationIgnored private weak var appState: AppState?
     private static let foregroundResumeLog = Logger(
@@ -876,9 +893,16 @@ final class RuntimeLifecycle {
     func setAppSceneActive(_ active: Bool) {
         appState?.isAppSceneActive = active
         appState?.sceneHasReportedPhase = true
-        if !active {
-            appState?.cancelNativePushRegistrationTaskSync()
+        if active {
+            inactiveSince = nil
+        } else {
+            inactiveSince = inactiveSince ?? .now
+            if appState?.cancelNativePushRegistrationTaskSync() == true { oweForegroundMaintenance() }
         }
+    }
+
+    func oweForegroundMaintenance() {
+        owesForegroundMaintenance = true
     }
 
     @discardableResult
@@ -886,6 +910,7 @@ final class RuntimeLifecycle {
         appState?.isAppSceneActive = true
         appState?.sceneHasReportedPhase = true
         backgroundSuspensionRequested = false
+        resumeRuntimeSuspensionWaitersIfReady()
         // Time passed and settings may have changed while in the background.
         appState?.markdownTimestampClock.invalidate()
         guard appState?.isErasingAppData != true else { return Task {} }
@@ -1167,6 +1192,7 @@ final class RuntimeLifecycle {
         var startMilliseconds = 0.0
         if isRestartingAfterSuspension {
             isRuntimeWarmingUp = true
+            oweForegroundMaintenance()
         }
         // Cleared on success, cancellation, and failure exits so a failed
         // resume doesn't strand the "Connecting…" chrome on.
@@ -1352,12 +1378,18 @@ final class RuntimeLifecycle {
         // Reuse the coordinator-owned connectivity task. Suspension cancels and
         // drains this task before releasing the client, while a stale/inactive
         // activation is rejected by the coordinator's foreground gate.
-        appState?.scheduleConnectivityCatchUp()
+        let inactiveFor = inactiveSince.map { $0.duration(to: .now) }
+        inactiveSince = nil
+        if ForegroundReturnPolicy.runsMaintenance(isOwed: owesForegroundMaintenance, inactiveFor: inactiveFor) {
+            owesForegroundMaintenance = false
+            appState?.scheduleConnectivityCatchUp()
+            appState?.scheduleNativePushRegistrationIfEnabled()
+            appState?.startRetentionSweeps()
+        }
+        // These only continue what is waiting.
         appState?.resumePendingNotificationDefaultsIfNeeded()
-        appState?.scheduleNativePushRegistrationIfEnabled()
         appState?.resumeProfileFetchQueueIfNeeded()
         appState?.scheduleAccountUnreadSummaryRefresh()
-        appState?.startRetentionSweeps()
     }
 
     private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {
@@ -1491,20 +1523,26 @@ final class RuntimeLifecycle {
         }
         let constructionTask = Task { @MainActor [weak self] () -> Result<MarmotClient, Error> in
             guard let self else { return .failure(NotificationActionError.runtimeUnavailable) }
-            do {
-                let built = try await self.makeRuntime(
-                    cursorPersistence: .frozen,
-                    retryOnTransientReadiness: false,
-                    stillOwnsWork: {
-                        self.canHostEphemeralNotificationActionRuntime
-                            && !start.isExpired
-                            && !Task.isCancelled
-                    }
-                )
-                start.setEphemeralClient(built)
-                return .success(built)
-            } catch {
-                return .failure(error)
+            while true {
+                do {
+                    let built = try await self.makeRuntime(
+                        cursorPersistence: .frozen,
+                        retryOnTransientReadiness: false,
+                        stillOwnsWork: {
+                            self.canHostEphemeralNotificationActionRuntime
+                                && !start.isExpired
+                                && !Task.isCancelled
+                        }
+                    )
+                    start.setEphemeralClient(built)
+                    return .success(built)
+                } catch let busy as MarmotKitError where busy.isTransientStartupReadinessFailure {
+                    // Usually the notification extension has the database open.
+                    // The action's deadline ends the wait.
+                    do { try await self.retrySleeper(.milliseconds(250)) } catch { return .failure(busy) }
+                } catch {
+                    return .failure(error)
+                }
             }
         }
         start.constructionTask = constructionTask
@@ -1520,7 +1558,7 @@ final class RuntimeLifecycle {
         case .failure(let error as MarmotKitError) where error.isRuntimeOwnershipContention:
             releasePendingNotificationActionStartIfCurrent(start)
             Self.runtimeOwnershipLog.info(
-                "contention_fallback operation=notification_action attempt=1"
+                "contention_fallback operation=notification_action"
             )
             throw NotificationActionError.runtimeUnavailable
         case .failure(let error):
@@ -1766,6 +1804,15 @@ final class RuntimeLifecycle {
         runtimeGeneration += 1
     }
 
+    /// Returns once no background suspension is pending, closing the runtime or
+    /// holding it closed, so work it cut off can ask what became of it.
+    func waitForBackgroundSuspensionToEnd() async {
+        await waitWhile(
+            { self.backgroundSuspensionRequested || self.runtimeWorkIsSuspending || self.runtimeSuspendedForBackground },
+            in: \.runtimeSuspensionWaiters
+        )
+    }
+
     private func waitForRuntimeSuspensionToFinish() async {
         await waitWhile(
             { self.runtimeWorkIsSuspending },
@@ -1931,6 +1978,7 @@ final class RuntimeLifecycle {
     }
 
     private func beginForegroundMaintenanceCancellation() -> ForegroundMaintenanceCancellation {
+        oweForegroundMaintenance()
         let foregroundTask = foregroundActivationTask
         foregroundActivationTask = nil
         foregroundActivationTaskID = UUID()

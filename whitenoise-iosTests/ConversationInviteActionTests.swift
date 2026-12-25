@@ -198,7 +198,7 @@ struct ConversationInviteActionTests {
         #expect(updated == declined)
         #expect(viewModel.group == declined)
         #expect(!viewModel.hasPendingInvite)
-        #expect(!viewModel.canSendMessages)
+        #expect(viewModel.inactiveGroupMessage == GroupManagementPresentation.leftGroupComposerMessage)
         #expect(viewModel.inviteActionInFlight == nil)
     }
 
@@ -468,7 +468,7 @@ struct ConversationInviteActionTests {
         #expect(viewModel.inviteActionInFlight == nil)
     }
 
-    @Test func unrecoverableGroupDisablesComposerBeforeSend() async throws {
+    @Test func unrecoverableGroupAsksToRejoinInsteadOfShowingTheComposer() async throws {
         let appState = AppState.test()
         let viewModel = ConversationViewModel(
             appState: appState,
@@ -476,7 +476,6 @@ struct ConversationInviteActionTests {
         )
 
         #expect(viewModel.isGroupUnrecoverable)
-        #expect(!viewModel.canSendMessages)
         #expect(viewModel.inactiveGroupMessage?.contains("rejoined") == true)
     }
 }

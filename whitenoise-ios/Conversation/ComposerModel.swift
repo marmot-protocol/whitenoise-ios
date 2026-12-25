@@ -131,8 +131,6 @@ final class ComposerModel {
     @ObservationIgnored private let draftMediaUploads: DraftMediaPreuploads
     /// Byte progress of file-backed uploads, read by the pending media bubble.
     @ObservationIgnored let uploadProgress: MediaUploadProgressStore
-    /// Surfaces a send failure to the view model (sets its observable `error`).
-    @ObservationIgnored var onError: (String) -> Void = { _ in }
     @ObservationIgnored private let marmotCalls: ComposerMarmotCalls
     /// Client tokens from failed sends whose `localSendStatus` was `nil`, reused
     /// on retry so MDK deduplicates if admission raced with the failure.
@@ -143,6 +141,9 @@ final class ComposerModel {
     /// Verified uploaded attachment references from a failed media send, reused
     /// on retry through the unchanged draft revision while their epoch is current.
     @ObservationIgnored private var failedUploadReferences: [String: [MediaDraftAttachment.ID: MediaAttachmentReferenceFfi]] = [:]
+    /// Failed sends MDK couldn't say anything about, by row. They keep showing
+    /// as sending until it can.
+    @ObservationIgnored private var unknownSends: [String: FailedSubmission] = [:]
 
     init(
         appState: AppState?,
@@ -219,12 +220,14 @@ final class ComposerModel {
         reusableClientTokens.removeValue(forKey: rowId)
         failedDraftRevisions.removeValue(forKey: rowId)
         failedUploadReferences.removeValue(forKey: rowId)
+        unknownSends.removeValue(forKey: rowId)
     }
 
     func clearAllFailedRetryState() {
         reusableClientTokens.removeAll()
         failedDraftRevisions.removeAll()
         failedUploadReferences.removeAll()
+        unknownSends.removeAll()
     }
 
     func restoreReplyTarget(messageIdHex: String?, record: AppMessageRecordFfi?) {
@@ -252,7 +255,7 @@ final class ComposerModel {
         // straight back into the same state and read as the button doing
         // nothing. Say why instead.
         guard isOnline() else {
-            onError(L10n.string("You're offline. Try again once you're connected."))
+            appState?.present(.warning(L10n.string("You're offline. Try again once you're connected.")))
             return false
         }
         // A retry usually follows a connectivity change, and relay recovery
@@ -279,14 +282,14 @@ final class ComposerModel {
         switch retry {
         case .text(let text):
             guard canSendMessages() else {
-                onError(L10n.string("Send failed"))
+                appState?.present(.error(L10n.string("Send failed")))
                 return false
             }
             retryText = text
             retryAttachments = []
         case .media(let attachments, let caption):
             guard canSendMediaAttachments() else {
-                onError(L10n.string("Send failed"))
+                appState?.present(.error(L10n.string("Send failed")))
                 return false
             }
             retryText = caption
@@ -301,7 +304,7 @@ final class ComposerModel {
             retryTempId: retryTempId,
             clientToken: reusableToken
         ) else {
-            onError(L10n.string("Send failed"))
+            appState?.present(.error(L10n.string("Send failed")))
             return false
         }
         reusableClientTokens.removeValue(forKey: rowId)
@@ -464,13 +467,10 @@ final class ComposerModel {
             return rejection
         }
         if case MarmotKitError.GroupDisbanding = error {
-            let message = UserFacingError.message(for: error)
-            onError(message)
             Haptics.warning()
-            appState.present(.warning(message))
+            appState.present(.warning(UserFacingError.message(for: error)))
             return nil
         }
-        onError(UserFacingError.message(for: error))
         Haptics.error()
         appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))
         return nil
@@ -499,6 +499,7 @@ final class ComposerModel {
                 return nil
             }
             let submission = appState.productAnalytics.beginTiming()
+            weak let runtime = appState.client
             do {
                 timelineStore.markLocalSendSubmitted(tempId: staged.tempId)
                 let summary = try await sendText(
@@ -523,23 +524,14 @@ final class ComposerModel {
             } catch {
                 appState.productAnalytics.recordTiming(.sendSubmission, since: submission, outcome: .failure)
                 sendOutcome = .failure
-                let outcome = await recoverSubmission(staged, appState: appState, error: error)
+                let failure = FailedSubmission(staged: staged, error: error, runtime: runtime)
+                let outcome = await recoverSubmission(failure, appState: appState)
                 // Refresh the selected revision after uncertain admission before releasing draft writes.
-                await completion?(outcome == .ambiguous)
+                await completion?(outcome.mayBeAdmitted)
                 guard timelineStore.outgoingLifetime == staged.lifetime,
                       appState.activeAccountRef == staged.accountRef else { return nil }
-                if outcome == .ambiguous {
-                    timelineStore.markSendCompletionUnknown(tempId: staged.tempId)
-                    onError(UserFacingError.message(for: error))
-                    return nil
-                }
-                let rowID = "msg:\(staged.tempId)"
-                if outcome == .missingStatus {
-                    reusableClientTokens[rowID] = staged.clientToken
-                }
-                if let draftRevision, Self.retainsDraftRevision(after: error) {
-                    failedDraftRevisions[rowID] = draftRevision
-                }
+                keepDraftRevision(draftRevision, for: failure, outcome: outcome, appState: appState)
+                guard settle(failure, outcome: outcome) else { return nil }
                 return settleRejectedSubmission(staged, appState: appState, error: error, phase: .admission)
             }
             return nil
@@ -561,16 +553,6 @@ final class ComposerModel {
             return try await marmotCalls.reply(appState, accountRef, groupIdHex, replyTargetId, text, clientToken)
         }
         return try await marmotCalls.sendText(appState, accountRef, groupIdHex, text, clientToken)
-    }
-
-    func sendMedia(_ attachments: [MediaDraftAttachment], caption: String,
-                   draftRevision: MessageDraftRevisionFfi? = nil,
-                   completion: (@MainActor (Bool) async -> Void)? = nil) async {
-        guard let staged = stage(text: caption, attachments: attachments) else {
-            await completion?(false)
-            return
-        }
-        await submit(staged, draftRevision: draftRevision, completion: completion)
     }
 
     private func submitMedia(
@@ -595,6 +577,7 @@ final class ComposerModel {
             }
             _ = await staged.contentTokens.value
             let submission = appState.productAnalytics.beginTiming()
+            weak var runtime = appState.client
             var phase = OutgoingSendPhase.admission
             var retainedReferences: [MediaDraftAttachment.ID: MediaAttachmentReferenceFfi] = [:]
             do {
@@ -648,6 +631,8 @@ final class ComposerModel {
                 }
                 let sent: LocalSendAcceptanceFfi?
                 if let draftRevision {
+                    // The uploads may have outlived the runtime they began in.
+                    runtime = appState.client
                     sent = try await marmotCalls.sendDraft(
                         appState, staged.accountRef, draftRevision, references, staged.clientToken
                     )
@@ -687,26 +672,17 @@ final class ComposerModel {
             } catch {
                 appState.productAnalytics.recordTiming(.sendSubmission, since: submission, outcome: .failure)
                 sendOutcome = .failure
-                let outcome = await recoverSubmission(staged, appState: appState, error: error)
+                let failure = FailedSubmission(staged: staged, error: error, runtime: runtime)
+                let outcome = await recoverSubmission(failure, appState: appState)
                 // Refresh the selected revision after uncertain admission before releasing draft writes.
-                await completion?(outcome == .ambiguous)
+                await completion?(outcome.mayBeAdmitted)
                 guard timelineStore.outgoingLifetime == staged.lifetime,
                       appState.activeAccountRef == staged.accountRef else { return nil }
-                if outcome == .ambiguous {
-                    timelineStore.markSendCompletionUnknown(tempId: staged.tempId)
-                    onError(UserFacingError.message(for: error))
-                    return nil
+                keepDraftRevision(draftRevision, for: failure, outcome: outcome, appState: appState)
+                if outcome != .accepted, !retainedReferences.isEmpty, Self.retainsUploadedReferences(after: error) {
+                    failedUploadReferences["msg:\(staged.tempId)"] = retainedReferences
                 }
-                let rowID = "msg:\(staged.tempId)"
-                if outcome == .missingStatus {
-                    reusableClientTokens[rowID] = staged.clientToken
-                }
-                if let draftRevision, Self.retainsDraftRevision(after: error) {
-                    failedDraftRevisions[rowID] = draftRevision
-                }
-                if !retainedReferences.isEmpty, Self.retainsUploadedReferences(after: error) {
-                    failedUploadReferences[rowID] = retainedReferences
-                }
+                guard settle(failure, outcome: outcome) else { return nil }
                 return settleRejectedSubmission(staged, appState: appState, error: error, phase: phase)
             }
             return nil
@@ -787,18 +763,36 @@ final class ComposerModel {
         return references
     }
 
-    private enum RecoveryOutcome {
-        case ambiguous
-        case rejected
-        case missingStatus
+    /// A send that ended in an error, and the runtime it was given to.
+    private final class FailedSubmission {
+        let staged: StagedOutgoingSend
+        let error: Error
+        private(set) weak var runtime: MarmotClient?
+
+        init(staged: StagedOutgoingSend, error: Error, runtime: MarmotClient?) {
+            self.staged = staged
+            self.error = error
+            self.runtime = runtime
+        }
     }
 
-    private func recoverSubmission(_ staged: StagedOutgoingSend, appState: AppState, error: Error) async -> RecoveryOutcome {
+    private enum RecoveryOutcome {
+        /// MDK has the send, and its row follows MDK from now on.
+        case accepted
+        /// MDK couldn't say, or may still take it.
+        case unknown
+        case rejected
+        case missingStatus
+
+        var mayBeAdmitted: Bool { self == .accepted || self == .unknown }
+    }
+
+    private func recoverSubmission(_ failure: FailedSubmission, appState: AppState) async -> RecoveryOutcome {
+        let staged = failure.staged
         do {
-            let status = try await marmotCalls.localSendStatus(
-                appState, staged.accountRef, groupIdHex, staged.clientToken)
+            let (status, runtime) = try await sendStatus(of: staged, appState: appState)
             guard timelineStore.outgoingLifetime == staged.lifetime,
-                  appState.activeAccountRef == staged.accountRef else { return .ambiguous }
+                  appState.activeAccountRef == staged.accountRef else { return .unknown }
             switch status {
             case .queued(let messageIdHex), .engineOwned(let messageIdHex):
                 timelineStore.acceptLocalSend(
@@ -806,22 +800,96 @@ final class ComposerModel {
                     clientToken: staged.clientToken,
                     messageIdHex: messageIdHex
                 )
-                return .ambiguous
+                return .accepted
             case .completed(let summary):
                 timelineStore.acceptLocalSend(
                     tempId: staged.tempId,
                     clientToken: staged.clientToken,
                     messageIdHex: summary.messageIds.first ?? ""
                 )
-                return .ambiguous
+                return .accepted
             case .rejected, .refusedNewMembers:
                 return .rejected
             case nil:
-                return MediaSubmissionRecovery.isAmbiguousWithoutStatus(error) ? .ambiguous : .missingStatus
+                // An abandoned call may still reach MDK while its runtime runs.
+                let mayStillRun = runtime === failure.runtime
+                    && MediaSubmissionRecovery.isAmbiguousWithoutStatus(failure.error)
+                return mayStillRun ? .unknown : .missingStatus
             }
         } catch {
             // A failed status read is not evidence that admission failed.
-            return .ambiguous
+            return .unknown
+        }
+    }
+
+    /// Lets Retry consume the saved draft, unless it has changed since. After an
+    /// uncertain admission the store has read the draft again.
+    private func keepDraftRevision(
+        _ draftRevision: MessageDraftRevisionFfi?, for failure: FailedSubmission,
+        outcome: RecoveryOutcome, appState: AppState
+    ) {
+        guard let draftRevision, outcome != .accepted, Self.retainsDraftRevision(after: failure.error) else { return }
+        failedDraftRevisions["msg:\(failure.staged.tempId)"] = outcome == .unknown
+            ? appState.conversationDraftStore.savedRevision(
+                accountRef: failure.staged.accountRef, groupIdHex: groupIdHex)
+            : draftRevision
+    }
+
+    /// Keeps what the next step for a failed send needs. Returns whether it is
+    /// known not to have been sent.
+    private func settle(_ failure: FailedSubmission, outcome: RecoveryOutcome) -> Bool {
+        let rowID = "msg:\(failure.staged.tempId)"
+        unknownSends[rowID] = nil
+        switch outcome {
+        case .accepted:
+            return false
+        case .unknown:
+            timelineStore.markSendCompletionUnknown(tempId: failure.staged.tempId)
+            unknownSends[rowID] = failure
+            return false
+        case .rejected:
+            return true
+        case .missingStatus:
+            reusableClientTokens[rowID] = failure.staged.clientToken
+            return true
+        }
+    }
+
+    /// Asks MDK again about sends it couldn't say anything about. Sends nothing:
+    /// one it doesn't know becomes Not delivered, and Retry reuses its token.
+    func settleUnknownSends() async {
+        guard let appState else { return }
+        for (rowID, failure) in unknownSends {
+            let outcome = await recoverSubmission(failure, appState: appState)
+            guard unknownSends[rowID] === failure,
+                  timelineStore.outgoingLifetime == failure.staged.lifetime,
+                  appState.activeAccountRef == failure.staged.accountRef else { continue }
+            if settle(failure, outcome: outcome) {
+                timelineStore.markFailed(tempId: failure.staged.tempId)
+            } else if outcome == .accepted {
+                clearFailedRetryState(rowId: rowID)
+            }
+        }
+    }
+
+    /// Whether MDK admitted a send. Leaving the app closes the runtime under
+    /// the send or under this read, and then only the next one can answer.
+    private func sendStatus(
+        of staged: StagedOutgoingSend, appState: AppState
+    ) async throws -> (status: LocalSendStatusFfi?, runtime: MarmotClient?) {
+        let lifecycle = appState.runtimeLifecycle
+        while true {
+            await lifecycle.waitForBackgroundSuspensionToEnd()
+            let generation = lifecycle.runtimeGeneration
+            let runtime = appState.client
+            do {
+                let status = try await marmotCalls.localSendStatus(
+                    appState, staged.accountRef, groupIdHex, staged.clientToken)
+                return (status, runtime)
+            } catch {
+                await lifecycle.waitForBackgroundSuspensionToEnd()
+                guard lifecycle.runtimeGeneration != generation else { throw error }
+            }
         }
     }
 

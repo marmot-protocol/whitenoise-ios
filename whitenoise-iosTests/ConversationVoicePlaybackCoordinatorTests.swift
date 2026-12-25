@@ -1,10 +1,11 @@
 import Foundation
 import MarmotKit
+import SwiftUI
 import Testing
 @testable import whitenoise_ios
 
 @MainActor
-private final class FakeVoiceNotePlayer: VoiceNoteAudioPlaying {
+final class FakeVoiceNotePlayer: VoiceNoteAudioPlaying {
     var duration: TimeInterval
     var currentTime: TimeInterval = 0
     var isPlaying = false
@@ -117,6 +118,69 @@ struct ConversationVoicePlaybackCoordinatorTests {
                 in: rows
             ) == nil
         )
+        // Nothing follows a voice draft.
+        #expect(VoiceNoteAutoplayPolicy.nextTarget(after: .draft("a1"), in: rows) == nil)
+    }
+
+    @Test func aVoiceDraftTakesTurnsWithMessagesAndStaysWhenTheTimelineChanges() async throws {
+        var players: [FakeVoiceNotePlayer] = []
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in
+                let player = FakeVoiceNotePlayer()
+                players.append(player)
+                return player
+            },
+            acquireSession: { nil },
+            releaseSession: { _ in }
+        )
+        let item = makeAudioItem(id: "a1")
+        let loader = ConversationMediaLoader { _ in Data([0x01]) }
+        let message = VoicePlaybackItemKey(messageIdHex: "m1", attachmentID: "a1")
+        let draft = VoicePlaybackItemKey.draft("a1")
+
+        coordinator.cycleSpeed()
+        coordinator.togglePlayback(key: message, item: item, loader: loader)
+        try await eventually { coordinator.isPlaying(message) }
+        #expect(players[0].rate == 1.5)
+
+        // The draft has no speed control.
+        coordinator.togglePlayback(key: draft, item: item, loader: loader)
+        try await eventually { coordinator.isPlaying(draft) }
+        #expect(!players[0].isPlaying && players[1].rate == 1)
+        coordinator.cycleSpeed()
+        #expect(players[1].rate == 1)
+
+        coordinator.reconcilePresentMessages([])
+        #expect(coordinator.isPlaying(draft))
+
+        coordinator.togglePlayback(key: message, item: item, loader: loader)
+        try await eventually { coordinator.isPlaying(message) }
+        #expect(!players[1].isPlaying)
+
+        // Only what is playing can be stopped by removing it.
+        coordinator.stop(draft)
+        #expect(coordinator.isPlaying(message))
+        coordinator.stop(message)
+        #expect(coordinator.activeKey == nil && !players[2].isPlaying)
+    }
+
+    @Test func theComposersDraftPlaysInTheCoordinatorUntilItIsRemoved() async throws {
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in FakeVoiceNotePlayer() }, acquireSession: { nil }, releaseSession: { _ in })
+        let attachment = try #require(MediaDraftAttachment(retrying: makeAudioItem(id: "d1")))
+        let host = UIHostingController(rootView: AnyView(
+            ComposerAudioDraftInput(attachment: attachment, onRemove: {})
+                .environment(\.voicePlaybackCoordinator, coordinator)))
+        try await withHostedWindow(host) { window in
+            try await press(L10n.string("Play audio message"), in: window)
+            try await eventually { coordinator.isPlaying(.draft("d1")) }
+
+            host.rootView = AnyView(EmptyView())
+            try await eventually {
+                window.layoutIfNeeded()
+                return coordinator.activeKey == nil
+            }
+        }
     }
 
     @Test func naturalCompletionAdvancesOnceToNextAdjacentVoiceNote() async throws {

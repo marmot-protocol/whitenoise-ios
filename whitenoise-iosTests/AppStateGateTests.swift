@@ -44,6 +44,14 @@ struct AppStateGateTests {
         ))
     }
 
+    @Test func onlyABriefInterruptionSkipsForegroundMaintenance() {
+        let brief = Duration.seconds(5)
+        #expect(!ForegroundReturnPolicy.runsMaintenance(isOwed: false, inactiveFor: brief))
+        #expect(ForegroundReturnPolicy.runsMaintenance(isOwed: true, inactiveFor: brief))
+        #expect(ForegroundReturnPolicy.runsMaintenance(isOwed: false, inactiveFor: .seconds(600)))
+        #expect(ForegroundReturnPolicy.runsMaintenance(isOwed: false, inactiveFor: nil))
+    }
+
     /// The mention-name read awaits before presenting; the eligibility check
     /// must run after it, so background suspension during the read presents nothing.
     @Test(.marmotRuntimeConcurrencyLimit)

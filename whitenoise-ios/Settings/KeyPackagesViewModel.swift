@@ -220,10 +220,13 @@ final class KeyPackagesViewModel {
             _ = try await client.deleteAccountKeyPackage(
                 accountRef: ref,
                 eventIdHex: eventId,
-                relays: bootstrapRelays
+                relays: pkg.sourceRelays.isEmpty ? bootstrapRelays : pkg.sourceRelays
             )
             Haptics.success()
-            appState.present(.success(L10n.string("Key package deleted")))
+            appState.present(.success(
+                L10n.string("Deletion requested"),
+                message: L10n.string("Relays may still keep this key package.")
+            ))
             await reload(using: appState, refresh: true)
         } catch {
             Haptics.error()

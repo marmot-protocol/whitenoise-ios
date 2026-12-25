@@ -27,6 +27,10 @@ nonisolated struct TimelineReadMarkResult {
 /// Centralizes the on-disk root path, bootstrap relay set, and the few places
 /// the iOS app needs to make blocking-ish startup choices. Everything else
 /// the app does goes through the underlying `Marmot` instance directly.
+///
+/// Many generated calls are synchronous and read storage. Put each in an
+/// `@concurrent` method: it leaves the caller's actor, usually the main one, and
+/// runs at the caller's priority.
 nonisolated final class MarmotClient: Sendable {
     private static let coldBootstrapLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "dev.ipf.whitenoise.ios",
@@ -130,15 +134,14 @@ nonisolated final class MarmotClient: Sendable {
         )
     }
 
+    @concurrent
     func messageEditHistory(
         accountRef: String, groupID: String, messageID: String,
         before: TimelineEditVersionFfi?
     ) async throws -> TimelineEditHistoryPageFfi {
-        try await Task.detached { [marmot] in
-            try marmot.messageEditHistory(accountRef: accountRef, groupIdHex: groupID,
-                targetMessageIdHex: messageID, beforeEditedAt: before?.editedAt,
-                beforeMessageIdHex: before?.messageIdHex, limit: 100)
-        }.value
+        try marmot.messageEditHistory(accountRef: accountRef, groupIdHex: groupID,
+            targetMessageIdHex: messageID, beforeEditedAt: before?.editedAt,
+            beforeMessageIdHex: before?.messageIdHex, limit: 100)
     }
 
     func freshRuntime() throws -> MarmotClient {
@@ -162,43 +165,41 @@ nonisolated final class MarmotClient: Sendable {
 
     /// Lists local accounts off the main actor. `Marmot.listAccounts()` is a
     /// synchronous FFI call that reads Keychain/storage, so running it inline on
-    /// MainActor would block the UI. Encapsulating the offload here lets call
-    /// sites read as a plain `await` instead of an unexplained `Task.detached`
-    /// (#51).
+    /// MainActor would block the UI (#51).
+    @concurrent
     func listAccounts() async throws -> [AccountSummaryFfi] {
-        try await Task.detached { [marmot] in
-            try marmot.listAccounts()
-        }.value
+        try marmot.listAccounts()
     }
 
+    @concurrent
     func onboardingSnapshot(accountID: String) async throws -> OnboardingSnapshotFfi? {
-        try await Task.detached { [marmot] in
-            try marmot.onboardingSnapshot(accountRef: accountID)
-        }.value
+        try marmot.onboardingSnapshot(accountRef: accountID)
+    }
+
+    @concurrent
+    func subscribeOnboarding(accountID: String) async throws -> OnboardingSubscription {
+        try marmot.subscribeOnboarding(accountRef: accountID)
     }
 
     /// Reads the durable generated-identity setup state off MainActor. Demo
     /// setup uses this local milestone instead of guessing when its KeyPackage
     /// publication has finished.
+    @concurrent
     func accountSetupReadiness(accountRef: String) async throws -> AccountSetupReadinessFfi {
-        try await Task.detached { [marmot, accountRef] in
-            try marmot.accountSetupReadiness(accountRef: accountRef)
-        }.value
+        try marmot.accountSetupReadiness(accountRef: accountRef)
     }
 
     /// Reads the active account's locally cached kind-3 follow list without
     /// blocking SwiftUI on the generated synchronous FFI call.
+    @concurrent
     func accountFollows(accountRef: String) async throws -> Set<String> {
-        try await Task.detached(priority: .utility) { [marmot, accountRef] in
-            Set(try marmot.accountFollows(accountRef: accountRef).map { $0.lowercased() })
-        }.value
+        Set(try marmot.accountFollows(accountRef: accountRef).map { $0.lowercased() })
     }
 
     /// Resolves one follow relationship from Marmot's local kind-3 cache.
+    @concurrent
     func isFollowing(accountRef: String, userRef: String) async throws -> Bool {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, userRef] in
-            try marmot.isFollowing(accountRef: accountRef, userRef: userRef)
-        }.value
+        try marmot.isFollowing(accountRef: accountRef, userRef: userRef)
     }
 
     /// Publishes a follow-list replacement through Marmot and reports the
@@ -226,41 +227,38 @@ nonisolated final class MarmotClient: Sendable {
     /// Reads the durable chat-list projection off the main actor. Chat-list
     /// screens call this on account bind and pull-to-refresh, and the generated
     /// `Marmot.chatList` binding is a synchronous storage read.
+    @concurrent
     func chatList(
         accountRef: String,
         includeArchived: Bool
     ) async throws -> [ChatListRowFfi] {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, includeArchived] in
-            try marmot.chatList(accountRef: accountRef, includeArchived: includeArchived)
-        }.value
+        try marmot.chatList(accountRef: accountRef, includeArchived: includeArchived)
     }
 
     /// Reads one known chat-list row without transferring the complete list.
+    @concurrent
     func chatListRow(accountRef: String, groupIdHex: String) async throws -> ChatListRowFfi? {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, groupIdHex] in
-            try marmot.chatListRow(accountRef: accountRef, groupIdHex: groupIdHex)
-        }.value
+        try marmot.chatListRow(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
     /// Reads metadata-only composer drafts off the main actor. Attachment
     /// plaintext is deliberately omitted by the binding until one conversation
     /// is opened.
+    @concurrent
     func messageDrafts(accountRef: String) async throws -> [MessageDraftSummaryFfi] {
-        try await Task.detached(priority: .utility) { [marmot, accountRef] in
-            try marmot.messageDrafts(accountRef: accountRef)
-        }.value
+        try marmot.messageDrafts(accountRef: accountRef)
     }
 
     /// Hydrates one composer draft, including attachment plaintext, off the main
     /// actor so opening a media-heavy draft cannot block SwiftUI.
+    @concurrent
     func messageDraft(accountRef: String, groupIdHex: String) async throws -> MessageDraftFfi? {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, groupIdHex] in
-            try marmot.messageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
-        }.value
+        try marmot.messageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
     /// Persists one complete composer draft in the account's encrypted
     /// SQLCipher store without performing synchronous FFI work on MainActor.
+    @concurrent
     func saveMessageDraft(
         accountRef: String,
         groupIdHex: String,
@@ -268,48 +266,41 @@ nonisolated final class MarmotClient: Sendable {
         replyToMessageIdHex: String?,
         mediaAttachments: [MessageDraftAttachmentFfi]
     ) async throws -> MessageDraftFfi {
-        try await Task.detached(priority: .utility) {
-            [marmot, accountRef, groupIdHex, content, replyToMessageIdHex, mediaAttachments] in
-            try marmot.saveMessageDraft(
-                accountRef: accountRef,
-                groupIdHex: groupIdHex,
-                content: content,
-                replyToMessageIdHex: replyToMessageIdHex,
-                mediaAttachments: mediaAttachments
-            )
-        }.value
+        try marmot.saveMessageDraft(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            content: content,
+            replyToMessageIdHex: replyToMessageIdHex,
+            mediaAttachments: mediaAttachments
+        )
     }
 
     /// Deletes one composer draft from the encrypted account store.
+    @concurrent
     func deleteMessageDraft(accountRef: String, groupIdHex: String) async throws {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, groupIdHex] in
-            try marmot.deleteMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
-        }.value
+        try marmot.deleteMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
     /// Reads everything required for all account and application badges in one
     /// local aggregate call, including manual-only reminders; pending invitations are excluded.
+    @concurrent
     func accountUnreadSummaries() async throws -> [AccountUnreadFfi] {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.accountUnreadSummary()
-        }.value
+        try marmot.accountUnreadSummary()
     }
 
     /// Reads published account relay-list projections off the main actor.
     /// `Marmot.accountRelayLists` is synchronous FFI backed by local storage, so
     /// MainActor-bound settings screens should await this wrapper.
+    @concurrent
     func accountRelayLists(accountRef: String) async throws -> AccountRelayListsFfi {
-        try await Task.detached(priority: .utility) { [marmot, accountRef] in
-            try marmot.accountRelayLists(accountRef: accountRef)
-        }.value
+        try marmot.accountRelayLists(accountRef: accountRef)
     }
 
     /// Applies the relay plane's exact dial-boundary policy off the main actor.
     /// Results preserve input order and cardinality, including rejected URLs.
+    @concurrent
     func classifyRelayEndpoints(_ endpoints: [String]) async -> [RelayEndpointClassificationFfi] {
-        await Task.detached(priority: .utility) { [marmot, endpoints] in
-            marmot.classifyRelayEndpoints(endpoints: endpoints)
-        }.value
+        marmot.classifyRelayEndpoints(endpoints: endpoints)
     }
 
     /// Normalizes a staged recipient reference off the main actor.
@@ -318,26 +309,23 @@ nonisolated final class MarmotClient: Sendable {
     /// MainActor blocks the UI on every add / QR scan / submit. Offloading it
     /// here lets the add-members / new-chat paths read as a plain `await` and
     /// only hop back to the MainActor to stage the result (#260).
+    @concurrent
     func normalizeMemberRef(memberRef: String) async throws -> MemberRefFfi {
-        try await Task.detached(priority: .userInitiated) { [marmot, memberRef] in
-            try marmot.normalizeMemberRef(memberRef: memberRef)
-        }.value
+        try marmot.normalizeMemberRef(memberRef: memberRef)
     }
 
     /// Normalizes a scanned or deep-linked public-key reference off the main
     /// actor. `Marmot.accountIdHex` is synchronous FFI, so profile presentation
     /// must await this wrapper instead of decoding attacker-influenced input on
     /// the MainActor (#297).
+    @concurrent
     func accountIdHex(reference: String) async -> String? {
-        await Task.detached(priority: .userInitiated) { [marmot, reference] in
-            marmot.accountIdHex(reference: reference)
-        }.value
+        marmot.accountIdHex(reference: reference)
     }
 
+    @concurrent
     func randomProfilePseudonym() async -> String {
-        await Task.detached(priority: .userInitiated) { [marmot] in
-            marmot.randomProfilePseudonym()
-        }.value
+        marmot.randomProfilePseudonym()
     }
 
     /// Parses markdown off the main actor. `Marmot.parseMarkdown(text:)` is a
@@ -345,77 +333,69 @@ nonisolated final class MarmotClient: Sendable {
     /// so running it inline on MainActor stalls the composer/send animation for
     /// long messages. Offloading here keeps the send path's optimistic-record
     /// build off the UI thread (#226).
+    @concurrent
     func parseMarkdown(text: String) async -> MarkdownDocumentFfi {
-        await Task.detached(priority: .userInitiated) { [marmot] in
-            marmot.parseMarkdown(text: text)
-        }.value
+        marmot.parseMarkdown(text: text)
     }
 
     /// Reads notification settings off the main actor before deciding which
     /// local accounts should refresh native push registration.
+    @concurrent
     func nativePushEnabledAccountRefs(accountRefs: [String]) async -> [String] {
-        await Task.detached(priority: .utility) { [marmot, accountRefs] in
-            NativePushRegistrationPolicy.enabledAccountRefs(accountRefs: accountRefs) { accountRef in
-                try? marmot.notificationSettings(accountRef: accountRef)
-            }
-        }.value
+        NativePushRegistrationPolicy.enabledAccountRefs(accountRefs: accountRefs) { accountRef in
+            try? marmot.notificationSettings(accountRef: accountRef)
+        }
     }
 
     /// Reads notification settings off the main actor. The generated Marmot
     /// binding is synchronous storage FFI, so settings screens should await this
     /// wrapper instead of touching the handle on MainActor.
+    @concurrent
     func notificationSettings(accountRef: String) async throws -> NotificationSettingsFfi {
-        try await Task.detached(priority: .utility) { [marmot, accountRef] in
-            try marmot.notificationSettings(accountRef: accountRef)
-        }.value
+        try marmot.notificationSettings(accountRef: accountRef)
     }
 
     /// Writes the local-notification preference off the main actor. The
     /// generated Marmot binding is synchronous storage FFI.
+    @concurrent
     func setLocalNotificationsEnabled(
         accountRef: String,
         enabled: Bool
     ) async throws -> NotificationSettingsFfi {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, enabled] in
-            try marmot.setLocalNotificationsEnabled(accountRef: accountRef, enabled: enabled)
-        }.value
+        try marmot.setLocalNotificationsEnabled(accountRef: accountRef, enabled: enabled)
     }
 
     /// Reads the native-push registration off the main actor. The generated
     /// Marmot binding is synchronous storage FFI.
+    @concurrent
     func pushRegistration(accountRef: String) async throws -> PushRegistrationFfi? {
-        try await Task.detached(priority: .utility) { [marmot, accountRef] in
-            try marmot.pushRegistration(accountRef: accountRef)
-        }.value
+        try marmot.pushRegistration(accountRef: accountRef)
     }
 
     /// Reads the local-notification preference off the main actor. Presentation
     /// should fail open if storage is temporarily unavailable.
+    @concurrent
     func localNotificationsEnabledForPresentation(accountRef: String) async -> Bool {
-        await Task.detached(priority: .utility) { [marmot, accountRef] in
-            do {
-                return try marmot.notificationSettings(accountRef: accountRef).localNotificationsEnabled
-            } catch {
-                return true
-            }
-        }.value
+        do {
+            return try marmot.notificationSettings(accountRef: accountRef).localNotificationsEnabled
+        } catch {
+            return true
+        }
     }
 
     /// Reveals the account's raw `nsec1…` backup off the main actor. Logged to
     /// the per-account audit log and marks the key as handled insecurely.
+    @concurrent
     func revealNsec(accountRef: String) async throws -> String {
-        try await Task.detached(priority: .userInitiated) { [marmot, accountRef] in
-            try marmot.revealNsec(accountRef: accountRef)
-        }.value
+        try marmot.revealNsec(accountRef: accountRef)
     }
 
     /// Exports a NIP-49 `ncryptsec1…` backup off the main actor. The Rust
     /// boundary zeroes the passphrase copy; the export is audit-logged without
     /// downgrading key-security metadata.
+    @concurrent
     func exportEncryptedSecretKey(accountRef: String, passphrase: String) async throws -> String {
-        try await Task.detached(priority: .userInitiated) { [marmot, accountRef, passphrase] in
-            try marmot.exportEncryptedSecretKey(accountRef: accountRef, passphrase: passphrase)
-        }.value
+        try marmot.exportEncryptedSecretKey(accountRef: accountRef, passphrase: passphrase)
     }
 
     /// Destructive sign-out: leave MLS groups, delete relay KeyPackages, and
@@ -435,23 +415,20 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.signInAccount(accountRef: accountRef)
     }
 
+    @concurrent
     func auditLogSettings() async throws -> AuditLogSettingsFfi {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.auditLogSettings()
-        }.value
+        try marmot.auditLogSettings()
     }
 
+    @concurrent
     func auditLogFiles() async throws -> [AuditLogFileFfi] {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.auditLogFiles()
-        }.value
+        try marmot.auditLogFiles()
     }
 
     /// Per-profile v5 audit delivery state from local files; never dials.
+    @concurrent
     func auditDeliveryStatus() async throws -> [AuditDeliveryStatusV5Ffi] {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.auditDeliveryStatusV5()
-        }.value
+        try marmot.auditDeliveryStatusV5()
     }
 
     /// Runs MDK's manual audit delivery pass, which also lifts a paused delivery.
@@ -459,68 +436,63 @@ nonisolated final class MarmotClient: Sendable {
         _ = try await marmot.postAuditLogTrackerUpdateV5()
     }
 
+    @concurrent
     func auditLogRetention() async throws -> AuditLogRetentionFfi {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.auditLogRetention()
-        }.value
+        try marmot.auditLogRetention()
     }
 
     /// Persists the device-wide policy and returns the clamped value MDK stored.
+    @concurrent
     func setAuditLogRetention(_ retention: AuditLogRetentionFfi) async throws -> AuditLogRetentionFfi {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.setAuditLogRetention(retention: retention)
-        }.value
+        try marmot.setAuditLogRetention(retention: retention)
     }
 
+    @concurrent
     func auditFileRows() async throws -> [AuditFileRow] {
-        try await Task.detached(priority: .utility) { [marmot] in
-            AuditFileRowProjection.rows(from: try marmot.auditLogFiles())
-        }.value
+        AuditFileRowProjection.rows(from: try marmot.auditLogFiles())
     }
 
+    @concurrent
     func privacySecuritySettingsProjection() async throws -> PrivacySecuritySettingsProjection {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try PrivacySecuritySettingsProjection(
-                usageEnabled: marmot.usageDiagnosticsSettings().decision == .granted,
-                auditSettings: PrivacyAuditSettingsProjection(settings: marmot.auditLogSettings()),
-                auditFileRows: AuditFileRowProjection.rows(from: marmot.auditLogFiles())
-            )
-        }.value
+        try PrivacySecuritySettingsProjection(
+            usageEnabled: marmot.usageDiagnosticsSettings().decision == .granted,
+            auditSettings: PrivacyAuditSettingsProjection(settings: marmot.auditLogSettings()),
+            auditFileRows: AuditFileRowProjection.rows(from: marmot.auditLogFiles())
+        )
     }
 
+    @concurrent
     func markTimelineMessagesRead(
         accountRef: String,
         groupIdHex: String,
         messageIdHexes: [String]
     ) async -> [TimelineReadMarkResult] {
-        await Task.detached(priority: .utility) { [marmot, accountRef, groupIdHex, messageIdHexes] in
-            messageIdHexes.map { messageIdHex in
-                do {
-                    let row = try marmot.markTimelineMessageRead(
-                        accountRef: accountRef,
-                        groupIdHex: groupIdHex,
-                        messageIdHex: messageIdHex
-                    )
-                    return TimelineReadMarkResult(messageIdHex: messageIdHex, row: row, succeeded: true)
-                } catch {
-                    let category = Self.readMarkFailureCategory(for: error)
-                    Self.readMarkLog.error(
-                        """
-                        markTimelineMessageRead rejected \
-                        group=\(groupIdHex, privacy: .private(mask: .hash)) \
-                        message=\(messageIdHex, privacy: .private(mask: .hash)) \
-                        category=\(category, privacy: .public)
-                        """
-                    )
-                    return TimelineReadMarkResult(
-                        messageIdHex: messageIdHex,
-                        row: nil,
-                        succeeded: false,
-                        failureCategory: category
-                    )
-                }
+        messageIdHexes.map { messageIdHex in
+            do {
+                let row = try marmot.markTimelineMessageRead(
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex,
+                    messageIdHex: messageIdHex
+                )
+                return TimelineReadMarkResult(messageIdHex: messageIdHex, row: row, succeeded: true)
+            } catch {
+                let category = Self.readMarkFailureCategory(for: error)
+                Self.readMarkLog.error(
+                    """
+                    markTimelineMessageRead rejected \
+                    group=\(groupIdHex, privacy: .private(mask: .hash)) \
+                    message=\(messageIdHex, privacy: .private(mask: .hash)) \
+                    category=\(category, privacy: .public)
+                    """
+                )
+                return TimelineReadMarkResult(
+                    messageIdHex: messageIdHex,
+                    row: nil,
+                    succeeded: false,
+                    failureCategory: category
+                )
             }
-        }.value
+        }
     }
 
     static func readMarkFailureCategory(for error: Error) -> String {
@@ -539,84 +511,73 @@ nonisolated final class MarmotClient: Sendable {
 
     /// Sets or clears a manual unread reminder without blocking MainActor on
     /// the synchronous storage-backed FFI command.
+    @concurrent
     func setChatManuallyUnread(
         accountRef: String,
         groupIdHex: String,
         manuallyUnread: Bool
     ) async throws -> ChatListRowFfi? {
-        try await Task.detached(priority: .utility) {
-            [marmot, accountRef, groupIdHex, manuallyUnread] in
-            try marmot.setChatManuallyUnread(
-                accountRef: accountRef,
-                groupIdHex: groupIdHex,
-                manuallyUnread: manuallyUnread
-            )
-        }.value
+        try marmot.setChatManuallyUnread(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            manuallyUnread: manuallyUnread
+        )
     }
 
     /// Updates the device-local pinned section off MainActor. Marmot returns
     /// the complete authoritative order and publishes a full chat-list
     /// subscription snapshot for row projection updates.
+    @concurrent
     func setChatPinned(
         accountRef: String,
         groupIdHex: String,
         pinned: Bool
     ) async throws -> ChatPinStateFfi {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, groupIdHex, pinned] in
-            try marmot.setChatPinned(
-                accountRef: accountRef,
-                groupIdHex: groupIdHex,
-                pinned: pinned
-            )
-        }.value
+        try marmot.setChatPinned(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            pinned: pinned
+        )
     }
 
     /// Reorders the complete device-local pinned section off MainActor.
+    @concurrent
     func setPinnedChatOrder(
         accountRef: String,
         orderedGroupIds: [String]
     ) async throws -> ChatPinStateFfi {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, orderedGroupIds] in
-            try marmot.setPinnedChatOrder(
-                accountRef: accountRef,
-                orderedGroupIds: orderedGroupIds
-            )
-        }.value
+        try marmot.setPinnedChatOrder(
+            accountRef: accountRef,
+            orderedGroupIds: orderedGroupIds
+        )
     }
 
+    @concurrent
     func initializeChatReadState(
         accountRef: String,
         groupIdHex: String
     ) async throws -> ChatListRowFfi? {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, groupIdHex] in
-            try marmot.initializeChatReadState(
-                accountRef: accountRef,
-                groupIdHex: groupIdHex
-            )
-        }.value
+        try marmot.initializeChatReadState(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex
+        )
     }
 
+    @concurrent
     func timelineMessages(
         accountRef: String,
         query: TimelineMessageQueryFfi
     ) async throws -> TimelinePageFfi {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, query] in
-            try marmot.timelineMessages(accountRef: accountRef, query: query)
-        }.value
+        try marmot.timelineMessages(accountRef: accountRef, query: query)
     }
 
+    @concurrent
     func getBlockedUsers(accountRef: String) async throws -> [BlockedUserFfi] {
-        let lookupTask = Task.detached(priority: .userInitiated) { [marmot, accountRef] in
-            try Task.checkCancellation()
-            return try marmot.getBlockedUsers(accountRef: accountRef)
-        }
-        return try await withTaskCancellationHandler {
-            try await lookupTask.value
-        } onCancel: {
-            lookupTask.cancel()
-        }
+        try Task.checkCancellation()
+        return try marmot.getBlockedUsers(accountRef: accountRef)
     }
 
+    @concurrent
     func findTimelineMessage(
         accountRef: String,
         groupIdHex: String,
@@ -626,106 +587,85 @@ nonisolated final class MarmotClient: Sendable {
     ) async throws -> TimelineMessageRecordFfi? {
         let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return nil }
-        let lookupTask = Task.detached(priority: .userInitiated) { [marmot, accountRef, groupIdHex] () throws -> TimelineMessageRecordFfi? in
-            var before: UInt64?
-            var beforeMessageId: String?
-            for _ in 0..<maxPages {
-                try Task.checkCancellation()
-                let page = try marmot.timelineMessages(
-                    accountRef: accountRef,
-                    query: TimelineMessageQueryFfi(
-                        groupIdHex: groupIdHex,
-                        search: nil,
-                        sender: nil,
-                        since: nil,
-                        until: nil,
-                        cursorGroupId: nil,
-                        before: before,
-                        beforeMessageId: beforeMessageId,
-                        after: nil,
-                        afterMessageId: nil,
-                        limit: pageSize
-                    )
+        var before: UInt64?
+        var beforeMessageId: String?
+        for _ in 0..<maxPages {
+            try Task.checkCancellation()
+            let page = try marmot.timelineMessages(
+                accountRef: accountRef,
+                query: TimelineMessageQueryFfi(
+                    groupIdHex: groupIdHex,
+                    search: nil,
+                    sender: nil,
+                    since: nil,
+                    until: nil,
+                    cursorGroupId: nil,
+                    before: before,
+                    beforeMessageId: beforeMessageId,
+                    after: nil,
+                    afterMessageId: nil,
+                    limit: pageSize
                 )
-                if let match = page.messages.reversed().first(where: {
-                    $0.messageIdHex.caseInsensitiveCompare(targetId) == .orderedSame
-                }) {
-                    return match
-                }
-                guard page.hasMoreBefore, let oldest = page.messages.first else {
-                    return nil
-                }
-                let nextBefore = oldest.timelineAt
-                let nextBeforeMessageId = oldest.messageIdHex
-                if before == nextBefore, beforeMessageId == nextBeforeMessageId {
-                    return nil
-                }
-                before = nextBefore
-                beforeMessageId = nextBeforeMessageId
+            )
+            if let match = page.messages.reversed().first(where: {
+                $0.messageIdHex.caseInsensitiveCompare(targetId) == .orderedSame
+            }) {
+                return match
             }
-            return nil
+            guard page.hasMoreBefore, let oldest = page.messages.first else {
+                return nil
+            }
+            let nextBefore = oldest.timelineAt
+            let nextBeforeMessageId = oldest.messageIdHex
+            if before == nextBefore, beforeMessageId == nextBeforeMessageId {
+                return nil
+            }
+            before = nextBefore
+            beforeMessageId = nextBeforeMessageId
         }
-        return try await withTaskCancellationHandler {
-            try await lookupTask.value
-        } onCancel: {
-            lookupTask.cancel()
-        }
-    }
-
-    /// Materializes a live timeline subscription snapshot off the main actor.
-    /// `TimelineMessagesSubscription.snapshot()` is a synchronous UniFFI call,
-    /// so callers on MainActor must await this wrapper before applying the page.
-    func timelineSubscriptionSnapshot(
-        _ subscription: TimelineMessagesSubscription
-    ) async -> TimelinePageFfi? {
-        await Task.detached(priority: .utility) { [subscription] in
-            subscription.snapshot()
-        }.value
+        return nil
     }
 
     /// Materializes a live group-state subscription snapshot off the main actor.
     /// `GroupStateSubscription.snapshot()` is synchronous and may touch Marmot
     /// storage while building the current group record.
+    @concurrent
     func groupStateSubscriptionSnapshot(
         _ subscription: GroupStateSubscription
     ) async -> AppGroupRecordFfi? {
-        await Task.detached(priority: .utility) { [subscription] in
-            subscription.snapshot()
-        }.value
+        subscription.snapshot()
     }
 
+    @concurrent
     func exportConversationTranscript(
         accountRef: String,
         group: AppGroupRecordFfi
     ) async throws -> URL {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, group] in
-            let messages = try ConversationTranscriptExport.fetchAllMessages(
-                marmot: marmot,
-                accountRef: accountRef,
-                groupIdHex: group.groupIdHex
-            )
-            try Task.checkCancellation()
-            let document = ConversationTranscriptExport.makeDocument(group: group, messages: messages)
-            let data = try ConversationTranscriptExport.encodeJSON(document)
-            return try ConversationTranscriptExport.writeTemporaryFile(
-                data: data,
-                groupIdHex: group.groupIdHex
-            )
-        }.value
+        let messages = try ConversationTranscriptExport.fetchAllMessages(
+            marmot: marmot,
+            accountRef: accountRef,
+            groupIdHex: group.groupIdHex
+        )
+        try Task.checkCancellation()
+        let document = ConversationTranscriptExport.makeDocument(group: group, messages: messages)
+        let data = try ConversationTranscriptExport.encodeJSON(document)
+        return try ConversationTranscriptExport.writeTemporaryFile(
+            data: data,
+            groupIdHex: group.groupIdHex
+        )
     }
 
+    @concurrent
     func listMedia(
         accountRef: String,
         groupIdHex: String,
         limit: UInt32? = nil
     ) async throws -> [MediaRecordFfi] {
-        try await Task.detached(priority: .utility) { [marmot, accountRef, groupIdHex, limit] in
-            try marmot.listMedia(
-                accountRef: accountRef,
-                groupIdHex: groupIdHex,
-                limit: limit
-            )
-        }.value
+        try marmot.listMedia(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            limit: limit
+        )
     }
 
     /// Reads profile/display-name projections off the main actor so SwiftUI row
@@ -738,36 +678,33 @@ nonisolated final class MarmotClient: Sendable {
     /// Throwing read for callers that must distinguish "no kind:0 exists"
     /// from a failed read — the projection batch above erases errors with
     /// `try?`, so its output can't gate a destructive publish.
+    @concurrent
     func userProfileForEditing(accountIdHex: String) async throws -> UserProfileMetadataFfi? {
-        let marmot = self.marmot
-        return try await Task.detached(priority: .utility) {
-            try marmot.userProfile(accountIdHex: accountIdHex)
-        }.value
+        try marmot.userProfile(accountIdHex: accountIdHex)
     }
 
+    @concurrent
     static func profileProjections(
         for requests: [ProfileProjectionRequest],
         marmot: Marmot
     ) async -> [String: ProfileDisplayProjection] {
-        await Task.detached(priority: .utility) {
-            var projections: [String: ProfileDisplayProjection] = [:]
-            for start in stride(from: 0, to: requests.count, by: 100) {
-                let page = Array(requests[start..<min(start + 100, requests.count)])
-                let rows = try? marmot.cachedIdentityProjections(
-                    accountIdHexes: page.map(\.accountIdHex)
+        var projections: [String: ProfileDisplayProjection] = [:]
+        for start in stride(from: 0, to: requests.count, by: 100) {
+            let page = Array(requests[start..<min(start + 100, requests.count)])
+            let rows = try? marmot.cachedIdentityProjections(
+                accountIdHexes: page.map(\.accountIdHex)
+            )
+            for (index, request) in page.enumerated() {
+                let row = rows.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+                let profile = row?.profile
+                projections[request.accountIdHex] = ProfileDisplayProjection(
+                    profile: profile,
+                    projectedName: profile?.displayName ?? profile?.name,
+                    localAccountLabel: request.localAccountLabel ?? row?.localLabel
                 )
-                for (index, request) in page.enumerated() {
-                    let row = rows.flatMap { $0.indices.contains(index) ? $0[index] : nil }
-                    let profile = row?.profile
-                    projections[request.accountIdHex] = ProfileDisplayProjection(
-                        profile: profile,
-                        projectedName: profile?.displayName ?? profile?.name,
-                        localAccountLabel: request.localAccountLabel ?? row?.localLabel
-                    )
-                }
             }
-            return projections
-        }.value
+        }
+        return projections
     }
 
     func existingDirectConversation(
@@ -796,7 +733,7 @@ nonisolated final class MarmotClient: Sendable {
 
     /// Group/message mutation and read wrappers. The generated `Marmot`
     /// bindings are already `async throws` (they suspend, not block), so these
-    /// forward directly — no `Task.detached` — exactly like `signOutAndWipe`.
+    /// forward directly, without `@concurrent`, exactly like `signOutAndWipe`.
     /// Routing them here keeps the raw handle out of feature code (the one
     /// seam).
     /// Creates and invites go ahead with the members MDK can reach; read
@@ -1073,7 +1010,10 @@ nonisolated final class MarmotClient: Sendable {
     }
 
     func deleteGroupLocal(accountRef: String, groupIdHex: String) async throws -> Bool {
-        try await marmot.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
+        let deleted = try await marmot.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
+        // If this fails, the next pass over MDK's removals tries again.
+        if deleted { await MessageMediaCache.purgeAllDecryptedMedia() }
+        return deleted
     }
 
     func groupMembers(accountRef: String, groupIdHex: String) async throws -> [AppGroupMemberRecordFfi] {
@@ -1144,23 +1084,19 @@ nonisolated final class MarmotClient: Sendable {
         )
     }
 
+    @concurrent
     func messageReports(accountRef: String, groupID: String, messageID: String, after: String?) async throws -> ContentReportPageFfi {
-        let marmot = self.marmot
-        return try await Task.detached(priority: .utility) {
-            try marmot.contentReports(accountRef: accountRef, groupIdHex: groupID, messageId: messageID, after: after, limit: 50)
-        }.value
+        try marmot.contentReports(accountRef: accountRef, groupIdHex: groupID, messageId: messageID, after: after, limit: 50)
     }
 
+    @concurrent
     func contentReports(accountRef: String, groupID: String, after: String?) async throws -> ContentReportPageFfi {
-        try await Task.detached { [marmot] in
-            try marmot.contentReports(accountRef: accountRef, groupIdHex: groupID, messageId: nil, after: after, limit: 50)
-        }.value
+        try marmot.contentReports(accountRef: accountRef, groupIdHex: groupID, messageId: nil, after: after, limit: 50)
     }
 
+    @concurrent
     func reportedMessage(accountRef: String, groupID: String, messageID: String) async throws -> TimelineMessageRecordFfi? {
-        try await Task.detached { [marmot] in
-            try marmot.reportedMessage(accountRef: accountRef, groupIdHex: groupID, messageId: messageID)
-        }.value
+        try marmot.reportedMessage(accountRef: accountRef, groupIdHex: groupID, messageId: messageID)
     }
 
     func submitModerationReport(
@@ -1254,24 +1190,22 @@ nonisolated final class MarmotClient: Sendable {
 
     /// One page of per-voter poll results. `pollVotes` is a synchronous
     /// local query, so it runs off the MainActor.
+    @concurrent
     func pollVotes(accountRef: String, groupIdHex: String, pollEventId: String,
                    afterVotedAt: UInt64?, afterVoterAccountIdHex: String?,
                    limit: UInt32) async throws -> PollVotePageFfi {
-        try await Task.detached(priority: .userInitiated) { [marmot] in
-            try marmot.pollVotes(accountRef: accountRef, groupIdHex: groupIdHex, pollEventId: pollEventId,
-                                 afterVotedAt: afterVotedAt, afterVoterAccountIdHex: afterVoterAccountIdHex,
-                                 limit: limit)
-        }.value
+        try marmot.pollVotes(accountRef: accountRef, groupIdHex: groupIdHex, pollEventId: pollEventId,
+                             afterVotedAt: afterVotedAt, afterVoterAccountIdHex: afterVoterAccountIdHex,
+                             limit: limit)
     }
 
     /// Every effective reaction on one message, without the conversation
     /// preview cap. `messageReactions` is a synchronous local read, so it runs
     /// off the MainActor.
+    @concurrent
     func messageReactions(accountRef: String, groupIdHex: String,
                           messageIdHex: String) async throws -> [TimelineUserReactionFfi] {
-        try await Task.detached(priority: .userInitiated) { [marmot] in
-            try marmot.messageReactions(accountRef: accountRef, groupIdHex: groupIdHex, messageIdHex: messageIdHex)
-        }.value
+        try marmot.messageReactions(accountRef: accountRef, groupIdHex: groupIdHex, messageIdHex: messageIdHex)
     }
 
     func unreactFromMessage(accountRef: String, groupIdHex: String, targetMessageId: String) async throws -> SendSummaryFfi {
@@ -1281,7 +1215,7 @@ nonisolated final class MarmotClient: Sendable {
     // MARK: - Profile & key packages
 
     /// Profile and key-package wrappers. The generated bindings are already
-    /// `async throws`, so these forward directly without `Task.detached`.
+    /// `async throws`, so these forward directly without `@concurrent`.
     func publishUserProfile(accountRef: String, profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String]) async throws -> UserProfileMetadataFfi {
         try await marmot.publishUserProfile(accountRef: accountRef, profile: profile, defaultRelays: defaultRelays, bootstrapRelays: bootstrapRelays)
     }
@@ -1314,10 +1248,9 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.refreshProfile(accountIdHex: accountIdHex, relays: relays)
     }
 
+    @concurrent
     func userRelayLists(accountIdHex: String) async throws -> AccountRelayListsFfi {
-        try await Task.detached(priority: .utility) { [marmot, accountIdHex] in
-            try marmot.userRelayLists(accountIdHex: accountIdHex)
-        }.value
+        try marmot.userRelayLists(accountIdHex: accountIdHex)
     }
 
     func refreshUserRelayLists(
@@ -1369,21 +1302,6 @@ nonisolated final class MarmotClient: Sendable {
         marmot.subscribeEvents()
     }
 
-    func subscribeChats(accountRef: String, includeArchived: Bool) async throws -> ChatsSubscription {
-        try await marmot.subscribeChats(accountRef: accountRef, includeArchived: includeArchived)
-    }
-
-    /// Materializes a chats subscription snapshot off the main actor.
-    /// `ChatsSubscription.snapshot()` is a synchronous UniFFI call backed by
-    /// local Marmot storage.
-    func chatsSubscriptionSnapshot(
-        _ subscription: ChatsSubscription
-    ) async -> [AppGroupRecordFfi] {
-        await Task.detached(priority: .utility) { [subscription] in
-            subscription.snapshot()
-        }.value
-    }
-
     func subscribeTimelineMessages(accountRef: String, groupIdHex: String?, limit: UInt32?) async throws -> TimelineMessagesSubscription {
         try await marmot.subscribeTimelineMessages(accountRef: accountRef, groupIdHex: groupIdHex, limit: limit)
     }
@@ -1433,26 +1351,23 @@ nonisolated final class MarmotClient: Sendable {
         )
     }
 
+    @concurrent
     func configureProductAnalytics() async throws {
-        try await Task.detached(priority: .utility) { [marmot, productConfig] in
-            try marmot.setProductAnalyticsRuntimeConfig(config: productConfig.runtimeConfig)
-        }.value
+        try marmot.setProductAnalyticsRuntimeConfig(config: productConfig.runtimeConfig)
     }
 
+    @concurrent
     func deviceDiagnosticsSnapshot() async throws -> DeviceDiagnosticsSnapshot {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try DeviceDiagnosticsSnapshot(
-                settings: marmot.usageDiagnosticsSettings(),
-                status: marmot.usageDiagnosticsStatus(),
-                auditEnabled: marmot.auditLogSettings().enabled
-            )
-        }.value
+        try DeviceDiagnosticsSnapshot(
+            settings: marmot.usageDiagnosticsSettings(),
+            status: marmot.usageDiagnosticsStatus(),
+            auditEnabled: marmot.auditLogSettings().enabled
+        )
     }
 
+    @concurrent
     func setUsageDiagnosticsConsent(_ enabled: Bool) async throws -> UsageDiagnosticsSettingsFfi {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.setUsageDiagnosticsConsent(enabled: enabled)
-        }.value
+        try marmot.setUsageDiagnosticsConsent(enabled: enabled)
     }
 
     private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {
