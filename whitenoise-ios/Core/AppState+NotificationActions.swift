@@ -136,28 +136,66 @@ extension AppState {
     /// runtime that is shut down when the action completes, leaving the durable
     /// runtime untouched. Either way the work is held open by the same
     /// idempotent UIKit background-task helper the suspension path uses.
+    ///
+    /// `reply` is what `keepReply(of:)` returned if the action had to wait.
     @MainActor
     func performNotificationAction(
         _ operation: NotificationActionOperation,
+        reply: NotificationReply? = nil,
         backgroundBatchCutoff: ContinuousClock.Instant? = nil,
         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+    ) async {
+        let reply = reply ?? keepReply(of: operation)
+        await perform(operation, reply: reply, backgroundBatchCutoff: backgroundBatchCutoff, now: now)
+        if let reply { await conversationDraftStore.endReply(reply) }
+    }
+
+    /// Writes down the reply an action carries. iOS can end the app before the
+    /// action has run, or while it waits for the one before it.
+    @MainActor
+    func keepReply(of operation: NotificationActionOperation) -> NotificationReply? {
+        guard !blocksAccountWork else { return nil }
+        switch operation {
+        case .reply(let route, let text), .rejectedReply(let route, let text):
+            return conversationDraftStore.beginReply(text, accountRef: route.accountRef, groupIdHex: route.groupIdHex)
+        case .openChat, .markRead:
+            return nil
+        }
+    }
+
+    @MainActor
+    private func perform(
+        _ operation: NotificationActionOperation,
+        reply: NotificationReply?,
+        backgroundBatchCutoff: ContinuousClock.Instant?,
+        now: @escaping @MainActor () -> ContinuousClock.Instant
     ) async {
         guard !blocksAccountWork else { return }
         switch operation {
         case .openChat(let route):
             presentNotification(route: route)
         case .reply(let route, let text):
+            guard let reply else { return }
             await runNotificationAction(
                 route: route,
                 failureTitle: L10n.string("Reply not sent"),
                 backgroundBatchCutoff: backgroundBatchCutoff,
                 now: now
-            ) { [notifications] client, markSucceeded in
-                _ = try await client.sendText(
-                    accountRef: route.accountRef,
-                    groupIdHex: route.groupIdHex,
-                    text: text
-                )
+            ) { [notifications, conversationDraftStore] client, markSucceeded in
+                do {
+                    _ = try await client.sendTextWithClientToken(
+                        accountRef: route.accountRef,
+                        groupIdHex: route.groupIdHex,
+                        text: text,
+                        clientToken: reply.clientToken
+                    )
+                } catch MarmotKitError.UnknownAccount {
+                    conversationDraftStore.forgetReply(reply)
+                    throw NotificationActionError.replyRejected
+                }
+                conversationDraftStore.forgetReply(reply)
+                try await client.waitForSendAttempt(
+                    accountRef: route.accountRef, groupIdHex: route.groupIdHex, clientToken: reply.clientToken)
                 markSucceeded()
                 // Replying implies the notified message was read. Best-effort:
                 // a failed or timed-out follow-up must not report the delivered
@@ -188,7 +226,7 @@ extension AppState {
                 notifications.removeDeliveredNotification(identifier: route.notificationKey)
                 await self.refreshAccountUnreadSummaries(using: client)
             }
-        case .rejectedReply(let route):
+        case .rejectedReply(let route, _):
             let notice = ConversationSendRecovery.notice(for: .text, restored: true)
             await notifications.presentNotificationActionFailure(
                 title: notice.title,

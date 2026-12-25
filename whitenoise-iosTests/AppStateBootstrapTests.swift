@@ -1182,7 +1182,7 @@ struct AppStateBootstrapTests {
         // runtime nor schedule a failure notification referencing the wiped route.
         await appState.performNotificationAction(.reply(route, text: "stale"))
         await appState.performNotificationAction(.markRead(route, messageIdHex: "msg-2"))
-        await appState.performNotificationAction(.rejectedReply(route))
+        await appState.performNotificationAction(.rejectedReply(route, text: "stale"))
         await #expect(throws: NotificationActionError.runtimeUnavailable) {
             _ = try await appState.runtimeLifecycle.startRuntimeForNotificationAction()
         }

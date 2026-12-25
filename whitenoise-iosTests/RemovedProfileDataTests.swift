@@ -43,7 +43,10 @@ struct RemovedProfileDataTests {
             drafts.setDraft(
                 ConversationDraftSnapshot(canonicalText: "draft", replyToMessageIdHex: nil, mediaAttachments: []),
                 accountRef: account.label, groupIdHex: chat)
+            _ = drafts.beginReply("reply", accountRef: account.label, groupIdHex: chat)
         }
+        let replies = legacyDrafts.deletingPathExtension().appendingPathExtension("replies")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: replies.path).count == 2)
 
         #expect(await appState.clearLocalData(
             ofRemovedProfile: removed.label, accountIdHex: removed.accountIdHex, sharedDefaults: both.defaults))
@@ -53,6 +56,7 @@ struct RemovedProfileDataTests {
         #expect(drafts.summary(accountRef: kept.label, groupIdHex: chat) != nil)
         let legacyText = try String(decoding: Data(contentsOf: legacyDrafts), as: UTF8.self)
         #expect(!legacyText.contains(removed.label) && legacyText.contains(kept.label))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: replies.path).count == 1)
         #expect(withdrawnPending.withLock { $0 } == ["pending-removed", "shown-removed"])
         #expect(withdrawnShown.withLock { $0 } == ["pending-removed", "shown-removed"])
     }
@@ -84,6 +88,25 @@ struct RemovedProfileDataTests {
 
         #expect(drafts.summary(accountRef: removed.label, groupIdHex: chat) == nil)
         #expect(try Data(contentsOf: legacyDrafts) == before)
+    }
+
+    /// A folder that can't even be looked into may still hold some.
+    @Test func repliesThatCannotBeRemovedAreReported() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let drafts = ConversationDraftStore(legacyFileURL: directory.appendingPathComponent("drafts.json"))
+        _ = drafts.beginReply("private", accountRef: removed.label, groupIdHex: chat)
+        let replies = try #require(FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil).first)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: replies.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: replies.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        #expect(await !drafts.removeDrafts(accountRef: removed.label))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: replies.path)
+        #expect(await drafts.removeDrafts(accountRef: removed.label))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: replies.path).isEmpty)
     }
 
     enum KnownAs: CaseIterable { case unlinkedBefore, labelOnly }

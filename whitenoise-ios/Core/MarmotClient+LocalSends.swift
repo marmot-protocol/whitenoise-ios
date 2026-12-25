@@ -40,6 +40,19 @@ extension MarmotClient {
         try marmot.localSendStatus(accountRef: accountRef, groupIdHex: groupIdHex, clientToken: clientToken)
     }
 
+    /// Returns once MDK has tried to deliver a stored send. A notification
+    /// action closes the runtime when it ends, and what is still waiting then
+    /// goes out only the next time the app runs.
+    func waitForSendAttempt(accountRef: String, groupIdHex: String, clientToken: String) async throws {
+        while true {
+            switch try await localSendStatus(accountRef: accountRef, groupIdHex: groupIdHex, clientToken: clientToken) {
+            case .completed: return
+            case .queued, .engineOwned: try await Task.sleep(for: .milliseconds(100))
+            case .rejected, .refusedNewMembers, nil: throw NotificationActionError.replyRejected
+            }
+        }
+    }
+
     func sendCustomEventWithClientToken(
         accountRef: String,
         groupIdHex: String,
