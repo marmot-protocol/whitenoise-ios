@@ -68,31 +68,31 @@ struct AgentEventPresentationTests {
         }
         show([activity, otherPerson, unrelatedAnswer])
         let row = try #require(model.timeline.first)
-        #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == true)
+        #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == true)
         model.show(.init(messages: [activity], hasMoreBefore: false, hasMoreAfter: true))
-        let historical = try #require(model.agentEventDisplay(for: row))
+        let historical = try #require(model.agents.eventDisplay(for: row))
         #expect(!historical.reportsWorkInProgress)
         #expect(historical.secondaryText == nil)
         #expect(historical.primaryText == "Checking the route")
         show([activity, otherPerson, unrelatedAnswer, answer])
-        let finished = try #require(model.agentEventDisplay(for: row))
+        let finished = try #require(model.agents.eventDisplay(for: row))
         #expect(finished.iconName == "checkmark.message")
         #expect(!finished.reportsWorkInProgress)
 
         model.timelineStore.setHiddenMessageIds([answer.messageIdHex])
-        #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == false)
+        #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == false)
 
         model.timelineStore.setDurableRowStatus(.sending, messageIdHex: answer.messageIdHex)
-        #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == true)
+        #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == true)
         model.timelineStore.setDurableRowStatus(.sent, messageIdHex: answer.messageIdHex)
-        #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == false)
+        #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == false)
 
         var reprojected = answer
         reprojected.replyToMessageIdHex = nil
         show([activity, otherPerson, unrelatedAnswer, reprojected])
-        #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == true)
+        #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == true)
         show([activity, otherPerson, unrelatedAnswer, answer])
-        #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == false)
+        #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == false)
     }
 
     @Test func operationDisplayPrefersTextAndFallsBackToPreview() {
@@ -211,7 +211,7 @@ struct AgentEventPresentationTests {
         #expect(record.kind == MessageSemantics.kindAgentOperation)
         #expect(counter.agentEventBuilds == 1)
         let item = try #require(viewModel.timeline.first)
-        #expect(viewModel.agentEventDisplay(for: item)?.iconName == "wrench.and.screwdriver")
+        #expect(viewModel.agents.eventDisplay(for: item)?.iconName == "wrench.and.screwdriver")
         #expect(counter.agentEventBuilds == 1)
 
         let updated = timelineRecord(
@@ -226,7 +226,7 @@ struct AgentEventPresentationTests {
         )
         viewModel.show(TimelinePageFfi(messages: [updated], hasMoreBefore: false, hasMoreAfter: false))
         let updatedItem = try #require(viewModel.timeline.first)
-        #expect(viewModel.agentEventDisplay(for: updatedItem)?.iconName == "hand.raised")
+        #expect(viewModel.agents.eventDisplay(for: updatedItem)?.iconName == "hand.raised")
         #expect(counter.agentEventBuilds == 2)
     }
 

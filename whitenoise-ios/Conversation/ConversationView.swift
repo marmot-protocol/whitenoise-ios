@@ -708,14 +708,14 @@ private struct ConversationComposerInputView: View {
                       mentionCandidates.isEmpty,
                       let viewModel
                 else { return nil }
-                return viewModel.agentSlashCommandSessionToken(
+                return viewModel.agentCommands.sessionToken(
                     for: composer.draft,
                     selectionUTF16: composer.draftSelectionUTF16
                 )
             }()
             let slashCommandCandidates: [AgentSlashCommandCandidate] = {
                 guard slashCommandSessionToken != nil, let viewModel else { return [] }
-                return viewModel.agentSlashCommandCandidates(
+                return viewModel.agentCommands.candidates(
                     for: composer.draft,
                     selectionUTF16: composer.draftSelectionUTF16
                 )
@@ -800,7 +800,7 @@ private struct ConversationComposerInputView: View {
                 slashCommandSessionToken: slashCommandSessionToken,
                 slashCommandCandidates: slashCommandCandidates,
                 onSlashCommandSelect: { candidate in
-                    if let nextCaret = viewModel?.applyAgentSlashCommand(
+                    if let nextCaret = viewModel?.agentCommands.apply(
                         candidate,
                         to: &composer.draft,
                         selectionUTF16: composer.draftSelectionUTF16
@@ -2109,20 +2109,20 @@ struct ConversationView: View {
                 onUnblock: unblockConversationPeer
             )
         } else {
-            let primaryAgentParticipant = viewModel?.primaryAgentParticipant
+            let primaryAgentParticipant = viewModel?.agents.primaryParticipant
             let agentAccessory: AnyView? = {
                 guard let viewModel, let participant = primaryAgentParticipant else { return nil }
                 return AnyView(
                     AgentBottomActivityBar(
                         participant: participant,
-                        activeSubagents: viewModel.activeRunningAgentSubagents,
-                        waitingInteractions: viewModel.allWaitingAgentInteractions,
+                        activeSubagents: viewModel.agents.runningSubagents,
+                        waitingInteractions: viewModel.agents.waitingInteractions,
                         canSendMessages: viewModel.canSendMessages,
                         showsAgentName: !viewModel.groupDisplay.isDirectMessage,
                         agentDisplayName: { viewModel.windowDisplayName(for: $0) },
                         onStopRunningTurn: { turn in
                             Task {
-                                await viewModel.sendAgentInterrupt(
+                                await viewModel.agents.sendInterrupt(
                                     agentPubkeyHex: turn.sender,
                                     targetEventIdHex: turn.messageIdHex
                                 )
@@ -2340,7 +2340,7 @@ struct ConversationView: View {
     /// is the single way into the details page for
     /// both direct messages and groups.
     private var conversationHeaderBar: some View {
-        let hasAgentSession = viewModel.map { !$0.latestAgentSessions.isEmpty } ?? false
+        let hasAgentSession = viewModel.map { !$0.agents.latestSessions.isEmpty } ?? false
         return ConversationHeaderBar(
             isSelectingMessages: isSelectingMessages,
             onBack: navigateBack,
@@ -3012,7 +3012,7 @@ struct ConversationView: View {
                     mediaForwardingContext: mediaForwardingContext,
                     normalizedSearchQuery: normalizedSearchQuery
                 )
-            } else if let agentProjection = viewModel.agentItemProjection(forMessageId: record.messageIdHex) {
+            } else if let agentProjection = viewModel.agents.item(forMessageId: record.messageIdHex) {
                 let jumpToStartedBy: (() -> Void)? = {
                     guard let targetId = viewModel.replyTargetMessageId(for: record) else { return nil }
                     return {
@@ -3029,15 +3029,15 @@ struct ConversationView: View {
                 let waitingText: String? = {
                     switch agentProjection.body {
                     case .approval:
-                        return viewModel.waitingForText(for: agentProjection, isApproval: true)
+                        return viewModel.agents.waitingForText(for: agentProjection, isApproval: true)
                     case .question:
-                        return viewModel.waitingForText(for: agentProjection, isApproval: false)
+                        return viewModel.agents.waitingForText(for: agentProjection, isApproval: false)
                     default:
                         return nil
                     }
                 }()
                 let subagentSummary = agentProjection.isSubagentTask
-                    ? viewModel.subagentThreadSummary(forTaskMessageId: agentProjection.messageIdHex)
+                    ? viewModel.agents.subagentThread(forTaskMessageId: agentProjection.messageIdHex)
                     : nil
                 AgentItemRow(
                     projection: agentProjection,
@@ -3045,24 +3045,24 @@ struct ConversationView: View {
                     formatGeneration: appState.markdownTimestampClock.formatGeneration,
                     senderName: viewModel.windowDisplayName(for: record.sender),
                     showsSenderName: showsSenderIdentity,
-                    isTwoPersonChat: viewModel.isTwoPersonChat,
+                    isTwoPersonChat: viewModel.agents.isTwoPersonChat,
                     canInteract: viewModel.canSendMessages && !isSelectingMessages,
-                    pendingRequest: viewModel.agentInteractions.pendingRequest(forItemEventId: agentProjection.messageIdHex),
-                    stopPending: viewModel.agentInteractions.isControlDisabled(
+                    pendingRequest: viewModel.agents.interactions.pendingRequest(forItemEventId: agentProjection.messageIdHex),
+                    stopPending: viewModel.agents.interactions.isControlDisabled(
                         key: AgentInteractionStore.stopKey(
                             agentPubkeyHex: agentProjection.sender,
                             targetEventIdHex: agentProjection.messageIdHex
                         )
                     ),
-                    answeredByName: viewModel.answeredByDisplayName(for: agentProjection),
+                    answeredByName: viewModel.agents.answeredByName(for: agentProjection),
                     subagentSummary: subagentSummary,
-                    pendingSubagentRequests: viewModel.agentInteractions.pendingRequests(for: subagentSummary),
+                    pendingSubagentRequests: viewModel.agents.interactions.pendingRequests(for: subagentSummary),
                     onApproveChoice: { choice, target in
-                        Task { await viewModel.sendAgentApprovalChoice(choice, for: target) }
+                        Task { await viewModel.agents.sendApprovalChoice(choice, for: target) }
                     },
                     onAnswerQuestion: { answers, target, secret, summary in
                         Task {
-                            await viewModel.sendAgentQuestionAnswers(
+                            await viewModel.agents.sendQuestionAnswers(
                                 answers,
                                 for: target,
                                 containsSecret: secret,
@@ -3072,7 +3072,7 @@ struct ConversationView: View {
                     },
                     onStop: { target in
                         Task {
-                            await viewModel.sendAgentInterrupt(
+                            await viewModel.agents.sendInterrupt(
                                 agentPubkeyHex: target.sender,
                                 targetEventIdHex: target.messageIdHex
                             )
@@ -3090,16 +3090,16 @@ struct ConversationView: View {
                         insertAgentDraftText(text)
                     },
                     onRecheckPendingStatus: { key in
-                        Task { await viewModel.recheckAgentRequestStatus(forKey: key) }
+                        Task { await viewModel.agents.recheckRequestStatus(forKey: key) }
                     },
                     replyPreview: viewModel.replyPreview(for: record),
                     onTapReplyPreview: jumpToStartedBy,
-                    canInterrupt: viewModel.canInterruptAgent(agentProjection.sender),
+                    canInterrupt: viewModel.agents.canInterrupt(agentProjection.sender),
                     waitingForText: waitingText,
                     debugStyle: appState.streamingDebugEnabled ? MessageSemantics.debugStyle(for: record) : nil
                 )
                 .equatable()
-            } else if let agentDisplay = viewModel.agentEventDisplay(for: item) {
+            } else if let agentDisplay = viewModel.agents.eventDisplay(for: item) {
                 if agentDisplay.kind == .activity {
                     messageBubble(for: item, record: record, status: status, viewModel: viewModel,
                                   showsSenderIdentity: showsSenderIdentity, usesSelectionLayout: isSelectingMessages,
