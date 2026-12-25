@@ -1515,6 +1515,7 @@ final class ConversationViewModel {
             resetOptimisticState()
         }
         if error != nil { error = nil }
+        navigationFailure = nil
         if timeline.isEmpty {
             timelineStore.setLoading(true)
         }
@@ -2290,11 +2291,13 @@ final class ConversationViewModel {
         if windowAnchorMessageId != nextAnchor {
             windowAnchorMessageId = nextAnchor
         }
+        let hadRows = !timeline.isEmpty
         timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: snapshot.messages.map(\.timeline),
             hasMoreBefore: snapshot.hasMoreBefore, hasMoreAfter: snapshot.hasMoreAfter))
-        // The reader is in the history now. If that empties, the way back to the
-        // newest messages comes before what an earlier search ended with.
-        if hasMoreAfter, !timeline.isEmpty { olderSearch.startOver() }
+        // What an earlier search ended with no longer counts once the window has
+        // lost its last row, or while the reader is in the history: if that
+        // empties, the way back to the newest messages comes first.
+        if timeline.isEmpty ? hadRows : hasMoreAfter { olderSearch.startOver() }
         if messagesChanged || !agentAutoExpandTracker.hasProcessedInitialWindow {
             let autoExpandRows = snapshot.messages.map { msg -> AgentAutoExpandTracker.WindowRow in
                 let timeline = msg.timeline

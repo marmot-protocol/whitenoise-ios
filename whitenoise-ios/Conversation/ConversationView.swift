@@ -2940,6 +2940,11 @@ struct ConversationView: View {
         }
     }
 
+    private struct OlderSearchRun: Equatable {
+        let state: ConversationEmptyState
+        let generation: Int
+    }
+
     private func emptyTimeline(_ state: ConversationEmptyState, viewModel: ConversationViewModel) -> some View {
         Group {
             switch state {
@@ -3002,7 +3007,7 @@ struct ConversationView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(.rect)
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
-        .task(id: state) {
+        .task(id: OlderSearchRun(state: state, generation: viewModel.olderSearch.generation)) {
             if state == .lookingForOlder { await viewModel.lookForOlderVisibleMessage() }
         }
     }

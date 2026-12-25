@@ -40,16 +40,15 @@ final class OlderMessageSearch {
         let jump: (_ messageIdHex: String) async -> Bool
     }
 
-    private enum End { case over, startedOver }
-
     /// Pages to read before the user decides whether to go on.
     nonisolated static let pagesAtOnce = 8
 
     private(set) var phase = Phase.looking
     /// The oldest message read so far.
     @ObservationIgnored private(set) var position: Position?
-    /// Advances when what was read so far no longer counts.
-    @ObservationIgnored private var generation = 0
+    /// Advances when what was read so far no longer counts. That ends a search
+    /// under way, and the screen begins the next one.
+    private(set) var generation = 0
 
     func resume() {
         phase = .looking
@@ -63,22 +62,17 @@ final class OlderMessageSearch {
     }
 
     func run(in chat: Chat, pages: Int) async {
-        while await attempt(in: chat, pages: pages) == .startedOver {}
-    }
-
-    private func attempt(in chat: Chat, pages: Int) async -> End {
         let generation = generation
-        func endAfterWaiting() -> End? {
-            if Task.isCancelled || !chat.isEmpty() || chat.hasError() { return .over }
-            return generation == self.generation ? nil : .startedOver
+        func isOver() -> Bool {
+            Task.isCancelled || !chat.isEmpty() || chat.hasError() || generation != self.generation
         }
 
         await chat.returnToLatest()
-        if let end = endAfterWaiting() { return end }
+        if isOver() { return }
         guard !chat.hasMoreAfter() else { return pause() }
         guard position != nil || chat.hasMoreBefore() else {
             phase = .finished
-            return .over
+            return
         }
         for _ in 0..<pages {
             guard let before = position ?? chat.oldestLoaded() else { break }
@@ -86,9 +80,10 @@ final class OlderMessageSearch {
             do {
                 page = try await chat.readPage(before)
             } catch {
-                return error is CancellationError || Task.isCancelled ? .over : pause()
+                if !isOver(), !(error is CancellationError) { pause() }
+                return
             }
-            if let end = endAfterWaiting() { return end }
+            if isOver() { return }
             guard let found = chat.newestVisible(page) else {
                 if page.hasMoreBefore, let oldest = page.messages.first {
                     position = Position(oldest)
@@ -97,28 +92,27 @@ final class OlderMessageSearch {
                 guard !chat.hasMoreAfter() else { return pause() }
                 phase = .finished
                 position = nil
-                return .over
+                return
             }
             let landed = await chat.jump(found.messageIdHex)
             guard chat.isEmpty() else {
                 position = nil
-                return .over
+                return
             }
-            if let end = endAfterWaiting() { return end }
+            if isOver() { return }
             // The window is reopening. It keeps the message as its target, so
             // it opens there. If not, the next search finds it again.
             guard landed else { return pause() }
             // The messages next to it there hide it after all.
             position = Position(found)
             await chat.returnToLatest()
-            if let end = endAfterWaiting() { return end }
+            if isOver() { return }
             guard !chat.hasMoreAfter() else { return pause() }
         }
-        return pause()
+        pause()
     }
 
-    private func pause() -> End {
+    private func pause() {
         phase = .paused
-        return .over
     }
 }
