@@ -176763,6 +176763,72 @@
         }
       }
     },
+    "Unusable relays also removed: %@" : {
+      "comment" : "Toast message after the user changed a relay list. The placeholder is one or more relay addresses that were already in the list, can no longer be used, and were removed with this change.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht nutzbare Relays ebenfalls entfernt: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "También se quitaron relés que ya no se pueden usar: %@"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Myös käyttökelvottomat releet poistettiin: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relais inutilisables également retirés : %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rimossi anche i relay inutilizzabili: %@"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relays inutilizáveis também removidos: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Также удалены непригодные релеи: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanılamayan aktarıcılar da kaldırıldı: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同时移除了无法使用的中继：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同時移除了無法使用的中繼：%@"
+          }
+        }
+      }
+    },
     "Unused Database Space" : {
       "extractionState" : "manual",
       "localizations" : {
