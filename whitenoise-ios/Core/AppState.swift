@@ -621,6 +621,17 @@ final class AppState {
             return try self.currentMarmotClient()
         }
     )
+    /// The active account's sticker images, shared by every chat.
+    @ObservationIgnored lazy var stickerAssets = StickerAssetStore(
+        scopeProvider: { [weak self] in
+            guard let self, let account = self.activeAccountRef else { return nil }
+            return StickerScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
+        },
+        fetch: { [weak self] accountRef, ref in
+            guard let self else { throw CancellationError() }
+            return try await self.currentMarmotClient().fetchStickerAsset(accountRef: accountRef, stickerRef: ref)
+        }
+    )
     /// Visible attachment collections subscribe independently to off-window changes.
     let attachmentProjectionUpdates = PassthroughSubject<RuntimeProjectionUpdateFfi, Never>()
     let pollVotesInvalidation = PollVotesInvalidation()
@@ -859,6 +870,7 @@ final class AppState {
             ?? Self.defaultReactions
         self.customizedQuickReactions = QuickReactionPreferences.load(from: preferenceDefaults)
         self.profileStore.appState = self
+        self.accountStore.activeAccountDidChange = { [weak self] in self?.stickerAssets.clear() }
         self.runtimeLifecycle.configure(appState: self)
         self.conversationDraftStore.configure(persistence: self)
         self.appReviewDemo.configure(appState: self, defaults: accountDefaults)

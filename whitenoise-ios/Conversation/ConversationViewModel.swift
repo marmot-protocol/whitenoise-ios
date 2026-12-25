@@ -397,14 +397,8 @@ final class ConversationViewModel {
                                                 attachments: attachments)
         }
     )
-    /// Decoded sticker images for this conversation's rows and sticker picker.
-    @ObservationIgnored lazy var stickerAssets = StickerAssetStore(
-        scopeProvider: { [weak self] in self?.stickerScope },
-        fetch: { [weak self] accountRef, ref in
-            guard let self, let appState = self.appState else { throw CancellationError() }
-            return try await appState.currentMarmotClient().fetchStickerAsset(accountRef: accountRef, stickerRef: ref)
-        }
-    )
+    /// Sticker images for this conversation's rows and sticker picker.
+    var stickerAssets: StickerAssetStore? { stickerScope == nil ? nil : appState?.stickerAssets }
     /// The account's sticker packs, for the picker and for deciding which
     /// received stickers load without a tap.
     @ObservationIgnored lazy var stickerLibrary = StickerLibrary(

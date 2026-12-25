@@ -544,10 +544,13 @@ clients get the image, and a built-in shortcode always sends the built-in image.
 Sonar sticker packs are public events, and the installed list (kind 10031) is
 published on install and uninstall. MDK validates every sticker image but keeps
 no copy; `fetchStickerAsset` downloads from a URL the pack's author chose, which
-discloses the device's IP address. Keep `StickerLoadPolicy` as the one gate: a
-received sticker loads by itself only from an installed pack while Photos
-auto-download allows it, otherwise on tap. Discovery lists stay text-only until
-a pack is opened. Keep the egress disclosure on the picker and pack screens.
+discloses the device's IP address. `AppState.stickerAssets` therefore keeps the
+active account's downloads in memory for all its chats, until the account
+changes. Keep `StickerLoadPolicy` as the one gate: a received sticker loads by
+itself only from an installed pack while Photos auto-download allows it,
+otherwise on tap. One that is already in memory needs no tap, because showing it
+contacts nobody. Discovery lists stay text-only until a pack is opened. Keep the
+egress disclosure on the picker and pack screens.
 Each account starts with White Noise's own packs (`StickerDefaultPacks`):
 opening the picker installs any it hasn't had on this device, after the first
 sync. `StickerDefaultPackLedger` records each one, so a removed default pack

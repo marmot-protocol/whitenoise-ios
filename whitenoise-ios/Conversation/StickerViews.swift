@@ -158,7 +158,9 @@ struct StickerImage: View {
             return
         }
         if loaded != nil { loaded = nil }
-        guard loadsAutomatically || explicit else {
+        let mayDownload = loadsAutomatically || explicit
+        // A copy that is already here contacts nobody, so it needs no tap.
+        guard mayDownload || store.isDownloaded(sticker) else {
             if phase != .waitingForTap { phase = .waitingForTap }
             return
         }
@@ -167,14 +169,14 @@ struct StickerImage: View {
             return
         }
         if phase != .loading { phase = .loading }
-        let result = explicit ? await store.retry(sticker) : await store.image(for: sticker)
+        let result = explicit ? await store.retry(sticker) : await store.image(for: sticker, mayDownload: mayDownload)
         guard !Task.isCancelled, sequence == request.sequence, store.currentScope?.accountRef == accountRef else { return }
         guard store.currentScope == requestScope else {
             phase = loadsAutomatically ? .failed : .waitingForTap
             return
         }
         loaded = result.map { (sticker, requestScope.accountRef, $0) }
-        let nextPhase: Phase = result == nil ? .failed : .idle
+        let nextPhase: Phase = result != nil ? .idle : mayDownload ? .failed : .waitingForTap
         if phase != nextPhase { phase = nextPhase }
     }
 }
