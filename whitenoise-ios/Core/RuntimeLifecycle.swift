@@ -1491,20 +1491,26 @@ final class RuntimeLifecycle {
         }
         let constructionTask = Task { @MainActor [weak self] () -> Result<MarmotClient, Error> in
             guard let self else { return .failure(NotificationActionError.runtimeUnavailable) }
-            do {
-                let built = try await self.makeRuntime(
-                    cursorPersistence: .frozen,
-                    retryOnTransientReadiness: false,
-                    stillOwnsWork: {
-                        self.canHostEphemeralNotificationActionRuntime
-                            && !start.isExpired
-                            && !Task.isCancelled
-                    }
-                )
-                start.setEphemeralClient(built)
-                return .success(built)
-            } catch {
-                return .failure(error)
+            while true {
+                do {
+                    let built = try await self.makeRuntime(
+                        cursorPersistence: .frozen,
+                        retryOnTransientReadiness: false,
+                        stillOwnsWork: {
+                            self.canHostEphemeralNotificationActionRuntime
+                                && !start.isExpired
+                                && !Task.isCancelled
+                        }
+                    )
+                    start.setEphemeralClient(built)
+                    return .success(built)
+                } catch let busy as MarmotKitError where busy.isTransientStartupReadinessFailure {
+                    // Usually the notification extension has the database open.
+                    // The action's deadline ends the wait.
+                    do { try await self.retrySleeper(.milliseconds(250)) } catch { return .failure(busy) }
+                } catch {
+                    return .failure(error)
+                }
             }
         }
         start.constructionTask = constructionTask
@@ -1520,7 +1526,7 @@ final class RuntimeLifecycle {
         case .failure(let error as MarmotKitError) where error.isRuntimeOwnershipContention:
             releasePendingNotificationActionStartIfCurrent(start)
             Self.runtimeOwnershipLog.info(
-                "contention_fallback operation=notification_action attempt=1"
+                "contention_fallback operation=notification_action"
             )
             throw NotificationActionError.runtimeUnavailable
         case .failure(let error):
