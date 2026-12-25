@@ -271,12 +271,16 @@ final class ConversationComposerState {
     // Imperative / non-body state: observed by `ConversationComposerInputView`
     // (for `voiceRecorder`) or read only in callbacks, never invalidating the
     // conversation timeline.
-    @ObservationIgnored let voiceRecorder = VoiceMessageRecorder()
+    @ObservationIgnored let voiceRecorder: VoiceMessageRecorder
     @ObservationIgnored var voiceBaseline: ComposerHoldSnapshot?
     @ObservationIgnored var voicePreparationGeneration: UInt64 = 0
     @ObservationIgnored var voicePreparationTask: Task<Void, Never>?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
     @ObservationIgnored var pasteFileTasks: [UUID: Task<Void, Never>] = [:]
+
+    init(voiceRecorder: VoiceMessageRecorder? = nil) {
+        self.voiceRecorder = voiceRecorder ?? VoiceMessageRecorder()
+    }
 
     /// Counts an accepted attachment as preparing until the returned closure runs. Idempotent.
     func beginAttachmentPreparation(showsInStrip: Bool = true) -> () -> Void {
@@ -1635,11 +1639,13 @@ struct ConversationView: View {
             ))
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 composer.dictation.cancel()
+                voiceInput.keepInterruptedRecording()
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
                 // A call or another app took the microphone.
                 if DictationInterruptionPolicy.cancelsDictation(notification.userInfo) {
                     composer.dictation.cancel()
+                    voiceInput.keepInterruptedRecording()
                 }
             }
     }
@@ -3827,9 +3833,7 @@ struct ConversationView: View {
         guard composerHidden else { return }
         editing.cancel()
         composer.dictation.cancel()
-        if let recording = composer.voiceRecorder.finishIfActive() {
-            voiceInput.addRecording(recording)
-        }
+        voiceInput.keepInterruptedRecording()
         composer.showCameraCapture = false
         composer.showPhotoLibraryPicker = false
         composer.mediaSelection = nil

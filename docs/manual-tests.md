@@ -300,6 +300,12 @@ microphone on a Mac without one.
       the voice message sends at once. Slide left past the prompt: nothing is
       recorded or sent. Slide up to lock: the field keeps the timer, ✕
       discards, and the send arrow sends at once.
+- [ ] Lock a voice recording, then receive a call. Repeat by going to the Home
+      Screen instead, and by locking the phone. Each time, the recording up to
+      then waits in the composer: it plays, and can be sent or removed. The same
+      happens while still holding the voice icon, and nothing is sent when the
+      finger lifts. Leave a locked recording running for longer than the phone's
+      Auto-Lock: the screen stays on.
 - [ ] While editing a sent message, releasing (or ✓ when locked) only adds the
       text to the field; Save stays a separate tap.
 - [ ] With the keyboard up, holding the field still moves the cursor (loupe);
