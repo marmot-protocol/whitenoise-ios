@@ -56,38 +56,6 @@ struct MarkdownTokenThreadingTests {
         #expect(converted.retentionExpiresAt == 301)
     }
 
-    /// Regression: confirmSent rebuilt the timeline record through the
-    /// token-less compatibility init, so a sent bubble rendered markdown
-    /// optimistically and snapped back to plain text on send confirmation.
-    @Test func confirmSentKeepsContentTokensOnTheTimelineRecord() throws {
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: testGroup()
-        )
-        let pending = AppMessageRecordFfi(
-            messageIdHex: "",
-            direction: "sent",
-            groupIdHex: "aa",
-            sender: "11",
-            plaintext: "**hi**",
-            contentTokens: tokens,
-            kind: MessageSemantics.kindChat,
-            tags: [],
-            recordedAt: 10,
-            receivedAt: 10
-        )
-
-        viewModel.applyPendingOutgoingMessage(tempId: "pending-1", record: pending)
-        viewModel.confirmSent(tempId: "pending-1", record: pending, messageId: "01")
-
-        let confirmed = viewModel.timeline.compactMap { item -> AppMessageRecordFfi? in
-            guard case .message(let record, _) = item.kind else { return nil }
-            return record
-        }
-        #expect(confirmed.count == 1)
-        #expect(confirmed.first?.contentTokens == tokens)
-    }
-
     @Test func durableTimelineUpsertPublishesPinnedRetentionMetadata() throws {
         let viewModel = ConversationViewModel(
             appState: AppState.test(),

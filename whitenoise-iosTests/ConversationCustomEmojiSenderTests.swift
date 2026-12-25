@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 import MarmotKit
+import Synchronization
 @testable import whitenoise_ios
 
 @MainActor
@@ -364,8 +365,11 @@ struct ConversationCustomEmojiSenderTests {
             model.customEmojiSender = harness.sender
             let emoji = ":marmot:"
             let otherEmoji = ":wn:"
+            let redrawn = Mutex(false)
+            withObservationTracking { _ = model.reactions(for: F.messageID) } onChange: { redrawn.withLock { $0 = true } }
             harness.beforeUploadReturns = { [weak harness] in
                 harness?.beforeUploadReturns = nil
+                #expect(redrawn.withLock { $0 }, "The bubble shows the reaction before MDK has it")
                 let selected = model.reactions(for: F.messageID)
                 guard selected.count == 1, selected.first?.mine == true else {
                     Issue.record("The uploading reaction should already be selected")

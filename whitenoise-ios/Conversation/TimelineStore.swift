@@ -41,15 +41,15 @@ nonisolated struct ConversationReplyPreview: Equatable {
 /// the group roster, the IO subscription tasks, the send/react/delete FFI
 /// orchestration, read-marking, mention autocomplete, and lifecycle — and drives
 /// this store: it feeds MDK's window in (`applyConversationWindowPage`),
-/// hands optimistic rows to it (`applyPendingOutgoingMessage`/`confirmSent`), and
-/// reads projections back out (`reactions`/`mediaItems`/`record`/…). Pure
+/// hands optimistic rows to it (`applyPendingOutgoingMessage`/`acceptLocalSend`), and
+/// reads projections back out (`mediaItems`/`record`/…). Pure
 /// timeline statics stay on `ConversationViewModel` (referenced here as
 /// `ConversationViewModel.x`) so their tests are untouched.
 ///
 /// Thin-shell ownership boundary:
 /// - Binding projection mirrors: `messageById`, `messageStatusById`,
 ///   `replyTargetByMessageId`, `replyProjectionKnownMessageIds`,
-///   `replyPreviewsByMessageId`, row media/reaction/delete inputs, pagination
+///   `replyPreviewsByMessageId`, row media/delete inputs, pagination
 ///   edges. These are copied from timeline rows and never repaired from another
 ///   Marmot read.
 /// - UI optimistic overlays: pending/failed sends, pending media, optimistic
@@ -86,7 +86,7 @@ final class TimelineStore {
     @ObservationIgnored private var messageById: [String: AppMessageRecordFfi] = [:]
     // Prepared windows own pending rows too; local attempts are only shown on definite failure.
     enum LocalSendPhase: Equatable {
-        case pending, accepted, completionUnknown, published, failed
+        case pending, accepted, completionUnknown, failed
     }
     /// Correlation state for one locally staged send. The optimistic row is
     /// rendered the moment Send is tapped, so MDK's own pending projection —
@@ -99,9 +99,6 @@ final class TimelineStore {
         /// Only a send already handed to MDK can have a durable row.
         var submitted = false
         var claimedMessageId: String?
-        /// True once the send response named the id; a speculative claim can be
-        /// rebound by that answer, an authoritative one never is.
-        var claimIsAuthoritative = false
     }
     @ObservationIgnored private var localSendCorrelations: [String: LocalSendCorrelation] = [:]
     @ObservationIgnored private var localSendRowIDByClaimedMessageID: [String: String] = [:]
@@ -121,19 +118,18 @@ final class TimelineStore {
 
     private var hasLocalEchoCapacity: Bool {
         let unresolved = localSendPhases.keys.filter { transientTimelineItems[$0] != nil }.count
-        return unresolved + confirmedPendingTimelineRecordIds.count < Self.maximumLocalEchoes
+        return unresolved < Self.maximumLocalEchoes
     }
 
     func localSendPhase(rowID: String) -> LocalSendPhase? { localSendPhases[rowID] }
 
     func acceptLocalSend(tempId: String, clientToken: String, messageIdHex: String = "") {
         let rowID = "msg:\(tempId)"
-        guard localSendCorrelations[rowID]?.clientToken == clientToken,
-              localSendPhases[rowID] != .published else { return }
+        guard localSendCorrelations[rowID]?.clientToken == clientToken else { return }
         localSendPhases[rowID] = .accepted
         guard !messageIdHex.isEmpty else { return }
         let alreadyBound = claimedRowID(forMessageID: messageIdHex) == rowID
-        bindLocalSend(rowID: rowID, toMessageID: messageIdHex, authoritative: true)
+        bindLocalSend(rowID: rowID, toMessageID: messageIdHex)
         if !alreadyBound, messageById[messageIdHex] != nil {
             // The durable row arrived without `clientToken` before acceptance returned;
             // collapse the duplicate row into the optimistic bubble's display id.
@@ -176,21 +172,6 @@ final class TimelineStore {
         }
     }
 
-    func acceptSend(tempId: String, record: AppMessageRecordFfi, summary: SendSummaryFfi) {
-        let rowID = "msg:\(tempId)"
-        guard localSendPhases[rowID] != nil else { return }
-        switch summary.acceptDisposition {
-        case .published: localSendPhases[rowID] = .published
-        case .acceptedPending: localSendPhases[rowID] = .accepted
-        case .completionUnknown: localSendPhases[rowID] = .completionUnknown
-        }
-        if let id = summary.messageIds.first, !id.isEmpty {
-            confirmSent(tempId: tempId, record: record, messageId: id, published: summary.acceptDisposition == .published)
-        } else if summary.acceptDisposition == .published {
-            confirmSent(tempId: tempId, record: record, messageId: nil)
-        }
-    }
-
     @ObservationIgnored private(set) var outgoingLifetime = UUID()
     /// The window's messages in MDK's order. Empty until one is installed.
     @ObservationIgnored private var preparedOrder: [String] = []
@@ -224,26 +205,10 @@ final class TimelineStore {
     /// Own durable rows whose `sourceMessageIdHex` is still nil — committed
     /// to the group locally and still awaiting a definitive delivery outcome.
     @ObservationIgnored private var undeliveredOwnMessageIds: Set<String> = []
-    /// Successful send results whose delivered timeline upsert has not been
-    /// consumed yet. Marmot publishes a nil-source local projection before
-    /// transport and the sourced projection after transport; the subscription
-    /// can deliver that first upsert after the async send call has returned.
-    @ObservationIgnored private var publishedOutgoingMessageIdsAwaitingProjection: Set<String> = []
     /// Message ids for which Rust's `replyToMessageIdHex` projection has been
     /// mirrored. Presence with no entry in `replyTargetByMessageId` means the row
     /// authoritatively has no reply target, so do not recover one from tags.
     @ObservationIgnored private var replyProjectionKnownMessageIds: Set<String> = []
-    /// Real message ids returned by a successful send before Marmot has mirrored
-    /// the durable timeline row. These remain local echoes and must not be evicted
-    /// by a racing subscription window snapshot that was captured before the row
-    /// appeared in the projected window.
-    ///
-    /// Invariant: an id enters here only when `confirmSent` maps a temp row to
-    /// the same real id Marmot will later use in `TimelineMessageRecordFfi`.
-    /// It leaves only when `applyTimelineRecord` mirrors that durable row or
-    /// `removeTimelineRecord` drops the row; otherwise a stale entry would keep
-    /// eviction immunity after the backend made an authoritative decision.
-    @ObservationIgnored private var confirmedPendingTimelineRecordIds: Set<String> = []
     @ObservationIgnored private var replyTargetByMessageId: [String: String] = [:]
     @ObservationIgnored private var replyPreviewsByMessageId: [String: TimelineReplyPreviewFfi] = [:]
     @ObservationIgnored private var replyPreviewDisplayCache: [String: ReplyPreviewDisplayCacheEntry] = [:]
@@ -1251,7 +1216,7 @@ final class TimelineStore {
         let incoming = Set(order)
         var changed = false
         var evicted = false
-        for id in Array(messageById.keys) where !incoming.contains(id) && !confirmedPendingTimelineRecordIds.contains(id) {
+        for id in Array(messageById.keys) where !incoming.contains(id) {
             changed = removeTimelineRecord(messageIdHex: id) || changed
             preparedRecords[id] = nil
             let evictedRowID = displayID(for: id)
@@ -1380,25 +1345,16 @@ final class TimelineStore {
         updateAgentSettles(for: appRecord)
         orderKeyByMessageId[appRecord.messageIdHex] = TimelineHistoryOrderKey(record)
         tailWatermarkCandidateCache = nil
-        // `sourceMessageIdHex` is the durable delivery marker. A nil-source
-        // projection means committed but unresolved, except while a successful
-        // send result is waiting for its sourced upsert to catch up.
         if awaitsDelivery {
-            if publishedOutgoingMessageIdsAwaitingProjection.contains(appRecord.messageIdHex) {
-                undeliveredOwnMessageIds.remove(appRecord.messageIdHex)
-            } else {
-                undeliveredOwnMessageIds.insert(appRecord.messageIdHex)
-            }
+            undeliveredOwnMessageIds.insert(appRecord.messageIdHex)
         } else {
             undeliveredOwnMessageIds.remove(appRecord.messageIdHex)
-            publishedOutgoingMessageIdsAwaitingProjection.remove(appRecord.messageIdHex)
         }
         recordLocalSendProjectionTiming(messageID: appRecord.messageIdHex)
         if let rowID = claimedRowID(forMessageID: appRecord.messageIdHex) {
             transientTimelineItems[rowID] = nil
             mediaProjections.removePending(forRowId: rowID)
         }
-        let replacedConfirmedPendingRow = confirmedPendingTimelineRecordIds.remove(appRecord.messageIdHex) != nil
         replyProjectionKnownMessageIds.insert(appRecord.messageIdHex)
         if let projectedReplyTarget = record.replyToMessageIdHex, !projectedReplyTarget.isEmpty {
             replyTargetByMessageId[appRecord.messageIdHex] = projectedReplyTarget
@@ -1412,14 +1368,6 @@ final class TimelineStore {
         // mirror it instead of re-classifying tags or a separate listMedia pass.
         mediaProjections.setOutcomes(record.media, forMessageId: appRecord.messageIdHex,
             sourceMessageId: record.sourceMessageIdHex)
-        if replacedConfirmedPendingRow {
-            // `confirmSent` keeps the freshly-picked bytes attached to the real
-            // row until Marmot mirrors its authoritative record. At that point
-            // the bounded decrypted-media cache owns the bytes and the pending
-            // projection must be released so it cannot mask canonical metadata
-            // for the lifetime of the conversation.
-            mediaProjections.removePending(forRowId: displayID(for: appRecord.messageIdHex))
-        }
         deletedProjections.setProjected(deleted: record.deleted, source: record.deletionSource, forMessageId: record.messageIdHex)
         messageStatusById[appRecord.messageIdHex] = durableRowStatus(
             for: appRecord,
@@ -1442,8 +1390,6 @@ final class TimelineStore {
         messageStatusById[messageIdHex] = nil
         durableRowProjectionRevisionById[messageIdHex] = nil
         undeliveredOwnMessageIds.remove(messageIdHex)
-        publishedOutgoingMessageIdsAwaitingProjection.remove(messageIdHex)
-        confirmedPendingTimelineRecordIds.remove(messageIdHex)
         replyProjectionKnownMessageIds.remove(messageIdHex)
         replyTargetByMessageId[messageIdHex] = nil
         replyPreviewsByMessageId[messageIdHex] = nil
@@ -1567,7 +1513,7 @@ final class TimelineStore {
         guard index > 0, preparedOrder.count == index + 1,
               messageById.count == index + 1, timelineSignature.count == index,
               transientTimelineItems.isEmpty,
-              displayIDByMessageID.isEmpty, confirmedPendingTimelineRecordIds.isEmpty,
+              displayIDByMessageID.isEmpty,
               agentItemProjectionByMessageId.isEmpty, timelineIndexByMessageId[id] == nil,
               let item = visibleTimelineItem(forMessageId: id), rowIndexByRowFrameKey[item.rowFrameKey] == nil,
               case .message(let record, _) = item.kind else { return false }
@@ -1585,22 +1531,14 @@ final class TimelineStore {
     }
 
     private func orderedVisibleRows() -> [TimelineItem] {
-        // A plain window already has its final order. Off-window confirmations
-        // and local overlays still need the full display-ID merge below.
-        if transientTimelineItems.isEmpty, displayIDByMessageID.isEmpty, preparedOrder.count == messageById.count,
-           Set(preparedOrder).isSuperset(of: messageById.keys) {
-            return preparedOrder.compactMap { visibleTimelineItem(forMessageId: $0) }
-        }
-        var next: [TimelineItem] = messageById.values.compactMap { record in
-            visibleTimelineItem(for: record, status: messageStatusById[record.messageIdHex])
-        }
+        let durable = preparedOrder.compactMap { visibleTimelineItem(forMessageId: $0) }
+        guard !transientTimelineItems.isEmpty else { return durable }
         // A claimed row whose durable record is already loaded is on screen under
         // the same display id; rendering the transient too would duplicate it.
-        next.append(contentsOf: transientTimelineItems.values.filter {
+        return orderedTimeline(durable + transientTimelineItems.values.filter {
             guard let claimed = localSendCorrelations[$0.id]?.claimedMessageId else { return true }
             return messageById[claimed] == nil || localSendPhases[$0.id] == .failed
         })
-        return orderedTimeline(next)
     }
 
     private func orderedTimeline(_ items: [TimelineItem]) -> [TimelineItem] {
@@ -1993,22 +1931,16 @@ final class TimelineStore {
     /// Points `messageID`'s durable row at the optimistic row that produced it.
     /// The display id never changes, so the bubble keeps its SwiftUI identity
     /// (and its pending visibility observation) straight through the handover.
-    private func bindLocalSend(rowID: String, toMessageID messageID: String, authoritative: Bool) {
+    private func bindLocalSend(rowID: String, toMessageID messageID: String) {
         guard localSendCorrelations[rowID] != nil else { return }
-        // A send response already named this row's owner; a fingerprint guess
-        // never overrides it.
-        if let previousRow = claimedRowID(forMessageID: messageID), previousRow != rowID,
-           localSendCorrelations[previousRow]?.claimIsAuthoritative == true, !authoritative { return }
         if let previous = localSendCorrelations[rowID]?.claimedMessageId, previous != messageID {
             displayIDByMessageID[previous] = nil
             localSendRowIDByClaimedMessageID[previous] = nil
         }
         if let previousRow = claimedRowID(forMessageID: messageID), previousRow != rowID {
             localSendCorrelations[previousRow]?.claimedMessageId = nil
-            localSendCorrelations[previousRow]?.claimIsAuthoritative = false
         }
         localSendCorrelations[rowID]?.claimedMessageId = messageID
-        localSendCorrelations[rowID]?.claimIsAuthoritative = authoritative
         localSendRowIDByClaimedMessageID[messageID] = rowID
         displayIDByMessageID[messageID] = rowID
     }
@@ -2043,109 +1975,10 @@ final class TimelineStore {
                   let rowID = localSendCorrelations.first(where: { _, correlation in
                       correlation.submitted && correlation.clientToken == token
                   })?.key else { continue }
-            bindLocalSend(rowID: rowID, toMessageID: messageID, authoritative: true)
+            bindLocalSend(rowID: rowID, toMessageID: messageID)
             // The row's first layout may already have been measured under this
             // id; the observation stays put because the id does not move.
             localSendPhases[rowID] = .accepted
-        }
-    }
-
-    func confirmSent(tempId: String, record: AppMessageRecordFfi, messageId: String?, published: Bool = true) {
-        let timing = timings.begin()
-        defer { timings.record(.outgoingConfirmation, timing) }
-
-        guard localSendPhases["msg:\(tempId)"] != nil else { return }
-        var projectionChanged = false
-        let realId = messageId ?? ""
-        // An id-less confirmation carries no more truth than the durable row a
-        // projection already bound to this bubble; re-staging the transient
-        // would replace that row with a stale local copy.
-        guard !realId.isEmpty || localSendCorrelations["msg:\(tempId)"]?.claimedMessageId == nil else { return }
-        // The send response is the authoritative answer to "which durable row is
-        // this bubble?". It may confirm a speculative claim, or correct it —
-        // both rows matched the same fingerprint, so a correction is invisible.
-        if !realId.isEmpty {
-            bindLocalSend(rowID: "msg:\(tempId)", toMessageID: realId, authoritative: true)
-        }
-        let durableRowAlreadyLoaded = !realId.isEmpty && messageById[realId] != nil
-        let confirmed = AppMessageRecordFfi(
-            messageIdHex: realId,
-            direction: "sent",
-            groupIdHex: record.groupIdHex,
-            sender: record.sender,
-            plaintext: record.plaintext,
-            contentTokens: record.contentTokens,
-            kind: record.kind,
-            tags: record.tags,
-            sticker: record.sticker,
-            sourceEpoch: record.sourceEpoch,
-            retentionSeconds: record.retentionSeconds,
-            retentionExpiresAt: record.retentionExpiresAt,
-            recordedAt: record.recordedAt,
-            receivedAt: record.receivedAt,
-            invalidated: false
-        )
-        if !realId.isEmpty {
-            // A confirmed real-id row is still an optimistic local echo until
-            // Marmot mirrors the authoritative timeline row, so leave it out of
-            // replyProjectionKnownMessageIds. See
-            // confirmedPendingTimelineRecordIds for the eviction-immunity
-            // lifecycle; reply fallbacks stay local-only in that window.
-            if !replyProjectionKnownMessageIds.contains(realId) {
-                confirmedPendingTimelineRecordIds.insert(realId)
-            }
-            if messageById[realId] == nil {
-                messageById[realId] = confirmed
-                updateAgentSettles(for: confirmed)
-                projectionChanged = true
-            }
-            let needsProjectionAckGuard = !durableRowAlreadyLoaded
-                || undeliveredOwnMessageIds.contains(realId)
-            if needsProjectionAckGuard && published {
-                publishedOutgoingMessageIdsAwaitingProjection.insert(realId)
-            }
-            if !durableRowAlreadyLoaded {
-                if published { undeliveredOwnMessageIds.remove(realId) }
-                else { undeliveredOwnMessageIds.insert(realId) }
-                messageStatusById[realId] = published ? .sent : .sending
-                projectionChanged = true
-            }
-        }
-        let rowId = "msg:\(tempId)"
-        visibilityPerformance.move(from: "msg:\(tempId)", to: rowId)
-        projectionChanged = (transientTimelineItems.removeValue(forKey: "msg:\(tempId)") != nil) || projectionChanged
-        let removedPendingMedia = mediaProjections.removePending(forRowId: "msg:\(tempId)")
-        projectionChanged = (removedPendingMedia != nil) || projectionChanged
-        if !realId.isEmpty {
-            projectionChanged = removeTimelineItem(id: "msg:\(realId)") || projectionChanged
-        }
-        // Keep picked bytes under the stable display ID until canonical media owns the row.
-        if let removedPendingMedia {
-            mediaProjections.setPending(removedPendingMedia, forRowId: rowId)
-        }
-        if realId.isEmpty {
-            // No server message id: the row stays transient under "msg:\(tempId)".
-            let item = TimelineItem(
-                id: rowId,
-                kind: .message(record: confirmed, status: .sent),
-                timestamp: confirmed.recordedAt
-            )
-            transientTimelineItems[rowId] = item
-            projectionChanged = true
-            projectionChanged = upsertTimelineItem(item) || projectionChanged
-        } else if durableRowAlreadyLoaded {
-            if let item = visibleTimelineItem(forMessageId: realId) {
-                projectionChanged = upsertTimelineItem(item) || projectionChanged
-            }
-        } else {
-            projectionChanged = upsertTimelineItem(
-                TimelineItem(id: rowId, kind: .message(record: confirmed, status: messageStatusById[realId] ?? .sent), timestamp: confirmed.recordedAt)
-            ) || projectionChanged
-        }
-        if durableRowAlreadyLoaded { mediaProjections.removePending(forRowId: rowId) }
-        if projectionChanged {
-            _ = rebuildTimeline()
-            noteProjectionChanged()
         }
     }
 
@@ -2365,18 +2198,11 @@ final class TimelineStore {
     private func retireLocalSends() -> Bool {
         outgoingLifetime = UUID()
         let changed = mediaProjections.hasPending ||
-            !transientTimelineItems.isEmpty ||
-            !confirmedPendingTimelineRecordIds.isEmpty ||
-            !publishedOutgoingMessageIdsAwaitingProjection.isEmpty
+            !transientTimelineItems.isEmpty
         transientTimelineItems.removeAll()
         for rowID in Array(localSendCorrelations.keys) { releaseLocalSendCorrelation(rowID: rowID) }
         localSendPhases.removeAll()
         localSendOrder.removeAll()
-        for id in Array(confirmedPendingTimelineRecordIds) {
-            _ = removeTimelineRecord(messageIdHex: id)
-            displayIDByMessageID[id] = nil
-        }
-        publishedOutgoingMessageIdsAwaitingProjection.removeAll()
         mediaProjections.removeAllPending()
         return changed
     }
