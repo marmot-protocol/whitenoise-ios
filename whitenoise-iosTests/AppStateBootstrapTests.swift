@@ -66,9 +66,28 @@ struct AppStateBootstrapTests {
                 return try await AccountRefreshReads.live.onboardingSnapshot(client, accountID)
             }
         )
+        let notifiedAccountIDs = Mutex<[String]>([])
+        let withdrawn = Mutex<[String]>([])
+        let unreadableDrafts = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("unreadable".utf8).write(to: unreadableDrafts)
+        defer { try? FileManager.default.removeItem(at: unreadableDrafts) }
         let appState = try ownedAppState(
             client: try ownedTestClient(),
-            notifications: deniedNotifications(),
+            notifications: .test(
+                requestAuthorizationHandler: { false },
+                authorizationStatusProvider: { .denied },
+                remoteNotificationRegistrar: {},
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: {
+                    notifiedAccountIDs.withLock { $0 }.map {
+                        DeliveredNotificationDescriptor(
+                            identifier: $0, route: nil, isMessageNotification: true, isActionFailure: false, accountIdHex: $0)
+                    }
+                },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { ids in withdrawn.withLock { $0 += ids } }
+            ),
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: unreadableDrafts),
             accountDefaults: accountDefaults,
             accountRefreshReads: reads
         )
@@ -103,8 +122,12 @@ struct AppStateBootstrapTests {
         #expect(await RemoteAvatarDiskCache.groupShared.data(forKey: rawGroupKey) == png)
         #expect(await RemoteAvatarDiskCache.groupThumbnailShared.data(forKey: thumbGroupKey) == png)
 
+        notifiedAccountIDs.withLock { $0 = [wipedAccount.accountIdHex, importedSnapshot.accountIdHex] }
         #expect(await appState.signOutAndWipeActiveAccount())
 
+        #expect(withdrawn.withLock { $0 } == [wipedAccount.accountIdHex])
+        // Drafts that were never moved into MDK may still be in this file.
+        #expect(appState.pendingWipeReport?.stages.flatMap(\.failures).contains { $0.kind == .drafts } == true)
         // Profile B remains signed in, yet profile A's cached avatars are purged.
         #expect(appState.phase == .ready)
         #expect(appState.accounts.contains { $0.accountIdHex == importedSnapshot.accountIdHex })
@@ -292,8 +315,10 @@ struct AppStateBootstrapTests {
         )
         appState.setAppSceneActive(true)
         await appState.bootstrap()
-        _ = try await appState.createIdentity()
+        let account = try await appState.createIdentity()
         #expect(appState.phase == .ready)
+        let stickerPacks = StickerDefaultPackLedger(defaults: accountDefaults)
+        stickerPacks.record(["pack"], accountRef: account.label)
 
         // Pause `eraseAppData()` in `prepareForAppErasure()`, then start
         // background suspension so it claims the storage-close gate and parks
@@ -337,6 +362,8 @@ struct AppStateBootstrapTests {
         }
         try await suspensionFinished.wait()
         await suspension.value
+        // The profile was removed before the erasure failed, and its data with it.
+        #expect(stickerPacks.offered(accountRef: account.label).isEmpty)
 
         #expect(initialMarmot.storageIsClosed())
         #expect(!appState.isErasingAppData)
@@ -5409,6 +5436,7 @@ struct AppStateBootstrapTests {
     private func ownedAppState(
         client: MarmotClient,
         notifications: AppNotifications,
+        conversationDraftStore: ConversationDraftStore? = nil,
         accountDefaults: UserDefaults,
         signUpDraftStore: SignUpDraftStore? = nil,
         erasureDefaults: UserDefaults? = nil,
@@ -5431,6 +5459,7 @@ struct AppStateBootstrapTests {
         try TestRuntimeScope.own(AppState.test(
             client: client,
             notifications: notifications,
+            conversationDraftStore: conversationDraftStore,
             signUpDraftStore: signUpDraftStore,
             accountDefaults: accountDefaults,
             erasureDefaults: erasureDefaults,

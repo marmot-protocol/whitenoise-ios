@@ -562,7 +562,7 @@ egress disclosure on the picker and pack screens.
 Each account starts with White Noise's own packs (`StickerDefaultPacks`):
 opening the picker installs any it hasn't had on this device, after the first
 sync. `StickerDefaultPackLedger` records each one, so a removed default pack
-is never reinstalled.
+is never reinstalled while the profile stays on the device.
 
 ## Emoji Sets
 
@@ -579,6 +579,7 @@ user list is read-only: suggest its sets, never publish it.
 - `UserDefaults` stores app preferences such as active account, developer mode, and recent reactions.
 - The shared App Group container stores the Marmot root used by both app and extension. The MDK cutover root is `White Noise/Marmot`; do not migrate the legacy top-level `Marmot` root or old secure-storage entries into it. Users must re-import their nsec after this cutover.
 - Marmot stores account secrets in the Keychain.
+- What the app stores per profile outside Marmot is cleared in `AppState.clearLocalData(ofRemovedProfile:accountIdHex:)`, which every way of removing a profile calls. Add each new per-profile store there and to `RemovedProfileDataTests`.
 - Decrypted media cache files under `Caches/EncryptedMedia` must set complete file protection on both the directory and cached plaintext files. Large video playback streams original-slot reads directly into a `.complete`-protected staging file there and publishes it after SHA-256 verification. Large `Data` reads of retained attachments stream into an immediately-unlinked file under `tmp/WhiteNoisePickedMedia` (unlinked before plaintext flows) mapped read-only with `completeUntilFirstUserAuthentication` so device lock cannot fault an unreadable `.complete` mapping. The cached files are copies of what MDK retains: each `MessageRetentionSweeper` pass follows MDK's attachment-removal journal (`followMediaRemovals`) and clears them once MDK has let go of an attachment, which also covers deletions that arrived without the app. The journal cursor lies beside the files.
 - Temporary transcript export JSON files contain raw conversation event history; write them with complete file protection and remove them after the share sheet completes or dismisses.
 

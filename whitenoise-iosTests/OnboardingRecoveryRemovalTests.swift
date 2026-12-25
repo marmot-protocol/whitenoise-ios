@@ -8,18 +8,23 @@ import UserNotifications
 @Suite(.marmotRuntimeConcurrencyLimit, .closesTestRuntimes)
 struct OnboardingRecoveryRemovalTests {
     @Test func removingBrokenSetupRemovesOnlySelectedProfileAndSurvivesRefresh() async throws {
-        let (state, client) = try await makeState()
+        let defaults = IsolatedAccountDefaults.make()
+        let (state, client) = try await makeState(defaults: defaults)
+        let stickerPacks = StickerDefaultPackLedger(defaults: defaults)
         try await closing(client) {
             let removed = try await makeBrokenAccount(client)
             let retained = try await makeBrokenAccount(client)
             try await state.refreshAccounts(refreshUnreadSummaries: false)
             #expect(state.onboardingRecoveryAccounts.count == 2)
+            for account in [removed, retained] { stickerPacks.record(["pack"], accountRef: account.label) }
 
             try await state.removeOnboardingRecoveryAccount(removed)
 
             #expect(try await client.listAccounts().map(\.accountIdHex) == [retained.accountIdHex])
             #expect(state.onboardingRecoveryAccounts.map(\.accountIdHex) == [retained.accountIdHex])
             #expect(!FileManager.default.fileExists(atPath: accountDirectory(removed, client).path))
+            #expect(stickerPacks.offered(accountRef: removed.label).isEmpty)
+            #expect(stickerPacks.offered(accountRef: retained.label) == ["pack"])
             #expect(try await client.onboardingRecoveryRequired(accountRef: retained.label))
             try await state.refreshAccounts(refreshUnreadSummaries: false)
             #expect(state.onboardingRecoveryAccounts.map(\.accountIdHex) == [retained.accountIdHex])
@@ -138,7 +143,8 @@ struct OnboardingRecoveryRemovalTests {
     }
 
     private func makeState(
-        existingClient: MarmotClient? = nil, refreshReads: AccountRefreshReadsStub? = nil
+        existingClient: MarmotClient? = nil, refreshReads: AccountRefreshReadsStub? = nil,
+        defaults: UserDefaults? = nil
     ) async throws -> (AppState, MarmotClient) {
         // The scope closes a fresh client even if bootstrap throws before a test's `closing`.
         let client = try existingClient ?? TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true)
@@ -149,7 +155,7 @@ struct OnboardingRecoveryRemovalTests {
                 authorizationStatusProvider: { .denied },
                 remoteNotificationRegistrar: {}
             ),
-            accountDefaults: IsolatedAccountDefaults.make(),
+            accountDefaults: defaults ?? IsolatedAccountDefaults.make(),
             accountRefreshReads: refreshReads?.reads ?? .live
         )
         state.setAppSceneActive(true)

@@ -335,29 +335,37 @@ private actor LegacyConversationDraftFile {
     }
 
     func entries(accountRef: String) -> [LegacyConversationDraftEntry] {
-        load().filter { $0.key.accountRef == accountRef }
+        ((try? load()) ?? []).filter { $0.key.accountRef == accountRef }
     }
 
     func remove(key: ConversationDraftKey) {
-        let remaining = load().filter { $0.key != key }
-        guard !remaining.isEmpty else {
-            try? FileManager.default.removeItem(at: url)
-            return
-        }
-
-        let document = LegacyConversationDraftDocument(version: 1, entries: remaining)
-        guard let data = try? JSONEncoder().encode(document) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        try? remove { $0.key == key }
     }
 
-    private func load() -> [LegacyConversationDraftEntry] {
-        guard let data = try? Data(contentsOf: url),
-              let document = try? JSONDecoder().decode(
-                  LegacyConversationDraftDocument.self,
-                  from: data
-              ),
-              document.version == 1
-        else { return [] }
+    /// Returns whether the file holds nothing more for the account.
+    func remove(accountRef: String) -> Bool {
+        (try? remove { $0.key.accountRef == accountRef }) != nil
+    }
+
+    /// Throws if the file can't be read or rewritten, and leaves it as it was:
+    /// it also holds drafts that haven't been moved yet.
+    private func remove(where isRemoved: (LegacyConversationDraftEntry) -> Bool) throws {
+        let entries: [LegacyConversationDraftEntry]
+        do {
+            entries = try load()
+        } catch let error as NSError where AppDataErasure.isNotFoundError(error) {
+            return
+        }
+        let remaining = entries.filter { !isRemoved($0) }
+        guard remaining.count < entries.count else { return }
+        guard !remaining.isEmpty else { return try FileManager.default.removeItem(at: url) }
+        try JSONEncoder().encode(LegacyConversationDraftDocument(version: 1, entries: remaining))
+            .write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
+    private func load() throws -> [LegacyConversationDraftEntry] {
+        let document = try JSONDecoder().decode(LegacyConversationDraftDocument.self, from: Data(contentsOf: url))
+        guard document.version == 1 else { throw CocoaError(.fileReadUnknown) }
         return document.entries
     }
 }
@@ -1272,14 +1280,17 @@ final class ConversationDraftStore {
 
     /// Clears projections after a destructive account wipe. Marmot has already
     /// deleted the account database, so no per-draft binding calls are possible
-    /// or necessary here.
-    func removeDrafts(accountRef: String) {
+    /// or necessary here. Drafts still waiting to be moved into Marmot go too;
+    /// returns false if some may be left in their file.
+    @discardableResult
+    func removeDrafts(accountRef: String) async -> Bool {
+        let legacyDraftsRemoved = await legacyFile.remove(accountRef: accountRef)
         let keys = Set(summaries.keys.filter { $0.accountRef == accountRef })
             .union(pendingWrites.keys.filter { $0.accountRef == accountRef })
             .union(selections.keys.filter { $0.accountRef == accountRef })
             .union(pendingConflictBases.keys.filter { $0.accountRef == accountRef })
             .union(pendingSendHandoffs.keys.filter { $0.accountRef == accountRef })
-        guard !keys.isEmpty else { return }
+        guard !keys.isEmpty else { return legacyDraftsRemoved }
         for key in keys {
             saveTasks.removeValue(forKey: key)?.cancel()
             pendingWrites[key] = nil
@@ -1295,6 +1306,7 @@ final class ConversationDraftStore {
         }
         loadedAccounts.remove(accountRef)
         generation &+= 1
+        return legacyDraftsRemoved
     }
 
     func flush() async {

@@ -2294,6 +2294,72 @@
         }
       }
     },
+    "Some drafts may remain on this device." : {
+      "comment" : "Shown in the report after Sign Out & Wipe when messages the user had typed but not sent couldn't all be removed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Entwürfe könnten auf diesem Gerät verbleiben."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que queden borradores en este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joitakin luonnoksia voi jäädä tälle laitteelle."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certains brouillons peuvent rester sur cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alcune bozze potrebbero rimanere su questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alguns rascunhos podem permanecer neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Некоторые черновики могут остаться на этом устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bazı taslaklar bu cihazda kalabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分草稿可能仍保留在此设备上。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分草稿可能仍保留在此裝置上。"
+          }
+        }
+      }
+    },
     "Tap to open" : {
       "comment" : "Detail suffix on a non-automatically-decoded image attachment row (such as HEIC/HEIF or AVIF) indicating an explicit tap is required to open or hand off the file.",
       "extractionState" : "manual",
