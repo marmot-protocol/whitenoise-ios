@@ -3023,6 +3023,29 @@ nonisolated enum MessageMediaCache {
         }.value
     }
 
+    /// The files of messages that someone deleted, by plaintext hash. MDK drops
+    /// such a message's media at once. Its tags still name the files until the
+    /// deletion can no longer be undone.
+    static func plaintextHashes(ofDeleted messages: [TimelineMessageRecordFfi]) -> Set<String> {
+        Set(messages.lazy.filter(\.deleted).flatMap { message in
+            message.tags.lazy.filter { $0.values.first == MessageSemantics.imetaTag }.compactMap { tag in
+                // The epoch matters only for a download.
+                try? parseMediaImetaTag(tag: tag, sourceEpoch: message.sourceEpoch ?? 0).plaintextSha256.lowercased()
+            }
+        })
+    }
+
+    static func hasCachedData(forPlaintextHashes hashes: Set<String>) async -> Bool {
+        guard let cachesDirectory = defaultCachesDirectory else { return false }
+        return await Task.detached(priority: .utility) {
+            decryptedMediaDirectoryNames.contains { name in
+                let directory = cachesDirectory.appendingPathComponent(name, isDirectory: true)
+                let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+                return files.contains { hashes.contains(($0 as NSString).deletingPathExtension.lowercased()) }
+            }
+        }.value
+    }
+
     static let decryptedMediaDirectoryNames = ["EncryptedMedia", "EncryptedMediaPlayback"]
 
     /// Bumped by a purge; a store that straddles the bump removes its own

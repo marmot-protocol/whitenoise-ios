@@ -633,9 +633,23 @@ final class AppState {
         let id = UUID()
     }
 
+    /// A message someone deletes takes its decrypted media with it, whether or
+    /// not its chat is open.
+    private func purgeDeletedMedia(in changes: [TimelineMessageChangeFfi]) {
+        let hashes = MessageMediaCache.plaintextHashes(ofDeleted: changes.compactMap {
+            guard case .upsert(.messageDeleted, let message) = $0 else { return nil }
+            return message
+        })
+        guard !hashes.isEmpty else { return }
+        Task { await MessageMediaCache.removeCachedData(forPlaintextHashes: hashes) }
+    }
+
     func handleRuntimeEvent(_ event: MarmotEventFfi, generation: Int) {
         guard runtimeEventsGeneration == generation else { return }
-        if case .projectionUpdated(let update) = event { attachmentProjectionUpdates.send(update) }
+        if case .projectionUpdated(let update) = event {
+            attachmentProjectionUpdates.send(update)
+            purgeDeletedMedia(in: update.update.changes)
+        }
         pollVotesInvalidation.observe(event)
         if case .projectionUpdated(let update) = event,
            activeAccount?.accountIdHex == update.accountIdHex,

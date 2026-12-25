@@ -181,6 +181,84 @@ struct MessageDeletionTests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aDeletionInAnyChatRemovesTheDecryptedMedia() async throws {
+        try await withTestClient { client in
+            let state = try appState(accountRef: "reader", accountIdHex: hex("11"), client: client)
+            state.setPhase(.ready)
+            let generation = try #require(state.runtimeEventsGeneration)
+            let photo = try await cachedPhoto()
+
+            state.handleRuntimeEvent(.projectionUpdated(update: RuntimeProjectionUpdateFfi(
+                accountIdHex: hex("11"), accountLabel: "reader",
+                update: TimelineProjectionUpdateFfi(
+                    groupIdHex: hex("aa"), messages: [],
+                    changes: [.upsert(trigger: .messageDeleted, message: deletedMessage(with: photo))],
+                    chatListRow: nil, chatListTrigger: .snapshotRefresh)
+            )), generation: generation)
+
+            try await eventually { await MessageMediaCache.cachedData(for: photo) == nil }
+        }
+    }
+
+    /// MDK can take in a deletion while the app isn't running, for a push.
+    @Test func openingAChatRemovesTheMediaOfMessagesDeletedMeanwhile() async throws {
+        let state = try appState(accountRef: "reader", accountIdHex: hex("11"))
+        let viewModel = ConversationViewModel(appState: state, group: group(name: "Chat", id: hex("aa")))
+        let photo = try await cachedPhoto()
+
+        viewModel.installConversationWindow(
+            conversationWindowSnapshot(messages: [conversationMessage(deletedMessage(with: photo))]))
+
+        try await eventually { await MessageMediaCache.cachedData(for: photo) == nil }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func deletingAChatRemovesTheDecryptedMedia() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Deleting did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let chat = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label, name: "Chat", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let photo = try await cachedPhoto()
+
+            _ = try await client.deleteGroupLocal(accountRef: account.label, groupIdHex: chat)
+
+            #expect(await MessageMediaCache.cachedData(for: photo) == nil)
+        }
+    }
+
+    /// Puts a photo into the decrypted cache the app uses.
+    private func cachedPhoto() async throws -> MediaAttachmentReferenceFfi {
+        let data = Data("photo \(UUID())".utf8)
+        let hash = await MediaPlaintextHash.digest(data)
+        let reference = MediaAttachmentReferenceFfi(
+            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/\(hash)")],
+            ciphertextSha256: hash, plaintextSha256: hash, nonceHex: String(repeating: "2", count: 24),
+            fileName: "photo.jpg", mediaType: "image/jpeg", version: .v2, sourceEpoch: 0, dim: nil, thumbhash: nil)
+        // Tests of a wipe clear the same cache, so store it until it's there.
+        try await eventually {
+            await MessageMediaCache.store(data, for: reference)
+            return await MessageMediaCache.cachedData(for: reference) == data
+        }
+        return reference
+    }
+
+    /// MDK's row for a message after someone deleted it.
+    private func deletedMessage(with media: MediaAttachmentReferenceFfi) -> TimelineMessageRecordFfi {
+        var message = timelineRecord(id: hex("d1"), groupId: hex("aa"), at: 10)
+        message.plaintext = ""
+        message.tags = [MessageSemantics.imetaTag(for: media)]
+        message.deleted = true
+        return message
+    }
+
     @Test func reportingDoesNotRequireAdminOrMessageOwnership() throws {
         let me = hex("11")
         let other = hex("22")
