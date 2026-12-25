@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import MarmotKit
 @testable import whitenoise_ios
@@ -500,7 +501,7 @@ extension KeyPackagesViewModelTests {
 
     /// The request goes to the relays the package was found on. A row that
     /// doesn't know them falls back to the profile's bootstrap relays.
-    @Test(arguments: [["wss://source.example"], []])
+    @Test(arguments: [["wss://one.example", "wss://two.example"], []])
     func deletingMarksThePackageBusyAsksItsRelaysThenRefreshes(sourceRelays: [String]) async throws {
         let runtime = FakeKeyPackageRuntime()
         var stored = keyPackage(eventId: "stored", local: false, relay: true)
@@ -520,6 +521,8 @@ extension KeyPackagesViewModelTests {
         hold.release.signal()
         try await refresh.entered.wait()
         #expect(model.deletingEventIds == [package.eventIdHex])
+        // Whether a relay removed it only shows after the refresh.
+        #expect(appState.activeToast?.title == L10n.string("Deletion requested"))
         refresh.release.signal()
         await delete.value
 

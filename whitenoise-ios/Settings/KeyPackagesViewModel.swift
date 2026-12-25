@@ -225,7 +225,7 @@ final class KeyPackagesViewModel {
             Haptics.success()
             appState.present(.success(
                 L10n.string("Deletion requested"),
-                message: L10n.string("The key package stays listed until its relays remove it.")
+                message: L10n.string("Relays may still keep this key package.")
             ))
             await reload(using: appState, refresh: true)
         } catch {

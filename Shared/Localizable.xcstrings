@@ -1961,6 +1961,72 @@
         }
       }
     },
+    "Relays may still keep this key package." : {
+      "comment" : "Below “Deletion requested”. A relay that accepted the request can still keep the package.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relays können dieses Schlüsselpaket trotzdem behalten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los relays aún pueden conservar este paquete de claves."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Releet voivat silti säilyttää tämän avainpaketin."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les relais peuvent encore conserver ce paquet de clés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I relay possono comunque conservare questo pacchetto di chiavi."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os relays ainda podem manter este pacote de chaves."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Реле всё ещё могут хранить этот пакет ключей."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktarıcılar bu anahtar paketini yine de saklayabilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中继可能仍会保留此密钥包。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中繼可能仍會保留此金鑰套件。"
+          }
+        }
+      }
+    },
     "Review Invite" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -161108,72 +161174,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "邀請過大，某位受邀者的中繼無法接收。請一次邀請更少的人。"
-          }
-        }
-      }
-    },
-    "The key package stays listed until its relays remove it." : {
-      "comment" : "Below “Deletion requested”.",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Das Schlüsselpaket bleibt aufgeführt, bis seine Relays es entfernen."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El paquete de claves seguirá en la lista hasta que sus relays lo eliminen."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avainpaketti pysyy luettelossa, kunnes sen releet poistavat sen."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le paquet de clés reste dans la liste jusqu’à ce que ses relais le suppriment."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il pacchetto di chiavi resta nell’elenco finché i suoi relay non lo rimuovono."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "O pacote de chaves continua na lista até que seus relays o removam."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Пакет ключей останется в списке, пока реле его не удалят."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anahtar paketi, aktarıcıları kaldırana kadar listede kalır."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在中继移除该密钥包之前，它会继续显示在列表中。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在中繼移除該金鑰套件之前，它會繼續顯示在清單中。"
           }
         }
       }
