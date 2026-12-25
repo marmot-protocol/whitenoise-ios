@@ -203,7 +203,8 @@ struct MessageRetentionSweepTests {
             #expect(!caches.hasFiles)
 
             try caches.add()
-            state.handleRuntimeEvent(messageDeleted, generation: try #require(state.runtimeEventsGeneration))
+            state.runtimeEvents.handle(
+                messageDeleted, generation: try #require(state.runtimeEventsGeneration), host: state)
             try await eventually { sleeper.requestedDelays.count == 2 }
             // MDK has let go of nothing since the first pass.
             #expect(caches.hasFiles)
@@ -231,7 +232,8 @@ struct MessageRetentionSweepTests {
 
             state.startRetentionSweeps()
             await reading.waitUntilPaused()
-            state.handleRuntimeEvent(messageDeleted, generation: try #require(state.runtimeEventsGeneration))
+            state.runtimeEvents.handle(
+                messageDeleted, generation: try #require(state.runtimeEventsGeneration), host: state)
             await reading.release()
             try await eventually { sleeper.sleepingCount == 1 }
             #expect(reads.withLock { $0 } == 2)

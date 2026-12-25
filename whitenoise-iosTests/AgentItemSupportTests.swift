@@ -891,27 +891,25 @@ struct AgentItemSupportTests {
     /// MDK holds an answer while the group settles, and raises an event if it
     /// then refuses it. That is lost if the app is suspended meanwhile.
     @MainActor
-    @Test(.marmotRuntimeConcurrencyLimit, arguments: [true, false])
+    @Test(arguments: [true, false])
     func aRefusedHeldAnswerFailsItsCardAndSaysWhyOnce(eventArrives: Bool) async throws {
-        try await withTestClient { client in
-            let chat = AgentAnswerChat(client: client, statusReads: [.success(Self.held), .success(.refusedNewMembers)])
-            chat.appState.setPhase(.ready)
-            let generation = try #require(chat.appState.runtimeEventsGeneration)
-            chat.beforeNextRead = {
-                guard eventArrives, chat.statusReads.count == 1 else { return }
-                chat.appState.handleRuntimeEvent(.groupEvent(
-                    accountIdHex: chat.me, accountLabel: "acct-1", groupIdHex: hex("bb"),
-                    event: .queuedIntentRefused(
-                        intentIdHex: hex("77"), intentKind: "app_message", reason: "app_message_new_members",
-                        artifact: nil, sizeClass: nil)), generation: generation)
-                #expect(chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title)
-                chat.appState.dismissToast()
-            }
-            await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
-            try await eventually { chat.pending(question: hex("12"))?.sendFailed == true }
-            #expect(chat.appState.activeToast?.title == (eventArrives ? nil : GroupChangeNotice.secretAnswerNotSent.title))
-            #expect(chat.sent.count == 1)
+        let chat = AgentAnswerChat(statusReads: [.success(Self.held), .success(.refusedNewMembers)])
+        let host = RuntimeEventHostDouble(account: chat.appState.accounts[0], toastState: chat.appState.toastState)
+        chat.beforeNextRead = {
+            guard eventArrives, chat.statusReads.count == 1 else { return }
+            chat.appState.runtimeEvents.handle(.groupEvent(
+                accountIdHex: chat.me, accountLabel: "acct-1", groupIdHex: hex("bb"),
+                event: .queuedIntentRefused(
+                    intentIdHex: hex("77"), intentKind: "app_message", reason: "app_message_new_members",
+                    artifact: nil, sizeClass: nil)), generation: 1, host: host)
+            #expect(chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title)
+            chat.appState.dismissToast()
         }
+        defer { chat.beforeNextRead = {} }
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        try await eventually { chat.pending(question: hex("12"))?.sendFailed == true }
+        #expect(chat.appState.activeToast?.title == (eventArrives ? nil : GroupChangeNotice.secretAnswerNotSent.title))
+        #expect(chat.sent.count == 1)
     }
 
     @MainActor
@@ -3684,7 +3682,7 @@ struct AgentItemSupportTests {
 private final class AgentAnswerChat {
     let me = hex("22")
     let agent = hex("aa")
-    let appState: AppState
+    let appState = AppState.test()
     /// What MDK says about the send, one read after another. Unknown after that.
     var statusReads: [Result<LocalSendStatusFfi, any Error>]
     var beforeNextRead: () async -> Void = {}
@@ -3692,8 +3690,7 @@ private final class AgentAnswerChat {
     private(set) var sent: [AgentRequestPayload] = []
     var agents: ConversationAgents?
 
-    init(client: MarmotClient? = nil, statusReads: [Result<LocalSendStatusFfi, any Error>] = []) {
-        appState = AppState.test(client: client)
+    init(statusReads: [Result<LocalSendStatusFfi, any Error>] = []) {
         self.statusReads = statusReads
         appState.accountStore.accounts = [
             AccountSummaryFfi(label: "acct-1", accountIdHex: me, localSigning: true, signedOut: false, running: true)

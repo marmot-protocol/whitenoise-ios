@@ -411,7 +411,7 @@ final class ConversationAgents {
               let senderId = myAccountId else { return }
         let groupIdHex = chat.groupIdHex()
         let calls = calls
-        let announced = appState.refusedIntentAnnouncements.secretAnswers[groupIdHex]
+        let announced = appState.runtimeEvents.refusedIntentAnnouncements.secretAnswers[groupIdHex]
         do {
             let acceptance = try await interactions.submit(
                 key: key,
@@ -435,7 +435,7 @@ final class ConversationAgents {
                 // MDK raises an event if it refuses a send it had held, but that
                 // is lost while the app is suspended.
                 guard status == .refusedNewMembers,
-                      appState.refusedIntentAnnouncements.secretAnswers[groupIdHex] == announced else { return }
+                      appState.runtimeEvents.refusedIntentAnnouncements.secretAnswers[groupIdHex] == announced else { return }
                 appState.present(GroupChangeNotice.secretAnswerNotSent)
             }
         } catch is AgentInteractionStore.RefusedForNewMember {

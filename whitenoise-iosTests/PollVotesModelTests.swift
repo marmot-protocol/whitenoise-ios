@@ -338,8 +338,7 @@ struct PollVotesModelTests {
     /// A re-vote for the same option changes only the voter's `votedAt`: the
     /// window path sees an identical poll row and skips it, so the runtime
     /// projection event MDK emits for the response is what invalidates.
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func aSameTallyReVoteInvalidatesThroughRuntimeEventsAfterTheWindowDeduplicatesIt() async throws {
+    @Test func aSameTallyReVoteInvalidatesThroughRuntimeEventsAfterTheWindowDeduplicatesIt() {
         let row = pollRecord(id: Self.pollA, votes: [2, 1])
         let store = TimelineStore(appState: nil, groupIdHex: Self.group)
         store.applyConversationWindowPage(TimelinePageFfi(messages: [row], hasMoreBefore: false, hasMoreAfter: false))
@@ -347,27 +346,19 @@ struct PollVotesModelTests {
         store.applyConversationWindowPage(TimelinePageFfi(messages: [row], hasMoreBefore: false, hasMoreAfter: false))
         #expect(store.pollReprojectionRevision(for: Self.pollA) == windowRevision)
 
-        try await withTestClient { client in
-            let state = AppState.test(client: client)
-            state.accountStore.accounts = [
-                AccountSummaryFfi(label: "alice", accountIdHex: Self.me, localSigning: true, signedOut: false, running: true)
-            ]
-            state.activeAccountRef = "alice"
-            state.setPhase(.ready)
-            let generation = try #require(state.runtimeEventsGeneration)
-            state.pollVotesInvalidation.begin(Self.watch)
+        let router = RuntimeEventRouter()
+        let host = RuntimeEventHostDouble()
+        router.pollVotesInvalidation.begin(Self.watch)
+        let reVote = MarmotEventFfi.projectionUpdated(update: projectionUpdate(
+            changes: [.upsert(trigger: .messageEditedOrReprojected, message: row)]))
+        router.handle(reVote, generation: 1, host: host)
+        #expect(router.pollVotesInvalidation.revision == 1)
+        router.handle(reVote, generation: 1, host: host)
+        #expect(router.pollVotesInvalidation.revision == 2)
 
-            let reVote = MarmotEventFfi.projectionUpdated(update: projectionUpdate(
-                changes: [.upsert(trigger: .messageEditedOrReprojected, message: row)]))
-            state.handleRuntimeEvent(reVote, generation: generation)
-            #expect(state.pollVotesInvalidation.revision == 1)
-            state.handleRuntimeEvent(reVote, generation: generation)
-            #expect(state.pollVotesInvalidation.revision == 2)
-
-            // Events from a replaced runtime are ignored.
-            state.handleRuntimeEvent(reVote, generation: generation - 1)
-            #expect(state.pollVotesInvalidation.revision == 2)
-        }
+        // Events from a replaced runtime are ignored.
+        router.handle(reVote, generation: 0, host: host)
+        #expect(router.pollVotesInvalidation.revision == 2)
     }
 
     // MARK: Avatars
