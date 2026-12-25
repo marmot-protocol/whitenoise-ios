@@ -53,6 +53,25 @@ struct ComposerSendingTests {
         #expect(appState.activeToast?.title == L10n.string("Message too long"))
     }
 
+    /// This chat takes text but no media, so the message can't go out.
+    @Test func aMessageTheChatCannotTakeStaysWhole() throws {
+        let textOnly = ConversationViewModel(
+            appState: appState, group: group(name: "Chat", encryptedMedia: legacyEncryptedMediaComponent()))
+        textOnly.show()
+        #expect(textOnly.canSendMessages)
+        let npub = try #require(NostrProfileReference.npub(fromAccountIdHex: hex("11")))
+        let mentions = ComposerMentionDraftState(canonicalText: "Hi @\(npub)", mentionDisplayName: { _ in "Ada" })
+        composer.show("Hi @Ada", mentions: mentions, replyingTo: hex("01"), attachments: [MediaDraftAttachment(
+            id: "file", fileName: "file.txt", mediaType: "text/plain", data: Data("file".utf8), dim: nil)], in: textOnly)
+        sending(in: textOnly).send()
+
+        #expect(composer.draft == "Hi @Ada")
+        #expect(textOnly.composerMentionDraftState(for: composer.draft) == mentions)
+        #expect(textOnly.replyTargetMessageIdHex == hex("01"))
+        #expect(composer.mediaDrafts.map(\.id) == ["file"])
+        #expect(textOnly.timeline.isEmpty)
+    }
+
     @Test func nothingIsSentUntilTheWholeMessageIsThere() {
         composer.draft = "Hello"
         sending(in: nil).send()
@@ -91,23 +110,30 @@ struct ComposerSendingTests {
                 composer.draft = text
                 sending.drafts.noteChange()
             }
+            @MainActor func savedDraft(becomes text: String?) async throws {
+                try await eventually {
+                    await appState.conversationDraftStore.flush()
+                    return try await client.savedDraftText(key) == text
+                }
+            }
             await sending.drafts.restore()
             type("Hello")
-            await appState.conversationDraftStore.flush()
-            #expect(try await client.savedDraftText(key) == "Hello")
+            try await savedDraft(becomes: "Hello")
+            // Nothing else is typed, so only MDK can have used it up.
+            sending.send()
+            try await savedDraft(becomes: nil)
 
+            type("Again")
+            try await savedDraft(becomes: "Again")
             sending.send()
             type("Next")
-            try await eventually {
-                await appState.conversationDraftStore.flush()
-                return try await client.savedDraftText(key) == "Next"
-            }
+            try await savedDraft(becomes: "Next")
             #expect(composer.draft == "Next")
             let sent = try await client.timelineMessages(accountRef: key.accountRef, query: TimelineMessageQueryFfi(
                 groupIdHex: key.groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
                 before: nil, beforeMessageId: nil, after: nil, afterMessageId: nil, limit: 50
             )).messages.filter { $0.kind == MessageSemantics.kindChat }.map(\.plaintext)
-            #expect(sent == ["Hello"])
+            #expect(Set(sent) == ["Hello", "Again"])
         }
     }
 }

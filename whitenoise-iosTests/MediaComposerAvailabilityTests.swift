@@ -366,15 +366,3 @@ struct MediaComposerAvailabilityTests {
         #expect(left.inactiveGroupMessage == GroupManagementPresentation.leftGroupComposerMessage)
     }
 }
-
-private func legacyEncryptedMediaComponent() -> AppGroupEncryptedMediaComponentFfi {
-    AppGroupEncryptedMediaComponentFfi(
-        componentId: 0,
-        component: "",
-        required: false,
-        version: nil,
-        mediaFormat: "",
-        allowedLocatorKinds: [],
-        defaultBlobEndpoints: []
-    )
-}
