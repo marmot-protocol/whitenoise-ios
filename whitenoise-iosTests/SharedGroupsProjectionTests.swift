@@ -80,79 +80,36 @@ struct SharedGroupsProjectionTests {
         #expect(result.map(\.groupIdHex) == ["g1"])
     }
 
-    @Test func excludesPendingConfirmationInvitesFromSharedAndAddableGroupsAndSuppressesAvatars() {
-        let pendingRow = chatListRow(
-            groupIdHex: "pending-group",
-            pendingConfirmation: true,
-            title: "Unaccepted Invite",
-            avatar: ChatListAvatarFfi(
-                imageHashHex: hex("dd"),
-                imageKeyHex: hex("11"),
-                imageNonceHex: String(repeating: "22", count: 12),
-                imageUploadKeyHex: hex("33"),
-                mediaType: "image/jpeg"
-            ),
-            avatarUrl: "https://attacker.example/group.png",
-            updatedAt: 20
-        )
-        let pendingSnapshot = RecipientGroupSnapshot(
-            row: pendingRow,
-            memberIdsHex: [me, alice, bob],
-            adminIdsHex: [me]
-        )
-        #expect(pendingSnapshot.pendingConfirmation)
-        #expect(pendingSnapshot.avatarUrl == nil)
-        #expect(pendingSnapshot.imageHashHex == nil)
-
-        let acceptedShared = snapshot(
-            "accepted-shared",
-            name: "Accepted Team",
-            members: [me, alice, bob],
-            activity: 10
-        )
-        let acceptedAddable = RecipientGroupSnapshot(
-            groupIdHex: "accepted-addable",
-            sanitizedName: "Admin Room",
-            title: "Admin Room",
-            avatarUrl: "https://cdn.example/room.png",
-            imageHashHex: hex("ee"),
-            isSelfMember: true,
-            lastActivityAt: 15,
-            memberIdsHex: [me, bob],
-            lastSenderIdHex: nil,
-            welcomerIdHex: nil,
-            adminIdsHex: [me]
-        )
-        let pendingAddable = RecipientGroupSnapshot(
-            groupIdHex: "pending-addable",
-            sanitizedName: "Pending Admin Room",
-            title: "Pending Admin Room",
-            avatarUrl: "https://attacker.example/admin-room.png",
-            imageHashHex: hex("ff"),
-            isSelfMember: true,
-            lastActivityAt: 25,
-            memberIdsHex: [me, bob],
-            lastSenderIdHex: nil,
-            welcomerIdHex: nil,
-            adminIdsHex: [me],
-            pendingConfirmation: true
-        )
-        #expect(pendingAddable.avatarUrl == nil)
-        #expect(pendingAddable.imageHashHex == nil)
+    @Test func excludesPendingConfirmationInvitesFromSharedAndAddableGroups() {
+        func invitable(_ groupIdHex: String, members: [String], pending: Bool) -> RecipientGroupSnapshot {
+            RecipientGroupSnapshot(
+                presentedRow(
+                    chatListRow(groupIdHex: groupIdHex, pendingConfirmation: pending, title: "Room"),
+                    avatarAsset: storedAvatarAsset(groupIdHex)),
+                memberIdsHex: members, adminIdsHex: [me])
+        }
 
         let shared = SharedGroupsProjection.sharedGroups(
-            snapshots: [pendingSnapshot, acceptedShared],
+            snapshots: [
+                invitable("pending", members: [me, alice, bob], pending: true),
+                invitable("accepted", members: [me, alice, bob], pending: false),
+            ],
             targetAccountIdHex: alice,
             myAccountIdHex: me
         )
-        #expect(shared.map(\.groupIdHex) == ["accepted-shared"])
+        #expect(shared.map(\.groupIdHex) == ["accepted"])
+        #expect(shared.map(\.avatar.asset) == [storedAvatarAsset("accepted")])
 
         let addable = SharedGroupsProjection.addableGroups(
-            snapshots: [pendingAddable, acceptedAddable],
+            snapshots: [
+                invitable("pending", members: [me, bob], pending: true),
+                invitable("accepted", members: [me, bob], pending: false),
+            ],
             targetAccountIdHex: alice,
             myAccountIdHex: me
         )
-        #expect(addable.map(\.groupIdHex) == ["accepted-addable"])
+        #expect(addable.map(\.groupIdHex) == ["accepted"])
+        #expect(addable.map(\.avatar.asset) == [storedAvatarAsset("accepted")])
     }
 
     private func snapshot(
@@ -166,7 +123,6 @@ struct SharedGroupsProjectionTests {
             groupIdHex: groupIdHex,
             sanitizedName: name,
             title: name ?? groupIdHex,
-            avatarUrl: nil,
             isSelfMember: isSelfMember,
             lastActivityAt: activity,
             memberIdsHex: members,

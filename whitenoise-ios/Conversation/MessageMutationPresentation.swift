@@ -108,69 +108,39 @@ nonisolated enum MessageDeletePresentation {
 struct MessageForwardDestination: Identifiable, Hashable {
     let id: String
     let title: String
-    let avatarURL: URL?
-    var avatarAccountIdHex: String? = nil
-    var isGroupChat: Bool = false
+    let avatar: ChatAvatar
 }
 
-nonisolated enum MessageForwardDestinationPresentation {
-    @MainActor
+enum MessageForwardDestinationPresentation {
     static func destinations(
-        from items: [ChatsListViewModel.Item],
-        excludingGroupIdHex currentGroupIdHex: String
+        from rows: [PresentedChatRowFfi],
+        excludingGroupIdHex currentGroupIdHex: String,
+        nickname: (_ accountIdHex: String) -> String?
     ) -> [MessageForwardDestination] {
-        sortedDestinations(
-            items.compactMap { item in
-                guard item.id != currentGroupIdHex,
-                      !item.id.isEmpty,
-                      !item.row.pendingConfirmation,
-                      // Left/removed rows persist in the chat list; a forward
-                      // to one fails at send (no membership, no keys).
-                      item.isActiveMember
-                else { return nil }
-                return MessageForwardDestination(
-                    id: item.id,
-                    title: item.title,
-                    avatarURL: item.avatarURL,
-                    avatarAccountIdHex: item.directPeerAccountIdHex,
-                    isGroupChat: item.isDirectMessage == false
-                )
+        rows
+            .filter { prepared in
+                prepared.row.groupIdHex != currentGroupIdHex
+                    && !prepared.row.pendingConfirmation
+                    // Left/removed rows persist in the chat list; a forward
+                    // to one fails at send (no membership, no keys).
+                    && !prepared.row.leaveRequestPending
+                    && GroupManagementPresentation.isActiveChatListMember(prepared.row.selfMembership)
             }
-        )
-    }
-
-    static func destinations(
-        from rows: [ChatListRowFfi],
-        excludingGroupIdHex currentGroupIdHex: String
-    ) -> [MessageForwardDestination] {
-        var seen = Set<String>()
-        return sortedDestinations(rows
-            .filter { row in
-                row.groupIdHex != currentGroupIdHex
-                    && !row.groupIdHex.isEmpty
-                    && !row.pendingConfirmation
-                    && GroupManagementPresentation.isActiveChatListMember(row.selfMembership)
-                    && seen.insert(row.groupIdHex).inserted
-            }
-            .map { row in
+            .map { prepared in
                 MessageForwardDestination(
-                    id: row.groupIdHex,
-                    title: ContentSanitizer.groupName(row.groupName)
-                        ?? ContentSanitizer.groupName(row.title)
-                        ?? IdentityFormatter.short(row.groupIdHex),
-                    avatarURL: ContentSanitizer.imageURL(row.avatarUrl)
+                    id: prepared.row.groupIdHex,
+                    title: SelectedChatPresentation.display(
+                        prepared.presentation,
+                        row: prepared.row,
+                        nickname: prepared.presentation.peerId.flatMap(nickname)
+                    ).title,
+                    avatar: ChatAvatar(prepared)
                 )
             }
-        )
-    }
-
-    private static func sortedDestinations(
-        _ destinations: [MessageForwardDestination]
-    ) -> [MessageForwardDestination] {
-        destinations.sorted { lhs, rhs in
-            let comparison = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-            return comparison == .orderedSame ? lhs.id < rhs.id : comparison == .orderedAscending
-        }
+            .sorted { lhs, rhs in
+                let comparison = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                return comparison == .orderedSame ? lhs.id < rhs.id : comparison == .orderedAscending
+            }
     }
 }
 

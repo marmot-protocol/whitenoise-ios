@@ -1241,7 +1241,6 @@ struct ConversationView: View {
     let initialLeaveRequestPending: Bool
     let initialTargetMessageIdHex: String?
     let initialUnreadMessageIdHex: String?
-    let forwardDestinationProvider: (() async throws -> [MessageForwardDestination])?
     let onChatListRowUpdated: ((ChatListRowFfi) -> Void)?
     let onGroupChanged: ((AppGroupRecordFfi) -> Void)?
     let onGroupLeft: ((String) -> Void)?
@@ -1493,7 +1492,6 @@ struct ConversationView: View {
         initialUnreadMessageIdHex: String? = nil,
         initialAppState: AppState? = nil,
         openPerformance: ConversationOpenPerformance? = nil,
-        forwardDestinationProvider: (() async throws -> [MessageForwardDestination])? = nil,
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)? = nil,
         onGroupChanged: ((AppGroupRecordFfi) -> Void)? = nil,
         onGroupLeft: ((String) -> Void)? = nil,
@@ -1511,7 +1509,6 @@ struct ConversationView: View {
         self.initialOtherMember = initialOtherMember
         self.initialMemberCount = initialMemberCount
         self.initialLeaveRequestPending = initialLeaveRequestPending
-        self.forwardDestinationProvider = forwardDestinationProvider
         self.onChatListRowUpdated = onChatListRowUpdated
         self.onGroupChanged = onGroupChanged
         self.onGroupLeft = onGroupLeft
@@ -1820,12 +1817,7 @@ struct ConversationView: View {
                     ForwardMessageSheet(
                         message: target.record,
                         viewModel: viewModel,
-                        destinationProvider: {
-                            if let forwardDestinationProvider {
-                                return try await forwardDestinationProvider()
-                            }
-                            return try await viewModel.forwardDestinations()
-                        }
+                        destinationProvider: { try await viewModel.forwardDestinations() }
                     )
                         .appAppearance()
                 }
@@ -1835,12 +1827,7 @@ struct ConversationView: View {
                     ForwardMessageSheet(
                         messages: target.records,
                         viewModel: viewModel,
-                        destinationProvider: {
-                            if let forwardDestinationProvider {
-                                return try await forwardDestinationProvider()
-                            }
-                            return try await viewModel.forwardDestinations()
-                        }
+                        destinationProvider: { try await viewModel.forwardDestinations() }
                     )
                     .appAppearance()
                 }
@@ -6329,10 +6316,7 @@ struct ConversationView: View {
     }
 
     private func forwardingContext(for viewModel: ConversationViewModel) -> MediaForwardingContext {
-        MediaForwardingContext(viewModel: viewModel) {
-            if let forwardDestinationProvider { return try await forwardDestinationProvider() }
-            return try await viewModel.forwardDestinations()
-        }
+        MediaForwardingContext(viewModel: viewModel) { try await viewModel.forwardDestinations() }
     }
 
     private var currentVoicePlaybackScope: VoicePlaybackScope {

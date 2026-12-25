@@ -116,14 +116,8 @@ struct ForwardMessageSheet: View {
                     toggle(destination.id)
                 } label: {
                     HStack(spacing: 12) {
-                        AvatarBubble(
-                            seed: destination.id,
-                            title: destination.title,
-                            pictureURL: destination.avatarURL,
-                            profileAccountIdHex: destination.avatarAccountIdHex,
-                            groupAvatarIdHex: destination.isGroupChat ? destination.id : nil
-                        )
-                        .frame(width: 42, height: 42)
+                        NativeAvatarBubble(destination.avatar, title: destination.title)
+                            .frame(width: 42, height: 42)
 
                         Text(destination.title)
                             .foregroundStyle(.primary)
