@@ -94,12 +94,14 @@ struct StickerPresentationTests {
 @MainActor
 struct StickerAssetStoreTests {
     @MainActor final class Harness {
-        var scope: StickerScope? = StickerScope(accountRef: "alice", runtimeGeneration: 1)
+        var scope: LibraryScope? = LibraryScope(accountRef: "alice", runtimeGeneration: 1)
         var fetches: [(String, StickerRefFfi)] = []
         var fetchError: Error?
         var decodeSucceeds = true
         var gate: CheckedContinuation<Void, Never>?
         var holds = false
+        var downloadByteLimit = 1_000
+        let notificationCenter = NotificationCenter()
 
         lazy var store = StickerAssetStore(
             scopeProvider: { [weak self] in self?.scope },
@@ -114,15 +116,17 @@ struct StickerAssetStoreTests {
             decode: { [weak self] _, _ in
                 guard self?.decodeSucceeds == true else { return nil }
                 return UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { _ in }
-            }
+            },
+            downloadByteLimit: downloadByteLimit,
+            notificationCenter: notificationCenter
         )
     }
 
     let wave = StickerKey(sticker("wave"))
 
     @Test func stickerTapAppliesToOneTaskAndOneRuntimeOnly() {
-        let scope = StickerScope(accountRef: "alice", runtimeGeneration: 1)
-        let resumed = StickerScope(accountRef: "alice", runtimeGeneration: 2)
+        let scope = LibraryScope(accountRef: "alice", runtimeGeneration: 1)
+        let resumed = LibraryScope(accountRef: "alice", runtimeGeneration: 2)
         var request = StickerLoadRequest()
         request.request(wave, scope: scope)
         let first = request.sequence
@@ -150,10 +154,66 @@ struct StickerAssetStoreTests {
         #expect(harness.fetches.first?.0 == "alice")
         #expect(harness.fetches.first?.1 == wave.ref)
 
-        harness.scope = StickerScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(harness.store.cached(wave) == nil)
+        #expect(!harness.store.isDownloaded(wave))
         _ = await harness.store.image(for: wave)
         #expect(harness.fetches.last?.0 == "bob")
+    }
+
+    /// The app leaves the foreground, and comes back with a new runtime.
+    @Test func aStickerIsDownloadedOnceForAsLongAsItsAccountIsActive() async {
+        let harness = Harness()
+        #expect(!harness.store.isDownloaded(wave))
+        _ = await harness.store.image(for: wave)
+
+        harness.notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #expect(harness.store.cached(wave) == nil)
+        harness.scope = LibraryScope(accountRef: "alice", runtimeGeneration: 2)
+        #expect(harness.store.isDownloaded(wave))
+        #expect(await harness.store.image(for: wave) != nil)
+        #expect(harness.fetches.count == 1)
+
+        harness.store.clear()
+        #expect(!harness.store.isDownloaded(wave))
+    }
+
+    /// A sticker that waits for a tap must not reach its server without one.
+    @Test func aStickerThatMayNotBeDownloadedIsOnlyShownFromMemory() async {
+        let harness = Harness()
+        #expect(await harness.store.image(for: wave, mayDownload: false) == nil)
+        #expect(harness.fetches.isEmpty)
+        #expect(!harness.store.hasFailed(wave))
+
+        _ = await harness.store.image(for: wave)
+        harness.notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #expect(await harness.store.image(for: wave, mayDownload: false) != nil)
+        #expect(harness.fetches.count == 1)
+    }
+
+    @Test func allChatsOfAnAccountShareOneStoreUntilItSignsOut() async {
+        let harness = Harness()
+        let appState = AppState.test()
+        appState.activeAccountRef = "alice"
+        appState.stickerAssets = harness.store
+        for id in ["aa", "bb"] {
+            let chat = ConversationViewModel(appState: appState, group: group(name: id, id: hex(id)))
+            #expect(await chat.stickerAssets?.image(for: wave) != nil)
+        }
+        #expect(harness.fetches.count == 1)
+
+        // Signing out clears the selection in the account store itself.
+        appState.accountStore.requestProfileSelection()
+        appState.activeAccountRef = "alice"
+        #expect(!harness.store.isDownloaded(wave))
+    }
+
+    @Test func theOldestDownloadsMakeRoomForNewOnes() async {
+        let harness = Harness()
+        harness.downloadByteLimit = 2 * Data("png".utf8).count
+        let names = ["one", "two", "three"].map { StickerKey(sticker($0)) }
+        for name in names { _ = await harness.store.image(for: name) }
+        #expect(names.map(harness.store.isDownloaded) == [false, true, true])
     }
 
     @Test func aFailureIsNotRetriedUntilAnExplicitRetry() async {
@@ -194,10 +254,14 @@ struct StickerAssetStoreTests {
         harness.holds = true
         async let result = harness.store.image(for: wave)
         try await eventually { harness.gate != nil }
-        harness.scope = StickerScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.store.clear()
+        // Back before it arrives.
+        harness.scope = LibraryScope(accountRef: "alice", runtimeGeneration: 1)
         harness.gate?.resume()
         #expect(await result == nil)
         #expect(harness.store.cached(wave) == nil)
+        #expect(!harness.store.isDownloaded(wave))
         #expect(!harness.store.hasFailed(wave))
     }
 
@@ -209,13 +273,13 @@ struct StickerAssetStoreTests {
         #expect(harness.store.cachedIfSynced(wave)?.image === loaded.image)
         #expect(harness.fetches.count == 1)
 
-        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 2)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(harness.store.cachedIfSynced(wave) == nil)
         #expect(harness.fetches.count == 1)
 
         // Returning to the previously synced scope still sees the entry because
         // `cachedIfSynced` never mutated or cleared the store.
-        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "alice", runtimeGeneration: 1)
         #expect(harness.store.cachedIfSynced(wave)?.image === loaded.image)
     }
 }
@@ -223,7 +287,7 @@ struct StickerAssetStoreTests {
 @MainActor
 struct StickerLibraryTests {
     @MainActor final class Harness {
-        var scope: StickerScope? = StickerScope(accountRef: "alice", runtimeGeneration: 1)
+        var scope: LibraryScope? = LibraryScope(accountRef: "alice", runtimeGeneration: 1)
         var installed: [StickerPackFfi] = [stickerPack("mine", installed: true)]
         var discovered: [StickerPackFfi] = [stickerPack("fresh")]
         var syncs = 0
@@ -283,7 +347,7 @@ struct StickerLibraryTests {
             },
             defaultPackLedger: ledger
         )
-        var scopeDuringShareLink: StickerScope?
+        var scopeDuringShareLink: LibraryScope?
     }
 
     @Test func aShareLinkIsOnlyGivenToTheAccountThatAskedForIt() async throws {
@@ -291,7 +355,7 @@ struct StickerLibraryTests {
         let pack = harness.installed[0]
         #expect(try await harness.library.shareURL(for: pack).absoluteString == "https://sonar.example/p/\(pack.coordinate)")
 
-        harness.scopeDuringShareLink = StickerScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scopeDuringShareLink = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         await #expect(throws: CancellationError.self) { try await harness.library.shareURL(for: pack) }
         harness.scope = nil
         await #expect(throws: CancellationError.self) { try await harness.library.shareURL(for: pack) }
@@ -306,7 +370,7 @@ struct StickerLibraryTests {
         #expect(harness.reads == 1)
         #expect(harness.library.isInstalled(mine))
 
-        harness.scope = StickerScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         #expect(!harness.library.isInstalled(mine))
         await harness.library.loadInstalledIfNeeded()
         #expect(harness.reads == 2)
@@ -385,7 +449,7 @@ struct StickerLibraryTests {
         await harness.library.installDefaultPacksIfNeeded()
         #expect(harness.installs == defaults)
 
-        harness.scope = StickerScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         harness.installed = []
         try await harness.library.sync()
         await harness.library.installDefaultPacksIfNeeded()
@@ -466,7 +530,7 @@ struct StickerLibraryTests {
         let installing = Task { await library.installDefaultPacksIfNeeded() }
         try await eventually { harness.installGate != nil }
 
-        harness.scope = StickerScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.scope = LibraryScope(accountRef: "bob", runtimeGeneration: 1)
         harness.installGate?.resume()
         await installing.value
         #expect(harness.installs == [StickerDefaultPacks.coordinates[0]])

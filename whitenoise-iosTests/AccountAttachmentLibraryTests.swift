@@ -441,6 +441,45 @@ struct AccountAttachmentLibraryTests {
         #expect(model.loadError == nil)
         #expect(model.items.map(\.messageIdHex) == ["m1", "m2"])
         #expect(model.hasNewAttachments)
+
+        // Also verify cancellation when readPage returns normally (ignoring cancellation):
+        // cursor must not advance and queued refresh must survive until the next load completes.
+        let cancelEntered = TestLatch()
+        let cancelRelease = TestLatch()
+        let cancelRecorder = PageRecorder(
+            responses: [
+                .page(entries: page0, version: version(1), nextCursor: cursor("c1"), nextExpiry: nil),
+                .page(entries: page1, version: version(1), nextCursor: cursor("c2"), nextExpiry: nil),
+                .page(entries: page1, version: version(1), nextCursor: nil, nextExpiry: nil),
+            ],
+            versionReads: [version(2)],
+            versionComparator: { current, previous in
+                current == previous ? .unchanged : .additions
+            },
+            pagePauses: [2: (cancelEntered, cancelRelease)],
+            ignorePauseCancellation: true
+        )
+        let cancelModel = AccountAttachmentLibraryModel(pageLimit: 1, maxFilteredPageHops: 0)
+        await cancelModel.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { cancelRecorder.client })
+        #expect(cancelModel.items.map(\.messageIdHex) == ["m1"])
+
+        let cancelledPage2 = Task { @MainActor in
+            await cancelModel.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { cancelRecorder.client }, nextPage: true)
+        }
+        try await cancelEntered.wait()
+        await cancelModel.refreshVersion(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { cancelRecorder.client })
+        cancelledPage2.cancel()
+        cancelRelease.signal()
+        await cancelledPage2.value
+
+        #expect(cancelModel.items.map(\.messageIdHex) == ["m1"])
+        #expect(!cancelModel.hasNewAttachments)
+
+        // Subsequent Load more still resumes from cursor "c1" and drains the retained version refresh.
+        await cancelModel.load(scope: scope, ownerScope: scope, hasActiveAccount: true, clientProvider: { cancelRecorder.client }, nextPage: true)
+        #expect(cancelRecorder.recordedCursors.last == "c1")
+        #expect(cancelModel.items.map(\.messageIdHex) == ["m1", "m2"])
+        #expect(cancelModel.hasNewAttachments)
     }
 
     @Test func rapidQueryChangesFilterSynchronouslyAndCancellationOrSuspensionClearsInFlightState() async throws {
@@ -908,6 +947,7 @@ private final class PageRecorder: Sendable {
     private let versionComparator: @Sendable (Int, Int) -> AttachmentHistoryChangeFfi
     private let pagePauses: [Int: (entered: TestLatch, release: TestLatch)]
     private let pauseVersionRead: (entered: TestLatch, release: TestLatch)?
+    private let ignorePauseCancellation: Bool
 
     var pageReadCount: Int { state.withLock { $0.pageReadCount } }
     var recordedCursors: [String?] { state.withLock { $0.recordedCursors } }
@@ -923,7 +963,8 @@ private final class PageRecorder: Sendable {
         pausePageNumber: Int? = nil,
         pauseLatches: (entered: TestLatch, release: TestLatch)? = nil,
         pagePauses: [Int: (entered: TestLatch, release: TestLatch)] = [:],
-        pauseVersionRead: (entered: TestLatch, release: TestLatch)? = nil
+        pauseVersionRead: (entered: TestLatch, release: TestLatch)? = nil,
+        ignorePauseCancellation: Bool = false
     ) {
         self.state = Mutex(State(responses: responses, versionReads: versionReads))
         self.versionComparator = versionComparator
@@ -935,6 +976,7 @@ private final class PageRecorder: Sendable {
         }
         self.pagePauses = resolvedPauses
         self.pauseVersionRead = pauseVersionRead
+        self.ignorePauseCancellation = ignorePauseCancellation
     }
 
     var client: AccountAttachmentHistoryClient {
@@ -956,7 +998,11 @@ private final class PageRecorder: Sendable {
                 }
                 if let shouldPause {
                     shouldPause.entered.signal()
-                    try await shouldPause.release.wait()
+                    if self.ignorePauseCancellation {
+                        try? await shouldPause.release.wait()
+                    } else {
+                        try await shouldPause.release.wait()
+                    }
                 }
                 return response
             },

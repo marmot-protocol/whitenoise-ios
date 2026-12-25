@@ -235,7 +235,6 @@ final class ConversationSearchModel {
     @ObservationIgnored private var analyticsTicket: ProductAnalyticsRecorder.Ticket?
     @ObservationIgnored private var observedQuery = false
     @ObservationIgnored private var observedMatch = false
-    @ObservationIgnored private var searchFailed = false
 
     @ObservationIgnored private var scrollGeneration = 0
 
@@ -275,13 +274,12 @@ final class ConversationSearchModel {
         analyticsTicket = analytics?.ticket()
         observedQuery = false
         observedMatch = false
-        searchFailed = false
     }
 
     @discardableResult
     func end() -> Task<Void, Never>? {
         guard isActive else { return nil }
-        let outcome: ProductSearchOutcome = searchFailed ? .failure : (observedMatch ? .success : (observedQuery ? .empty : .cancelled))
+        let outcome: ProductSearchOutcome = observedMatch ? .success : (observedQuery ? .empty : .cancelled)
         let observation = analytics?.record(.search(outcome), ticket: analyticsTicket)
         analyticsTicket = nil
         isActive = false
@@ -412,8 +410,6 @@ final class ConversationSearchModel {
         guard isActive, hasQuery, hasMoreBefore() else { return }
         await runOlderPagingStep(wrapIfExhausted: false)
     }
-
-    func notePagingFailure() { if isActive { searchFailed = true } }
 
     private func currentMatches() -> [ConversationSearchMatch] {
         guard hasQuery else {

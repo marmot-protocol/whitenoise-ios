@@ -291,8 +291,7 @@ struct AddMembersSheetViewModelTests {
         let sharedGroup = SharedGroupsProjection.SharedGroup(
             groupIdHex: groupRecord.groupIdHex,
             title: "Design",
-            avatarUrl: nil,
-            imageHashHex: nil,
+            avatar: ChatAvatar(groupIdHex: groupRecord.groupIdHex, seed: groupRecord.groupIdHex),
             memberCount: 3,
             isDirectMessage: false
         )
@@ -386,7 +385,7 @@ struct AddMembersSheetViewModelTests {
             let inviteLabel = L10n.string("Invite")
             try await eventually {
                 window.layoutIfNeeded()
-                guard let inviteElement = findAccessibilityElement(
+                guard let inviteElement = accessibilityElement(
                     labeled: inviteLabel,
                     in: navigationController.navigationBar
                 ) else {
@@ -395,7 +394,7 @@ struct AddMembersSheetViewModelTests {
                 return !inviteElement.accessibilityTraits.contains(.notEnabled)
             }
             let inviteElement = try #require(
-                findAccessibilityElement(labeled: inviteLabel, in: navigationController.navigationBar)
+                accessibilityElement(labeled: inviteLabel, in: navigationController.navigationBar)
             )
             #expect(inviteElement.accessibilityActivate())
             try await eventually {
@@ -403,27 +402,6 @@ struct AddMembersSheetViewModelTests {
                 return inviteCount == 1
             }
         }
-    }
-
-    private func findAccessibilityElement(labeled label: String, in object: Any) -> NSObject? {
-        if let element = object as? NSObject, element.accessibilityLabel == label {
-            return element
-        }
-        if let container = object as? NSObject, let children = container.accessibilityElements {
-            for child in children {
-                if let match = findAccessibilityElement(labeled: label, in: child) {
-                    return match
-                }
-            }
-        }
-        if let view = object as? UIView {
-            for subview in view.subviews {
-                if let match = findAccessibilityElement(labeled: label, in: subview) {
-                    return match
-                }
-            }
-        }
-        return nil
     }
 
     private func activateAccessibilityElement(in object: Any) -> Bool {

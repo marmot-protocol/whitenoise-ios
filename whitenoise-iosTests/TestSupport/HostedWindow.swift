@@ -1,3 +1,4 @@
+import Testing
 import UIKit
 
 struct HostedWindowUnavailable: Error, CustomStringConvertible {
@@ -40,4 +41,40 @@ func withHostedWindow<T>(
         window.layoutIfNeeded()
     }
     return try await body(window)
+}
+
+/// Presses the element with this label once the window shows it. SwiftUI may
+/// not have it ready after the first layout.
+@MainActor
+func press(_ label: String, in window: UIWindow, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    var element: NSObject?
+    try await eventually(sourceLocation: sourceLocation) {
+        window.layoutIfNeeded()
+        element = accessibilityElement(labeled: label, in: window)
+        return element != nil
+    }
+    #expect(element?.accessibilityActivate() == true, sourceLocation: sourceLocation)
+}
+
+/// The first element with this label in a hosted view, if it's there already.
+@MainActor
+func accessibilityElement(labeled label: String, in object: Any) -> NSObject? {
+    if let element = object as? NSObject, element.accessibilityLabel == label {
+        return element
+    }
+    if let container = object as? NSObject, let children = container.accessibilityElements {
+        for child in children {
+            if let match = accessibilityElement(labeled: label, in: child) {
+                return match
+            }
+        }
+    }
+    if let view = object as? UIView {
+        for subview in view.subviews {
+            if let match = accessibilityElement(labeled: label, in: subview) {
+                return match
+            }
+        }
+    }
+    return nil
 }

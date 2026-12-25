@@ -139,36 +139,30 @@ struct PollVotesModelTests {
         let id = Self.pollA
         #expect(store.pollReprojectionRevision(for: id) == 0)
 
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 0]))
+        store.show([pollRecord(id: id, votes: [1, 0])])
         let first = store.pollReprojectionRevision(for: id)
         #expect(first > 0)
 
-        // A window reload re-applies the unchanged row.
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 0]))
+        store.show([pollRecord(id: id, votes: [1, 0])])
         #expect(store.pollReprojectionRevision(for: id) == first)
 
         // A new vote changes the tally.
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 1]))
+        store.show([pollRecord(id: id, votes: [1, 1])])
         let afterVote = store.pollReprojectionRevision(for: id)
         #expect(afterVote > first)
 
-        // A live upsert counts even when the tally is unchanged (a re-vote).
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 1]), trigger: .messageEditedOrReprojected)
-        let afterLive = store.pollReprojectionRevision(for: id)
-        #expect(afterLive > afterVote)
-
         // Deletion reprojects the row without a tally.
-        store.applyTimelineRecord(pollRecord(id: id, votes: nil, deleted: true))
+        store.show([pollRecord(id: id, votes: nil, deleted: true)])
         let afterDelete = store.pollReprojectionRevision(for: id)
-        #expect(afterDelete > afterLive)
+        #expect(afterDelete > afterVote)
 
-        store.removeTimelineRecord(messageIdHex: id)
+        store.show([])
         #expect(store.pollReprojectionRevision(for: id) > afterDelete)
     }
 
     @Test func nonPollRowsNeverGetARevision() {
         let store = TimelineStore(appState: nil, groupIdHex: Self.group)
-        store.applyTimelineRecord(pollRecord(id: Self.pollA, votes: nil, kind: MessageSemantics.kindChat))
+        store.show([pollRecord(id: Self.pollA, votes: nil, kind: MessageSemantics.kindChat)])
         #expect(store.pollReprojectionRevision(for: Self.pollA) == 0)
     }
 

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import MarmotKit
 @testable import whitenoise_ios
@@ -498,8 +499,14 @@ extension KeyPackagesViewModelTests {
         #expect(!model.isPublishing)
     }
 
-    @Test func deletingMarksThePackageBusyUsesTheBootstrapRelaysThenRefreshes() async throws {
+    /// The request goes to the relays the package was found on. A row that
+    /// doesn't know them falls back to the profile's bootstrap relays.
+    @Test(arguments: [["wss://one.example", "wss://two.example"], []])
+    func deletingMarksThePackageBusyAsksItsRelaysThenRefreshes(sourceRelays: [String]) async throws {
         let runtime = FakeKeyPackageRuntime()
+        var stored = keyPackage(eventId: "stored", local: false, relay: true)
+        stored.sourceRelays = sourceRelays
+        runtime.customLocalInventory = [AccountKeyPackageInventoryEntryFfi(record: stored, localState: .notLocal)]
         let model = KeyPackagesViewModel(runtime: { _ in runtime })
         let appState = AppState.test()
         appState.activeAccountRef = "account"
@@ -514,12 +521,16 @@ extension KeyPackagesViewModelTests {
         hold.release.signal()
         try await refresh.entered.wait()
         #expect(model.deletingEventIds == [package.eventIdHex])
+        // Whether a relay removed it only shows after the refresh.
+        #expect(appState.activeToast?.title == L10n.string("Deletion requested"))
         refresh.release.signal()
         await delete.value
 
         #expect(model.deletingEventIds.isEmpty)
         #expect(runtime.deletes.map(\.eventId) == [package.eventIdHex])
-        #expect(runtime.deletes.map(\.relays) == [runtime.lists(for: "account", version: 1).bootstrapRelays])
+        #expect(runtime.deletes.map(\.relays) == [
+            sourceRelays.isEmpty ? runtime.lists(for: "account", version: 1).bootstrapRelays : sourceRelays
+        ])
         expectShowing(model, runtime.packageId(for: "account", version: 1, refreshed: true))
         #expect(model.loadError == nil)
         #expect(runtime.refreshRelays.count == 1)

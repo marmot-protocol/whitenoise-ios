@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 import MarmotKit
+import Synchronization
 @testable import whitenoise_ios
 
 @MainActor
@@ -338,6 +339,7 @@ struct ConversationCustomEmojiSenderTests {
         let state = AppState.test()
         state.activeAccountRef = "alice"
         let model = ConversationViewModel(appState: state, group: Self.group())
+        model.show()
         let bundled = try #require(CustomEmojiShortcode("marmot"))
         let unknown = try #require(CustomEmojiShortcode("party"))
         #expect(model.canRepeatReaction(bundled, reactionID: nil))
@@ -356,15 +358,18 @@ struct ConversationCustomEmojiSenderTests {
             let group = Self.group()
             let model = ConversationViewModel(appState: state, group: group)
             let row = timelineRecord(messageIdHex: F.messageID, groupIdHex: group.groupIdHex, timelineAt: 1)
-            model.applyTimelinePage(.init(messages: [row], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+            model.show(.init(messages: [row], hasMoreBefore: false, hasMoreAfter: false))
             let message = try #require(model.record(for: F.messageID))
             let harness = Harness()
             harness.scope = model.customEmojiSendScope
             model.customEmojiSender = harness.sender
             let emoji = ":marmot:"
             let otherEmoji = ":wn:"
+            let redrawn = Mutex(false)
+            withObservationTracking { _ = model.reactions(for: F.messageID) } onChange: { redrawn.withLock { $0 = true } }
             harness.beforeUploadReturns = { [weak harness] in
                 harness?.beforeUploadReturns = nil
+                #expect(redrawn.withLock { $0 }, "The bubble shows the reaction before MDK has it")
                 let selected = model.reactions(for: F.messageID)
                 guard selected.count == 1, selected.first?.mine == true else {
                     Issue.record("The uploading reaction should already be selected")

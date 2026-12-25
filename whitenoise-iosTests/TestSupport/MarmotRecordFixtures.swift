@@ -104,6 +104,11 @@ func message(
     )
 }
 
+/// A timeline row for tests that only look at ids and times.
+func timelineRow(_ id: String, at timestamp: UInt64) -> TimelineItem {
+    .message(message(id: id, recordedAt: timestamp))
+}
+
 func hex(_ byte: String) -> String {
     String(repeating: byte, count: 32)
 }
@@ -161,6 +166,19 @@ func encryptedMediaComponent(
         defaultBlobEndpoints: [
             AppBlobEndpointFfi(locatorKind: "blossom-v1", baseUrl: "https://blossom.primal.net")
         ]
+    )
+}
+
+/// A group from before encrypted media, which takes no attachments.
+func legacyEncryptedMediaComponent() -> AppGroupEncryptedMediaComponentFfi {
+    AppGroupEncryptedMediaComponentFfi(
+        componentId: 0,
+        component: "",
+        required: false,
+        version: nil,
+        mediaFormat: "",
+        allowedLocatorKinds: [],
+        defaultBlobEndpoints: []
     )
 }
 

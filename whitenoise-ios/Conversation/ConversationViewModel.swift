@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Observation
 import MarmotKit
@@ -6,7 +5,7 @@ import os
 
 nonisolated enum DurableConvergenceRetryAction: Equatable {
     case retry
-    case refreshBeforeRetry
+    case checkBeforeRetry
     case stop
 }
 
@@ -14,7 +13,7 @@ nonisolated enum DurableConvergenceRetryPolicy {
     static func action(for error: Error) -> DurableConvergenceRetryAction {
         guard let marmotError = error as? MarmotKitError else { return .retry }
         if marmotError.isGroupUnrecoverableRepairRequired { return .stop }
-        if marmotError.isAccountWorkerResponseTimedOut { return .refreshBeforeRetry }
+        if marmotError.isAccountWorkerResponseTimedOut { return .checkBeforeRetry }
         return .retry
     }
 }
@@ -35,14 +34,6 @@ enum ConversationRuntimeStartDecision: Equatable {
         return .loadLocalSnapshot(startLiveWork: canStartLiveWork)
     }
 }
-
-private struct TimelineTailRefreshRequest {
-    let client: MarmotClient
-    let accountRef: String
-    let groupIdHex: String
-}
-
-typealias TimelineTailRefreshOperation = @MainActor () async -> Void
 
 nonisolated struct ConversationGroupRosterProjection: Equatable {
     let memberRecords: [AppGroupMemberRecordFfi]
@@ -86,26 +77,17 @@ nonisolated struct ExpandedMessageBodies: Equatable {
     }
 }
 
-/// Owns the live state of a single conversation: the merged timeline of
-/// message bubbles + system events, aggregated reactions, the group roster,
-/// the in-progress reply, and the send pipeline.
+/// Owns the live state of a single conversation: its timeline, reactions, the
+/// group roster, the in-progress reply, and the send pipeline.
 @Observable
 @MainActor
 final class ConversationViewModel {
-
-    typealias DeleteMessageOperation = @MainActor (
-        _ client: MarmotClient,
-        _ accountRef: String,
-        _ groupIdHex: String,
-        _ messageIdHex: String
-    ) async throws -> SendSummaryFfi
 
     nonisolated struct DurableRetryOperations {
         let isOnline: @MainActor () -> Bool
         let catchUp: @MainActor (MarmotClient) async throws -> Void
         let converge: @MainActor (MarmotClient, String, String) async throws -> SendSummaryFfi
         let sleep: @MainActor (UInt64) async throws -> Void
-        let refresh: @MainActor (ConversationViewModel) async -> Void
 
         static let live = DurableRetryOperations(
             isOnline: { MediaAutoDownloadStore.shared.isOnline },
@@ -116,8 +98,7 @@ final class ConversationViewModel {
                     groupIdHex: groupIdHex
                 )
             },
-            sleep: { try await Task.sleep(nanoseconds: $0) },
-            refresh: { viewModel in await viewModel.refreshTimelineTail() }
+            sleep: { try await Task.sleep(nanoseconds: $0) }
         )
     }
 
@@ -205,18 +186,38 @@ final class ConversationViewModel {
     /// window, current-match cursor, and the budgeted older-history step.
     @ObservationIgnored let search: ConversationSearchModel
 
-    /// Tracks pending kind-1202 answers/controls until settled by an agent item,
-    /// and resolves who answered settled items.
-    let agentInteractions = AgentInteractionStore()
-    @ObservationIgnored private var agentRequestSenderLoadTask: Task<Void, Never>?
-    @ObservationIgnored private var agentStateHydrationTask: Task<Void, Never>?
-    @ObservationIgnored private var agentProjectionCancellable: AnyCancellable?
-    @ObservationIgnored private var agentParticipantsCache: (
-        timelineGeneration: Int,
-        pendingRevision: Int,
-        isTwoPersonChat: Bool,
-        participants: [AgentChatParticipant]
-    )?
+    @ObservationIgnored private(set) lazy var forwarding = ConversationForwarding(
+        appState: appState, groupIdHex: { [weak self] in self?.group.groupIdHex ?? "" })
+    @ObservationIgnored private(set) lazy var moderation = ConversationModeration(
+        appState: appState,
+        timelineStore: timelineStore,
+        openedAccountRef: openedAccountRef,
+        chat: .init(
+            groupIdHex: { [weak self] in self?.group.groupIdHex ?? "" },
+            isDirectMessage: { [weak self] in self?.groupDisplay.isDirectMessage ?? true },
+            isSelfAdmin: { [weak self] in self?.isSelfAdmin ?? false },
+            canSendMessages: { [weak self] in self?.canSendMessages ?? false }
+        )
+    )
+    @ObservationIgnored private(set) lazy var agents = ConversationAgents(
+        appState: appState,
+        timelineStore: timelineStore,
+        chat: .init(
+            groupIdHex: { [weak self] in self?.group.groupIdHex ?? "" },
+            memberCount: { [weak self] in self?.displayMemberCount ?? 0 },
+            displayName: { [weak self] in self?.windowDisplayName(for: $0) ?? L10n.string("Unknown user") }
+        ),
+        calls: agentRequestCalls
+    )
+    @ObservationIgnored private(set) lazy var agentCommands = ConversationAgentCommands(
+        appState: appState,
+        agents: agents,
+        mentions: mentionController,
+        roster: { [weak self] in
+            .init(details: self?.groupMemberDetails ?? [], members: self?.members ?? [],
+                  isResolved: self?.mentionRosterResolution == .resolved)
+        }
+    )
 
     // Timeline surface forwarded from `timelineStore` (observation propagates
     // through these computed reads because `timelineStore` is `@Observable`).
@@ -225,9 +226,6 @@ final class ConversationViewModel {
     var hasMoreBefore: Bool { timelineStore.hasMoreBefore }
     var hasMoreAfter: Bool { timelineStore.hasMoreAfter }
     var isLoading: Bool { timelineStore.isLoading }
-    var canLoadOlderTimelinePage: Bool {
-        hasMoreBefore && !isLoadingOlder && windowSubscription != nil
-    }
 
     let recovery = GroupRecoveryModel()
 
@@ -248,6 +246,7 @@ final class ConversationViewModel {
     @ObservationIgnored private var activationReadSequence = 0
     private(set) var isEnablingAccountDevices = false
     private(set) var isLoadingOlder = false
+    let olderSearch = OlderMessageSearch()
     private(set) var isLoadingNewer = false
     private(set) var error: String?
     private(set) var inviteActionInFlight: ConversationInviteAction?
@@ -261,7 +260,7 @@ final class ConversationViewModel {
     var replyTargetMessageIdHex: String? { composer.replyTargetMessageIdHex }
 
     private weak var appState: AppState?
-    private let moderationAccountRef: String?
+    private let openedAccountRef: String?
     private let initialTitle: String?
     private let initialOtherMember: String?
     private let initialMemberCount: Int?
@@ -269,14 +268,10 @@ final class ConversationViewModel {
     private var timelineTask: Task<Void, Never>?
     private var groupStateTask: Task<Void, Never>?
     private var groupDetailsTask: Task<Void, Never>?
-    private var tailRefreshTask = OwnedTask()
 
-    private static let timelinePageLimit: UInt32 = 50
     private static let liveSubscriptionInitialRetryDelayNanoseconds: UInt64 = 500_000_000
     private static let liveSubscriptionMaximumRetryDelayNanoseconds: UInt64 = 8_000_000_000
-    nonisolated static let maxSystemTimelineItems = 64
 
-    private var usesConversationWindow = false
     private var hasComposerLoadingGraceExpired = false
     @ObservationIgnored var openingMessageId: String?
     private(set) var openingTargetUnavailable = false
@@ -297,6 +292,8 @@ final class ConversationViewModel {
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
     private var startRequest = UUID()
+    /// The profile whose local sends the timeline holds.
+    @ObservationIgnored private var sendsAccountRef: String?
     @ObservationIgnored private var windowCommandTask: Task<Void, Never>?
     private(set) var viewportIntent: ConversationViewportIntent = .followingLatest {
         didSet {
@@ -354,7 +351,6 @@ final class ConversationViewModel {
     @ObservationIgnored private var reactionArtworkMisses: Set<String> = []
     @ObservationIgnored private var reactionArtworkLookups: [String: Task<CustomEmojiReactionArtwork?, Error>] = [:]
     @ObservationIgnored private let daySectionProjections = ConversationDaySectionProjectionCache()
-    @ObservationIgnored private let deleteMessageOperation: DeleteMessageOperation
     @ObservationIgnored private let durableRetryOperations: DurableRetryOperations
     @ObservationIgnored private let inviteDeclineCalls: InviteDeclineCalls
     @ObservationIgnored private let groupCalls: ConversationGroupCalls
@@ -394,14 +390,8 @@ final class ConversationViewModel {
                                                 attachments: attachments)
         }
     )
-    /// Decoded sticker images for this conversation's rows and sticker picker.
-    @ObservationIgnored lazy var stickerAssets = StickerAssetStore(
-        scopeProvider: { [weak self] in self?.stickerScope },
-        fetch: { [weak self] accountRef, ref in
-            guard let self, let appState = self.appState else { throw CancellationError() }
-            return try await appState.currentMarmotClient().fetchStickerAsset(accountRef: accountRef, stickerRef: ref)
-        }
-    )
+    /// Sticker images for this conversation's rows and sticker picker.
+    var stickerAssets: StickerAssetStore? { stickerScope == nil ? nil : appState?.stickerAssets }
     /// The account's sticker packs, for the picker and for deciding which
     /// received stickers load without a tap.
     @ObservationIgnored lazy var stickerLibrary = StickerLibrary(
@@ -492,21 +482,11 @@ final class ConversationViewModel {
         category: "conversation-load"
     )
 
-    private static let readStateLog = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "dev.ipf.whitenoise",
-        category: "read-state"
-    )
-
     private func logLoadDuration(_ label: String, since start: ContinuousClock.Instant) {
         let elapsed = start.duration(to: ContinuousClock.now).components
         let elapsedMs = Double(elapsed.seconds) * 1000
             + Double(elapsed.attoseconds) / 1_000_000_000_000_000
         Self.loadLog.debug("\(label, privacy: .public): \(elapsedMs, format: .fixed(precision: 0), privacy: .public)ms")
-    }
-
-    enum TimelinePagePlacement {
-        case window
-        case tailRefresh
     }
 
     private struct GroupMlsRefreshIdentity: Equatable {
@@ -731,7 +711,6 @@ final class ConversationViewModel {
 
     private func awaitsLiveConversationState(hasLoadingGraceExpired: Bool) -> Bool {
         ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: usesConversationWindow,
             hasWindowSnapshot: windowHeader != nil,
             hasLiveEpoch: windowHeader?.epoch != nil,
             hasWindowSubscription: windowSubscription != nil,
@@ -757,19 +736,7 @@ final class ConversationViewModel {
 
     var canSendMessages: Bool {
         guard timelineStore.canStageOutgoingMessage else { return false }
-        if let header = windowHeader { return !isLocallyReset && header.capabilities.canSend && windowSubscription != nil }
-        if usesConversationWindow { return false }
-        guard !isLocallyReset, !group.pendingConfirmation else { return false }
-        guard !leaveRequestPending else { return false }
-        guard !isGroupDisbandingOrDisbanded else { return false }
-        guard !isGroupUnrecoverable else { return false }
-        return GroupManagementPresentation.isActiveMember(
-            state: managementState,
-            members: members,
-            groupMemberDetails: groupMemberDetails,
-            myAccountId: myAccountId,
-            fallbackSelfMembership: group.selfMembership
-        )
+        return !isLocallyReset && windowHeader?.capabilities.canSend == true && windowSubscription != nil
     }
 
     /// One reading of the departure state, shared with the chat list so a
@@ -890,8 +857,8 @@ final class ConversationViewModel {
     /// The peer account id when this chat's header avatar represents a person
     /// (direct message), or nil for a multi-member group avatar.
     var headerAvatarOwnerAccountIdHex: String? {
-        windowHeader?.selected.peerId
-            ?? (groupDisplay.isDirectMessage ? otherMember : nil)
+        guard let selected = windowHeader?.selected else { return groupDisplay.isDirectMessage ? otherMember : nil }
+        return SelectedChatPresentation.avatarPeer(for: selected)
     }
 
     var isHeaderAvatarManuallyRevealed: Bool {
@@ -1055,23 +1022,13 @@ final class ConversationViewModel {
     // Timeline projection accessors — forwarded to `timelineStore`.
     func reactions(for messageIdHex: String) -> [ReactionTally] {
         _ = timelineStore.timelineProjectionGeneration
-        if let reactions = windowReactions[messageIdHex] {
-            return timelineStore.reactionProjections.preparedTallies(reactions, target: messageIdHex, me: myAccountId ?? "")
-        }
-        return timelineStore.reactions(for: messageIdHex)
+        guard let reactions = windowReactions[messageIdHex] else { return [] }
+        return timelineStore.reactionProjections.preparedTallies(reactions, target: messageIdHex, me: myAccountId ?? "")
     }
 
     func windowDisplayName(for accountId: String) -> String {
         guard windowHeader != nil else { return appState?.displayName(forAccountIdHex: accountId) ?? L10n.string("Unknown user") }
         return IdentityPresentation.resolve(accountIdHex: accountId, knownName: windowIdentities[accountId]?.displayName).text
-    }
-
-    func reactionDetails(for messageIdHex: String) -> ReactionDetails {
-        _ = timelineStore.timelineProjectionGeneration
-        if let value = windowReactions[messageIdHex] {
-            return timelineStore.reactionProjections.preparedDetails(value, target: messageIdHex, me: myAccountId ?? "")
-        }
-        return timelineStore.reactionDetails(for: messageIdHex)
     }
 
     /// The window's bounded reaction preview for a message, with local
@@ -1132,9 +1089,6 @@ final class ConversationViewModel {
         timelineStore.historyImportBoundary(before: item)
     }
 
-    /// All aggregated reaction tallies (full dict). Used by reaction tests.
-    var reactions: [String: [ReactionTally]] { timelineStore.reactions }
-
     func markdownDisplayBlocks(for item: TimelineItem) -> [MarkdownDisplayBlock]? {
         timelineStore.markdownDisplayBlocks(for: item)
     }
@@ -1158,7 +1112,10 @@ final class ConversationViewModel {
     /// avatars wait (`avatarsHeld`).
     func applyBlockedAuthors(_ accountIdHexes: Set<String>?) {
         if blockListLoaded != (accountIdHexes != nil) { blockListLoaded = accountIdHexes != nil }
+        let previous = timelineStore.blockedAuthorIds
         timelineStore.setBlockedAuthorIds(accountIdHexes ?? [])
+        // Unblocking can bring back messages the search has passed.
+        if timelineStore.blockedAuthorIds != previous { olderSearch.startOver() }
     }
 
     func record(for messageIdHex: String) -> AppMessageRecordFfi? {
@@ -1294,7 +1251,7 @@ final class ConversationViewModel {
             guard case .message(let record, _) = row.kind, !isDeleted(record.messageIdHex),
                   (record.kind != MessageSemantics.kindPoll || record.sticker != nil),
                   !(appState?.streamingDebugEnabled == true && MessageSemantics.debugStyle(for: record).isUserVisibleBubble == false),
-                  groupSystemDisplayText(for: record) == nil, agentEventDisplay(for: row)?.kind != .operation else { continue }
+                  groupSystemDisplayText(for: record) == nil, timelineStore.agentEventDisplay(for: row)?.kind != .operation else { continue }
             guard !timelineStore.isHidden(record.messageIdHex), !timelineStore.isBlockedAuthor(record.sender) else { continue }
             for (index, attachment) in mediaItems(for: row).enumerated() {
                 guard attachment.isTranscriptGalleryMedia || (row.id == gifRowID && attachment.isGIF && attachment.rejectionKind == nil) else { continue }
@@ -1337,22 +1294,8 @@ final class ConversationViewModel {
         }
     }
 
-    // Timeline drive points — forwarded to `timelineStore`.
-    func applyTimelinePage(_ page: TimelinePageFfi, placement: TimelinePagePlacement) {
-        guard !isLocallyReset else { return }
-        timelineStore.applyTimelinePage(page, placement: placement)
-    }
-
-    func applyTimelineSubscriptionUpdate(_ update: TimelineSubscriptionUpdateFfi) {
-        timelineStore.applyTimelineSubscriptionUpdate(update)
-    }
-
     func applyPendingOutgoingMessage(tempId: String, record: AppMessageRecordFfi) {
         timelineStore.applyPendingOutgoingMessage(tempId: tempId, record: record)
-    }
-
-    func confirmSent(tempId: String, record: AppMessageRecordFfi, messageId: String?) {
-        timelineStore.confirmSent(tempId: tempId, record: record, messageId: messageId)
     }
 
     private func resetOptimisticState() {
@@ -1401,13 +1344,6 @@ final class ConversationViewModel {
         initialMemberCount: Int? = nil,
         leaveRequestPending: Bool = false,
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)? = nil,
-        deleteMessageOperation: @escaping DeleteMessageOperation = { client, accountRef, groupIdHex, messageIdHex in
-            try await client.deleteMessage(
-                accountRef: accountRef,
-                groupIdHex: groupIdHex,
-                targetMessageId: messageIdHex
-            )
-        },
         durableRetryOperations: DurableRetryOperations = .live,
         projectionBuilders: ConversationProjectionBuilders = .live,
         timelineTimings: TimelineStoreTimings? = nil,
@@ -1419,14 +1355,14 @@ final class ConversationViewModel {
         readMarkerMarkRead: @escaping ConversationReadMarker.MarkReadHandler = ConversationReadMarker.defaultMarkRead
     ) {
         self.appState = appState
-        self.moderationAccountRef = appState.activeAccountRef
+        self.openedAccountRef = appState.activeAccountRef
+        self.sendsAccountRef = appState.activeAccountRef
         self.group = group
         self.leaveRequestPending = leaveRequestPending || group.leaveRequestPending
         self.initialTitle = initialTitle
         self.initialOtherMember = initialOtherMember
         self.initialMemberCount = initialMemberCount
         self.onChatListRowUpdated = onChatListRowUpdated
-        self.deleteMessageOperation = deleteMessageOperation
         self.durableRetryOperations = durableRetryOperations
         self.inviteDeclineCalls = inviteDeclineCalls
         self.groupCalls = groupCalls
@@ -1469,10 +1405,8 @@ final class ConversationViewModel {
         composer.enqueueSubmission = { [weak self] submission in
             self?.enqueueStagedSubmission(submission) ?? Task {}
         }
-        composer.onError = { [weak self] message in self?.error = message }
-        timelineStore.onAgentProjectionUpdated = { [weak self] in
-            self?.reconcileAgentInteractions()
-        }
+        // They follow the timeline from its first rows on.
+        _ = agents
         mediaDownloader.onVerifiedKind = { [weak self] hash, kind in
             self?.verifiedMediaKindsByHash[hash] = kind
         }
@@ -1484,10 +1418,6 @@ final class ConversationViewModel {
         if let windowSubscription { Task { await windowSubscription.cancel() } }
         groupStateTask?.cancel()
         groupDetailsTask?.cancel()
-        tailRefreshTask.cancel()
-        agentRequestSenderLoadTask?.cancel()
-        agentStateHydrationTask?.cancel()
-        agentProjectionCancellable?.cancel()
         composer.cancelDraftMediaUploads()
     }
 
@@ -1508,15 +1438,19 @@ final class ConversationViewModel {
         guard startDecision != .skipForegroundWork else {
             return
         }
-        resetOptimisticState()
+        if sendsAccountRef == accountRef {
+            timelineStore.resetOptimisticState(keepingSends: true)
+        } else {
+            sendsAccountRef = accountRef
+            resetOptimisticState()
+        }
         if error != nil { error = nil }
+        navigationFailure = nil
         if timeline.isEmpty {
             timelineStore.setLoading(true)
         }
-        if !usesConversationWindow { usesConversationWindow = true }
         startLiveTimeline(accountRef: accountRef)
-        startOffWindowAgentStateHydration(accountRef: accountRef)
-        startOffWindowAgentProjectionObservation(accountRef: accountRef)
+        agents.start(accountRef: accountRef)
         guard canStartLiveWork else { return }
         readMarker.flushIfNeeded()
         startLiveGroupState(accountRef: accountRef)
@@ -1619,7 +1553,6 @@ final class ConversationViewModel {
             state.disbandRequest = request
             managementState = state
         }
-        scheduleTimelineTailRefresh()
     }
 
     func clearDisbandFailure() {
@@ -1787,86 +1720,6 @@ final class ConversationViewModel {
         }
     }
 
-    var canReadReports: Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && !groupDisplay.isDirectMessage
-    }
-
-    /// Shows Report in the message menu: a group report, a report to the
-    /// White Noise team, or both.
-    func canReport(_ message: AppMessageRecordFfi) -> Bool {
-        canReportToGroup(message) || canReportToDeveloper(message)
-    }
-
-    /// Group members see a group report, so a direct chat has none: it would
-    /// go only to the person being reported.
-    func canReportToGroup(_ message: AppMessageRecordFfi) -> Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && canSendMessages && !groupDisplay.isDirectMessage
-            && canonicalDeleteRecord(for: message) != nil
-            && !isDeleted(message.messageIdHex)
-    }
-
-    func canReportToDeveloper(_ message: AppMessageRecordFfi) -> Bool {
-        ModerationReportSender.isAvailable(appState)
-            && moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && MessageModerationPolicy.isOtherAuthor(
-                direction: message.direction,
-                sender: message.sender,
-                myAccountId: myAccountId,
-                isDeleted: isDeleted(message.messageIdHex)
-            )
-    }
-
-    /// Blocking needs no report destination; only "Block and Report" does.
-    func canBlockAuthor(of message: AppMessageRecordFfi) -> Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && MessageModerationPolicy.isOtherAuthor(
-                direction: message.direction,
-                sender: message.sender,
-                myAccountId: myAccountId,
-                isDeleted: isDeleted(message.messageIdHex)
-            )
-    }
-
-    var canBlockAndReport: Bool { ModerationReportSender.isAvailable(appState) }
-
-    var canModerateReports: Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && canSendMessages && isSelfAdmin && !groupDisplay.isDirectMessage
-    }
-
-    func deleteCapability(for message: AppMessageRecordFfi) -> MessageDeleteCapability {
-        guard let canonical = canonicalDeleteRecord(for: message) else {
-            return .unavailable
-        }
-        let hasActiveAccount = appState?.activeAccountRef?.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        ).isEmpty == false
-        return MessageDeletePolicy.capability(
-            isDirectMessage: groupDisplay.isDirectMessage,
-            isMine: isMessageMine(canonical),
-            isSelfAdmin: isSelfAdmin,
-            localDeleteSupported: hasActiveAccount,
-            remoteDeleteSupported: hasActiveAccount && canSendMessages,
-            isDeleted: isDeleted(canonical.messageIdHex),
-            isHidden: timelineStore.isHidden(canonical.messageIdHex)
-        )
-    }
-
-    private func canonicalDeleteRecord(for message: AppMessageRecordFfi) -> AppMessageRecordFfi? {
-        // Message ids are 32-byte nostr event ids and stay strictly
-        // validated; group ids are opaque engine hex (16 bytes today) and
-        // must not be forced through the 32-byte gate.
-        guard let messageId = Hex.normalized32Bytes(message.messageIdHex),
-              let canonical = timelineStore.record(for: messageId),
-              let canonicalGroupId = Hex.normalizedGroupIdHex(canonical.groupIdHex),
-              let currentGroupId = Hex.normalizedGroupIdHex(group.groupIdHex),
-              canonicalGroupId == currentGroupId
-        else { return nil }
-        return canonical
-    }
-
     /// Committed-but-undelivered rows retry via group convergence (any
     /// content). A failed transient row (nothing committed) retries its text,
     /// or its media while the row still holds the staged bytes.
@@ -1889,12 +1742,12 @@ final class ConversationViewModel {
     func retryFailedSend(rowId: String) async {
         if let messageIdHex = timelineStore.undeliveredDurableMessageId(rowId: rowId) {
             guard durableRetryOperations.isOnline() else {
-                composer.onError(L10n.string("You're offline. Try again once you're connected."))
+                appState?.present(.warning(L10n.string("You're offline. Try again once you're connected.")))
                 return
             }
             guard let appState, let accountRef = appState.activeAccountRef else { return }
             guard let client = try? appState.currentMarmotClient() else {
-                composer.onError(L10n.string("Send failed"))
+                appState.present(.error(L10n.string("Send failed")))
                 return
             }
             guard let retryState = timelineStore.durableRowStatusBeforeRetry(
@@ -1921,7 +1774,7 @@ final class ConversationViewModel {
             // into a still-reconnecting relay pool THROWS, so each attempt
             // catches and the window keeps retrying past those errors.
             var delivered = false
-            var lastFailure: String?
+            var lastFailure: Toast?
             retryLoop: for attempt in 0..<6 {
                 if attempt > 0 {
                     do {
@@ -1944,18 +1797,14 @@ final class ConversationViewModel {
                 } catch is CancellationError {
                     return
                 } catch {
-                    lastFailure = UserFacingError.present(
-                        title: L10n.string("Send failed"),
-                        error: error
-                    ).message
+                    lastFailure = UserFacingError.toast(title: L10n.string("Send failed"), error: error)
                     switch DurableConvergenceRetryPolicy.action(for: error) {
                     case .retry:
                         continue
-                    case .refreshBeforeRetry:
-                        // The worker may have completed. Pull authoritative
-                        // state before another idempotent convergence attempt.
-                        await durableRetryOperations.refresh(self)
-                        guard !Task.isCancelled else { return }
+                    case .checkBeforeRetry:
+                        // The worker may have completed, so this isn't a failure
+                        // to report, and the window may show the row as delivered.
+                        lastFailure = nil
                         if timelineStore.undeliveredDurableMessageId(rowId: rowId) == nil {
                             delivered = true
                             break retryLoop
@@ -1967,17 +1816,19 @@ final class ConversationViewModel {
                     }
                 }
             }
-            // The subscription may not push the healed row; pull it so the
-            // bubble flips without leaving the chat.
-            await durableRetryOperations.refresh(self)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
             if timelineStore.undeliveredDurableMessageId(rowId: rowId) != nil {
                 if delivered {
-                    // The engine acked the publish but the healed row sits
-                    // outside the refreshed tail page — trust the ack.
+                    // The engine acked the publish, but the window hasn't
+                    // shown it yet: trust the ack.
                     timelineStore.markDurableRowDelivered(messageIdHex: messageIdHex)
                 } else {
-                    composer.onError(lastFailure ?? L10n.string("Send failed"))
+                    let status = timelineStore.restoreDurableRowStatusAfterRetry(retryState, messageIdHex: messageIdHex)
+                    if lastFailure == nil, status == .sending {
+                        appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
+                    } else {
+                        appState.present(lastFailure ?? .error(L10n.string("Send failed")))
+                    }
                 }
             }
             return
@@ -2013,16 +1864,18 @@ final class ConversationViewModel {
                 Haptics.warning()
             case .stillSending:
                 // The group may still publish it, so nothing changed.
-                composer.onError(L10n.string("This message is still sending. Try again in a moment."))
+                guard appState.activeAccountRef == accountRef else { return }
+                appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
             case .notFailedSend:
                 // No longer a failed send (it may have been delivered since):
                 // keep the user's Delete as the local-only delete it was before.
                 // That delete writes under the active account, so skip it after a switch.
-                if let record, appState.activeAccountRef == accountRef { await deleteMessageForMe(record) }
+                if let record, appState.activeAccountRef == accountRef { await moderation.deleteForMe(record) }
             }
         } catch is CancellationError {
             return
         } catch {
+            guard appState.activeAccountRef == accountRef else { return }
             appState.present(UserFacingError.toast(title: L10n.string("Couldn't delete message"), error: error))
         }
     }
@@ -2066,10 +1919,7 @@ final class ConversationViewModel {
         timelineTask = nil
         groupStateTask?.cancel()
         groupStateTask = nil
-        agentStateHydrationTask?.cancel()
-        agentStateHydrationTask = nil
-        agentProjectionCancellable?.cancel()
-        agentProjectionCancellable = nil
+        agents.stop()
         groupDetailsTask?.cancel()
         groupDetailsTask = nil
         if preservePendingReadMarks {
@@ -2077,7 +1927,6 @@ final class ConversationViewModel {
         } else {
             readMarker.cancelPendingReadMarks()
         }
-        cancelTimelineTailRefresh()
     }
 
     private func startLiveTimeline(accountRef: String) {
@@ -2123,8 +1972,7 @@ final class ConversationViewModel {
                         await window.cancel()
                         return
                     }
-                    self?.windowSubscription = window
-                    self?.pageAdmission = ConversationPageAdmission()
+                    self?.attach(window)
                     if targetUnavailable {
                         self?.openingTargetUnavailable = true
                         self?.viewportIntent = .followingLatest
@@ -2141,6 +1989,7 @@ final class ConversationViewModel {
                             self?.windowCursor = ProjectionSequenceCursor(generation: initial.revision.generation, sequence: initial.revision.sequence)
                             self?.installConversationWindow(initial)
                             if appState.client === client { self?.windowRuntime = .ready(appState.runtimeGeneration) }
+                            Task { [weak self] in await self?.composer.settleUnknownSends() }
                         }
                         while !Task.isCancelled {
                             let next: ConversationWindowSnapshotFfi?
@@ -2189,6 +2038,12 @@ final class ConversationViewModel {
                 retryDelay = Self.nextLiveSubscriptionRetryDelay(after: retryDelay)
             }
         }
+    }
+
+    /// Commands go to `window` from now on.
+    func attach(_ window: ConversationWindowSubscription) {
+        windowSubscription = window
+        pageAdmission = ConversationPageAdmission()
     }
 
     private func acceptConversationWindow(
@@ -2278,8 +2133,13 @@ final class ConversationViewModel {
         if windowAnchorMessageId != nextAnchor {
             windowAnchorMessageId = nextAnchor
         }
+        let hadRows = !timeline.isEmpty
         timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: snapshot.messages.map(\.timeline),
             hasMoreBefore: snapshot.hasMoreBefore, hasMoreAfter: snapshot.hasMoreAfter))
+        // What an earlier search ended with no longer counts once the window has
+        // lost its last row, or while the reader is in the history: if that
+        // empties, the way back to the newest messages comes first.
+        if timeline.isEmpty ? hadRows : hasMoreAfter { olderSearch.startOver() }
         if messagesChanged || !agentAutoExpandTracker.hasProcessedInitialWindow {
             let autoExpandRows = snapshot.messages.map { msg -> AgentAutoExpandTracker.WindowRow in
                 let timeline = msg.timeline
@@ -2566,99 +2426,10 @@ final class ConversationViewModel {
         }
     }
 
-    func refreshTimelineTail() async {
-        guard !usesConversationWindow, let request = timelineTailRefreshRequest() else { return }
-        do {
-            let page = try await Self.timelineTailPage(for: request)
-            guard !Task.isCancelled else { return }
-            applyTimelineTailRefreshPageIfCurrent(page, request: request)
-        } catch { }
-    }
-
+    /// Reopens around the retained viewport after explicit local deletion.
     func refreshTimelineWindowAfterLocalPrune() async {
-        if usesConversationWindow {
-            // Reopen around the retained viewport after explicit local deletion.
-            openingMessageId = windowAnchorMessageId
-            await start()
-            return
-        }
-        guard let request = timelineTailRefreshRequest() else { return }
-        do {
-            let page = try await Self.timelineTailPage(for: request)
-            guard !Task.isCancelled, appState?.activeAccountRef == request.accountRef else { return }
-            applyTimelinePage(page, placement: .window)
-        } catch { }
-    }
-
-    private func scheduleTimelineTailRefresh() {
-        guard !usesConversationWindow else { return }
-        guard let request = timelineTailRefreshRequest() else {
-            cancelTimelineTailRefresh()
-            return
-        }
-        scheduleTimelineTailRefresh { [weak self] in
-            do {
-                let page = try await Self.timelineTailPage(for: request)
-                guard !Task.isCancelled else { return }
-                self?.applyTimelineTailRefreshPageIfCurrent(page, request: request)
-            } catch {
-                // Timeline subscription remains the primary live path.
-            }
-        }
-    }
-
-    private func scheduleTimelineTailRefresh(operation: @escaping TimelineTailRefreshOperation) {
-        let id = UUID()
-        tailRefreshTask.install(id, Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
-            await operation()
-            self?.tailRefreshTask.finish(id)
-        })
-    }
-
-    private func cancelTimelineTailRefresh() {
-        tailRefreshTask.cancel()
-    }
-
-    private func timelineTailRefreshRequest() -> TimelineTailRefreshRequest? {
-        guard let appState, let accountRef = appState.activeAccountRef else { return nil }
-        do {
-            return TimelineTailRefreshRequest(
-                client: try appState.currentMarmotClient(),
-                accountRef: accountRef,
-                groupIdHex: group.groupIdHex
-            )
-        } catch {
-            return nil
-        }
-    }
-
-    private static func timelineTailPage(for request: TimelineTailRefreshRequest) async throws -> TimelinePageFfi {
-        try await request.client.timelineMessages(
-            accountRef: request.accountRef,
-            query: TimelineMessageQueryFfi(
-                groupIdHex: request.groupIdHex,
-                search: nil,
-                sender: nil,
-                since: nil,
-                until: nil,
-                cursorGroupId: nil,
-                before: nil,
-                beforeMessageId: nil,
-                after: nil,
-                afterMessageId: nil,
-                limit: Self.timelinePageLimit
-            )
-        )
-    }
-
-    private func applyTimelineTailRefreshPageIfCurrent(
-        _ page: TimelinePageFfi,
-        request: TimelineTailRefreshRequest
-    ) {
-        guard appState?.activeAccountRef == request.accountRef,
-              group.groupIdHex == request.groupIdHex else { return }
-        applyTimelinePage(page, placement: .tailRefresh)
+        openingMessageId = windowAnchorMessageId
+        await start()
     }
 
     func loadOlderTimelinePage() async {
@@ -2667,6 +2438,34 @@ final class ConversationViewModel {
         defer { isLoadingOlder = false }
         enqueueConversationCommand(.page(.older))
         await windowCommandTask?.value
+    }
+
+    /// Goes to the newest message that can be shown when every loaded one is hidden.
+    func lookForOlderVisibleMessage(pages: Int = OlderMessageSearch.pagesAtOnce) async {
+        await olderSearch.run(in: OlderMessageSearch.Chat(
+            isEmpty: { self.timeline.isEmpty },
+            hasError: { self.error != nil },
+            hasMoreBefore: { self.hasMoreBefore },
+            hasMoreAfter: { self.hasMoreAfter },
+            oldestLoaded: { self.conversationWindow?.messages.first.map { .init($0.timeline) } },
+            returnToLatest: { await self.returnConversationToLatest() },
+            readPage: { try await self.timelinePage(before: $0) },
+            newestVisible: { self.timelineStore.newestVisibleRecord(in: $0) },
+            jump: { id in
+                await self.jumpToConversationMessage(id)
+                return self.conversationWindow?.messages.contains { $0.timeline.messageIdHex == id } == true
+            }
+        ), pages: pages)
+    }
+
+    private func timelinePage(before position: OlderMessageSearch.Position) async throws -> TimelinePageFfi {
+        guard let appState, let accountRef = appState.activeAccountRef else { throw CancellationError() }
+        return try await appState.currentMarmotClient().timelineMessages(
+            accountRef: accountRef,
+            query: TimelineMessageQueryFfi(
+                groupIdHex: group.groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
+                before: position.timelineAt, beforeMessageId: position.messageIdHex, after: nil, afterMessageId: nil,
+                limit: 100))
     }
 
     func loadNewerTimelinePage() async {
@@ -2695,104 +2494,6 @@ final class ConversationViewModel {
             receivedAt: record.receivedAt,
             invalidated: record.invalidationStatus != nil
         )
-    }
-
-    /// Builds the canonical timeline ordering from an arbitrary set of rows:
-    /// sort by `timelineItemComesBefore` (timestamp, then id), then pull replies
-    /// directly under their parent via `normalizedReplyOrdering`. Both the full
-    /// `rebuildTimeline()` and the incremental single-row upsert path go through
-    /// here so they can never diverge — incrementally inserting into the already
-    /// reply-normalized (non-monotonic) array and binary-searching it produced an
-    /// order that disagreed with a full rebuild (#202).
-    static func normalizedTimeline(
-        from items: [TimelineItem],
-        replyTargetId: (AppMessageRecordFfi) -> String?
-    ) -> [TimelineItem] {
-        var sorted = items
-        sorted.sort(by: timelineItemComesBefore)
-        return normalizedReplyOrdering(sorted, replyTargetId: replyTargetId)
-    }
-
-    private static func timelineItemComesBefore(_ lhs: TimelineItem, _ rhs: TimelineItem) -> Bool {
-        if lhs.timestamp == rhs.timestamp {
-            return lhs.id < rhs.id
-        }
-        return lhs.timestamp < rhs.timestamp
-    }
-
-    static func normalizedReplyOrdering(
-        _ items: [TimelineItem],
-        replyTargetId: (AppMessageRecordFfi) -> String?
-    ) -> [TimelineItem] {
-        var messageIds: Set<String> = []
-        for item in items {
-            guard let messageId = messageId(in: item) else { continue }
-            messageIds.insert(messageId)
-        }
-        guard !messageIds.isEmpty else { return items }
-
-        var ordered: [TimelineItem] = []
-        ordered.reserveCapacity(items.count)
-        var emittedMessageIds: Set<String> = []
-        var deferredRepliesByParentId: [String: [TimelineItem]] = [:]
-
-        func appendDrainingDeferredReplies(from root: TimelineItem) {
-            var stack = [root]
-            while let item = stack.popLast() {
-                ordered.append(item)
-                guard let messageId = Self.messageId(in: item) else { continue }
-                emittedMessageIds.insert(messageId)
-
-                let deferredReplies = deferredRepliesByParentId.removeValue(forKey: messageId) ?? []
-                for deferred in deferredReplies.reversed() {
-                    guard let deferredId = Self.messageId(in: deferred),
-                          !emittedMessageIds.contains(deferredId)
-                    else { continue }
-                    stack.append(deferred)
-                }
-            }
-        }
-
-        for item in items {
-            guard case .message(let record, _) = item.kind,
-                  let childId = Self.messageId(in: item),
-                  let parentId = replyTargetId(record),
-                  parentId != childId,
-                  messageIds.contains(parentId),
-                  !emittedMessageIds.contains(parentId)
-            else {
-                appendDrainingDeferredReplies(from: item)
-                continue
-            }
-
-            deferredRepliesByParentId[parentId, default: []].append(item)
-        }
-
-        if !deferredRepliesByParentId.isEmpty {
-            for item in items {
-                guard let messageId = Self.messageId(in: item),
-                      !emittedMessageIds.contains(messageId)
-                else { continue }
-                appendDrainingDeferredReplies(from: item)
-            }
-        }
-
-        return ordered
-    }
-
-    static func messageId(in item: TimelineItem) -> String? {
-        guard case .message(let record, _) = item.kind,
-              !record.messageIdHex.isEmpty
-        else { return nil }
-        return record.messageIdHex
-    }
-
-    private var oldestLoadedTimelineMessageId: String? {
-        timeline.lazy.compactMap(Self.messageId(in:)).first
-    }
-
-    private var newestLoadedTimelineMessageId: String? {
-        timeline.lazy.compactMap(Self.messageId(in:)).last
     }
 
     struct SearchRowContext: Equatable {
@@ -2868,573 +2569,6 @@ final class ConversationViewModel {
         )
     }
 
-    func agentEventDisplay(for item: TimelineItem) -> AgentEventPresentation.Display? {
-        timelineStore.agentEventDisplay(for: item)
-    }
-
-    func agentItemProjection(forMessageId messageIdHex: String) -> AgentItemProjection? {
-        timelineStore.agentItemProjection(forMessageId: messageIdHex)
-    }
-
-    func subagentThreadSummary(forTaskMessageId taskMessageIdHex: String) -> AgentSubagentThreadSummary? {
-        timelineStore.subagentThreadSummary(forTaskMessageId: taskMessageIdHex)
-    }
-
-    func subagentThreadItems(forTaskMessageId taskMessageIdHex: String) -> [TimelineItem] {
-        timelineStore.subagentThreadItems(forTaskMessageId: taskMessageIdHex)
-    }
-
-    var agentChatParticipants: [AgentChatParticipant] {
-        let pendingRevision = agentInteractions.pendingRevision
-        guard timelineStore.hasAgentContent || !agentInteractions.pendingByKey.isEmpty else { return [] }
-        let generation = timelineProjectionGeneration
-        let twoPerson = isTwoPersonChat
-        if let cached = agentParticipantsCache,
-           cached.timelineGeneration == generation,
-           cached.pendingRevision == pendingRevision,
-           cached.isTwoPersonChat == twoPerson {
-            return cached.participants
-        }
-        let built = timelineStore.agentChatParticipants(
-            pendingRequests: Array(agentInteractions.pendingByKey.values),
-            isTwoPersonChat: twoPerson
-        )
-        agentParticipantsCache = (generation, pendingRevision, twoPerson, built)
-        return built
-    }
-
-    /// Primary participant driving the bottom activity bar (prefers one with a
-    /// running turn, then one with waiting interactions, then latest session).
-    var primaryAgentParticipant: AgentChatParticipant? {
-        let participants = agentChatParticipants
-        if let running = participants.last(where: { $0.runningTurn != nil }) {
-            return running
-        }
-        if let waiting = participants.last(where: { !$0.waitingInteractions.isEmpty }) {
-            return waiting
-        }
-        if let withSession = participants.last(where: { $0.session != nil }) {
-            return withSession
-        }
-        return participants.last
-    }
-
-    var allWaitingAgentInteractions: [AgentWaitingInteraction] {
-        agentChatParticipants.flatMap(\.waitingInteractions)
-    }
-
-    var activeRunningAgentTurns: [AgentItemProjection] {
-        agentChatParticipants.compactMap(\.runningTurn)
-    }
-
-    var activeRunningAgentSubagents: [AgentActiveSubagent] {
-        agentChatParticipants.flatMap(\.activeSubagents)
-    }
-
-    func waitingForText(for projection: AgentItemProjection, isApproval: Bool) -> String? {
-        guard let rights = sessionRights(forAgent: projection.sender) else { return nil }
-        let holders = isApproval ? rights.approve : rights.prompt
-        return AgentRightsPresentation.waitingForText(
-            holders: holders,
-            myAccountId: myAccountId,
-            displayName: { self.windowDisplayName(for: $0) },
-            isApproval: isApproval
-        )
-    }
-
-    func agentSlashCommandSessionToken(
-        for draft: String,
-        selectionUTF16: NSRange?
-    ) -> String? {
-        let sources = eligibleAgentSlashCommandSources()
-        guard let session = activeAgentSlashCommandSession(
-            for: draft,
-            selectionUTF16: selectionUTF16,
-            sources: sources
-        ) else {
-            return nil
-        }
-        let account = appState?.activeAccountRef ?? ""
-        let addressed = session.addressedAgentAccountIdHex ?? ""
-        return "\(account)|\(group.groupIdHex)|\(addressed)|/\(session.query)"
-    }
-
-    func agentSlashCommandCandidates(
-        for draft: String,
-        selectionUTF16: NSRange?
-    ) -> [AgentSlashCommandCandidate] {
-        let sources = eligibleAgentSlashCommandSources()
-        guard !sources.isEmpty,
-              let session = activeAgentSlashCommandSession(
-                  for: draft,
-                  selectionUTF16: selectionUTF16,
-                  sources: sources
-              ) else {
-            return []
-        }
-        let multiAgent = isMultiAgentChat(sources: sources)
-        return AgentSlashCommandQuery.candidates(
-            from: sources,
-            matching: session.query,
-            addressedAgentAccountIdHex: session.addressedAgentAccountIdHex,
-            showsAgentName: multiAgent
-        )
-    }
-
-    func applyAgentSlashCommand(
-        _ candidate: AgentSlashCommandCandidate,
-        to draft: inout String,
-        selectionUTF16: NSRange?
-    ) -> Int? {
-        let sources = eligibleAgentSlashCommandSources()
-        guard let session = activeAgentSlashCommandSession(
-            for: draft,
-            selectionUTF16: selectionUTF16,
-            sources: sources
-        ) else {
-            return nil
-        }
-        let candidateKey = candidate.agentAccountIdHex.lowercased()
-        // Reject stale candidate taps if the leading mention addresses a different agent
-        // or the agent is no longer eligible in this conversation.
-        if let addressed = session.addressedAgentAccountIdHex, addressed != candidateKey {
-            return nil
-        }
-        guard let matchedSource = sources.first(where: { $0.agentAccountIdHex.lowercased() == candidateKey }) else {
-            return nil
-        }
-
-        let explicitDisplayName: String? = if session.addressedAgentAccountIdHex == nil,
-                                              isMultiAgentChat(sources: sources) {
-            matchedSource.agentDisplayName
-        } else {
-            nil
-        }
-
-        let oldDraft = draft
-        let result = AgentSlashCommandQuery.replacing(
-            session: session,
-            in: oldDraft,
-            with: candidate.name,
-            explicitAgentDisplayName: explicitDisplayName,
-            explicitAgentAccountIdHex: candidate.agentAccountIdHex
-        )
-        draft = result.text
-
-        let candidateNpub = IdentityPresentation.canonicalNpub(accountIdHex: candidate.agentAccountIdHex) ?? ""
-        var leadingMention: (displayName: String, npub: String)?
-        if let insertedName = result.insertedLeadingMentionDisplayName, !candidateNpub.isEmpty {
-            leadingMention = (insertedName, candidateNpub)
-        } else if session.addressedAgentAccountIdHex == candidateKey,
-                  !candidateNpub.isEmpty,
-                  !mentionController.selectedMentions.contains(where: { $0.utf16Location == 0 }),
-                  NostrMentionScanner.canonicalNpub(in: result.text, at: result.text.startIndex) == nil {
-            // If the user free-typed `@DisplayName /cmd` (any casing) without picking from
-            // the `@` menu, bind that exact leading token to the selected agent's npub so
-            // ComposerMentionCanonicalizer serializes it reliably on send.
-            let nsResult = result.text as NSString
-            let safeStart = min(max(0, session.tokenStartUTF16), nsResult.length)
-            let leadingSlice = nsResult.substring(to: safeStart)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if leadingSlice.hasPrefix("@") {
-                let typedName = String(leadingSlice.dropFirst())
-                if !typedName.isEmpty {
-                    leadingMention = (typedName, candidateNpub)
-                }
-            }
-        }
-        mentionController.applyProgrammaticReplacement(
-            replacedRangeUTF16: result.replacedRangeUTF16,
-            replacementUTF16Length: result.replacementUTF16Length,
-            leadingMention: leadingMention,
-            from: oldDraft,
-            to: result.text
-        )
-        return result.caretUTF16Location
-    }
-
-    private func activeAgentSlashCommandSession(
-        for draft: String,
-        selectionUTF16: NSRange?,
-        sources: [AgentSlashCommandQuery.SourceSession]
-    ) -> AgentSlashCommandQuery.Session? {
-        guard AgentSlashCommandQuery.mightContainActiveToken(in: draft) else { return nil }
-        let selectedMentions = mentionController.captureDraftState(for: draft).selectedMentions
-        var leadingCandidates: [AgentSlashCommandQuery.LeadingMentionCandidate] = []
-        var seenAccounts: Set<String> = []
-        for source in sources {
-            let key = source.agentAccountIdHex.lowercased()
-            if seenAccounts.insert(key).inserted {
-                leadingCandidates.append(.init(accountIdHex: key, displayName: source.agentDisplayName))
-            }
-        }
-        // Include non-agent members as well so free-typing `@Human /cmd` resolves
-        // to that member and returns no agent commands instead of falling back.
-        for member in groupMemberDetails where !member.isSelf {
-            let key = GroupMemberDetailsPresentation.profileAccountIdHex(for: member).lowercased()
-            if seenAccounts.insert(key).inserted {
-                leadingCandidates.append(.init(
-                    accountIdHex: key,
-                    displayName: windowDisplayName(for: key)
-                ))
-            }
-        }
-        for member in members where !member.local {
-            let key = (member.account ?? member.memberIdHex).lowercased()
-            if seenAccounts.insert(key).inserted {
-                leadingCandidates.append(.init(
-                    accountIdHex: key,
-                    displayName: windowDisplayName(for: key)
-                ))
-            }
-        }
-        return AgentSlashCommandQuery.active(
-            in: draft,
-            selectionUTF16: selectionUTF16,
-            selectedMentions: selectedMentions,
-            leadingMentionCandidates: leadingCandidates
-        )
-    }
-
-    private func eligibleAgentSlashCommandSources() -> [AgentSlashCommandQuery.SourceSession] {
-        let rosterIds = currentNonLocalMemberAccountIds()
-        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
-        return latestAgentSessions.compactMap { proj in
-            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
-            let senderKey = proj.sender.lowercased()
-            if enforceRoster, !rosterIds.contains(senderKey) { return nil }
-            return AgentSlashCommandQuery.SourceSession(
-                agentAccountIdHex: proj.sender,
-                agentDisplayName: windowDisplayName(for: proj.sender),
-                commands: body.commands
-            )
-        }
-    }
-
-    private func currentNonLocalMemberAccountIds() -> Set<String> {
-        if !groupMemberDetails.isEmpty {
-            return Set(
-                groupMemberDetails
-                    .filter { !$0.isSelf }
-                    .map { GroupMemberDetailsPresentation.profileAccountIdHex(for: $0).lowercased() }
-            )
-        }
-        return Set(
-            members
-                .filter { !$0.local }
-                .map { ($0.account ?? $0.memberIdHex).lowercased() }
-        )
-    }
-
-    private func isMultiAgentChat(sources: [AgentSlashCommandQuery.SourceSession]) -> Bool {
-        var agentIds = Set(sources.map { $0.agentAccountIdHex.lowercased() })
-        let rosterIds = currentNonLocalMemberAccountIds()
-        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
-        for participant in agentChatParticipants {
-            let key = participant.agentAccountIdHex.lowercased()
-            if !enforceRoster || rosterIds.contains(key) {
-                agentIds.insert(key)
-            }
-        }
-        return agentIds.count >= 2
-    }
-
-    var latestAgentSessions: [AgentItemProjection] {
-        timelineStore.latestAgentSessions()
-    }
-
-    /// Liveness status notice for `agentPubkeyHex` (D-199). Only shown in the
-    /// owner's two-person chat with the agent.
-    func latestAgentLiveness(forAgent agentPubkeyHex: String) -> AgentItemProjection? {
-        guard isTwoPersonChat else { return nil }
-        return agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.livenessNotice
-    }
-
-    /// Whether Stop should be offered for `agentPubkeyHex` based on `session.capabilities.interrupt` (D-196).
-    func canInterruptAgent(_ agentPubkeyHex: String) -> Bool {
-        agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.canInterrupt ?? true
-    }
-
-    /// Current session item's first-event `messageIdHex` for `agentPubkeyHex`,
-    /// used as the optional `e` tag on `set`/`own`/`new_session` requests.
-    func sessionMessageId(forAgent agentPubkeyHex: String) -> String? {
-        agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.session?.messageIdHex
-    }
-
-    /// Current session's `rights` for `agentPubkeyHex` (informational only, D-176/D-182).
-    func sessionRights(forAgent agentPubkeyHex: String) -> AgentItemBody.SessionRights? {
-        agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.session?.sessionBody?.rights
-    }
-
-    /// D-041: a secret question may only be answered from the chat when there are
-    /// exactly two members (the person and the agent).
-    var isTwoPersonChat: Bool {
-        AgentQuestionPrivacyPolicy.canAnswerSecretQuestionInChat(memberCount: displayMemberCount)
-    }
-
-    func answeredByDisplayName(for projection: AgentItemProjection) -> String? {
-        guard let senderHex = agentInteractions.settledByAccountId(for: projection) else { return nil }
-        if let me = myAccountId, senderHex.caseInsensitiveCompare(me) == .orderedSame {
-            return L10n.string("You")
-        }
-        return windowDisplayName(for: senderHex)
-    }
-
-    func reconcileAgentInteractions() {
-        agentInteractions.reconcile(settledEvents: timelineStore.settledAgentEvents)
-        let settledWaitingIds = timelineStore.consumeSettledWaitingNotificationIds()
-        if !settledWaitingIds.isEmpty,
-           let appState,
-           let accountRef = appState.activeAccountRef {
-            let groupIdHex = group.groupIdHex
-            Task { @MainActor in
-                await appState.notifications.removeDeliveredNotificationsForSettledAgentItems(
-                    accountRef: accountRef,
-                    groupIdHex: groupIdHex,
-                    settledItemMessageIdHexes: settledWaitingIds
-                )
-            }
-        }
-        let missing = agentInteractions.unknownSettledEventIds(in: timelineStore.allAgentItemProjections())
-        guard !missing.isEmpty else { return }
-        loadKind1202RequestSenders(for: missing)
-    }
-
-    /// Subscribes synchronously with unlimited demand to MDK's live projection
-    /// stream for this conversation so bursts of edits/deletions targeting
-    /// off-window `session` and liveness `notice(kind: "status")` items
-    /// (heartbeats, model/context updates, settlements) are never dropped.
-    func startOffWindowAgentProjectionObservation(accountRef: String) {
-        guard let appState else { return }
-        let groupIdHex = group.groupIdHex
-        agentProjectionCancellable?.cancel()
-        agentProjectionCancellable = appState.attachmentProjectionUpdates.sink { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                guard event.update.groupIdHex.caseInsensitiveCompare(groupIdHex) == .orderedSame,
-                      event.accountIdHex.caseInsensitiveCompare(accountRef) == .orderedSame
-                else { return }
-                if self.timelineStore.observeOffWindowAgentProjectionUpdate(event.update) {
-                    self.reconcileAgentInteractions()
-                }
-            }
-        }
-    }
-
-    /// Hydrates MDK's already-folded `session` and liveness `notice(kind: "status")`
-    /// records from durable storage so header/sheet controls remain populated even
-    /// when their first events sit thousands of messages outside the active window.
-    func startOffWindowAgentStateHydration(accountRef: String) {
-        guard let appState else { return }
-        let groupIdHex = group.groupIdHex
-        let calls = agentRequestCalls
-        agentStateHydrationTask?.cancel()
-        agentStateHydrationTask = Task { @MainActor [weak self] in
-            guard let records = try? await AgentOffWindowHydration.hydrate(
-                groupIdHex: groupIdHex,
-                fetchFirstEvents: {
-                    try await calls.loadAgentItemFirstEvents(appState, accountRef, groupIdHex)
-                },
-                fetchTimelinePage: { query in
-                    try await calls.loadTimelinePage(appState, accountRef, query)
-                }
-            ), !Task.isCancelled else { return }
-            guard let self else { return }
-            if self.timelineStore.applyHydratedAgentRecords(records) {
-                self.reconcileAgentInteractions()
-            }
-        }
-    }
-
-    private func loadKind1202RequestSenders(for queriedIds: Set<String>) {
-        guard let appState, let accountRef = appState.activeAccountRef else { return }
-        let groupIdHex = group.groupIdHex
-        let calls = agentRequestCalls
-        agentRequestSenderLoadTask?.cancel()
-        agentRequestSenderLoadTask = Task { @MainActor [weak self] in
-            var remaining = queriedIds
-            for limit: UInt32 in [200, 2_000, 10_000] {
-                guard let records = try? await calls.loadKind1202Messages(
-                    appState,
-                    accountRef,
-                    groupIdHex,
-                    limit
-                ), !Task.isCancelled else { return }
-                guard let self else { return }
-                self.agentInteractions.recordRequestSenders(records)
-                let resolved = remaining.filter { self.agentInteractions.requestSenderByEventId[$0] != nil }
-                if !resolved.isEmpty {
-                    self.agentInteractions.markSettledIdsQueried(resolved)
-                    remaining.subtract(resolved)
-                }
-                if remaining.isEmpty {
-                    return
-                }
-                // Fewer rows than requested means durable history is exhausted;
-                // mark the remaining IDs queried so we do not re-scan on every update.
-                if records.count < Int(limit) {
-                    self.agentInteractions.markSettledIdsQueried(remaining)
-                    return
-                }
-            }
-            if !remaining.isEmpty {
-                self?.agentInteractions.markSettledIdsQueried(remaining)
-            }
-        }
-    }
-
-    func sendAgentApprovalChoice(
-        _ choice: AgentItemBody.ApprovalChoice,
-        for projection: AgentItemProjection
-    ) async {
-        let payload = AgentRequestBuilder.approvalChoice(
-            agentPubkeyHex: projection.sender,
-            targetEventIdHex: projection.messageIdHex,
-            choiceId: choice.id,
-            choiceLabel: choice.label
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.itemKey(targetEventIdHex: projection.messageIdHex),
-            summary: choice.label,
-            payload: payload
-        )
-    }
-
-    func sendAgentQuestionAnswers(
-        _ answers: [AgentQuestionReplyPayload],
-        for projection: AgentItemProjection,
-        containsSecret: Bool,
-        summary: String
-    ) async {
-        if containsSecret && !isTwoPersonChat {
-            appState?.present(.error(
-                L10n.string("Secret answer"),
-                message: L10n.string("Answer it at the terminal.")
-            ))
-            return
-        }
-        let payload = AgentRequestBuilder.questionAnswers(
-            agentPubkeyHex: projection.sender,
-            targetEventIdHex: projection.messageIdHex,
-            answers: answers,
-            containsSecret: containsSecret,
-            nonSecretSummary: containsSecret ? nil : summary
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.itemKey(targetEventIdHex: projection.messageIdHex),
-            summary: containsSecret ? L10n.string("Answer sent") : summary,
-            payload: payload
-        )
-    }
-
-    func sendAgentInterrupt(agentPubkeyHex: String, targetEventIdHex: String?) async {
-        let payload = AgentRequestBuilder.interrupt(
-            agentPubkeyHex: agentPubkeyHex,
-            targetEventIdHex: targetEventIdHex
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.stopKey(agentPubkeyHex: agentPubkeyHex, targetEventIdHex: targetEventIdHex),
-            summary: L10n.string("Stop"),
-            payload: payload
-        )
-    }
-
-    func sendAgentNewSession(agentPubkeyHex: String) async {
-        let payload = AgentRequestBuilder.newSession(
-            agentPubkeyHex: agentPubkeyHex,
-            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agentPubkeyHex),
-            summary: L10n.string("New session"),
-            payload: payload
-        )
-    }
-
-    func sendAgentSetSetting(
-        agentPubkeyHex: String,
-        setting: AgentItemBody.SessionSetting,
-        value: String
-    ) async {
-        let displayValue = setting.optionPresentation(for: value).primaryLabel
-        let payload = AgentRequestBuilder.setSetting(
-            agentPubkeyHex: agentPubkeyHex,
-            settingId: setting.id,
-            value: value,
-            label: setting.label,
-            valueDisplayLabel: displayValue,
-            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agentPubkeyHex, settingId: setting.id),
-            summary: "\(setting.label): \(displayValue)",
-            payload: payload
-        )
-    }
-
-    func sendAgentOwnAction(
-        agentPubkeyHex: String,
-        action: AgentItemBody.SessionAction
-    ) async {
-        let payload = AgentRequestBuilder.ownAction(
-            agentPubkeyHex: agentPubkeyHex,
-            actionId: action.id,
-            label: action.label,
-            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.ownActionKey(agentPubkeyHex: agentPubkeyHex, actionId: action.id),
-            summary: action.label,
-            payload: payload
-        )
-    }
-
-    func recheckAgentRequestStatus(forKey key: String) async {
-        guard let pending = agentInteractions.pendingRequest(forKey: key),
-              pending.statusUnknown,
-              !pending.sendFailed else { return }
-        await sendAgentRequest(
-            key: pending.key,
-            summary: pending.summary,
-            payload: pending.payload
-        )
-    }
-
-    private func sendAgentRequest(
-        key: String,
-        summary: String,
-        payload: AgentRequestPayload
-    ) async {
-        guard let appState,
-              let accountRef = appState.activeAccountRef,
-              let senderId = myAccountId else { return }
-        let groupIdHex = group.groupIdHex
-        let calls = agentRequestCalls
-        do {
-            _ = try await agentInteractions.submit(
-                key: key,
-                summary: summary,
-                senderAccountIdHex: senderId,
-                payload: payload,
-                checkStatus: { token in
-                    try await calls.localSendStatus(appState, accountRef, groupIdHex, token)
-                }
-            ) { request, token in
-                try await calls.sendCustomEvent(appState, accountRef, groupIdHex, request, token)
-            }
-        } catch {
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't send action"), error: error))
-        }
-    }
-
     /// Index only the visible timeline's bounded text, sender, and attachment labels.
     /// A search must never fetch a profile, link preview, or attachment.
     private func computeSearchableTimelineEntries(in context: SearchRowContext) -> [ConversationSearchEntry] {
@@ -3443,7 +2577,7 @@ final class ConversationViewModel {
                   !record.messageIdHex.isEmpty,
                   !isDeleted(record.messageIdHex)
             else { return nil }
-            let activity = record.kind == MessageSemantics.kindAgentActivity ? agentEventDisplay(for: item) : nil
+            let activity = record.kind == MessageSemantics.kindAgentActivity ? timelineStore.agentEventDisplay(for: item) : nil
             guard activity != nil || MessagePreview.isPreviewable(record) else { return nil }
             var labels: [String] = []
             if context.showsIdentity, clusterAtUnreadBoundary(for: item).showsSenderName {
@@ -3612,14 +2746,14 @@ final class ConversationViewModel {
     /// the active account is no longer the one this conversation opened under.
     var customEmojiScope: CustomEmojiScope? {
         guard let appState, let account = appState.activeAccountRef,
-              moderationAccountRef == nil || moderationAccountRef == account else { return nil }
+              openedAccountRef == nil || openedAccountRef == account else { return nil }
         return CustomEmojiScope(accountRef: account, runtimeGeneration: appState.runtimeGeneration,
                                 groupIdHex: group.groupIdHex)
     }
 
-    var stickerScope: StickerScope? {
+    var stickerScope: LibraryScope? {
         guard let scope = customEmojiScope else { return nil }
-        return StickerScope(accountRef: scope.accountRef, runtimeGeneration: scope.runtimeGeneration)
+        return LibraryScope(accountRef: scope.accountRef, runtimeGeneration: scope.runtimeGeneration)
     }
 
     var canSendStickers: Bool { canSendMessages && !isLocallyReset }
@@ -3732,118 +2866,11 @@ final class ConversationViewModel {
         return current
     }
 
-    static func pendingOutgoingMessage(
-        _ item: TimelineItem,
-        matches record: AppMessageRecordFfi,
-        replyTargetId: String?,
-        pendingHasStagedMedia: Bool
-    ) -> Bool {
-        guard case .message(let pending, let status) = item.kind,
-              status == .sending || status == .sent || status == .failed,
-              pending.messageIdHex.isEmpty,
-              pending.direction == "sent" else {
-            return false
-        }
-
-        // A media optimistic record has no `imeta` tags yet (only the `e` + `q`
-        // pair when it is a reply, as for text) and `plaintext: caption`, so it
-        // is otherwise indistinguishable from a text send carrying the same text. Without a media
-        // discriminator, the incoming confirmation for one can reconcile away
-        // the other's pending bubble (#262). Treat the pending row as media
-        // when it has staged local attachments or its own record already
-        // classifies as media, and require it to agree with the incoming
-        // record's media classification.
-        let pendingIsMedia = pendingHasStagedMedia || isMediaRecord(pending)
-        guard pendingIsMedia == isMediaRecord(record) else {
-            return false
-        }
-
-        return pending.groupIdHex == record.groupIdHex
-            && pending.sender == record.sender
-            && pending.plaintext == record.plaintext
-            && pending.kind == record.kind
-            && replyTargetMessageId(in: pending) == replyTargetId
-    }
-
-    static func isMediaRecord(_ record: AppMessageRecordFfi) -> Bool {
-        if case .media = MessageSemantics.classify(record) {
-            return true
-        }
-        return false
-    }
-
-    static func pendingOutgoingMessage(
-        _ lhs: TimelineItem,
-        isCloserTo record: AppMessageRecordFfi,
-        than rhs: TimelineItem
-    ) -> Bool {
-        let lhsDistance = pendingOutgoingRecordedAtDistance(lhs, to: record.recordedAt)
-        let rhsDistance = pendingOutgoingRecordedAtDistance(rhs, to: record.recordedAt)
-        if lhsDistance == rhsDistance {
-            return lhs.id < rhs.id
-        }
-        return lhsDistance < rhsDistance
-    }
-
-    static func pendingOutgoingRecordedAtDistance(_ item: TimelineItem, to recordedAt: UInt64) -> UInt64 {
-        guard case .message(let pending, _) = item.kind else {
-            return .max
-        }
-        return pending.recordedAt > recordedAt
-            ? pending.recordedAt - recordedAt
-            : recordedAt - pending.recordedAt
-    }
-
     static func replyTargetMessageId(in record: AppMessageRecordFfi) -> String? {
         guard case .reply(let messageId) = MessageSemantics.classify(record) else {
             return nil
         }
         return messageId
-    }
-
-    /// Prefer the event's own `recordedAt` so the timeline sorts by send time;
-    /// fall back to `now` only when the FFI omitted it (zero sentinel).
-    static func receivedToRecord(_ r: RuntimeMessageReceivedFfi, now: UInt64) -> AppMessageRecordFfi {
-        AppMessageRecordFfi(
-            messageIdHex: r.message.messageIdHex,
-            direction: "received",
-            groupIdHex: r.message.groupIdHex,
-            sender: r.message.sender,
-            plaintext: r.message.plaintext,
-            contentTokens: r.message.contentTokens,
-            kind: r.message.kind,
-            tags: r.message.tags,
-            sticker: r.message.sticker,
-            sourceEpoch: r.message.sourceEpoch,
-            retentionSeconds: r.message.retentionSeconds,
-            retentionExpiresAt: r.message.retentionExpiresAt,
-            recordedAt: r.message.recordedAt > 0 ? r.message.recordedAt : now,
-            receivedAt: r.message.receivedAt > 0 ? r.message.receivedAt : now,
-            invalidated: false
-        )
-    }
-
-    /// Pure per-target reaction tally: folds the server summary, optimistic
-    /// un-react removals, and local optimistic reaction records (dropping
-    /// tombstoned un-reacts) into the sorted tally for one message (#380). Lives
-    /// here so `ConversationReactionProjectionCache` (full + incremental) and the
-    /// tests share one implementation.
-    nonisolated static func reactionTallies(
-        for target: String,
-        summary: TimelineReactionSummaryFfi?,
-        optimisticRemovals: Set<ReactionRemoval>,
-        optimisticRecords: [String: AppMessageRecordFfi],
-        deletedMessageIds: Set<String>,
-        me: String
-    ) -> [ReactionTally] {
-        reactionDetails(
-            for: target,
-            summary: summary,
-            optimisticRemovals: optimisticRemovals,
-            optimisticRecords: optimisticRecords,
-            deletedMessageIds: deletedMessageIds,
-            me: me
-        ).tallies
     }
 
     /// Marmot's un-react command removes every active reaction from this
@@ -3864,95 +2891,15 @@ final class ConversationViewModel {
         })
     }
 
-    /// The earliest active kind-7 with `emoji`, matching what the conversation
-    /// window reports as `reactionMessageIdHex`.
-    nonisolated static func earliestReactionMessageId(emoji: String, in summary: TimelineReactionSummaryFfi) -> String? {
-        summary.userReactions
-            .filter { $0.emoji == emoji && !$0.reactionMessageIdHex.isEmpty }
-            .min { ($0.reactedAt, $0.reactionMessageIdHex) < ($1.reactedAt, $1.reactionMessageIdHex) }?
-            .reactionMessageIdHex
-    }
-
-    /// Sender-level counterpart to `reactionTallies`. This is the canonical
-    /// fold of Marmot's authenticated summary and the local optimistic overlay.
-    nonisolated static func reactionDetails(
-        for target: String,
-        summary: TimelineReactionSummaryFfi?,
-        optimisticRemovals: Set<ReactionRemoval>,
-        optimisticRecords: [String: AppMessageRecordFfi],
-        deletedMessageIds: Set<String>,
-        me: String
-    ) -> ReactionDetails {
-        var emojis: [String: Set<String>] = [:]
-
-        if let summary {
-            for reaction in summary.byEmoji where !reaction.emoji.isEmpty {
-                emojis[reaction.emoji] = Set(reaction.senders)
-            }
-        }
-
-        for removal in optimisticRemovals where removal.targetMessageIdHex == target {
-            guard var senders = emojis[removal.emoji] else { continue }
-            senders.remove(removal.sender)
-            emojis[removal.emoji] = senders
-        }
-
-        // Local optimistic reaction records are kind-7 messages: emoji content,
-        // target in the `e` tag. A reaction is dropped when its own event id has
-        // been tombstoned by a delete (the un-react path).
-        for record in optimisticRecords.values {
-            guard case .reaction(let recordTarget) = MessageSemantics.classify(record),
-                  recordTarget == target
-            else { continue }
-            if !record.messageIdHex.isEmpty, deletedMessageIds.contains(record.messageIdHex) {
-                continue
-            }
-            let emoji = record.plaintext
-            guard !emoji.isEmpty else { continue }
-            var senders: Set<String> = emojis[emoji] ?? []
-            senders.insert(record.sender)
-            emojis[emoji] = senders
-        }
-
-        var groups: [ReactionDetails.EmojiGroup] = []
-        for (emoji, senders) in emojis where !senders.isEmpty {
-            groups.append(ReactionDetails.EmojiGroup(
-                emoji: emoji,
-                senders: senders.sorted(),
-                mine: senders.contains(me),
-                reactionMessageIdHex: summary.flatMap { earliestReactionMessageId(emoji: emoji, in: $0) }
-            ))
-        }
-        groups.sort { lhs, rhs in
-            lhs.count == rhs.count ? lhs.emoji < rhs.emoji : lhs.count > rhs.count
-        }
-        return ReactionDetails(groups: groups)
-    }
-
     private func applyGroupUpdate(_ record: AppGroupRecordFfi) async {
         let previousName = group.name
         let wasArchived = group.archived
-        let previousAdmins = Set(group.admins)
-        let wasDisbanding = group.disbanding
-        let wasDisbanded = group.disbanded
         let previousGroupID = group.groupIdHex
-        let needsTimelineRefresh = Self.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: previousName,
-            previousArchived: wasArchived,
-            previousAdmins: previousAdmins,
-            previousDisbanding: wasDisbanding,
-            previousDisbanded: wasDisbanded,
-            next: record
-        )
         reconcileLeaveRequest(with: record.leaveRequestPending)
         applyGroupMlsTrackedChanges {
             group = record
         }
         followSuccessorIfNeeded(from: previousGroupID, to: record)
-
-        if needsTimelineRefresh {
-            scheduleTimelineTailRefresh()
-        }
 
         if !previousName.isEmpty && previousName != record.name {
             appState?.present(.success(L10n.string("Group renamed"), message: ContentSanitizer.groupName(record.name)))
@@ -4071,27 +3018,6 @@ final class ConversationViewModel {
         }
     }
 
-    /// Group-state subscriptions expose snapshots, not the source timeline
-    /// record that caused the snapshot to change. If a visible group-system
-    /// change arrives through this path, refresh Marmot's durable kind-1210
-    /// timeline rows instead of synthesizing a local wall-clock row.
-    nonisolated static func groupSnapshotNeedsTimelineTailRefresh(
-        previousName: String,
-        previousArchived: Bool,
-        previousAdmins: Set<String>,
-        previousDisbanding: Bool = false,
-        previousDisbanded: Bool = false,
-        next: AppGroupRecordFfi
-    ) -> Bool {
-        let nameChanged = !previousName.isEmpty && previousName != next.name
-        let archiveStateChanged = next.archived != previousArchived
-        let adminsChanged = Set(next.admins) != previousAdmins
-        let disbandingChanged = next.disbanding != previousDisbanding
-        let disbandedChanged = next.disbanded != previousDisbanded
-        return nameChanged || archiveStateChanged || adminsChanged
-            || disbandingChanged || disbandedChanged
-    }
-
     func applyGroupRecord(_ record: AppGroupRecordFfi) {
         let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: record.leaveRequestPending)
@@ -4102,43 +3028,22 @@ final class ConversationViewModel {
     }
 
     private func followSuccessorIfNeeded(from previousGroupID: String, to record: AppGroupRecordFfi) {
-        if record.groupIdHex != previousGroupID {
-            if let myAccountId {
-                ChatMuteStore.migrateGroup(
-                    accountIdHex: myAccountId,
-                    from: previousGroupID,
-                    to: record.groupIdHex
-                )
-            }
-            if let appState, appState.visibleChat?.groupIdHex == previousGroupID {
-                appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
-            }
-        } else if record.reinitialized, let successorID = record.successorGroupIdHex, let myAccountId {
-            ChatMuteStore.copyGroup(
-                accountIdHex: myAccountId,
-                from: record.groupIdHex,
-                to: successorID
-            )
+        if let myAccountId {
+            ChatMuteStore.carryOver(accountIdHex: myAccountId, from: previousGroupID, to: record)
+        }
+        if record.groupIdHex != previousGroupID,
+           let appState, appState.visibleChat?.groupIdHex == previousGroupID {
+            appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
         }
     }
 
     func applyGroupMutation(_ result: GroupMutationResultFfi) {
-        applyGroupChange(details: result.details, managementState: result.managementState)
+        applyGroupDetails(result.details, managementState: result.managementState)
     }
 
     /// An invite that reached nobody still returns the current group state.
     func applyGroupMutation(_ result: GroupInviteResultFfi) {
-        applyGroupChange(details: result.details, managementState: result.managementState)
-    }
-
-    private func applyGroupChange(details: GroupDetailsFfi, managementState: GroupManagementStateFfi) {
-        applyGroupDetails(details, managementState: managementState)
-        // Group system rows for our own commits are persisted in Marmot but
-        // not yet broadcast on the timeline subscription (see whitenoise
-        // remember_published_reports). Reload the tail after every mutation,
-        // and don't rely on admin/member diffs — optimistic UI updates them
-        // before the mutation returns.
-        scheduleTimelineTailRefresh()
+        applyGroupDetails(result.details, managementState: result.managementState)
     }
 
     func applyOptimisticAdminStatus(memberIdHex: String, isAdmin: Bool) {
@@ -4202,8 +3107,6 @@ final class ConversationViewModel {
         managementState state: GroupManagementStateFfi,
         announceRosterChanges: Bool = false
     ) {
-        let previousAdmins = Set(group.admins)
-        let previousMemberIds = members.map(\.memberIdHex)
         let previousIdentity = groupMlsRefreshIdentity
         let nextMembers = details.members.map {
             AppGroupMemberRecordFfi(
@@ -4212,13 +3115,7 @@ final class ConversationViewModel {
                 local: $0.local
             )
         }
-        let nextMemberIds = nextMembers.map(\.memberIdHex)
-        let membersChanged = Self.groupMembersNeedTimelineTailRefresh(
-            previousMemberIds: previousMemberIds,
-            nextMemberIds: nextMemberIds
-        )
-        let adminsChanged = Set(details.group.admins) != previousAdmins
-        if announceRosterChanges && membersChanged {
+        if announceRosterChanges && members.map(\.memberIdHex) != nextMembers.map(\.memberIdHex) {
             appState?.present(.success(L10n.string("Group membership updated")))
         }
         let previousGroupID = group.groupIdHex
@@ -4230,9 +3127,6 @@ final class ConversationViewModel {
         members = nextMembers
         mentionRosterResolution = .resolved
         bumpGroupMlsRefreshGenerationIfNeeded(previousIdentity: previousIdentity)
-        if adminsChanged || membersChanged {
-            scheduleTimelineTailRefresh()
-        }
     }
 
     func applyGroupRoster(
@@ -4241,20 +3135,12 @@ final class ConversationViewModel {
     ) {
         guard roster.groupIdHex == group.groupIdHex else { return }
         let projection = ConversationGroupRosterProjection(roster: roster)
-        let previousAdmins = Set(group.admins)
-        let previousMemberIds = members.map(\.memberIdHex)
         let previousIdentity = groupMlsRefreshIdentity
         let nextMembers = projection.memberRecords
-        let nextMemberIds = nextMembers.map(\.memberIdHex)
-        let nextAdmins = projection.adminIdsHex
-        let membersChanged = Self.groupMembersNeedTimelineTailRefresh(
-            previousMemberIds: previousMemberIds,
-            nextMemberIds: nextMemberIds
-        )
-        let adminsChanged = Set(nextAdmins) != previousAdmins
+        let membersChanged = members.map(\.memberIdHex) != nextMembers.map(\.memberIdHex)
 
         var nextGroup = group
-        nextGroup.admins = nextAdmins
+        nextGroup.admins = projection.adminIdsHex
         nextGroup.selfMembership = projection.selfMembership
         nextGroup.unrecoverable = projection.isUnrecoverable
         nextGroup.disbanded = projection.isDisbanded
@@ -4268,37 +3154,10 @@ final class ConversationViewModel {
         if announceRosterChanges && membersChanged {
             appState?.present(.success(L10n.string("Group membership updated")))
         }
-        if adminsChanged || membersChanged {
-            scheduleTimelineTailRefresh()
-        }
     }
 
     private func reconcileLeaveRequest(with pending: Bool) {
         leaveRequestPending = pending
-    }
-
-    static func retainedSystemTimelineItems(
-        _ current: [TimelineItem],
-        appending item: TimelineItem,
-        limit: Int = maxSystemTimelineItems
-    ) -> [TimelineItem] {
-        let boundedLimit = max(0, limit)
-        guard boundedLimit > 0 else { return [] }
-
-        var next = current
-        if next.last?.kind == item.kind {
-            next[next.count - 1] = TimelineItem(
-                id: next[next.count - 1].id,
-                kind: item.kind,
-                timestamp: item.timestamp
-            )
-        } else {
-            next.append(item)
-        }
-        if next.count > boundedLimit {
-            next.removeFirst(next.count - boundedLimit)
-        }
-        return next
     }
 
     private func refreshMembers() async {
@@ -4319,16 +3178,6 @@ final class ConversationViewModel {
         } catch {
             // Silent; the next subscription tick will retry.
         }
-    }
-
-    /// Member-detail snapshots also lack the causative group-system record, so
-    /// membership diffs refresh the durable timeline instead of adding local
-    /// roster rows with receipt-time ordering.
-    nonisolated static func groupMembersNeedTimelineTailRefresh(
-        previousMemberIds: [String],
-        nextMemberIds: [String]
-    ) -> Bool {
-        nextMemberIds != previousMemberIds
     }
 
     // MARK: - Send
@@ -4473,11 +3322,6 @@ final class ConversationViewModel {
         await composer.send(text, draftRevision: draftRevision, completion: completion)
     }
 
-    func sendPreparedMedia(_ attachments: [MediaDraftAttachment], caption: String,
-        draftRevision: MessageDraftRevisionFfi? = nil, completion: (@MainActor (Bool) async -> Void)? = nil) async {
-        await composer.sendMedia(attachments, caption: caption, draftRevision: draftRevision, completion: completion)
-    }
-
     /// Parks a composed message in the timeline at the Send tap, before any
     /// await. Returns nil when the send can't be staged at all (composer gate,
     /// no active account, empty submission).
@@ -4522,7 +3366,6 @@ final class ConversationViewModel {
             timelineStore.discardTransientRow(rowId: "msg:\(staged.tempId)")
         }
         let notice = ConversationSendRecovery.notice(for: rejection, restored: restoredToComposer)
-        error = notice.message
         appState?.present(.error(notice.title, message: notice.message))
     }
 
@@ -4536,153 +3379,6 @@ final class ConversationViewModel {
     func failStagedSend(_ staged: StagedOutgoingSend) {
         staged.cancelPreparedUploads()
         timelineStore.markFailed(tempId: staged.tempId)
-        error = L10n.string("Send failed")
-    }
-
-    func forwardDestinations() async throws -> [MessageForwardDestination] {
-        guard let appState, let accountRef = appState.activeAccountRef else { return [] }
-        let client = try appState.currentMarmotClient()
-        let rows = try await client.chatList(accountRef: accountRef, includeArchived: true)
-        return MessageForwardDestinationPresentation.destinations(
-            from: rows,
-            excludingGroupIdHex: group.groupIdHex
-        )
-    }
-
-    /// Sends exact plaintext to each selected group as a fresh, unattributed
-    /// message. Fan-out is sequential so one failed destination does not race
-    /// or cancel successful sends to the others.
-    func forwardMessage(
-        _ message: AppMessageRecordFfi,
-        to groupIds: Set<String>
-    ) async -> MessageForwardResult {
-        await forwardMessages([message], to: groupIds)
-    }
-
-    /// Forwards selected text messages in timeline order. Messages and
-    /// destinations are processed sequentially so their ordering stays stable
-    /// and one destination's failure cannot cancel successful destinations.
-    /// Rows with no forwardable plaintext, such as an uncaptioned image, are
-    /// skipped rather than failing the batch — that is what lets the selection
-    /// bar enable Forward for a mixed selection.
-    func forwardMessages(
-        _ messages: [AppMessageRecordFfi],
-        to groupIds: Set<String>
-    ) async -> MessageForwardResult {
-        let destinations = groupIds.filter { !$0.isEmpty && $0 != group.groupIdHex }
-        let texts = messages.prefix(MessageSelectionPolicy.maximumForwardCount).compactMap {
-            MessageForwardingPolicy.forwardableText(for: $0)
-        }
-        guard !texts.isEmpty,
-              !destinations.isEmpty,
-              let appState,
-              let accountRef = appState.activeAccountRef,
-              let client = try? appState.currentMarmotClient()
-        else {
-            return MessageForwardResult(successfulGroupIds: [], failedGroupIds: Set(destinations))
-        }
-
-        var successful = Set<String>()
-        var failed = Set<String>()
-        for destination in destinations {
-            do {
-                for text in texts {
-                    _ = try await client.sendText(
-                        accountRef: accountRef,
-                        groupIdHex: destination,
-                        text: text
-                    )
-                }
-                successful.insert(destination)
-            } catch {
-                failed.insert(destination)
-            }
-        }
-        if failed.isEmpty {
-            Haptics.tap()
-        } else {
-            Haptics.error()
-        }
-        return MessageForwardResult(successfulGroupIds: successful, failedGroupIds: failed)
-    }
-
-    /// Re-encrypts the selected plaintext media independently for every
-    /// destination. Ciphertext references are group-bound and must never be
-    /// copied directly between conversations.
-    func forwardMedia(
-        _ media: MessageMediaAttachment,
-        data: Data,
-        to groupIds: Set<String>
-    ) async -> MessageForwardResult {
-        let destinations = groupIds.filter { !$0.isEmpty && $0 != group.groupIdHex }
-        guard !destinations.isEmpty,
-              let appState,
-              let accountRef = appState.activeAccountRef,
-              let client = try? appState.currentMarmotClient()
-        else {
-            return MessageForwardResult(successfulGroupIds: [], failedGroupIds: Set(destinations))
-        }
-
-        let prepared: MediaDraftAttachment
-        do {
-            prepared = try await MediaDraftProcessor.preparedAttachment(
-                from: data,
-                fileName: media.fileName,
-                typeIdentifier: nil
-            )
-        } catch {
-            return MessageForwardResult(successfulGroupIds: [], failedGroupIds: Set(destinations))
-        }
-
-        var successful = Set<String>()
-        var failed = Set<String>()
-        let route = MediaUploadRoute.route(for: [prepared])
-        for destination in destinations {
-            do {
-                switch route {
-                case .bytes:
-                    _ = try await client.uploadMedia(
-                        accountRef: accountRef,
-                        groupIdHex: destination,
-                        request: MediaUploadRequestFfi(
-                            attachments: [prepared.uploadRequest],
-                            caption: nil,
-                            send: true,
-                            blossomServer: nil
-                        )
-                    )
-                case .files:
-                    // One control per destination: each is its own MDK operation.
-                    let control = MediaFileTransferControlFfi()
-                    _ = try await MediaFileUploadRunner.run(
-                        [prepared],
-                        control: control,
-                        limit: maxFileMediaCiphertextBytes()
-                    ) { sources in
-                        try await client.uploadMediaFiles(
-                            accountRef: accountRef,
-                            groupIdHex: destination,
-                            request: MediaFileUploadRequestFfi(
-                                attachments: sources,
-                                caption: nil,
-                                send: true,
-                                blossomServer: nil
-                            ),
-                            control: control
-                        )
-                    }
-                }
-                successful.insert(destination)
-            } catch {
-                failed.insert(destination)
-            }
-        }
-        if failed.isEmpty {
-            Haptics.tap()
-        } else {
-            Haptics.error()
-        }
-        return MessageForwardResult(successfulGroupIds: successful, failedGroupIds: failed)
     }
 
     /// Unsettled token-aware text or replies use MDK's durable pending-edit queue.
@@ -4745,68 +3441,6 @@ final class ConversationViewModel {
             timelineStore.rollbackOptimisticEdit(messageIdHex: message.messageIdHex)
             Haptics.error()
             appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))
-            return false
-        }
-    }
-
-    // MARK: - Reactions
-
-    /// Hides a message only in this account's local timeline. This path never
-    /// invokes Marmot and therefore cannot publish a delete event.
-    @discardableResult
-    func deleteMessageForMe(_ message: AppMessageRecordFfi) async -> Bool {
-        guard let canonical = canonicalDeleteRecord(for: message),
-              deleteCapability(for: canonical).canDeleteForMe,
-              let accountRef = appState?.activeAccountRef
-        else { return false }
-
-        let hidden = MessageHideStore.hideMessage(
-            accountRef: accountRef,
-            groupIdHex: group.groupIdHex,
-            messageIdHex: canonical.messageIdHex
-        )
-        guard !hidden.isEmpty else { return false }
-        timelineStore.setHiddenMessageIds(hidden)
-        guard timelineStore.isHidden(canonical.messageIdHex) else { return false }
-        await purgeCachedMedia(for: canonical)
-        Haptics.warning()
-        return true
-    }
-
-    /// Deleting a message also removes its decrypted plaintext from the
-    /// media caches — hiding or tombstoning the record while its attachments
-    /// stay readable on disk would contradict what "delete" promises.
-    private func purgeCachedMedia(for record: AppMessageRecordFfi) async {
-        let references = mediaItems(for: record).compactMap(\.reference)
-        guard !references.isEmpty else { return }
-        let hashes = Set(references.map { $0.ciphertextSha256.lowercased() })
-        await MessageMediaCache.removeCachedData(forCiphertextHashes: hashes, in: references)
-    }
-
-    /// Tombstones a message for every participant. Authorization is rechecked
-    /// here so stale UI state cannot request a broader delete scope.
-    @discardableResult
-    func deleteMessageForEveryone(_ message: AppMessageRecordFfi) async -> Bool {
-        guard let canonical = canonicalDeleteRecord(for: message),
-              deleteCapability(for: canonical).canDeleteForEveryone,
-              let appState, let accountRef = appState.activeAccountRef
-        else { return false }
-        timelineStore.applyOptimisticDelete(canonical.messageIdHex)
-        do {
-            let client = try appState.currentMarmotClient()
-            _ = try await deleteMessageOperation(
-                client,
-                accountRef,
-                group.groupIdHex,
-                canonical.messageIdHex
-            )
-            await purgeCachedMedia(for: canonical)
-            Haptics.warning()
-            return true
-        } catch {
-            timelineStore.rollbackOptimisticDelete(canonical.messageIdHex)
-            Haptics.error()
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't delete message"), error: error))
             return false
         }
     }
@@ -4954,19 +3588,6 @@ final class ConversationViewModel {
         await performReaction(.removeAll, on: message)
     }
 
-    private func reconcileReactions(on messageIdHex: String, accountRef: String, me: String) async {
-        guard let client = try? appState?.currentMarmotClient(),
-              let reactions = try? await client.messageReactions(
-                  accountRef: accountRef, groupIdHex: group.groupIdHex, messageIdHex: messageIdHex
-              ),
-              appState?.activeAccountRef == accountRef
-        else { return }
-        timelineStore.reactionProjections.reconcileAfterAuthoritativeRead(reactions, target: messageIdHex, me: me)
-        if timelineStore.recomputeReactions(for: [messageIdHex]) {
-            timelineStore.noteProjectionChanged()
-        }
-    }
-
     private func performReaction(_ operation: PendingReaction, on message: AppMessageRecordFfi) async {
         guard canSendMessages,
               let appState, let accountRef = appState.activeAccountRef,
@@ -5019,8 +3640,8 @@ final class ConversationViewModel {
         case .add(let emoji):
             // Re-react: clear any pending optimistic un-react for this
             // target+emoji so the new add isn't immediately subtracted by a
-            // stale removal in `timelineStore.recomputeReactions()` (#349). The removal is
-            // tracked so failure can re-insert it.
+            // stale removal (#349). The removal is tracked so failure can
+            // re-insert it.
             let pending = ReactionRemoval(
                 targetMessageIdHex: message.messageIdHex,
                 emoji: emoji,
@@ -5045,9 +3666,7 @@ final class ConversationViewModel {
             timelineStore.reactionProjections.setRecord(synthetic, forKey: key)
             addedKey = key
         }
-        if timelineStore.recomputeReactions(for: [message.messageIdHex]) {
-            timelineStore.noteProjectionChanged()
-        }
+        timelineStore.noteProjectionChanged()
         Haptics.tap()
 
         do {
@@ -5070,11 +3689,9 @@ final class ConversationViewModel {
                 }
             }
         } catch {
-            // Nothing to remove: the reaction is already gone, as the optimistic change shows.
-            if operation == .removeAll, case .ReactionNotFound = error as? MarmotKitError {
-                await reconcileReactions(on: message.messageIdHex, accountRef: accountRef, me: me)
-                return
-            }
+            // The reaction is already gone, as the optimistic change shows. The
+            // window is behind and is about to agree.
+            if operation == .removeAll, case .ReactionNotFound = error as? MarmotKitError { return }
             // Revert the optimistic change.
             if let addedKey { timelineStore.reactionProjections.removeRecord(forKey: addedKey) }
             for removal in removals {
@@ -5082,9 +3699,7 @@ final class ConversationViewModel {
             }
             if let clearedRemoval { timelineStore.reactionProjections.insertRemoval(clearedRemoval) }
             timelineStore.reactionProjections.restoreRecords(removedRecords)
-            if timelineStore.recomputeReactions(for: [message.messageIdHex]) {
-                timelineStore.noteProjectionChanged()
-            }
+            timelineStore.noteProjectionChanged()
             if error is CancellationError { return }
             Haptics.error()
             appState.present(UserFacingError.toast(title: L10n.string("Reaction failed"), error: error,

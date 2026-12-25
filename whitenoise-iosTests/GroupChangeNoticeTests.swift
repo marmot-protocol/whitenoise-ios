@@ -13,26 +13,31 @@ struct GroupChangeNoticeTests {
                     event: .groupHydrationQuarantined(reason: reason))
     }
 
-    @Test func onlyAFailedRewindRestoreTellsTheUserToRestart() {
+    /// Restarting is the only way out of a failed rewind restore. For the other
+    /// reasons the chat itself offers Retry.
+    @Test func aSetAsideChatSaysWhetherToRestartOrRetry() {
         let restart = GroupChangeNotice.toast(for: quarantine(.rewindRestoreFailed))
         #expect(restart?.style == .warning)
         #expect(restart?.message?.isEmpty == false)
         for reason in [AppGroupHydrationQuarantineReasonFfi.openMlsLoadFailed, .openMlsGroupMissing,
                        .memberValidationFailed, .groupRecordLoadFailed, .pendingCommitRecoveryFailed] {
-            #expect(GroupChangeNotice.toast(for: quarantine(reason)) == nil)
+            let retry = GroupChangeNotice.toast(for: quarantine(reason))
+            #expect(retry?.style == .warning)
+            #expect(retry?.message?.isEmpty == false)
+            #expect(retry?.title != restart?.title)
         }
     }
 
-    @Test func onlyRewindRestoreRowsFromTheQuarantineListBecomeNotices() {
+    @Test func chatsAlreadySetAsideAtLaunchBecomeNotices() {
         let alice = accountSummary("Alice", byte: "aa")
-        let events = GroupChangeNotice.rewindRestoreEvents(account: alice, quarantined: [
+        let events = GroupChangeNotice.setAsideEvents(account: alice, quarantined: [
             AppQuarantinedGroupFfi(groupIdHex: "stuck", reason: .rewindRestoreFailed),
             AppQuarantinedGroupFfi(groupIdHex: "other", reason: .openMlsLoadFailed),
         ])
-        #expect(events == [.groupEvent(
-            accountIdHex: alice.accountIdHex, accountLabel: alice.label, groupIdHex: "stuck",
-            event: .groupHydrationQuarantined(reason: .rewindRestoreFailed)
-        )])
+        #expect(events == [("stuck", .rewindRestoreFailed), ("other", .openMlsLoadFailed)].map { groupIdHex, reason in
+            .groupEvent(accountIdHex: alice.accountIdHex, accountLabel: alice.label, groupIdHex: groupIdHex,
+                        event: .groupHydrationQuarantined(reason: reason))
+        })
     }
 
     /// MDK keeps given-up changes until they're acknowledged; launch raises the
@@ -54,16 +59,27 @@ struct GroupChangeNoticeTests {
         #expect(GroupChangeNotice.retainedNotDeliveredEvent(account: alice, records: []) == nil)
     }
 
-    @Test func eachAccountsFailedRewindRestoreOfAGroupIsAnnouncedOnce() {
+    @Test(arguments: [AppGroupHydrationQuarantineReasonFfi.rewindRestoreFailed, .openMlsLoadFailed])
+    func eachAccountsSetAsideChatIsAnnouncedOnce(reason: AppGroupHydrationQuarantineReasonFfi) {
         var announcements = RefusedIntentAnnouncements()
         let admitted = [
-            announcements.admit(quarantine(.rewindRestoreFailed, account: "alice", group: "a")),
-            announcements.admit(quarantine(.rewindRestoreFailed, account: "alice", group: "a")),
-            announcements.admit(quarantine(.rewindRestoreFailed, account: "alice", group: "b")),
-            announcements.admit(quarantine(.rewindRestoreFailed, account: "bob", group: "a")),
-            announcements.admit(quarantine(.rewindRestoreFailed, account: "bob", group: "a")),
+            announcements.admit(quarantine(reason, account: "alice", group: "a")),
+            announcements.admit(quarantine(reason, account: "alice", group: "a")),
+            announcements.admit(quarantine(reason, account: "alice", group: "b")),
+            announcements.admit(quarantine(reason, account: "bob", group: "a")),
+            announcements.admit(quarantine(reason, account: "bob", group: "a")),
         ]
         #expect(admitted == [true, false, true, true, false])
+    }
+
+    @Test func aSetAsideChatIsAnnouncedAgainOnlyWhenTheAdviceChanges() {
+        var announcements = RefusedIntentAnnouncements()
+        let admitted = [
+            announcements.admit(quarantine(.openMlsLoadFailed)),
+            announcements.admit(quarantine(.pendingCommitRecoveryFailed)),
+            announcements.admit(quarantine(.rewindRestoreFailed)),
+        ]
+        #expect(admitted == [true, false, true])
     }
 
     private func event(kind: String = "group_profile", outcome: String) -> MarmotEventFfi {

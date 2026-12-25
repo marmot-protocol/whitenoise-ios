@@ -15,33 +15,6 @@ nonisolated struct AccountSetupSubscription: Sendable {
     let next: @Sendable () async throws -> OnboardingSnapshotFfi?
 }
 
-// UniFFI 0.29 cannot cancel the Rust subscription's indefinite next() wait.
-// Poll finite local reads until the bindings expose a cancellable subscription.
-actor AccountSetupSnapshotPoller {
-    private var revision: UInt64
-    private var ready: Bool
-    private let read: @Sendable () async throws -> OnboardingSnapshotFfi?
-
-    init(snapshot: OnboardingSnapshotFfi, read: @escaping @Sendable () async throws -> OnboardingSnapshotFfi?) {
-        revision = snapshot.revision
-        ready = snapshot.ready && !snapshot.cancellationPending
-        self.read = read
-    }
-
-    func next() async throws -> OnboardingSnapshotFfi? {
-        while !ready {
-            try await Task.sleep(for: .milliseconds(250))
-            guard let snapshot = try await read() else { return nil }
-            try Task.checkCancellation()
-            guard snapshot.revision > revision else { continue }
-            revision = snapshot.revision
-            ready = snapshot.ready && !snapshot.cancellationPending
-            return snapshot
-        }
-        return nil
-    }
-}
-
 nonisolated protocol AccountSetupClient: Sendable {
     func subscribe() async throws -> AccountSetupSubscription
     func perform(_ command: AccountSetupCommand) async throws -> OnboardingSnapshotFfi?
@@ -52,13 +25,8 @@ nonisolated struct MarmotAccountSetupClient: AccountSetupClient {
     let accountID: String
 
     func subscribe() async throws -> AccountSetupSubscription {
-        guard let snapshot = try await client.onboardingSnapshot(accountID: accountID) else {
-            throw MarmotKitError.OnboardingActionUnavailable
-        }
-        let poller = AccountSetupSnapshotPoller(snapshot: snapshot) { [client, accountID] in
-            try await client.onboardingSnapshot(accountID: accountID)
-        }
-        return AccountSetupSubscription(snapshot: snapshot, next: { try await poller.next() })
+        let updates = try await client.subscribeOnboarding(accountID: accountID)
+        return AccountSetupSubscription(snapshot: updates.snapshot(), next: { try await updates.nextCancellable() })
     }
 
     func perform(_ command: AccountSetupCommand) async throws -> OnboardingSnapshotFfi? {
@@ -212,11 +180,13 @@ final class AccountSetupModel {
                 self.isConnected = true
                 self.failure = nil
                 self.send(self.snapshot.cancellationPending ? .cancel : .run)
-                while let update = try await subscription.next() {
+                while !self.isDurablyReady, let update = try await subscription.next() {
                     guard self.session == id, !Task.isCancelled else { return }
                     self.apply(update)
                     self.advanceOptionalSteps()
                 }
+                // MDK ends the updates before a cancellation returns.
+                await self.operation?.value
                 guard self.session == id, !Task.isCancelled, !self.cancelled,
                       !self.snapshot.ready || self.snapshot.cancellationPending else { return }
                 self.isConnected = false

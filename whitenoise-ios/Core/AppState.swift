@@ -289,14 +289,8 @@ final class AppState {
         }
     }
 
-    /// Per-account unread totals (account-switcher badges). Owned by
-    /// `AccountUnreadStore`; this read-only forwarder keeps the
-    /// `appState.accountUnreadSummariesByAccountId` call sites and SwiftUI
-    /// observation of the badges unchanged.
+    /// Per-account unread totals (account-switcher badges).
     @ObservationIgnored let accountUnreadStore = AccountUnreadStore()
-    var accountUnreadSummariesByAccountId: [String: AccountUnreadFfi] {
-        accountUnreadStore.byAccountId
-    }
 
     /// Account/group-scoped composer drafts. Marmot owns encrypted persistence;
     /// this store keeps the shared in-memory summary and pending-write projection.
@@ -527,14 +521,14 @@ final class AppState {
     func observeRuntimeEvents() async {
         guard let generation = runtimeEventsGeneration, let client else { return }
         let events = SubscriptionDriver.events(client.subscribeEvents())
-        // A rewind restore can fail while accounts open, before this subscription
+        // A chat can fail to load while accounts open, before this subscription
         // exists, and events don't replay; MDK's quarantine list still has it.
         // Read it in this task (the stream buffers meanwhile), so the reads stop
         // with the runtime instead of overlapping its storage closure.
         for account in accounts where !account.signedOut {
             guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
             guard let groups = try? await client.quarantinedGroups(accountRef: account.accountIdHex) else { continue }
-            for event in GroupChangeNotice.rewindRestoreEvents(account: account, quarantined: groups) {
+            for event in GroupChangeNotice.setAsideEvents(account: account, quarantined: groups) {
                 handleRuntimeEvent(event, generation: generation)
             }
         }
@@ -546,6 +540,16 @@ final class AppState {
             guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
             handleRuntimeEvent(event, generation: generation)
         }
+    }
+
+    /// Points the user to a chat that needs a repair. MDK also sets aside chats
+    /// the user deleted, which leave nothing to open.
+    func announceChatToRepair(accountID: String, groupID: String, generation: Int) async {
+        guard let client = try? currentMarmotClient(),
+              let row = try? await client.chatListRow(accountRef: accountID, groupIdHex: groupID),
+              runtimeEventsGeneration == generation else { return }
+        toastState.enqueue(GroupChangeNotice.repairToast(chatName: ContentSanitizer.groupName(row.groupName)),
+                           accountID: accountID)
     }
 
     /// A change MDK gave up while no subscription was listening (before
@@ -604,11 +608,22 @@ final class AppState {
     @ObservationIgnored lazy var emojiSetLibrary = EmojiSetLibrary(
         scopeProvider: { [weak self] in
             guard let self, let account = self.activeAccountRef else { return nil }
-            return EmojiSetScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
+            return LibraryScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
         },
         calls: .live { [weak self] in
             guard let self else { throw CancellationError() }
             return try self.currentMarmotClient()
+        }
+    )
+    /// The active account's sticker images, shared by every chat.
+    @ObservationIgnored lazy var stickerAssets = StickerAssetStore(
+        scopeProvider: { [weak self] in
+            guard let self, let account = self.activeAccountRef else { return nil }
+            return LibraryScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
+        },
+        fetch: { [weak self] accountRef, ref in
+            guard let self else { throw CancellationError() }
+            return try await self.currentMarmotClient().fetchStickerAsset(accountRef: accountRef, stickerRef: ref)
         }
     )
     /// Visible attachment collections subscribe independently to off-window changes.
@@ -625,7 +640,14 @@ final class AppState {
 
     func handleRuntimeEvent(_ event: MarmotEventFfi, generation: Int) {
         guard runtimeEventsGeneration == generation else { return }
-        if case .projectionUpdated(let update) = event { attachmentProjectionUpdates.send(update) }
+        if case .projectionUpdated(let update) = event {
+            attachmentProjectionUpdates.send(update)
+            if update.update.changes.contains(where: {
+                if case .upsert(.messageDeleted, _) = $0 { true } else { false }
+            }) {
+                retentionSweeper.reschedule()
+            }
+        }
         pollVotesInvalidation.observe(event)
         if case .projectionUpdated(let update) = event,
            activeAccount?.accountIdHex == update.accountIdHex,
@@ -642,23 +664,13 @@ final class AppState {
                 groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
             retentionSweeper.reschedule()
-            // Proactively copy host-local mute/notify preferences to a ReInit
-            // successor even when the chat is closed so background/NSE wakes
-            // inherit the mute state before the first successor push arrives.
             if let client = try? currentMarmotClient() {
                 Task {
-                    guard let record = (try? await client.groupDetails(
-                        accountRef: accountLabel, groupIdHex: groupID
-                    ))?.group else { return }
-                    if record.groupIdHex != groupID {
-                        ChatMuteStore.migrateGroup(
-                            accountIdHex: accountID, from: groupID, to: record.groupIdHex
-                        )
-                    } else if record.reinitialized, let successorID = record.successorGroupIdHex {
-                        ChatMuteStore.copyGroup(
-                            accountIdHex: accountID, from: groupID, to: successorID
-                        )
-                    }
+                    await ChatMuteStore.followReplacement(
+                        accountIdHex: accountID, groupIdHex: groupID,
+                        listRow: { try await client.chatListRow(accountRef: accountLabel, groupIdHex: groupID) },
+                        group: { try await client.groupDetails(accountRef: accountLabel, groupIdHex: groupID).group }
+                    )
                 }
             }
         }
@@ -673,6 +685,11 @@ final class AppState {
                visibleChat?.groupIdHex == groupID {
                 groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
+        }
+        // The open chat offers the repair in its recovery area.
+        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined) = event,
+           activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
+            groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
         }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
@@ -693,7 +710,7 @@ final class AppState {
             noticeAccountID = accountID
         case .groupEvent(let accountID, _, _, .queuedIntentRefused),
              .groupEvent(let accountID, _, _, .groupChangeNotDelivered),
-             .groupEvent(let accountID, _, _, .groupHydrationQuarantined(.rewindRestoreFailed)):
+             .groupEvent(let accountID, _, _, .groupHydrationQuarantined):
             noticeAccountID = accountID
         default:
             return
@@ -702,6 +719,11 @@ final class AppState {
               accounts.contains(where: { $0.accountIdHex == noticeAccountID && !$0.signedOut }),
               let notice = GroupChangeNotice.toast(for: event),
               refusedIntentAnnouncements.admit(event) else { return }
+        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined(let reason)) = event,
+           QuarantinedGroupPresentation.reason(reason).allowsRetry {
+            Task { await announceChatToRepair(accountID: accountID, groupID: groupID, generation: generation) }
+            return
+        }
         // MDK keeps a given-up change until the user has seen it.
         guard case .groupEvent(let accountID, _, let groupID, .groupChangeNotDelivered(let commitID, _, _)) = event
         else {
@@ -787,14 +809,14 @@ final class AppState {
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
-        retentionSweepSleep: @escaping MessageRetentionSweeper.Sleep = MessageRetentionSweeper.taskSleep,
+        retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) {
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
         self.nativePushRestoreOperations = nativePushRestoreOperations
-        self.retentionSweeper = MessageRetentionSweeper(sleep: retentionSweepSleep)
+        self.retentionSweeper = retentionSweeper ?? MessageRetentionSweeper()
         self.notificationCoordinator = NotificationCoordinator(
             catchUpCalls: notificationCatchUpCalls,
             mentionNameRead: notificationMentionNameRead
@@ -832,6 +854,7 @@ final class AppState {
             ?? Self.defaultReactions
         self.customizedQuickReactions = QuickReactionPreferences.load(from: preferenceDefaults)
         self.profileStore.appState = self
+        self.accountStore.activeAccountDidChange = { [weak self] in self?.stickerAssets.clear() }
         self.runtimeLifecycle.configure(appState: self)
         self.conversationDraftStore.configure(persistence: self)
         self.appReviewDemo.configure(appState: self, defaults: accountDefaults)
@@ -950,7 +973,7 @@ final class AppState {
     /// restart the sweep loop once a `.ready` runtime is back online.
     @MainActor
     func startRetentionSweeps() {
-        guard !blocksAccountWork else { return }
+        guard !blocksAccountWork, !isSigningOut else { return }
         retentionSweeper.start(appState: self)
     }
 
@@ -1261,6 +1284,8 @@ final class AppState {
             }
         }
         if destructive {
+            // A pass still running could write to the media cache after it is cleared.
+            await retentionSweeper.cancel()
             conversationDraftStore.removeDrafts(accountRef: removedRef)
             await conversationDraftStore.flush()
             MessageHideStore.clearAll(accountRef: removedRef)
@@ -1358,6 +1383,7 @@ final class AppState {
         finishAccountExit()
         if activeAccountRef != nil {
             scheduleNativePushRegistrationIfEnabled()
+            if destructive, !routesAway { startRetentionSweeps() }
         }
         return localCleanupFailures
     }
@@ -1781,7 +1807,8 @@ final class AppState {
     /// points in `RuntimeLifecycle` (`setAppSceneActive`,
     /// `startRuntimeSuspension`); the drain-and-await happens later in
     /// `cancelForegroundMaintenance`.
-    func cancelNativePushRegistrationTaskSync() {
+    @discardableResult
+    func cancelNativePushRegistrationTaskSync() -> Bool {
         notificationCoordinator.cancelNativePushRegistrationTaskWithoutAwaiting()
     }
 
@@ -2871,6 +2898,10 @@ extension AppState: NotificationCoordinatorHost {
 
     var isRuntimeSuspendingForNotificationCoordinator: Bool { isRuntimeSuspending }
     var isSigningOutForNotificationCoordinator: Bool { isSigningOut }
+
+    func foregroundWorkWasTurnedAway() {
+        if !isAppSceneActive { runtimeLifecycle.oweForegroundMaintenance() }
+    }
 }
 
 nonisolated enum GroupEventPresentationPolicy {

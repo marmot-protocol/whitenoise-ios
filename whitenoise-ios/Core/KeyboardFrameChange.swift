@@ -41,14 +41,6 @@ enum KeyboardFrameChange {
         return frame.minY < screenBounds.maxY && frame.maxY > screenBounds.minY
     }
 
-    static func bottomGap(from notification: Notification) -> CGFloat {
-        isVisible(from: notification) ? BottomInputChromeLayout.keyboardInset : 0
-    }
-
-    static func shouldUpdateBottomGap(current: CGFloat, next: CGFloat) -> Bool {
-        abs(current - next) > 0.5
-    }
-
     static func shouldUpdateVisibility(current: Bool, next: Bool) -> Bool {
         current != next
     }

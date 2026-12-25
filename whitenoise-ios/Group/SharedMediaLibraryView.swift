@@ -475,7 +475,7 @@ struct SharedMediaLibraryView: View {
                 onLoadMedia: mediaLoader,
                 forwardingContext: MediaForwardingContext(
                     viewModel: conversation,
-                    destinationProvider: { try await conversation.forwardDestinations() }
+                    destinationProvider: { try await conversation.forwarding.destinations() }
                 ),
                 onGoToMessage: { jumpToMessage($0) },
                 onDismiss: { self.gallery = nil }

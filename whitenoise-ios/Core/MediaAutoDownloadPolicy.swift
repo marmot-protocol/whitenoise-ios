@@ -201,7 +201,6 @@ final class MediaAutoDownloadStore {
 
     var isLockdownModeEnabled: Bool { lockdownMode.isEnabled }
     var isRestrictedByLockdownMode: Bool { lockdownMode.attachmentScope == .off }
-    var lockdownAvatarScope: MediaAutoLoadScope { lockdownMode.avatarScope }
     var lockdownAttachmentScope: MediaAutoLoadScope { lockdownMode.attachmentScope }
     var needsMDKTrustedSendersSync: Bool {
         lockdownMode.avatarScope == .contacts
@@ -286,7 +285,7 @@ final class MediaAutoDownloadStore {
 
     func apply(_ reading: MediaConnectivityState.Reading) {
         switch connectivity.apply(reading) {
-        case .stale:
+        case .stale, .unchanged:
             return
         case .applied:
             break
@@ -590,6 +589,7 @@ nonisolated struct MediaConnectivityState: Equatable {
 
     enum Outcome: Equatable {
         case stale
+        case unchanged
         case applied
         case restored
     }
@@ -607,6 +607,9 @@ nonisolated struct MediaConnectivityState: Equatable {
         let previous = latest
         if let previous, reading.generation <= previous.generation { return .stale }
         latest = reading
+        if let previous, previous.satisfied == reading.satisfied, previous.networks == reading.networks {
+            return .unchanged
+        }
         return reading.satisfied && previous?.satisfied == false ? .restored : .applied
     }
 }

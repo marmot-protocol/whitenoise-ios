@@ -599,9 +599,9 @@ final class AccountAttachmentLibraryModel {
         ownsLoadState = false
         isLoading = false
         inFlightQuery = nil
+        guard !Task.isCancelled else { return }
         if let pendingNowSeconds = pendingVersionRefreshNowSeconds {
             pendingVersionRefreshNowSeconds = nil
-            guard !Task.isCancelled else { return }
             await refreshVersion(
                 scope: newScope,
                 ownerScope: ownerScope,
@@ -709,6 +709,7 @@ final class AccountAttachmentLibraryModel {
                 pageLimit,
                 cursor
             )
+            try Task.checkCancellation()
             _ = try clientProvider()
             guard generation == requestGeneration, scope == activeScope, inFlightQuery == query else {
                 throw CancellationError()

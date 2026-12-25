@@ -17,6 +17,27 @@ struct ChatListSelectionTests {
         #expect(ChatListSelection.bulkMuteMutes(mutedFlags: []) == true)
     }
 
+    /// A notification tap can switch profiles while a bulk action is running.
+    /// Both profiles may be in the same chats, so it must not carry on there.
+    @MainActor
+    @Test func aBulkActionStopsWhenTheProfileChanges() async {
+        var isCurrent = true
+        var acted: [String] = []
+        let unfinished = await ChatListSelection.runInTurn(["a", "b", "c"], isCurrent: { isCurrent }) { id in
+            acted.append(id)
+            isCurrent = false
+            return true
+        }
+        #expect(acted == ["a"])
+        #expect(unfinished == ["b", "c"])
+    }
+
+    @MainActor
+    @Test func aBulkActionReportsOnlyTheChatsThatFailed() async {
+        let unfinished = await ChatListSelection.runInTurn(["a", "b", "c"], isCurrent: { true }) { $0 != "b" }
+        #expect(unfinished == ["b"])
+    }
+
     @Test func toggleAndReconcile() {
         var selected: Set<String> = []
         selected = ChatListSelection.toggling(selected, id: "a")

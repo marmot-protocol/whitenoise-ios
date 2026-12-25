@@ -56,68 +56,30 @@ struct MarkdownTokenThreadingTests {
         #expect(converted.retentionExpiresAt == 301)
     }
 
-    /// Regression: confirmSent rebuilt the timeline record through the
-    /// token-less compatibility init, so a sent bubble rendered markdown
-    /// optimistically and snapped back to plain text on send confirmation.
-    @Test func confirmSentKeepsContentTokensOnTheTimelineRecord() throws {
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: testGroup()
-        )
-        let pending = AppMessageRecordFfi(
-            messageIdHex: "",
-            direction: "sent",
-            groupIdHex: "aa",
-            sender: "11",
-            plaintext: "**hi**",
-            contentTokens: tokens,
-            kind: MessageSemantics.kindChat,
-            tags: [],
-            recordedAt: 10,
-            receivedAt: 10
-        )
-
-        viewModel.applyPendingOutgoingMessage(tempId: "pending-1", record: pending)
-        viewModel.confirmSent(tempId: "pending-1", record: pending, messageId: "01")
-
-        let confirmed = viewModel.timeline.compactMap { item -> AppMessageRecordFfi? in
-            guard case .message(let record, _) = item.kind else { return nil }
-            return record
-        }
-        #expect(confirmed.count == 1)
-        #expect(confirmed.first?.contentTokens == tokens)
-    }
-
     @Test func durableTimelineUpsertPublishesPinnedRetentionMetadata() throws {
         let viewModel = ConversationViewModel(
             appState: AppState.test(),
             group: testGroup()
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [retentionTimelineRecord(
-                    sourceEpoch: nil,
-                    retentionSeconds: nil,
-                    retentionExpiresAt: nil
-                )],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [retentionTimelineRecord(
+                sourceEpoch: nil,
+                retentionSeconds: nil,
+                retentionExpiresAt: nil
+            )],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [retentionTimelineRecord(
-                    sourceEpoch: 7,
-                    retentionSeconds: 300,
-                    retentionExpiresAt: 600
-                )],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [retentionTimelineRecord(
+                sourceEpoch: 7,
+                retentionSeconds: 300,
+                retentionExpiresAt: 600
+            )],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         let displayed = try #require(viewModel.timeline.first)
         guard case .message(let record, _) = displayed.kind else {
@@ -159,10 +121,7 @@ struct MarkdownTokenThreadingTests {
             invalidationStatus: nil
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
 
         let item = try #require(viewModel.timeline.first)
         let blocks = try #require(viewModel.markdownDisplayBlocks(for: item))
@@ -200,28 +159,6 @@ struct MarkdownTokenThreadingTests {
             welcomerAccountIdHex: nil,
             viaWelcomeMessageIdHex: nil
         )
-    }
-
-    @Test func liveReceiveConversionKeepsContentTokens() {
-        let received = RuntimeMessageReceivedFfi(
-            accountIdHex: "22",
-            accountLabel: "label",
-            message: ReceivedMessageFfi(
-                messageIdHex: "02",
-                groupIdHex: "aa",
-                sender: "11",
-                senderDisplayName: nil,
-                plaintext: "**hi**",
-                contentTokens: tokens,
-                kind: MessageSemantics.kindChat,
-                tags: [],
-                recordedAt: 5
-            )
-        )
-
-        let converted = ConversationViewModel.receivedToRecord(received, now: 9)
-        #expect(converted.contentTokens == tokens)
-        #expect(converted.recordedAt == 5)
     }
 
     private func retentionTimelineRecord(

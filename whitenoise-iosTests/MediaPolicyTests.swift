@@ -244,6 +244,32 @@ struct MediaConnectivityStateTests {
         #expect(state.apply(reading(5, satisfied: true)) == .restored)
     }
 
+    @MainActor
+    @Test func aReadingThatChangesNothingLeavesTheDownloadPolicyAlone() throws {
+        let suite = "MediaConnectivityStateTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var changes = 0
+        let store = MediaAutoDownloadStore(defaults: defaults, onPolicyChange: { changes += 1 })
+        // Above anything the real network monitor counts to.
+        store.apply(reading(.max - 2, satisfied: true))
+        store.apply(reading(.max - 1, satisfied: true))
+        #expect(changes == 1)
+        store.apply(reading(.max, satisfied: true, networks: [.mobile]))
+        #expect(changes == 2)
+    }
+
+    @Test func aReadingThatChangesNothingIsOnlyRemembered() {
+        var state = MediaConnectivityState()
+        #expect(state.apply(reading(1, satisfied: true)) == .applied)
+        #expect(state.apply(reading(3, satisfied: true)) == .unchanged)
+        // Older than the reading that changed nothing.
+        #expect(state.apply(reading(2, satisfied: false)) == .stale)
+        #expect(state.apply(reading(4, satisfied: true, networks: [.mobile])) == .applied)
+        #expect(state.apply(reading(5, satisfied: false)) == .applied)
+        #expect(state.apply(reading(6, satisfied: true, networks: [.mobile])) == .restored)
+    }
+
     @Test func unsatisfiedPathClearsActiveNetworks() {
         var state = MediaConnectivityState()
         _ = state.apply(reading(1, satisfied: true, networks: [.wifi]))

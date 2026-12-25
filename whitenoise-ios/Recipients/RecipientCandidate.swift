@@ -56,8 +56,7 @@ nonisolated struct RecipientGroupSnapshot: Equatable {
     /// would make every unnamed two-person chat look like a named group.
     let sanitizedName: String?
     let title: String
-    let avatarUrl: String?
-    let imageHashHex: String?
+    let avatar: ChatAvatar
     let isArchived: Bool
     let isSelfMember: Bool
     let pendingConfirmation: Bool
@@ -69,47 +68,24 @@ nonisolated struct RecipientGroupSnapshot: Equatable {
     /// Group admins, for "can I add someone to this group" projections.
     let adminIdsHex: [String]
 
-    init(row: ChatListRowFfi, details: GroupDetailsFfi?) {
-        self.init(
-            row: row,
-            memberIdsHex: details?.members.map(GroupMemberDetailsPresentation.profileAccountIdHex) ?? [],
-            adminIdsHex: details?.group.admins ?? [],
-            groupName: details?.group.name,
-            avatarUrl: details?.group.avatarUrl,
-            imageHashHex: details?.group.imageHashHex,
-            welcomerIdHex: details?.group.welcomerAccountIdHex,
-            pendingConfirmation: row.pendingConfirmation || details?.group.pendingConfirmation == true
-        )
-    }
-
-    init(
-        row: ChatListRowFfi,
-        memberIdsHex: [String],
-        adminIdsHex: [String] = [],
-        groupName: String? = nil,
-        avatarUrl: String? = nil,
-        imageHashHex: String? = nil,
-        welcomerIdHex: String? = nil,
-        pendingConfirmation: Bool? = nil
-    ) {
-        let isPending = pendingConfirmation ?? row.pendingConfirmation
+    init(_ prepared: PresentedChatRowFfi, memberIdsHex: [String], adminIdsHex: [String] = []) {
+        let row = prepared.row
         self.init(
             groupIdHex: row.groupIdHex,
-            sanitizedName: ContentSanitizer.groupName(groupName ?? row.groupName),
+            sanitizedName: ContentSanitizer.groupName(row.groupName),
             title: ContentSanitizer.groupName(row.groupName)
                 ?? ContentSanitizer.groupName(row.title)
                 ?? IdentityFormatter.short(row.groupIdHex),
-            avatarUrl: avatarUrl ?? row.avatarUrl,
-            imageHashHex: imageHashHex ?? row.avatar?.imageHashHex,
+            avatar: ChatAvatar(prepared),
             isArchived: row.archived,
             isSelfMember: GroupManagementPresentation.isActiveChatListMember(row.selfMembership),
             conversationKind: row.conversationKind,
             lastActivityAt: row.lastMessage?.timelineAt ?? row.updatedAt,
             memberIdsHex: memberIdsHex,
             lastSenderIdHex: row.lastMessage?.sender,
-            welcomerIdHex: welcomerIdHex,
+            welcomerIdHex: nil,
             adminIdsHex: adminIdsHex,
-            pendingConfirmation: isPending
+            pendingConfirmation: row.pendingConfirmation
         )
     }
 
@@ -117,8 +93,7 @@ nonisolated struct RecipientGroupSnapshot: Equatable {
         groupIdHex: String,
         sanitizedName: String?,
         title: String,
-        avatarUrl: String?,
-        imageHashHex: String? = nil,
+        avatar: ChatAvatar? = nil,
         isArchived: Bool = false,
         isSelfMember: Bool,
         conversationKind: ChatConversationKindFfi = .unknown,
@@ -132,8 +107,7 @@ nonisolated struct RecipientGroupSnapshot: Equatable {
         self.groupIdHex = groupIdHex
         self.sanitizedName = sanitizedName
         self.title = title
-        self.avatarUrl = pendingConfirmation ? nil : avatarUrl
-        self.imageHashHex = pendingConfirmation ? nil : imageHashHex
+        self.avatar = avatar ?? ChatAvatar(groupIdHex: groupIdHex, seed: groupIdHex)
         self.isArchived = isArchived
         self.isSelfMember = isSelfMember
         self.pendingConfirmation = pendingConfirmation
@@ -166,8 +140,7 @@ nonisolated struct RecipientGroupSnapshot: Equatable {
 nonisolated struct ConversationChoice: Equatable, Identifiable {
     let groupIdHex: String
     let name: String?
-    let avatarUrl: String?
-    let imageHashHex: String?
+    let avatar: ChatAvatar
     let isArchived: Bool
     let lastActivityAt: UInt64
     var pendingConfirmation: Bool = false
@@ -206,8 +179,7 @@ nonisolated enum ConversationChoiceProjection {
                 ConversationChoice(
                     groupIdHex: snapshot.groupIdHex,
                     name: snapshot.sanitizedName,
-                    avatarUrl: snapshot.avatarUrl,
-                    imageHashHex: snapshot.imageHashHex,
+                    avatar: snapshot.avatar,
                     isArchived: snapshot.isArchived,
                     lastActivityAt: snapshot.lastActivityAt,
                     pendingConfirmation: snapshot.pendingConfirmation
@@ -219,32 +191,6 @@ nonisolated enum ConversationChoiceProjection {
                 }
                 return $0.groupIdHex < $1.groupIdHex
             }
-    }
-}
-
-nonisolated enum DirectChatReuseLookup {
-    static func shouldInspect(
-        conversationKind: ChatConversationKindFfi,
-        selfMembership: SelfMembershipFfi
-    ) -> Bool {
-        GroupManagementPresentation.isActiveChatListMember(selfMembership)
-            && conversationKind != .group
-    }
-
-    static func existingGroupId(
-        in snapshots: [RecipientGroupSnapshot],
-        targetAccountIdHex: String,
-        myAccountIdHex: String
-    ) -> String? {
-        snapshots
-            .filter {
-                $0.isDirectChat(
-                    withMember: targetAccountIdHex,
-                    myAccountIdHex: myAccountIdHex
-                )
-            }
-            .max { $0.lastActivityAt < $1.lastActivityAt }?
-            .groupIdHex
     }
 }
 

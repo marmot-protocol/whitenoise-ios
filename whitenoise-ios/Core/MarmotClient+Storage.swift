@@ -38,6 +38,12 @@ extension MarmotClient {
         try await marmot.setAttachmentKeepMedia(accountRef: accountRef, keep: keep)
     }
 
+    /// Attachments whose stored copy is gone, as MDK recorded them after `cursor`.
+    /// The record outlives the app, so a deletion that came with a push is in it.
+    func attachmentRemovals(accountRef: String, cursor: String?) async throws -> AttachmentBodyRemovalPageFfi {
+        try await marmot.attachmentRemovals(accountRef: accountRef, cursor: cursor, limit: 256)
+    }
+
     /// One listing entry goes through the same Remove as a message's Downloads.
     /// Returns false when the attachment no longer reads locally.
     func removeRetainedAttachment(accountRef: String, groupIdHex: String,
