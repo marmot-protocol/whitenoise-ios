@@ -244,6 +244,21 @@ struct MediaConnectivityStateTests {
         #expect(state.apply(reading(5, satisfied: true)) == .restored)
     }
 
+    @MainActor
+    @Test func aReadingThatChangesNothingLeavesTheDownloadPolicyAlone() throws {
+        let suite = "MediaConnectivityStateTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var changes = 0
+        let store = MediaAutoDownloadStore(defaults: defaults, onPolicyChange: { changes += 1 })
+        // Above anything the real network monitor counts to.
+        store.apply(reading(.max - 2, satisfied: true))
+        store.apply(reading(.max - 1, satisfied: true))
+        #expect(changes == 1)
+        store.apply(reading(.max, satisfied: true, networks: [.mobile]))
+        #expect(changes == 2)
+    }
+
     @Test func aReadingThatChangesNothingIsOnlyRemembered() {
         var state = MediaConnectivityState()
         #expect(state.apply(reading(1, satisfied: true)) == .applied)

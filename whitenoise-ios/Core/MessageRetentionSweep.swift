@@ -228,10 +228,7 @@ final class MessageRetentionSweeper {
                 canUseRuntimeForLocalForegroundWork: appState.canUseRuntimeForLocalForegroundWork
               ),
               let client = try? appState.currentMarmotClient()
-        else {
-            appState?.oweForegroundMaintenance()
-            return MessageRetentionSweepPolicy.sweepIntervalNanoseconds
-        }
+        else { return MessageRetentionSweepPolicy.sweepIntervalNanoseconds }
         let accountRefs = MessageRetentionSweepPolicy.sweepAccountRefs(from: appState.accounts)
         guard !accountRefs.isEmpty else { return MessageRetentionSweepPolicy.idlePollIntervalNanoseconds }
         let outcome = await MessageRetentionSweep.run(client: client, accountRefs: accountRefs)

@@ -166,8 +166,9 @@ protocol NotificationCoordinatorHost: AnyObject {
     func configureNotifications()
     func present(_ toast: Toast)
     func restorePendingNativePush() async
-    /// The next return to the app runs its foreground maintenance.
-    func oweForegroundMaintenance()
+    /// If it was turned away because the app is inactive, the next return to
+    /// the app makes up for it.
+    func foregroundWorkWasTurnedAway()
 }
 
 /// The Marmot calls behind the coordinator's best-effort catch-ups.
@@ -705,7 +706,7 @@ final class NotificationCoordinator {
             isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator,
             isSigningOut: host.isSigningOutForNotificationCoordinator
         ) else {
-            host.oweForegroundMaintenance()
+            host.foregroundWorkWasTurnedAway()
             return nil
         }
         let previousTask = nativePushRegistrationTask
@@ -752,7 +753,7 @@ final class NotificationCoordinator {
             runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
             isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator
         ) else {
-            host.oweForegroundMaintenance()
+            host.foregroundWorkWasTurnedAway()
             return
         }
 

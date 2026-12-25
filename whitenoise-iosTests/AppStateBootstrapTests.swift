@@ -983,20 +983,25 @@ struct AppStateBootstrapTests {
         await appState.cancelNativePushRegistrationTask()
         catchUps = 0
         let firstSweep = sweeps.requestedDelays.count
-        func interrupt(_ meanwhile: () -> Void = {}) async {
+        func interrupt(_ meanwhile: () async throws -> Void) async throws {
             appState.setAppSceneActive(false)
-            meanwhile()
+            try await meanwhile()
             await appState.startForegroundActivation().value
         }
 
-        await interrupt()
-        for _ in 0..<10 { await Task.yield() }
+        // A sweep that comes due meanwhile is turned away. Its loop tries again.
+        try await interrupt {
+            sweeps.releaseAll()
+            try await eventually { sweeps.requestedDelays.count == firstSweep + 1 && sweeps.sleepingCount == 1 }
+        }
+        // Every return ends with this, after a catch-up would have run.
+        await appState.drainUnreadSummaryRefresh()
         #expect(catchUps == 0)
-        #expect(sweeps.requestedDelays.count == firstSweep)
+        #expect(sweeps.requestedDelays.count == firstSweep + 1)
         #expect(sweeps.sleepingCount == 1)
 
-        await interrupt { appState.scheduleConnectivityCatchUp(connectivityRestored: true) }
-        try await eventually { catchUps > 0 && sweeps.requestedDelays.count > firstSweep }
+        try await interrupt { appState.scheduleConnectivityCatchUp(connectivityRestored: true) }
+        try await eventually { catchUps > 0 && sweeps.requestedDelays.count > firstSweep + 1 }
 
         catchUps = 0
         await appState.startRuntimeSuspension().value
@@ -4225,6 +4230,13 @@ struct AppStateBootstrapTests {
         await appState.startForegroundActivation().value
         // The cancelled registration still asks iOS once; the restored one asks again.
         try await eventually { catchUpAttempts >= 1 && remoteRegisterCalls >= registrationsBeforeInactive + 2 }
+
+        // That one has finished, so another interruption has nothing to make up for.
+        let registrationsAfterReturn = remoteRegisterCalls
+        appState.setAppSceneActive(false)
+        await appState.startForegroundActivation().value
+        await appState.drainUnreadSummaryRefresh()
+        #expect(remoteRegisterCalls == registrationsAfterReturn)
         catchUp.onCatchUp = nil
 
         #expect(appState.isAppSceneActive)

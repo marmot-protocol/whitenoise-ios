@@ -2903,8 +2903,8 @@ extension AppState: NotificationCoordinatorHost {
     var isRuntimeSuspendingForNotificationCoordinator: Bool { isRuntimeSuspending }
     var isSigningOutForNotificationCoordinator: Bool { isSigningOut }
 
-    func oweForegroundMaintenance() {
-        runtimeLifecycle.oweForegroundMaintenance()
+    func foregroundWorkWasTurnedAway() {
+        if !isAppSceneActive { runtimeLifecycle.oweForegroundMaintenance() }
     }
 }
 
