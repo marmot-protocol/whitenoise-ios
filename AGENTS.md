@@ -41,8 +41,9 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
     test suite** (except the automated `automation/marmotkit-rc` bump PR, which runs `Full CI`).
   - **Post-merge `develop`/`master` pushes, PRs targeting `master`, `automation/marmotkit-rc`
     bump PRs, daily schedule, and manual dispatch**: single-lane `Full CI` on 1 `xcode-27` runner
-    (serial: static checks → full simulator test suite; `develop` coalesces concurrent pushes so it
-    never takes more than one runner at a time, while `master` runs to completion).
+    (serial: static checks → full simulator test suite). `develop` and `master` each take one
+    runner at a time: a run that has started finishes, and of the pushes that arrive meanwhile only
+    the newest gets the next run.
 - **Verification workflow (mandatory for agents and developers):**
   1. **While iterating — targeted + dependent tests:** Run `just checks` and use
      `just test-only <Suite...>` to run the test suites for the files you changed *plus* the
