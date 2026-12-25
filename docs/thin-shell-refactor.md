@@ -448,7 +448,8 @@ whole chat or app state. Code moves without changing what it does.
 | The timeline's scroll rules (moved as they were; their state is still in the screen) | `ConversationView` | `TimelineScrolling.swift`, `TimelineScrollState.swift` |
 | Header, scrolling, sheets, message actions, reading aloud and transcripts | `ConversationView` | open |
 | Routing MDK's runtime events | `AppState` | `RuntimeEventRouter` |
-| Profile removal, push defaults, sign-up and recovery | `AppState` | open |
+| Turning notifications on for a new profile | `AppState` | `NotificationDefaults`, `ForegroundFollowups` |
+| Profile removal, sign-up and recovery | `AppState` | open |
 
 ---
 

@@ -203,6 +203,8 @@ final class AppState {
     let signInAttempts: SignInAttemptStore
     let nativePushRestoreIntents: NativePushRestoreIntents
     let pendingNotificationDefaults: PendingNotificationDefaults
+    @ObservationIgnored private let notificationDefaults: NotificationDefaults
+    @ObservationIgnored private let foregroundFollowups: ForegroundFollowups
     @ObservationIgnored private let nativePushRestoreOperations: NativePushRestoreOperations
     var productContextRevision = UUID()
     var productConsentMutationInProgress = false
@@ -663,7 +665,15 @@ final class AppState {
             legacyDefaults: accountDefaults)
         self.signInAttempts = SignInAttemptStore(defaults: accountDefaults)
         self.nativePushRestoreIntents = NativePushRestoreIntents(defaults: accountDefaults)
-        self.pendingNotificationDefaults = PendingNotificationDefaults(defaults: accountDefaults)
+        let pendingNotificationDefaults = PendingNotificationDefaults(defaults: accountDefaults)
+        self.pendingNotificationDefaults = pendingNotificationDefaults
+        let foregroundFollowups = ForegroundFollowups { [runtimeLifecycle] in
+            guard let lease = try? runtimeLifecycle.beginForegroundRuntimeMutation() else { return nil }
+            return { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
+        }
+        self.foregroundFollowups = foregroundFollowups
+        self.notificationDefaults = NotificationDefaults(
+            pending: pendingNotificationDefaults, followups: foregroundFollowups)
         self.diagnosticsConsent = DeviceDiagnosticsConsent()
         let preferenceDefaults = preferenceDefaults ?? .standard
         self.preferenceDefaults = preferenceDefaults
@@ -868,8 +878,7 @@ final class AppState {
         guard let accountRef = activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
-        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
-            await cancelDefaultNotificationFollowup(for: accountRef)
+        return try await notificationDefaults.whileUserChanges(accountRef) {
             guard activeAccountRef == accountRef else { throw CancellationError() }
             let settings = try await notificationCoordinator.setLocalNotificationsEnabled(
                 enabled,
@@ -886,8 +895,7 @@ final class AppState {
         guard let accountRef = activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
-        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
-            await cancelDefaultNotificationFollowup(for: accountRef)
+        return try await notificationDefaults.whileUserChanges(accountRef) {
             guard activeAccountRef == accountRef else { throw CancellationError() }
             // A disable supersedes a pending restore/default before it writes; an enable clears it once it succeeds.
             if !enabled {
@@ -907,7 +915,7 @@ final class AppState {
         }
     }
 
-    private func enableNotificationsByDefault(for accountRef: String) async -> Bool {
+    func enableNotificationsByDefault(for accountRef: String) async -> Bool {
         await notificationCoordinator.enableNotificationsByDefault(for: accountRef, host: self)
     }
 
@@ -1006,7 +1014,7 @@ final class AppState {
             (onError ?? present)(.error(L10n.string("Couldn't sign out")))
             return false
         }
-        await awaitCancelledForegroundMutationFollowups()
+        await foregroundFollowups.cancelAndWait()
         let nativePushWasEnabled = (
             try? await exitingClient
                 .notificationSettings(accountRef: signingOut)
@@ -1286,7 +1294,7 @@ final class AppState {
         defer { finishAccountExit() }
         guard let exitingClient = client else { throw ForegroundRuntimeMutationError.runtimeUnavailable }
         if requiringUnlinked { _ = try await requireUnlinked(wipingRef, using: exitingClient) }
-        await awaitCancelledForegroundMutationFollowups()
+        await foregroundFollowups.cancelAndWait()
         try await wipeAccount(wipingRef, accountIdHex: wipingAccountIdHex, using: exitingClient, routesAway: true)
     }
 
@@ -1805,7 +1813,7 @@ final class AppState {
         let connectivityCatchUp = notificationCoordinator.cancelConnectivityCatchUpWithoutAwaiting()
         notificationCoordinator.cancelNativePushRegistrationTaskWithoutAwaiting()
         retentionSweeper.cancelWithoutAwaiting()
-        let mutationFollowups = cancelForegroundMutationFollowups()
+        let mutationFollowups = foregroundFollowups.cancel()
         return ForegroundMaintenanceTasks(
             notificationSubscription: notificationSubscription,
             connectivityCatchUp: connectivityCatchUp,
@@ -1854,7 +1862,7 @@ final class AppState {
         let unlinked = try await requireUnlinked(account?.label ?? accountRef, using: lease.client)
         // As for the active wipe: a sign-in's notification defaults must not
         // register push again after the wipe clears it.
-        await awaitCancelledForegroundMutationFollowups()
+        await foregroundFollowups.cancelAndWait()
         try await wipeAccount(unlinked.label, accountIdHex: unlinked.accountIdHex, using: lease.client, routesAway: false)
         deviceLinks.retireUnlinkedNotice(unlinked.accountIdHex)
     }
@@ -2577,71 +2585,18 @@ final class AppState {
         scheduleNewIdentityMaintenance(summary)
     }
 
-    @ObservationIgnored private var foregroundMutationFollowupTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var defaultNotificationFollowupIDs: [String: UUID] = [:]
-    @ObservationIgnored private var explicitNotificationMutationCounts: [String: Int] = [:]
-
     private func scheduleNewIdentityMaintenance(_ summary: AccountSummaryFfi) {
-        scheduleForegroundMutationFollowup { [weak self] _ in
-            guard let self else { return }
+        foregroundFollowups.start { [weak self] in
+            guard !Task.isCancelled, let self else { return }
             try? await self.refreshAccounts(refreshUnreadSummaries: false)
             guard !Task.isCancelled else { return }
             self.scheduleAccountUnreadSummaryRefresh()
         }
-        pendingNotificationDefaults.mark(summary.label)
-        scheduleDefaultNotificationsIfNeeded(for: summary.label)
+        notificationDefaults.start(for: summary.label, host: self)
     }
 
     func resumePendingNotificationDefaultsIfNeeded() {
-        guard !blocksAccountWork, !isSigningOut, phase == .ready else { return }
-        for accountRef in pendingNotificationDefaults.accountRefs.sorted() {
-            guard let account = accounts.first(where: { $0.label == accountRef }) else { continue }
-            if account.signedOut {
-                pendingNotificationDefaults.clear(accountRef)
-                continue
-            }
-            scheduleDefaultNotificationsIfNeeded(for: accountRef)
-        }
-    }
-
-    private func scheduleDefaultNotificationsIfNeeded(for accountRef: String) {
-        guard explicitNotificationMutationCounts[accountRef, default: 0] == 0,
-              defaultNotificationFollowupIDs[accountRef] == nil
-        else { return }
-        guard let id = scheduleForegroundMutationFollowup(operation: { [weak self] _ in
-            guard let self else { return }
-            let completed = await self.enableNotificationsByDefault(for: accountRef)
-            if completed {
-                self.pendingNotificationDefaults.clear(accountRef)
-            }
-            guard !Task.isCancelled else { return }
-            self.scheduleNativePushRegistrationIfEnabled()
-        }) else { return }
-        defaultNotificationFollowupIDs[accountRef] = id
-    }
-
-    private func cancelDefaultNotificationFollowup(for accountRef: String) async {
-        guard let id = defaultNotificationFollowupIDs[accountRef],
-              let task = foregroundMutationFollowupTasks[id]
-        else { return }
-        task.cancel()
-        await task.value
-    }
-
-    private func withDefaultNotificationSchedulingSuspended<T>(
-        for accountRef: String,
-        operation: () async throws -> T
-    ) async rethrows -> T {
-        explicitNotificationMutationCounts[accountRef, default: 0] += 1
-        defer {
-            let remaining = (explicitNotificationMutationCounts[accountRef] ?? 1) - 1
-            if remaining > 0 {
-                explicitNotificationMutationCounts[accountRef] = remaining
-            } else {
-                explicitNotificationMutationCounts.removeValue(forKey: accountRef)
-            }
-        }
-        return try await operation()
+        notificationDefaults.resume(host: self)
     }
 
     func prewarmGroupMemberKeyPackages(
@@ -2656,47 +2611,6 @@ final class AppState {
             accountRef: accountRef,
             memberRefs: memberRefs
         )
-    }
-
-    @discardableResult
-    private func scheduleForegroundMutationFollowup(
-        operation: @escaping @MainActor (MarmotClient) async -> Void
-    ) -> UUID? {
-        guard let lease = try? runtimeLifecycle.beginForegroundRuntimeMutation() else { return nil }
-        let id = UUID()
-        let task = Task { @MainActor [self] in
-            if !Task.isCancelled {
-                await operation(lease.client)
-            }
-            finishForegroundMutationFollowup(id: id, lease: lease)
-        }
-        foregroundMutationFollowupTasks[id] = task
-        return id
-    }
-
-    private func finishForegroundMutationFollowup(
-        id: UUID,
-        lease: ForegroundRuntimeMutationLease
-    ) {
-        foregroundMutationFollowupTasks.removeValue(forKey: id)
-        for (accountRef, followupID) in defaultNotificationFollowupIDs where followupID == id {
-            defaultNotificationFollowupIDs.removeValue(forKey: accountRef)
-        }
-        runtimeLifecycle.endForegroundRuntimeMutation(lease)
-    }
-
-    private func cancelForegroundMutationFollowups() -> [Task<Void, Never>] {
-        let tasks = Array(foregroundMutationFollowupTasks.values)
-        tasks.forEach { $0.cancel() }
-        return tasks
-    }
-
-    /// Account exit must not race a new identity's notification defaults: an
-    /// enable that lands while MDK deactivates the account re-registers push.
-    private func awaitCancelledForegroundMutationFollowups() async {
-        for task in cancelForegroundMutationFollowups() {
-            await task.value
-        }
     }
 
     @MainActor
@@ -2753,6 +2667,12 @@ extension AppState: NotificationCoordinatorHost {
 
     func foregroundWorkWasTurnedAway() {
         if !isAppSceneActive { runtimeLifecycle.oweForegroundMaintenance() }
+    }
+}
+
+extension AppState: NotificationDefaultsHost {
+    var canResumeNotificationDefaults: Bool {
+        !blocksAccountWork && !isSigningOut && phase == .ready
     }
 }
 
