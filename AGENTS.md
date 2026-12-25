@@ -178,9 +178,8 @@ A refresh started before a new Sign In must not discard or overwrite its new set
 model when the older read completes. Bind staged reads to their original attempt
 revision, including a failed completion that restores the same model.
 Remove stale setup models when their checkpoints vanish.
-UniFFI 0.29's onboarding `next()` cannot be cancelled. Until the bindings expose
-a close/cancellation API, observe onboarding with cancellable 250 ms polling of
-finite off-main snapshot reads; never drain an indefinite Rust subscription wait.
+Observe onboarding with `OnboardingSubscription.nextCancellable()`. The generated
+`next()` can't be cancelled, so never wait on it.
 Unreadable or exhausted checkpoints stay excluded from normal activation.
 Offer explicit `recoverOnboarding` only after `onboardingRecoveryRequired`; explain
 sign-out, latest-only evidence, and unchanged relay publications. Recovery never
