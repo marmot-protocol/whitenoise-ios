@@ -48,7 +48,7 @@ struct ConversationTimelineProjectionTests {
 
     /// MDK's row for the message `durableRetryFixture` puts on screen.
     private func durableRetryRow(delivered: Bool = false, invalidationStatus: String? = nil) -> TimelineMessageRecordFfi {
-        timelineRecord(
+        var row = timelineRecord(
             messageIdHex: hex("d1"),
             sourceMessageIdHex: delivered ? .some(hex("5c")) : .some(nil),
             direction: "sent",
@@ -58,6 +58,8 @@ struct ConversationTimelineProjectionTests {
             timelineAt: 20,
             invalidationStatus: invalidationStatus
         )
+        row.clientToken = "token"
+        return row
     }
 
     private func status(
@@ -1733,6 +1735,46 @@ struct ConversationTimelineProjectionTests {
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == (delivered ? .sent : .failed))
             #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
             #expect(fixture.appState.activeToast?.title == (delivered ? nil : L10n.string("Send failed")))
+            // An edit then goes out as one of a delivered message.
+            #expect((fixture.viewModel.timelineStore.unsettledClientToken(forMessageId: hex("d1")) == nil) == delivered)
+        }
+    }
+
+    /// MDK can take back a failure. The window then has the row it had before.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aFailureThatMDKTakesBackShowsAgainAsSending() async throws {
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                converge: { _, _, _ in unpublishedRetrySummary() },
+                readRow: { _ in durableRetryRow(invalidationStatus: "local_publish_failed") }
+            )
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
+
+            fixture.viewModel.show(TimelinePageFfi(messages: [fixture.record], hasMoreBefore: true, hasMoreAfter: false))
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
+            #expect(fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
+        }
+    }
+
+    /// The dialog can still be open when the message fails.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aFailedMessageIsNotPushed() async throws {
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                invalidationStatus: "local_publish_failed",
+                converge: { _, _, _ in
+                    Issue.record("a failed message was pushed")
+                    return unpublishedRetrySummary()
+                }
+            )
+
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
+            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
         }
     }
 
@@ -1801,16 +1843,17 @@ struct ConversationTimelineProjectionTests {
                 sent.append(try await ComposerMarmotCalls.live.sendText(
                     appState, account.label, groupIdHex, text, text).messageIdHex)
             }
-            let store = TimelineStore(appState: nil, groupIdHex: groupIdHex)
-            store.applyConversationWindowPage(try await client.timelineMessages(
+            let page = try await client.timelineMessages(
                 accountRef: account.label, query: TimelineMessageQueryFfi(
                     groupIdHex: groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
-                    before: nil, beforeMessageId: nil, after: nil, afterMessageId: nil, limit: 50)))
+                    before: nil, beforeMessageId: nil, after: nil, afterMessageId: nil, limit: 50))
+            let store = TimelineStore(appState: nil, groupIdHex: groupIdHex)
+            store.applyConversationWindowPage(page)
 
             for messageIdHex in sent {
                 let record = try #require(store.durableRecord(messageIdHex: messageIdHex))
                 let row = try await ConversationViewModel.DurableRetryOperations.live.readRow(client, account.label, record)
-                #expect(row?.messageIdHex == messageIdHex)
+                #expect(row != nil && row == page.messages.first { $0.messageIdHex == messageIdHex })
             }
         }
     }

@@ -1765,6 +1765,11 @@ final class ConversationViewModel {
             appState.present(.error(L10n.string("Send failed")))
             return
         }
+        // Nil once the message has left the window, which doesn't end the retry.
+        func isSettled() -> Bool {
+            let status = timelineStore.durableStatus(messageIdHex: messageIdHex)
+            return status == .sent || status == .failed
+        }
         // Relay recovery is otherwise tied to app-foreground activation,
         // and a retry after a network change is exactly when the pool is
         // still down — pump the account workers first, like foregrounding
@@ -1776,13 +1781,14 @@ final class ConversationViewModel {
         // it went out. A publish into a still-reconnecting relay pool THROWS, so
         // each attempt catches and the window keeps retrying past those errors.
         var failure: Toast?
-        for attempt in 0..<6 {
+        for attempt in 0..<6 where !isSettled() {
             if attempt > 0 {
                 do {
                     try await durableRetryOperations.sleep(2_500_000_000)
                 } catch {
                     return
                 }
+                if isSettled() { break }
             }
             var canRetry = true
             do {
@@ -1806,10 +1812,9 @@ final class ConversationViewModel {
             }
             await refreshOwnMessage(messageIdHex, using: client, accountRef: accountRef)
             guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
-            let status = timelineStore.durableStatus(messageIdHex: messageIdHex)
-            if !canRetry || status == .sent || status == .failed { break }
+            if !canRetry { break }
         }
-        // In line with what the bubble shows.
+        // The last attempt's error says more than the message's state does.
         switch timelineStore.durableStatus(messageIdHex: messageIdHex) {
         case .sending:
             appState.present(failure ?? .warning(L10n.string("This message is still sending. Try again in a moment.")))
@@ -1821,7 +1826,7 @@ final class ConversationViewModel {
     }
 
     /// Reads one own message from MDK. The chat's window follows it too, but can
-    /// lag behind a retry or have moved away from the message.
+    /// lag behind a retry.
     private func refreshOwnMessage(_ messageIdHex: String, using client: MarmotClient, accountRef: String) async {
         guard let record = timelineStore.durableRecord(messageIdHex: messageIdHex) else { return }
         let revision = timelineStore.durableRowRevision(messageIdHex: messageIdHex)

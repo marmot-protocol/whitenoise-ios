@@ -2008,36 +2008,23 @@ final class TimelineStore {
         messageById[messageIdHex]
     }
 
-    /// Takes the delivery state from MDK's row for an own message, read outside
-    /// the window's updates.
-    func applyDeliveryState(of record: TimelineMessageRecordFfi) {
-        guard var appRecord = messageById[record.messageIdHex] else { return }
-        appRecord.invalidated = record.invalidationStatus != nil
-        messageById[record.messageIdHex] = appRecord
-        if Self.ownSendAwaitsDelivery(record) {
-            undeliveredOwnMessageIds.insert(record.messageIdHex)
-        } else {
-            undeliveredOwnMessageIds.remove(record.messageIdHex)
-        }
-        setDurableRowStatus(
-            durableRowStatus(for: appRecord, invalidated: appRecord.invalidated), messageIdHex: record.messageIdHex)
+    /// Takes the delivery state from MDK's row for a loaded own message, read
+    /// outside the window's updates.
+    func applyDeliveryState(of row: TimelineMessageRecordFfi) {
+        guard let shown = preparedRecords[row.messageIdHex] else { return }
+        var record = shown
+        record.sourceMessageIdHex = row.sourceMessageIdHex
+        record.recipientConfirmed = row.recipientConfirmed
+        record.invalidationStatus = row.invalidationStatus
+        guard record != shown else { return }
+        preparedRecords[row.messageIdHex] = record
+        rebuildProjectedState(projectionChanged: applyTimelineRecord(record), appendedID: nil)
     }
 
     func durableStatus(messageIdHex: String) -> MessageStatus? { messageStatusById[messageIdHex] }
 
     /// Changes each time the window applies the own message again.
     func durableRowRevision(messageIdHex: String) -> UInt64? { durableRowProjectionRevisionById[messageIdHex] }
-
-    func setDurableRowStatus(_ status: MessageStatus, messageIdHex: String) {
-        guard messageById[messageIdHex] != nil, messageStatusById[messageIdHex] != status else { return }
-        messageStatusById[messageIdHex] = status
-        if let item = visibleTimelineItem(forMessageId: messageIdHex) {
-            _ = upsertTimelineItem(item)
-        } else if isHidden(messageIdHex) {
-            answeredActivityRows = answeredActivities(in: timeline)
-        }
-        noteProjectionChanged()
-    }
 
     /// The message id of a durable own row that was committed but never
     /// delivered, if `rowId` names one. These retry through group
