@@ -1782,7 +1782,10 @@ struct ConversationTimelineProjectionTests {
 
             #expect(attempts == 1)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
+            let toast = fixture.appState.activeToast
+            #expect(toast?.title == L10n.string("Send failed"))
+            #expect(toast?.message == L10n.string("This conversation needs to be rejoined before you can send messages."))
+            #expect(toast?.style == .error)
         }
     }
 
@@ -1824,8 +1827,9 @@ struct ConversationTimelineProjectionTests {
         }
     }
 
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func exhaustedDurableRetryKeepsNonInvalidatedRowSending() async throws {
+    /// An attempt that times out may have gone through, so it isn't a failure either.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: [false, true])
+    func exhaustedDurableRetryKeepsNonInvalidatedRowSending(timesOut: Bool) async throws {
         var attempts = 0
         var sleeps = 0
         try await withTestClient { client in
@@ -1833,6 +1837,7 @@ struct ConversationTimelineProjectionTests {
                 client: client,
                 converge: { _, _, _ in
                     attempts += 1
+                    if timesOut { throw MarmotKitError.AccountWorkerResponseTimedOut }
                     return unpublishedRetrySummary()
                 },
                 sleep: { _ in sleeps += 1 }
@@ -1843,7 +1848,25 @@ struct ConversationTimelineProjectionTests {
             #expect(attempts == 6)
             #expect(sleeps == 5)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
-            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
+            #expect(fixture.appState.activeToast?.title == L10n.string("This message is still sending. Try again in a moment."))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aRetryThatFailsAfterSwitchingProfilesSaysNothing() async throws {
+        var switchProfile = {}
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                invalidationStatus: "local_publish_failed",
+                converge: { _, _, _ in unpublishedRetrySummary() },
+                sleep: { _ in switchProfile() }
+            )
+            switchProfile = { fixture.appState.activeAccountRef = "other-account" }
+
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 

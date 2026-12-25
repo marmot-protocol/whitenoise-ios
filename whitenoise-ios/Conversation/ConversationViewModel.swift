@@ -1956,8 +1956,10 @@ final class ConversationViewModel {
                     case .retry:
                         continue
                     case .refreshBeforeRetry:
-                        // The worker may have completed. Pull authoritative
-                        // state before another idempotent convergence attempt.
+                        // The worker may have completed, so this isn't a failure
+                        // to report. Pull authoritative state before another
+                        // idempotent convergence attempt.
+                        lastFailure = nil
                         await durableRetryOperations.refresh(self)
                         guard !Task.isCancelled else { return }
                         if timelineStore.undeliveredDurableMessageId(rowId: rowId) == nil {
@@ -1974,12 +1976,14 @@ final class ConversationViewModel {
             // The subscription may not push the healed row; pull it so the
             // bubble flips without leaving the chat.
             await durableRetryOperations.refresh(self)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
             if timelineStore.undeliveredDurableMessageId(rowId: rowId) != nil {
                 if delivered {
                     // The engine acked the publish but the healed row sits
                     // outside the refreshed tail page — trust the ack.
                     timelineStore.markDurableRowDelivered(messageIdHex: messageIdHex)
+                } else if lastFailure == nil, retryState.status == .sending {
+                    appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
                 } else {
                     appState.present(lastFailure ?? .error(L10n.string("Send failed")))
                 }
@@ -2017,6 +2021,7 @@ final class ConversationViewModel {
                 Haptics.warning()
             case .stillSending:
                 // The group may still publish it, so nothing changed.
+                guard appState.activeAccountRef == accountRef else { return }
                 appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
             case .notFailedSend:
                 // No longer a failed send (it may have been delivered since):

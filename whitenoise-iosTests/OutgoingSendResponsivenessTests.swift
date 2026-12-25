@@ -249,6 +249,18 @@ struct OutgoingSendResponsivenessTests {
         #expect(harness.viewModel.error == nil)
     }
 
+    @Test func anOversizedFirstMessageLeavesAnEmptyChatEmpty() throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let staged = try #require(harness.composer.stage(text: "too long"))
+
+        harness.viewModel.settleSizeRejectedSend(staged, rejection: .text, restoredToComposer: true)
+
+        #expect(harness.rowIDs.isEmpty)
+        #expect(harness.appState.activeToast != nil)
+        #expect(harness.viewModel.error == nil)
+    }
+
     @Test func retryingARejectedSendMintsAFreshClientToken() async throws {
         let harness = SendHarness()
         harness.installWindow([])
