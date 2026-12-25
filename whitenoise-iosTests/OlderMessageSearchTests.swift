@@ -72,13 +72,22 @@ struct OlderMessageSearchTests {
         #expect(chat.shown == 2)
     }
 
-    /// Unblocking someone brings back messages the search has read.
-    @Test func startingOverDropsAReadUnderWay() async {
+    /// Unblocking someone brings back messages the search has read. The screen
+    /// begins the next search when the generation changes.
+    @Test(arguments: [false, true])
+    func startingOverEndsASearchWithoutAResult(readFails: Bool) async {
+        let generation = search.generation
         chat.onRead = { [chat, search] in
             guard chat.reads.count == 2 else { return }
             chat.visible = [7]
             search.startOver()
+            if readFails { throw AttachmentReadError.unavailable }
         }
+
+        await search.run(in: chat.calls, pages: 8)
+        #expect(chat.reads == [8, 6] && chat.jumps.isEmpty)
+        #expect(search.phase == .looking && search.position == nil)
+        #expect(search.generation != generation)
 
         await search.run(in: chat.calls, pages: 8)
         #expect(chat.reads == [8, 6, 8])

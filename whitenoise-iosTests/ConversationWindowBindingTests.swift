@@ -696,12 +696,61 @@ struct ConversationWindowBindingTests {
                 #expect(model.olderSearch.phase == .finished)
                 model.applyBlockedAuthors([hex("ff")])
                 #expect(model.olderSearch.phase == .looking)
+
+                await deleteShownMessagesForMe()
+                await model.jumpToConversationMessage(hex("ff"))
+                try await eventually { emptyState() == .error }
+                // What Retry does.
+                await model.start()
+                try await eventually { emptyState() == .lookingForOlder }
                 await model.prepareForLocalGroupRemoval()
             } catch {
                 await model.prepareForLocalGroupRemoval()
                 throw error
             }
         }
+    }
+}
+
+@MainActor
+struct OlderMessageSearchRestartTests {
+    private let blocked = hex("22")
+    private let model = ConversationViewModel(appState: AppState.test(), group: group(name: "Chat"))
+
+    /// Ten messages of someone blocked, and these.
+    private func install(_ shown: [String]) {
+        let hidden = (0..<10).map { timelineRecord(messageIdHex: hex("a\($0)"), sender: blocked, timelineAt: UInt64($0)) }
+        let others = shown.map { timelineRecord(messageIdHex: hex($0), timelineAt: 50) }
+        model.installConversationWindow(conversationWindowSnapshot(messages: (hidden + others).map { conversationMessage($0) }))
+    }
+
+    /// A search that found nothing doesn't count anymore once the window has
+    /// moved past a message that arrived since.
+    @Test func aShownMessageThatLeavesTheWindowStartsTheSearchOver() async {
+        model.applyBlockedAuthors([blocked])
+        install([])
+        await model.lookForOlderVisibleMessage()
+        #expect(model.olderSearch.phase == .finished)
+
+        install(["bb"])
+        #expect(model.timeline.count == 1 && model.olderSearch.phase == .finished)
+        let generation = model.olderSearch.generation
+        install([])
+        #expect(model.timeline.isEmpty && model.olderSearch.phase == .looking)
+        #expect(model.olderSearch.generation != generation)
+    }
+
+    /// Going on where the search ended saves reading everything again.
+    @Test func aMessageHiddenByTheUserKeepsTheSearchsPlace() async {
+        model.applyBlockedAuthors([blocked])
+        install([])
+        await model.lookForOlderVisibleMessage()
+        install(["bb"])
+
+        model.timelineStore.setHiddenMessageIds([hex("bb")])
+        #expect(model.timeline.isEmpty)
+        install(["bb"])
+        #expect(model.olderSearch.phase == .finished)
     }
 }
 
