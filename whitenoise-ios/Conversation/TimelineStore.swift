@@ -1502,6 +1502,9 @@ final class TimelineStore {
         let mediaTiming = timings.begin()
         let mediaChanged = mediaProjections.rebuild(for: next)
         timings.record(.mediaRebuild, mediaTiming)
+        if markdownChanged, !mediaChanged, next.contains(where: { !mediaProjections.customEmojiCandidates(for: $0).isEmpty }) {
+            editedCustomEmojiRevision &+= 1
+        }
         agentEventProjections.prune(keeping: Set(next.map(\.id)))
         return assignTimeline(next) || markdownChanged || mediaChanged
     }
