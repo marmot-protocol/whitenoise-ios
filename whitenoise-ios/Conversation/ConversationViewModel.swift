@@ -2243,9 +2243,15 @@ final class ConversationViewModel {
         enqueueConversationCommand(.latest)
     }
 
-    func returnConversationToLatest() async {
+    /// Waits until the newest messages are loaded, which takes a while when MDK is busy.
+    /// Returns whether the reader has not chosen another place meanwhile.
+    @discardableResult
+    func returnConversationToLatest() async -> Bool {
         followConversationLatest()
+        guard hasMoreAfter else { return true }
+        let intentRevision = navigationIntentRevision
         await windowCommandTask?.value
+        return navigationIntentRevision == intentRevision
     }
 
     /// A queued window command outlives the cancelled task that awaited it, so a
@@ -2281,7 +2287,7 @@ final class ConversationViewModel {
                 }
             }
             var attemptedRevision: ConversationWindowRevisionFfi?
-            let result = await ConversationCommandRunner.run(isCurrent: {
+            let result = await ConversationCommandRunner.run(command, isCurrent: {
                 guard self.windowSubscription === window, self.appState?.activeAccountRef == account,
                       self.navigationIntentRevision == intentRevision else { return false }
                 if case .page = command, self.isAwaitingPageCompletion { return false }
@@ -2294,6 +2300,7 @@ final class ConversationViewModel {
                 // snapshot() is take-once; only the receiver consumes replacements.
                 for _ in 0..<20 {
                     guard !Task.isCancelled, self.windowSubscription === window,
+                          self.navigationIntentRevision == intentRevision,
                           self.conversationWindow?.revision == revision else { return }
                     do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
                 }

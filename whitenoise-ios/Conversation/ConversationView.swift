@@ -3413,7 +3413,7 @@ struct ConversationView: View {
         // SwiftUI transaction (#44, #161).
         cancelPendingBottomScroll()
         Task {
-            await viewModel?.returnConversationToLatest()
+            guard await viewModel?.returnConversationToLatest() == true else { return }
             scheduleScrollToBottom(proxy: proxy, animated: true, reason: .buttonTap,
                 targetID: viewModel?.timeline.last?.id)
         }
@@ -4011,6 +4011,7 @@ struct ConversationView: View {
         messageNavigationGeneration &+= 1
         messageNavigationTask?.cancel()
         messageNavigationTask = nil
+        viewModel?.supersedePendingConversationNavigation()
         cancelPendingBottomScroll()
         cancelPendingSearchMatchScroll()
         cancelActionFrameMeasurement()
