@@ -947,7 +947,7 @@ struct ConversationDraftStoreBindingTests {
             let secondStaged = try #require(viewModel.stagePreparedSend(text: "second", attachments: [], replyTargetMessageIdHex: nil))
             store.beginQueuedSend(accountRef: account.label, groupIdHex: groupIdHex)
             var secondFailed = false
-            let secondTask = viewModel.enqueueStagedSubmission {
+            let secondTask = viewModel.enqueueStagedSubmission(hasAttachments: false) {
                 do {
                     let revision = try await store.prepareSend(secondDraft, accountRef: account.label, groupIdHex: groupIdHex)
                     _ = await viewModel.submitStagedSend(secondStaged, draftRevision: revision) { accepted in
@@ -1154,6 +1154,38 @@ struct ConversationDraftStoreBindingTests {
             fresh: content("other device edit"),
             intent: .delete(keepsSavedFiles: false)
         ) == .conflict)
+    }
+
+    /// The composer reports that it was cleared a moment after the tap. The
+    /// photo can claim the draft in between.
+    @Test(arguments: [true, false])
+    func aTextSentBesideAPhotoLeavesThePhotosDraftAlone(isTypedBeforeTheClaim: Bool) async throws {
+        try await withOwnChat { client, appState, key in
+            let store = appState.conversationDraftStore
+            let file = MediaDraftAttachment(fileName: "a.jpg", mediaType: "image/jpeg", data: Data("photo".utf8), dim: nil)
+            let photo = ConversationDraftSnapshot(canonicalText: "", replyToMessageIdHex: nil, mediaAttachments: [file])
+            @MainActor func setText(_ text: String) {
+                store.setDraft(
+                    ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: []),
+                    accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            }
+            @MainActor func sendText() {
+                setText("Look")
+                #expect(store.isHeldBySend(accountRef: key.accountRef, groupIdHex: key.groupIdHex))
+                store.discardTypedDuringSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            }
+            store.beginQueuedSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            if isTypedBeforeTheClaim { sendText() }
+            _ = try await store.prepareSend(photo, accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            if !isTypedBeforeTheClaim { sendText() }
+            setText("")
+
+            await store.finishSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex, accepted: false)
+            await store.flush()
+            let draft = try await client.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex).draft
+            #expect(draft?.content == "")
+            #expect(draft?.mediaAttachments.map(\.id) == [file.id])
+        }
     }
 
     @Test func acceptedSendWithFailedPostSendRefreshClearsStaleRevisionForSequentialSends() async throws {

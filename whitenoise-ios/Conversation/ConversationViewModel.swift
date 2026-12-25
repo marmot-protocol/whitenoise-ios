@@ -179,8 +179,8 @@ final class ConversationViewModel {
     /// The send pipeline: reply target, synchronous staging, text/media send
     /// FFI. Hands optimistic rows to `timelineStore`. See `ComposerModel`.
     @ObservationIgnored let composer: ComposerModel
-    /// Tail of this conversation's serialized draft-bound submissions.
-    @ObservationIgnored private var submissionTail: Task<Void, Never>?
+    /// This conversation's draft-bound submissions.
+    @ObservationIgnored private let submissionQueue = OutgoingSendQueue()
 
     /// In-conversation message search: query, ordered matches over the loaded
     /// window, current-match cursor, and the budgeted older-history step.
@@ -1402,9 +1402,7 @@ final class ConversationViewModel {
         composer.canSendMediaAttachments = { [weak self] in self?.canSendMediaAttachments ?? false }
         composer.currentGroupEpoch = { [weak self] in self?.conversationWindow?.header.epoch }
         composer.isOnline = durableRetryOperations.isOnline
-        composer.enqueueSubmission = { [weak self] submission in
-            self?.enqueueStagedSubmission(submission) ?? Task {}
-        }
+        composer.enqueueSubmission = { [submissionQueue] in submissionQueue.enqueue(hasAttachments: $0, $1) }
         // They follow the timeline from its first rows on.
         _ = agents
         mediaDownloader.onVerifiedKind = { [weak self] hash, kind in
@@ -3311,19 +3309,14 @@ final class ConversationViewModel {
         )
     }
 
-    /// Runs the draft-bound half of a staged send behind every submission
-    /// already queued for this conversation. `ConversationDraftStore` admits one
-    /// revision-checked submission at a time, so rapid sends serialize here
-    /// while their bubbles are already on screen.
+    /// Runs the draft-bound half of a staged send in this conversation's order.
+    /// `ConversationDraftStore` admits one revision-checked submission at a time,
+    /// so rapid sends serialize here while their bubbles are already on screen.
     @discardableResult
-    func enqueueStagedSubmission(_ submission: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
-        let predecessor = submissionTail
-        let task = Task { @MainActor in
-            await predecessor?.value
-            await submission()
-        }
-        submissionTail = task
-        return task
+    func enqueueStagedSubmission(
+        hasAttachments: Bool, _ submission: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        submissionQueue.enqueue(hasAttachments: hasAttachments, submission)
     }
 
     func submitStagedSend(
