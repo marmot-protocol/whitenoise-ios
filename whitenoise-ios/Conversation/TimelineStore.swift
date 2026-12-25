@@ -2630,7 +2630,7 @@ final class TimelineStore {
 
     func markFailed(tempId: String) {
         let rowId = "msg:\(tempId)"
-        guard localSendPhases[rowId] == .pending,
+        guard localSendPhases[rowId] == .pending || localSendPhases[rowId] == .completionUnknown,
               let item = transientTimelineItems[rowId],
               case .message(let record, _) = item.kind else { return }
         localSendPhases[rowId] = .failed

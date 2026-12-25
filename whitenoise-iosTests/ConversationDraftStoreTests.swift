@@ -789,6 +789,11 @@ struct ConversationDraftStoreBindingTests {
                 }
                 return try await ComposerMarmotCalls.live.sendDraft(appState, accountRef, revision, attachments, token)
             }
+            var statusIsUnreadable = false
+            calls.localSendStatus = { appState, accountRef, groupIdHex, token in
+                if statusIsUnreadable { throw MarmotKitError.Runtime(details: "database is locked") }
+                return try await ComposerMarmotCalls.live.localSendStatus(appState, accountRef, groupIdHex, token)
+            }
             let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
             let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
             composer.canSendMessages = { true }
@@ -807,6 +812,21 @@ struct ConversationDraftStoreBindingTests {
 
             failDraftSend = false
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
+
+            // The same if MDK couldn't say at first whether it took the send.
+            failDraftSend = true
+            statusIsUnreadable = true
+            let unsettledRevision = try await store.prepareSend(firstDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            let unsettled = try #require(composer.stage(text: "retry this draft"))
+            await composer.submit(unsettled, draftRevision: unsettledRevision) { accepted in
+                await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+            }
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(unsettled.tempId)") == nil)
+            statusIsUnreadable = false
+            await composer.settleUnknownSends()
+            failDraftSend = false
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(unsettled.tempId)"))
             #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
 
             // Newer revision with identical text: after "OK" fails, the user composes and saves

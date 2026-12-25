@@ -2158,6 +2158,7 @@ final class ConversationViewModel {
                             self?.windowCursor = ProjectionSequenceCursor(generation: initial.revision.generation, sequence: initial.revision.sequence)
                             self?.installConversationWindow(initial)
                             if appState.client === client { self?.windowRuntime = .ready(appState.runtimeGeneration) }
+                            Task { [weak self] in await self?.composer.settleUnknownSends() }
                         }
                         while !Task.isCancelled {
                             let next: ConversationWindowSnapshotFfi?

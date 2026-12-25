@@ -451,6 +451,46 @@ struct RuntimeOwnershipTests {
         await appState.startRuntimeSuspension().value
     }
 
+    /// MDK stopped waiting for its worker, which may still take the send. Once
+    /// that runtime is gone, MDK's answer is final.
+    @Test func aSendMDKMayStillTakeIsSettledWhenTheChatReconnectsToANewRuntime() async throws {
+        let appState = try TestRuntimeScope.own(AppState.test(
+            client: TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true),
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        ))
+        await appState.bootstrap()
+        let account = try await appState.createIdentity()
+        let groupID = try await appState.currentMarmotClient().createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Chat", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        let marmot = ComposerMarmotDouble()
+        marmot.sendText = { _, _, _, _ in throw MarmotKitError.AccountWorkerResponseTimedOut }
+        var questions = 0
+        marmot.localSendStatus = { _, _, _ in questions += 1; return nil }
+        let chat = ConversationViewModel(
+            appState: appState, group: group(name: "Chat", id: groupID), composerMarmotCalls: marmot.calls)
+        chat.composer.canSendMessages = { true }
+        func hasFailed() throws -> Bool {
+            let row = try #require(chat.timelineStore.timeline.first)
+            return chat.timelineStore.failedTransientRecord(rowId: row.id) != nil
+        }
+
+        await chat.composer.send("slow")
+        await chat.start()
+        try await eventually { questions == 2 }
+        #expect(try !hasFailed())
+
+        await appState.startRuntimeSuspension().value
+        await appState.startForegroundActivation().value
+        await chat.start()
+        try await eventually { questions == 3 }
+        #expect(try hasFailed())
+
+        await appState.startRuntimeSuspension().value
+    }
+
     @Test func runtimeLeaseRejectsASecondOwnerUntilTheFinalHandleDrops() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("MarmotLeaseTests-\(UUID().uuidString)", isDirectory: true)

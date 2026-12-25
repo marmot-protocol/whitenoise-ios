@@ -746,6 +746,12 @@ final class ConversationDraftStore {
         return claimRevision(selection, key: key)
     }
 
+    /// The revision of the draft MDK holds for the chat, as last read.
+    func savedRevision(accountRef: String, groupIdHex: String) -> MessageDraftRevisionFfi? {
+        selections[ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)]
+            .flatMap { $0.draft == nil ? nil : $0.revision }
+    }
+
     private func canClaimRetry(_ key: ConversationDraftKey) -> Bool {
         !sendingKeys.contains(key)
             && unclaimedSends[key] == nil
