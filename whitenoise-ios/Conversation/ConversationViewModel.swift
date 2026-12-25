@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Observation
 import MarmotKit
@@ -194,18 +193,25 @@ final class ConversationViewModel {
     /// window, current-match cursor, and the budgeted older-history step.
     @ObservationIgnored let search: ConversationSearchModel
 
-    /// Tracks pending kind-1202 answers/controls until settled by an agent item,
-    /// and resolves who answered settled items.
-    let agentInteractions = AgentInteractionStore()
-    @ObservationIgnored private var agentRequestSenderLoadTask: Task<Void, Never>?
-    @ObservationIgnored private var agentStateHydrationTask: Task<Void, Never>?
-    @ObservationIgnored private var agentProjectionCancellable: AnyCancellable?
-    @ObservationIgnored private var agentParticipantsCache: (
-        timelineGeneration: Int,
-        pendingRevision: Int,
-        isTwoPersonChat: Bool,
-        participants: [AgentChatParticipant]
-    )?
+    @ObservationIgnored private(set) lazy var agents = ConversationAgents(
+        appState: appState,
+        timelineStore: timelineStore,
+        chat: .init(
+            groupIdHex: { [weak self] in self?.group.groupIdHex ?? "" },
+            memberCount: { [weak self] in self?.displayMemberCount ?? 0 },
+            displayName: { [weak self] in self?.windowDisplayName(for: $0) ?? L10n.string("Unknown user") }
+        ),
+        calls: agentRequestCalls
+    )
+    @ObservationIgnored private(set) lazy var agentCommands = ConversationAgentCommands(
+        appState: appState,
+        agents: agents,
+        mentions: mentionController,
+        roster: { [weak self] in
+            .init(details: self?.groupMemberDetails ?? [], members: self?.members ?? [],
+                  isResolved: self?.mentionRosterResolution == .resolved)
+        }
+    )
 
     // Timeline surface forwarded from `timelineStore` (observation propagates
     // through these computed reads because `timelineStore` is `@Observable`).
@@ -1240,7 +1246,7 @@ final class ConversationViewModel {
             guard case .message(let record, _) = row.kind, !isDeleted(record.messageIdHex),
                   (record.kind != MessageSemantics.kindPoll || record.sticker != nil),
                   !(appState?.streamingDebugEnabled == true && MessageSemantics.debugStyle(for: record).isUserVisibleBubble == false),
-                  groupSystemDisplayText(for: record) == nil, agentEventDisplay(for: row)?.kind != .operation else { continue }
+                  groupSystemDisplayText(for: record) == nil, timelineStore.agentEventDisplay(for: row)?.kind != .operation else { continue }
             guard !timelineStore.isHidden(record.messageIdHex), !timelineStore.isBlockedAuthor(record.sender) else { continue }
             for (index, attachment) in mediaItems(for: row).enumerated() {
                 guard attachment.isTranscriptGalleryMedia || (row.id == gifRowID && attachment.isGIF && attachment.rejectionKind == nil) else { continue }
@@ -1403,7 +1409,7 @@ final class ConversationViewModel {
             self?.enqueueStagedSubmission(submission) ?? Task {}
         }
         timelineStore.onAgentProjectionUpdated = { [weak self] in
-            self?.reconcileAgentInteractions()
+            self?.agents.reconcileInteractions()
         }
         mediaDownloader.onVerifiedKind = { [weak self] hash, kind in
             self?.verifiedMediaKindsByHash[hash] = kind
@@ -1416,9 +1422,6 @@ final class ConversationViewModel {
         if let windowSubscription { Task { await windowSubscription.cancel() } }
         groupStateTask?.cancel()
         groupDetailsTask?.cancel()
-        agentRequestSenderLoadTask?.cancel()
-        agentStateHydrationTask?.cancel()
-        agentProjectionCancellable?.cancel()
         composer.cancelDraftMediaUploads()
     }
 
@@ -1451,8 +1454,7 @@ final class ConversationViewModel {
             timelineStore.setLoading(true)
         }
         startLiveTimeline(accountRef: accountRef)
-        startOffWindowAgentStateHydration(accountRef: accountRef)
-        startOffWindowAgentProjectionObservation(accountRef: accountRef)
+        agents.start(accountRef: accountRef)
         guard canStartLiveWork else { return }
         readMarker.flushIfNeeded()
         startLiveGroupState(accountRef: accountRef)
@@ -2001,10 +2003,7 @@ final class ConversationViewModel {
         timelineTask = nil
         groupStateTask?.cancel()
         groupStateTask = nil
-        agentStateHydrationTask?.cancel()
-        agentStateHydrationTask = nil
-        agentProjectionCancellable?.cancel()
-        agentProjectionCancellable = nil
+        agents.stop()
         groupDetailsTask?.cancel()
         groupDetailsTask = nil
         if preservePendingReadMarks {
@@ -2654,573 +2653,6 @@ final class ConversationViewModel {
         )
     }
 
-    func agentEventDisplay(for item: TimelineItem) -> AgentEventPresentation.Display? {
-        timelineStore.agentEventDisplay(for: item)
-    }
-
-    func agentItemProjection(forMessageId messageIdHex: String) -> AgentItemProjection? {
-        timelineStore.agentItemProjection(forMessageId: messageIdHex)
-    }
-
-    func subagentThreadSummary(forTaskMessageId taskMessageIdHex: String) -> AgentSubagentThreadSummary? {
-        timelineStore.subagentThreadSummary(forTaskMessageId: taskMessageIdHex)
-    }
-
-    func subagentThreadItems(forTaskMessageId taskMessageIdHex: String) -> [TimelineItem] {
-        timelineStore.subagentThreadItems(forTaskMessageId: taskMessageIdHex)
-    }
-
-    var agentChatParticipants: [AgentChatParticipant] {
-        let pendingRevision = agentInteractions.pendingRevision
-        guard timelineStore.hasAgentContent || !agentInteractions.pendingByKey.isEmpty else { return [] }
-        let generation = timelineProjectionGeneration
-        let twoPerson = isTwoPersonChat
-        if let cached = agentParticipantsCache,
-           cached.timelineGeneration == generation,
-           cached.pendingRevision == pendingRevision,
-           cached.isTwoPersonChat == twoPerson {
-            return cached.participants
-        }
-        let built = timelineStore.agentChatParticipants(
-            pendingRequests: Array(agentInteractions.pendingByKey.values),
-            isTwoPersonChat: twoPerson
-        )
-        agentParticipantsCache = (generation, pendingRevision, twoPerson, built)
-        return built
-    }
-
-    /// Primary participant driving the bottom activity bar (prefers one with a
-    /// running turn, then one with waiting interactions, then latest session).
-    var primaryAgentParticipant: AgentChatParticipant? {
-        let participants = agentChatParticipants
-        if let running = participants.last(where: { $0.runningTurn != nil }) {
-            return running
-        }
-        if let waiting = participants.last(where: { !$0.waitingInteractions.isEmpty }) {
-            return waiting
-        }
-        if let withSession = participants.last(where: { $0.session != nil }) {
-            return withSession
-        }
-        return participants.last
-    }
-
-    var allWaitingAgentInteractions: [AgentWaitingInteraction] {
-        agentChatParticipants.flatMap(\.waitingInteractions)
-    }
-
-    var activeRunningAgentTurns: [AgentItemProjection] {
-        agentChatParticipants.compactMap(\.runningTurn)
-    }
-
-    var activeRunningAgentSubagents: [AgentActiveSubagent] {
-        agentChatParticipants.flatMap(\.activeSubagents)
-    }
-
-    func waitingForText(for projection: AgentItemProjection, isApproval: Bool) -> String? {
-        guard let rights = sessionRights(forAgent: projection.sender) else { return nil }
-        let holders = isApproval ? rights.approve : rights.prompt
-        return AgentRightsPresentation.waitingForText(
-            holders: holders,
-            myAccountId: myAccountId,
-            displayName: { self.windowDisplayName(for: $0) },
-            isApproval: isApproval
-        )
-    }
-
-    func agentSlashCommandSessionToken(
-        for draft: String,
-        selectionUTF16: NSRange?
-    ) -> String? {
-        let sources = eligibleAgentSlashCommandSources()
-        guard let session = activeAgentSlashCommandSession(
-            for: draft,
-            selectionUTF16: selectionUTF16,
-            sources: sources
-        ) else {
-            return nil
-        }
-        let account = appState?.activeAccountRef ?? ""
-        let addressed = session.addressedAgentAccountIdHex ?? ""
-        return "\(account)|\(group.groupIdHex)|\(addressed)|/\(session.query)"
-    }
-
-    func agentSlashCommandCandidates(
-        for draft: String,
-        selectionUTF16: NSRange?
-    ) -> [AgentSlashCommandCandidate] {
-        let sources = eligibleAgentSlashCommandSources()
-        guard !sources.isEmpty,
-              let session = activeAgentSlashCommandSession(
-                  for: draft,
-                  selectionUTF16: selectionUTF16,
-                  sources: sources
-              ) else {
-            return []
-        }
-        let multiAgent = isMultiAgentChat(sources: sources)
-        return AgentSlashCommandQuery.candidates(
-            from: sources,
-            matching: session.query,
-            addressedAgentAccountIdHex: session.addressedAgentAccountIdHex,
-            showsAgentName: multiAgent
-        )
-    }
-
-    func applyAgentSlashCommand(
-        _ candidate: AgentSlashCommandCandidate,
-        to draft: inout String,
-        selectionUTF16: NSRange?
-    ) -> Int? {
-        let sources = eligibleAgentSlashCommandSources()
-        guard let session = activeAgentSlashCommandSession(
-            for: draft,
-            selectionUTF16: selectionUTF16,
-            sources: sources
-        ) else {
-            return nil
-        }
-        let candidateKey = candidate.agentAccountIdHex.lowercased()
-        // Reject stale candidate taps if the leading mention addresses a different agent
-        // or the agent is no longer eligible in this conversation.
-        if let addressed = session.addressedAgentAccountIdHex, addressed != candidateKey {
-            return nil
-        }
-        guard let matchedSource = sources.first(where: { $0.agentAccountIdHex.lowercased() == candidateKey }) else {
-            return nil
-        }
-
-        let explicitDisplayName: String? = if session.addressedAgentAccountIdHex == nil,
-                                              isMultiAgentChat(sources: sources) {
-            matchedSource.agentDisplayName
-        } else {
-            nil
-        }
-
-        let oldDraft = draft
-        let result = AgentSlashCommandQuery.replacing(
-            session: session,
-            in: oldDraft,
-            with: candidate.name,
-            explicitAgentDisplayName: explicitDisplayName,
-            explicitAgentAccountIdHex: candidate.agentAccountIdHex
-        )
-        draft = result.text
-
-        let candidateNpub = IdentityPresentation.canonicalNpub(accountIdHex: candidate.agentAccountIdHex) ?? ""
-        var leadingMention: (displayName: String, npub: String)?
-        if let insertedName = result.insertedLeadingMentionDisplayName, !candidateNpub.isEmpty {
-            leadingMention = (insertedName, candidateNpub)
-        } else if session.addressedAgentAccountIdHex == candidateKey,
-                  !candidateNpub.isEmpty,
-                  !mentionController.selectedMentions.contains(where: { $0.utf16Location == 0 }),
-                  NostrMentionScanner.canonicalNpub(in: result.text, at: result.text.startIndex) == nil {
-            // If the user free-typed `@DisplayName /cmd` (any casing) without picking from
-            // the `@` menu, bind that exact leading token to the selected agent's npub so
-            // ComposerMentionCanonicalizer serializes it reliably on send.
-            let nsResult = result.text as NSString
-            let safeStart = min(max(0, session.tokenStartUTF16), nsResult.length)
-            let leadingSlice = nsResult.substring(to: safeStart)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if leadingSlice.hasPrefix("@") {
-                let typedName = String(leadingSlice.dropFirst())
-                if !typedName.isEmpty {
-                    leadingMention = (typedName, candidateNpub)
-                }
-            }
-        }
-        mentionController.applyProgrammaticReplacement(
-            replacedRangeUTF16: result.replacedRangeUTF16,
-            replacementUTF16Length: result.replacementUTF16Length,
-            leadingMention: leadingMention,
-            from: oldDraft,
-            to: result.text
-        )
-        return result.caretUTF16Location
-    }
-
-    private func activeAgentSlashCommandSession(
-        for draft: String,
-        selectionUTF16: NSRange?,
-        sources: [AgentSlashCommandQuery.SourceSession]
-    ) -> AgentSlashCommandQuery.Session? {
-        guard AgentSlashCommandQuery.mightContainActiveToken(in: draft) else { return nil }
-        let selectedMentions = mentionController.captureDraftState(for: draft).selectedMentions
-        var leadingCandidates: [AgentSlashCommandQuery.LeadingMentionCandidate] = []
-        var seenAccounts: Set<String> = []
-        for source in sources {
-            let key = source.agentAccountIdHex.lowercased()
-            if seenAccounts.insert(key).inserted {
-                leadingCandidates.append(.init(accountIdHex: key, displayName: source.agentDisplayName))
-            }
-        }
-        // Include non-agent members as well so free-typing `@Human /cmd` resolves
-        // to that member and returns no agent commands instead of falling back.
-        for member in groupMemberDetails where !member.isSelf {
-            let key = GroupMemberDetailsPresentation.profileAccountIdHex(for: member).lowercased()
-            if seenAccounts.insert(key).inserted {
-                leadingCandidates.append(.init(
-                    accountIdHex: key,
-                    displayName: windowDisplayName(for: key)
-                ))
-            }
-        }
-        for member in members where !member.local {
-            let key = (member.account ?? member.memberIdHex).lowercased()
-            if seenAccounts.insert(key).inserted {
-                leadingCandidates.append(.init(
-                    accountIdHex: key,
-                    displayName: windowDisplayName(for: key)
-                ))
-            }
-        }
-        return AgentSlashCommandQuery.active(
-            in: draft,
-            selectionUTF16: selectionUTF16,
-            selectedMentions: selectedMentions,
-            leadingMentionCandidates: leadingCandidates
-        )
-    }
-
-    private func eligibleAgentSlashCommandSources() -> [AgentSlashCommandQuery.SourceSession] {
-        let rosterIds = currentNonLocalMemberAccountIds()
-        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
-        return latestAgentSessions.compactMap { proj in
-            guard let body = proj.sessionBody, !body.commands.isEmpty else { return nil }
-            let senderKey = proj.sender.lowercased()
-            if enforceRoster, !rosterIds.contains(senderKey) { return nil }
-            return AgentSlashCommandQuery.SourceSession(
-                agentAccountIdHex: proj.sender,
-                agentDisplayName: windowDisplayName(for: proj.sender),
-                commands: body.commands
-            )
-        }
-    }
-
-    private func currentNonLocalMemberAccountIds() -> Set<String> {
-        if !groupMemberDetails.isEmpty {
-            return Set(
-                groupMemberDetails
-                    .filter { !$0.isSelf }
-                    .map { GroupMemberDetailsPresentation.profileAccountIdHex(for: $0).lowercased() }
-            )
-        }
-        return Set(
-            members
-                .filter { !$0.local }
-                .map { ($0.account ?? $0.memberIdHex).lowercased() }
-        )
-    }
-
-    private func isMultiAgentChat(sources: [AgentSlashCommandQuery.SourceSession]) -> Bool {
-        var agentIds = Set(sources.map { $0.agentAccountIdHex.lowercased() })
-        let rosterIds = currentNonLocalMemberAccountIds()
-        let enforceRoster = mentionRosterResolution == .resolved || !rosterIds.isEmpty
-        for participant in agentChatParticipants {
-            let key = participant.agentAccountIdHex.lowercased()
-            if !enforceRoster || rosterIds.contains(key) {
-                agentIds.insert(key)
-            }
-        }
-        return agentIds.count >= 2
-    }
-
-    var latestAgentSessions: [AgentItemProjection] {
-        timelineStore.latestAgentSessions()
-    }
-
-    /// Liveness status notice for `agentPubkeyHex` (D-199). Only shown in the
-    /// owner's two-person chat with the agent.
-    func latestAgentLiveness(forAgent agentPubkeyHex: String) -> AgentItemProjection? {
-        guard isTwoPersonChat else { return nil }
-        return agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.livenessNotice
-    }
-
-    /// Whether Stop should be offered for `agentPubkeyHex` based on `session.capabilities.interrupt` (D-196).
-    func canInterruptAgent(_ agentPubkeyHex: String) -> Bool {
-        agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.canInterrupt ?? true
-    }
-
-    /// Current session item's first-event `messageIdHex` for `agentPubkeyHex`,
-    /// used as the optional `e` tag on `set`/`own`/`new_session` requests.
-    func sessionMessageId(forAgent agentPubkeyHex: String) -> String? {
-        agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.session?.messageIdHex
-    }
-
-    /// Current session's `rights` for `agentPubkeyHex` (informational only, D-176/D-182).
-    func sessionRights(forAgent agentPubkeyHex: String) -> AgentItemBody.SessionRights? {
-        agentChatParticipants.first(where: {
-            $0.agentAccountIdHex.caseInsensitiveCompare(agentPubkeyHex) == .orderedSame
-        })?.session?.sessionBody?.rights
-    }
-
-    /// D-041: a secret question may only be answered from the chat when there are
-    /// exactly two members (the person and the agent).
-    var isTwoPersonChat: Bool {
-        AgentQuestionPrivacyPolicy.canAnswerSecretQuestionInChat(memberCount: displayMemberCount)
-    }
-
-    func answeredByDisplayName(for projection: AgentItemProjection) -> String? {
-        guard let senderHex = agentInteractions.settledByAccountId(for: projection) else { return nil }
-        if let me = myAccountId, senderHex.caseInsensitiveCompare(me) == .orderedSame {
-            return L10n.string("You")
-        }
-        return windowDisplayName(for: senderHex)
-    }
-
-    func reconcileAgentInteractions() {
-        agentInteractions.reconcile(settledEvents: timelineStore.settledAgentEvents)
-        let settledWaitingIds = timelineStore.consumeSettledWaitingNotificationIds()
-        if !settledWaitingIds.isEmpty,
-           let appState,
-           let accountRef = appState.activeAccountRef {
-            let groupIdHex = group.groupIdHex
-            Task { @MainActor in
-                await appState.notifications.removeDeliveredNotificationsForSettledAgentItems(
-                    accountRef: accountRef,
-                    groupIdHex: groupIdHex,
-                    settledItemMessageIdHexes: settledWaitingIds
-                )
-            }
-        }
-        let missing = agentInteractions.unknownSettledEventIds(in: timelineStore.allAgentItemProjections())
-        guard !missing.isEmpty else { return }
-        loadKind1202RequestSenders(for: missing)
-    }
-
-    /// Subscribes synchronously with unlimited demand to MDK's live projection
-    /// stream for this conversation so bursts of edits/deletions targeting
-    /// off-window `session` and liveness `notice(kind: "status")` items
-    /// (heartbeats, model/context updates, settlements) are never dropped.
-    func startOffWindowAgentProjectionObservation(accountRef: String) {
-        guard let appState else { return }
-        let groupIdHex = group.groupIdHex
-        agentProjectionCancellable?.cancel()
-        agentProjectionCancellable = appState.attachmentProjectionUpdates.sink { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                guard event.update.groupIdHex.caseInsensitiveCompare(groupIdHex) == .orderedSame,
-                      event.accountIdHex.caseInsensitiveCompare(accountRef) == .orderedSame
-                else { return }
-                if self.timelineStore.observeOffWindowAgentProjectionUpdate(event.update) {
-                    self.reconcileAgentInteractions()
-                }
-            }
-        }
-    }
-
-    /// Hydrates MDK's already-folded `session` and liveness `notice(kind: "status")`
-    /// records from durable storage so header/sheet controls remain populated even
-    /// when their first events sit thousands of messages outside the active window.
-    func startOffWindowAgentStateHydration(accountRef: String) {
-        guard let appState else { return }
-        let groupIdHex = group.groupIdHex
-        let calls = agentRequestCalls
-        agentStateHydrationTask?.cancel()
-        agentStateHydrationTask = Task { @MainActor [weak self] in
-            guard let records = try? await AgentOffWindowHydration.hydrate(
-                groupIdHex: groupIdHex,
-                fetchFirstEvents: {
-                    try await calls.loadAgentItemFirstEvents(appState, accountRef, groupIdHex)
-                },
-                fetchTimelinePage: { query in
-                    try await calls.loadTimelinePage(appState, accountRef, query)
-                }
-            ), !Task.isCancelled else { return }
-            guard let self else { return }
-            if self.timelineStore.applyHydratedAgentRecords(records) {
-                self.reconcileAgentInteractions()
-            }
-        }
-    }
-
-    private func loadKind1202RequestSenders(for queriedIds: Set<String>) {
-        guard let appState, let accountRef = appState.activeAccountRef else { return }
-        let groupIdHex = group.groupIdHex
-        let calls = agentRequestCalls
-        agentRequestSenderLoadTask?.cancel()
-        agentRequestSenderLoadTask = Task { @MainActor [weak self] in
-            var remaining = queriedIds
-            for limit: UInt32 in [200, 2_000, 10_000] {
-                guard let records = try? await calls.loadKind1202Messages(
-                    appState,
-                    accountRef,
-                    groupIdHex,
-                    limit
-                ), !Task.isCancelled else { return }
-                guard let self else { return }
-                self.agentInteractions.recordRequestSenders(records)
-                let resolved = remaining.filter { self.agentInteractions.requestSenderByEventId[$0] != nil }
-                if !resolved.isEmpty {
-                    self.agentInteractions.markSettledIdsQueried(resolved)
-                    remaining.subtract(resolved)
-                }
-                if remaining.isEmpty {
-                    return
-                }
-                // Fewer rows than requested means durable history is exhausted;
-                // mark the remaining IDs queried so we do not re-scan on every update.
-                if records.count < Int(limit) {
-                    self.agentInteractions.markSettledIdsQueried(remaining)
-                    return
-                }
-            }
-            if !remaining.isEmpty {
-                self?.agentInteractions.markSettledIdsQueried(remaining)
-            }
-        }
-    }
-
-    func sendAgentApprovalChoice(
-        _ choice: AgentItemBody.ApprovalChoice,
-        for projection: AgentItemProjection
-    ) async {
-        let payload = AgentRequestBuilder.approvalChoice(
-            agentPubkeyHex: projection.sender,
-            targetEventIdHex: projection.messageIdHex,
-            choiceId: choice.id,
-            choiceLabel: choice.label
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.itemKey(targetEventIdHex: projection.messageIdHex),
-            summary: choice.label,
-            payload: payload
-        )
-    }
-
-    func sendAgentQuestionAnswers(
-        _ answers: [AgentQuestionReplyPayload],
-        for projection: AgentItemProjection,
-        containsSecret: Bool,
-        summary: String
-    ) async {
-        if containsSecret && !isTwoPersonChat {
-            appState?.present(.error(
-                L10n.string("Secret answer"),
-                message: L10n.string("Answer it at the terminal.")
-            ))
-            return
-        }
-        let payload = AgentRequestBuilder.questionAnswers(
-            agentPubkeyHex: projection.sender,
-            targetEventIdHex: projection.messageIdHex,
-            answers: answers,
-            containsSecret: containsSecret,
-            nonSecretSummary: containsSecret ? nil : summary
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.itemKey(targetEventIdHex: projection.messageIdHex),
-            summary: containsSecret ? L10n.string("Answer sent") : summary,
-            payload: payload
-        )
-    }
-
-    func sendAgentInterrupt(agentPubkeyHex: String, targetEventIdHex: String?) async {
-        let payload = AgentRequestBuilder.interrupt(
-            agentPubkeyHex: agentPubkeyHex,
-            targetEventIdHex: targetEventIdHex
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.stopKey(agentPubkeyHex: agentPubkeyHex, targetEventIdHex: targetEventIdHex),
-            summary: L10n.string("Stop"),
-            payload: payload
-        )
-    }
-
-    func sendAgentNewSession(agentPubkeyHex: String) async {
-        let payload = AgentRequestBuilder.newSession(
-            agentPubkeyHex: agentPubkeyHex,
-            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agentPubkeyHex),
-            summary: L10n.string("New session"),
-            payload: payload
-        )
-    }
-
-    func sendAgentSetSetting(
-        agentPubkeyHex: String,
-        setting: AgentItemBody.SessionSetting,
-        value: String
-    ) async {
-        let displayValue = setting.optionPresentation(for: value).primaryLabel
-        let payload = AgentRequestBuilder.setSetting(
-            agentPubkeyHex: agentPubkeyHex,
-            settingId: setting.id,
-            value: value,
-            label: setting.label,
-            valueDisplayLabel: displayValue,
-            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agentPubkeyHex, settingId: setting.id),
-            summary: "\(setting.label): \(displayValue)",
-            payload: payload
-        )
-    }
-
-    func sendAgentOwnAction(
-        agentPubkeyHex: String,
-        action: AgentItemBody.SessionAction
-    ) async {
-        let payload = AgentRequestBuilder.ownAction(
-            agentPubkeyHex: agentPubkeyHex,
-            actionId: action.id,
-            label: action.label,
-            targetEventIdHex: sessionMessageId(forAgent: agentPubkeyHex)
-        )
-        await sendAgentRequest(
-            key: AgentInteractionStore.ownActionKey(agentPubkeyHex: agentPubkeyHex, actionId: action.id),
-            summary: action.label,
-            payload: payload
-        )
-    }
-
-    func recheckAgentRequestStatus(forKey key: String) async {
-        guard let pending = agentInteractions.pendingRequest(forKey: key),
-              pending.statusUnknown,
-              !pending.sendFailed else { return }
-        await sendAgentRequest(
-            key: pending.key,
-            summary: pending.summary,
-            payload: pending.payload
-        )
-    }
-
-    private func sendAgentRequest(
-        key: String,
-        summary: String,
-        payload: AgentRequestPayload
-    ) async {
-        guard let appState,
-              let accountRef = appState.activeAccountRef,
-              let senderId = myAccountId else { return }
-        let groupIdHex = group.groupIdHex
-        let calls = agentRequestCalls
-        do {
-            _ = try await agentInteractions.submit(
-                key: key,
-                summary: summary,
-                senderAccountIdHex: senderId,
-                payload: payload,
-                checkStatus: { token in
-                    try await calls.localSendStatus(appState, accountRef, groupIdHex, token)
-                }
-            ) { request, token in
-                try await calls.sendCustomEvent(appState, accountRef, groupIdHex, request, token)
-            }
-        } catch {
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't send action"), error: error))
-        }
-    }
-
     /// Index only the visible timeline's bounded text, sender, and attachment labels.
     /// A search must never fetch a profile, link preview, or attachment.
     private func computeSearchableTimelineEntries(in context: SearchRowContext) -> [ConversationSearchEntry] {
@@ -3229,7 +2661,7 @@ final class ConversationViewModel {
                   !record.messageIdHex.isEmpty,
                   !isDeleted(record.messageIdHex)
             else { return nil }
-            let activity = record.kind == MessageSemantics.kindAgentActivity ? agentEventDisplay(for: item) : nil
+            let activity = record.kind == MessageSemantics.kindAgentActivity ? timelineStore.agentEventDisplay(for: item) : nil
             guard activity != nil || MessagePreview.isPreviewable(record) else { return nil }
             var labels: [String] = []
             if context.showsIdentity, clusterAtUnreadBoundary(for: item).showsSenderName {

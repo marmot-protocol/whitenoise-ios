@@ -427,6 +427,25 @@ total across the split stores).
 
 ---
 
+## Phase 6 — Split what grew back (#1672)
+
+After Phase 5b the view model grew from 1,528 to over 5,000 lines, and the screen,
+the message bubble and `AppState` are as large. Each part below gets its own type.
+It's handed the few things it needs from the chat, so its tests don't need the
+whole chat or app state. Code moves without changing what it does.
+
+| Part | From | Its type |
+|------|------|----------|
+| Agents, and their `/` commands | `ConversationViewModel` | `ConversationAgents`, `ConversationAgentCommands` |
+| Custom emoji and reactions | `ConversationViewModel` | open |
+| Members and roles | `ConversationViewModel` | open |
+| Forwarding, deletion and moderation | `ConversationViewModel` | open |
+| Window session | `ConversationViewModel` | open, last |
+| Header, scrolling, sheets, message actions, composer, speech and voice | `ConversationView` | open |
+| Profile removal, event routing, push defaults, sign-up and recovery | `AppState` | open |
+
+---
+
 ## Validation commands (all phases)
 
 ```sh
