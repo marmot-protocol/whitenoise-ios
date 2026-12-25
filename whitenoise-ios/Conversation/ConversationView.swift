@@ -903,6 +903,9 @@ private struct ConversationComposerInputView: View {
                 submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
                 // An edit saves without the preparing attachments, so it isn't held back by them.
                 attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
+                // A voice note doesn't go in the strip.
+                showsLoadingAttachment: composer.preparingAttachmentCount > 0 && composer.editSession == nil
+                    && composer.voicePreparationTask == nil,
                 submissionAccessibilityLabel: composer.editSession == nil
                     ? L10n.string("Send")
                     : L10n.string("Save edit"),

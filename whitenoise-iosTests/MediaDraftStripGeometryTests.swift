@@ -37,6 +37,12 @@ struct MediaDraftStripGeometryTests {
         #expect(three.height == one.height)
     }
 
+    @Test func theLoadingTileHoldsThePlaceOfThePhotoThatReplacesIt() {
+        let photo = draft(dim: "800x800", thumbnail: nil)
+        #expect(renderedStrip([], showsLoadingTile: true) == renderedStrip([photo]))
+        #expect(renderedStrip([photo], showsLoadingTile: true) == renderedStrip([photo, photo]))
+    }
+
     private func draft(dim: String?, thumbnail: CGSize?) -> MediaDraftAttachment {
         MediaDraftAttachment(
             fileName: "photo.jpg",
@@ -52,10 +58,11 @@ struct MediaDraftStripGeometryTests {
         )
     }
 
-    private func renderedStrip(_ attachments: [MediaDraftAttachment]) -> CGSize {
+    private func renderedStrip(_ attachments: [MediaDraftAttachment], showsLoadingTile: Bool = false) -> CGSize {
         let renderer = ImageRenderer(
             content: MediaDraftStrip(
                 attachments: attachments,
+                showsLoadingTile: showsLoadingTile,
                 onRemove: { _ in },
                 onPreviewVisual: { _ in }
             )

@@ -76,11 +76,20 @@ struct VideoPreviewPlayOverlay: View {
 
 struct MediaDraftStrip: View {
     let attachments: [MediaDraftAttachment]
+    /// Another attachment is on its way, such as a photo downloading from iCloud.
+    var showsLoadingTile = false
     let onRemove: (MediaDraftAttachment.ID) -> Void
     let onPreviewVisual: (MediaDraftAttachment.ID) -> Void
 
     private var containsVisualMedia: Bool {
         attachments.contains { $0.kind == .image || $0.kind == .video }
+    }
+
+    /// Alone, the loading tile holds the place of a photo, the likely slow one.
+    private var tileHeight: CGFloat {
+        containsVisualMedia || attachments.isEmpty
+            ? ComposerMediaDraftLayout.previewSize.height
+            : ComposerMediaDraftLayout.utilityPreviewHeight
     }
 
     var body: some View {
@@ -98,12 +107,21 @@ struct MediaDraftStrip: View {
                         }
                     }
                 }
+                if showsLoadingTile {
+                    ProgressView()
+                        .frame(width: ComposerMediaDraftLayout.previewSize.width, height: tileHeight)
+                        .background(Color(.secondarySystemBackground),
+                                    in: .rect(cornerRadius: ComposerMediaDraftLayout.cornerRadius))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: ComposerMediaDraftLayout.cornerRadius)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                        }
+                        .accessibilityLabel(Text("Loading…"))
+                }
             }
             .padding(ComposerMediaDraftLayout.shelfPadding)
         }
-        .frame(height: containsVisualMedia
-            ? ComposerMediaDraftLayout.previewSize.height + (ComposerMediaDraftLayout.shelfPadding * 2)
-            : ComposerMediaDraftLayout.utilityPreviewHeight + (ComposerMediaDraftLayout.shelfPadding * 2))
+        .frame(height: tileHeight + (ComposerMediaDraftLayout.shelfPadding * 2))
         .clipShape(.rect(topLeadingRadius: 22, topTrailingRadius: 22))
         .overlay(alignment: .bottom) {
             if containsVisualMedia {

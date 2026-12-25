@@ -311,6 +311,8 @@ struct ComposerBar: View {
     var submissionEnabled = true
     /// Accepted attachments are still preparing; Send waits without the sending state.
     var attachmentsPreparing = false
+    /// Whether the strip shows that an attachment is on its way.
+    var showsLoadingAttachment = false
     var submissionAccessibilityLabel = L10n.string("Send")
     var voiceMessagesEnabled = true
     /// Hold-to-dictate; nil where the feature is off or unsupported.
@@ -745,9 +747,10 @@ struct ComposerBar: View {
             )
         }
 
-        if !preparedAttachments.isEmpty {
+        if !preparedAttachments.isEmpty || showsLoadingAttachment {
             MediaDraftStrip(
                 attachments: preparedAttachments,
+                showsLoadingTile: showsLoadingAttachment,
                 onRemove: onRemovePreparedAttachment,
                 onPreviewVisual: onPreviewPreparedMedia
             )

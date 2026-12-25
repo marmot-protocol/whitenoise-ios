@@ -28,12 +28,13 @@ struct PhotoLibrarySelectionOrderingTests {
             return nil
         }
         var loadingCount = 0
-        var countsAtResult: [Int] = []
+        var countAtSelection: Int?
+        var countAtError: Int?
         let coordinator = PhotoLibraryPickerView.Coordinator(
             budget: PhotoLibrarySelection.maxTotalSelectionBytes,
             onLoading: { loadingCount += 1; return { loadingCount -= 1 } },
-            onSelection: { _ in countsAtResult.append(loadingCount) },
-            onError: { _ in countsAtResult.append(loadingCount) },
+            onSelection: { _ in countAtSelection = loadingCount },
+            onError: { _ in countAtError = loadingCount },
             onDismiss: {},
             analytics: AppState.test().productAnalytics
         )
@@ -45,7 +46,8 @@ struct PhotoLibrarySelectionOrderingTests {
         try await eventually { loadingCount == 0 }
         // Still counted at the hand-over, so there is no gap before the
         // composer's own count of what it received.
-        #expect(countsAtResult == [1])
+        #expect(countAtSelection == (isReadable ? 1 : nil))
+        #expect(countAtError == (isReadable ? nil : 1))
     }
 
     @Test func compactingLoadedSelectionsPreservesPickerOrder() {
