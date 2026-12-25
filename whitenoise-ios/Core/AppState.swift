@@ -519,78 +519,11 @@ final class AppState {
         return runtimeGeneration
     }
 
-    func observeRuntimeEvents() async {
-        guard let generation = runtimeEventsGeneration, let client else { return }
-        let events = SubscriptionDriver.events(client.subscribeEvents())
-        // A chat can fail to load while accounts open, before this subscription
-        // exists, and events don't replay; MDK's quarantine list still has it.
-        // Read it in this task (the stream buffers meanwhile), so the reads stop
-        // with the runtime instead of overlapping its storage closure.
-        for account in accounts where !account.signedOut {
-            guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-            guard let groups = try? await client.quarantinedGroups(accountRef: account.accountIdHex) else { continue }
-            for event in GroupChangeNotice.setAsideEvents(account: account, quarantined: groups) {
-                handleRuntimeEvent(event, generation: generation)
-            }
-        }
-        // One read per chat: run it beside live events so a launch burst can't
-        // overflow the stream's buffer while it reads.
-        let retainedScan = Task { await self.announceRetainedUndeliveredChange(client: client, generation: generation) }
-        defer { retainedScan.cancel() }
-        for await event in events {
-            guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-            handleRuntimeEvent(event, generation: generation)
-        }
+    /// MDK's runtime events, and what the screens follow of them.
+    let runtimeEvents = RuntimeEventRouter()
+    var attachmentProjectionUpdates: PassthroughSubject<RuntimeProjectionUpdateFfi, Never> {
+        runtimeEvents.attachmentProjectionUpdates
     }
-
-    /// Points the user to a chat that needs a repair. MDK also sets aside chats
-    /// the user deleted, which leave nothing to open.
-    func announceChatToRepair(accountID: String, groupID: String, generation: Int) async {
-        guard let client = try? currentMarmotClient(),
-              let row = try? await client.chatListRow(accountRef: accountID, groupIdHex: groupID),
-              runtimeEventsGeneration == generation else { return }
-        toastState.enqueue(GroupChangeNotice.repairToast(chatName: ContentSanitizer.groupName(row.groupName)),
-                           accountID: accountID)
-    }
-
-    /// A change MDK gave up while no subscription was listening (before
-    /// launch) only notifies once, so read MDK's retained records, once per
-    /// launch, and raise the newest; once its toast is seen it is acknowledged,
-    /// so the next launch raises the next one.
-    private func announceRetainedUndeliveredChange(client: MarmotClient, generation: Int) async {
-        guard !checkedRetainedUndeliveredChanges else { return }
-        var newest: (event: MarmotEventFfi, at: UInt64)?
-        var readEverything = true
-        for account in accounts where !account.signedOut {
-            guard let rows = try? await client.chatList(accountRef: account.accountIdHex, includeArchived: true) else {
-                readEverything = false
-                continue
-            }
-            for row in rows {
-                guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-                guard let records = try? await client.marmot.groupChangesNotDelivered(
-                    accountRef: account.accountIdHex, groupIdHex: row.groupIdHex
-                ) else {
-                    readEverything = false
-                    continue
-                }
-                guard let event = GroupChangeNotice.retainedNotDeliveredEvent(account: account, records: records),
-                      let at = records.map(\.at).max(), newest.map({ at > $0.at }) ?? true else { continue }
-                newest = (event, at)
-            }
-        }
-        // An interrupted scan, or one with a failed read, runs again with the
-        // next runtime; the newest is acknowledged once its toast has been seen.
-        guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-        checkedRetainedUndeliveredChanges = readEverything
-        if let newest { handleRuntimeEvent(newest.event, generation: generation) }
-    }
-
-    @ObservationIgnored private var checkedRetainedUndeliveredChanges = false
-
-    var groupRecoveryUpdate: GroupRecoveryUpdate?
-    var groupMembershipUpdate: GroupRecoveryUpdate?
-    var groupProjectionUpdate: GroupRecoveryUpdate?
     let historyNotices = HistoryNoticeStore()
     /// Open peer post-quantum key-change alerts for the active account.
     let peerPqKeyAlerts = PeerPqKeyAlertStore()
@@ -605,7 +538,6 @@ final class AppState {
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private(set) var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
     @ObservationIgnored lazy var emojiSetLibrary = EmojiSetLibrary(
@@ -629,120 +561,6 @@ final class AppState {
             return try await self.currentMarmotClient().fetchStickerAsset(accountRef: accountRef, stickerRef: ref)
         }
     )
-    /// Visible attachment collections subscribe independently to off-window changes.
-    let attachmentProjectionUpdates = PassthroughSubject<RuntimeProjectionUpdateFfi, Never>()
-    let pollVotesInvalidation = PollVotesInvalidation()
-    // Review is a separate destination; timeline visibility ends when it is pushed.
-    @ObservationIgnored var moderationProjectionRoute: GroupRecoveryUpdate?
-
-    struct GroupRecoveryUpdate: Equatable {
-        let accountID: String
-        let groupID: String
-        let id = UUID()
-    }
-
-    func handleRuntimeEvent(_ event: MarmotEventFfi, generation: Int) {
-        guard runtimeEventsGeneration == generation else { return }
-        if case .projectionUpdated(let update) = event {
-            attachmentProjectionUpdates.send(update)
-            if update.update.changes.contains(where: {
-                if case .upsert(.messageDeleted, _) = $0 { true } else { false }
-            }) {
-                retentionSweeper.reschedule()
-            }
-        }
-        pollVotesInvalidation.observe(event)
-        if case .projectionUpdated(let update) = event,
-           activeAccount?.accountIdHex == update.accountIdHex,
-           moderationProjectionRoute?.accountID == update.accountIdHex,
-           moderationProjectionRoute?.groupID == update.update.groupIdHex {
-            groupProjectionUpdate = GroupRecoveryUpdate(accountID: update.accountIdHex, groupID: update.update.groupIdHex)
-        }
-        if case .groupJoined = event {
-            attachmentPolicyBridge.refreshContactsIfChanged()
-        }
-        if case .groupStateUpdated(let accountID, let accountLabel, let groupID) = event {
-            attachmentPolicyBridge.refreshContactsIfChanged()
-            if activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
-                groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
-            }
-            retentionSweeper.reschedule()
-            if let client = try? currentMarmotClient() {
-                Task {
-                    await ChatMuteStore.followReplacement(
-                        accountIdHex: accountID, groupIdHex: groupID,
-                        listRow: { try await client.chatListRow(accountRef: accountLabel, groupIdHex: groupID) },
-                        group: { try await client.groupDetails(accountRef: accountLabel, groupIdHex: groupID).group }
-                    )
-                }
-            }
-        }
-        // MDK applies device-local membership changes before delivering these
-        // events and creates no system row. The group-record subscription can
-        // deduplicate them, so the open conversation re-reads its snapshot
-        // (membership) and recovery state directly.
-        if case .groupEvent(let accountID, _, let groupID, let kind) = event,
-           GroupEventPresentationPolicy.refreshesMembershipPresentation(kind) {
-            attachmentPolicyBridge.refreshContactsIfChanged()
-            if activeAccount?.accountIdHex == accountID,
-               visibleChat?.groupIdHex == groupID {
-                groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
-            }
-        }
-        // The open chat offers the repair in its recovery area.
-        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined) = event,
-           activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
-            groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
-        }
-        if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
-            Task { await historyNotices.refresh(using: self) }
-        }
-        if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
-            Task { await peerPqKeyAlerts.refresh(using: self) }
-        }
-        if case .relayHealthChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
-            Task { await relayHealth.handleRelayHealthChangedEvent(using: self) }
-        }
-        if case .deviceUnlinked(let accountID, let accountLabel) = event {
-            markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)
-        }
-        deviceLinks.observe(event, using: self)
-        let noticeAccountID: String
-        switch event {
-        case .groupChangeSuperseded(let accountID, _, _, _, _, _, _):
-            noticeAccountID = accountID
-        case .groupEvent(let accountID, _, _, .queuedIntentRefused),
-             .groupEvent(let accountID, _, _, .groupChangeNotDelivered),
-             .groupEvent(let accountID, _, _, .groupHydrationQuarantined):
-            noticeAccountID = accountID
-        default:
-            return
-        }
-        guard runtimeEventsGeneration == generation,
-              accounts.contains(where: { $0.accountIdHex == noticeAccountID && !$0.signedOut }),
-              let notice = GroupChangeNotice.toast(for: event),
-              refusedIntentAnnouncements.admit(event) else { return }
-        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined(let reason)) = event,
-           QuarantinedGroupPresentation.reason(reason).allowsRetry {
-            Task { await announceChatToRepair(accountID: accountID, groupID: groupID, generation: generation) }
-            return
-        }
-        // MDK keeps a given-up change until the user has seen it.
-        guard case .groupEvent(let accountID, _, let groupID, .groupChangeNotDelivered(let commitID, _, _)) = event
-        else {
-            present(notice)
-            return
-        }
-        toastState.enqueue(notice, accountID: accountID, groupID: groupID, commitID: commitID) { [weak self] in
-            guard let client = try? self?.currentMarmotClient() else { return }
-            Task {
-                _ = try? await client.marmot.acknowledgeChangeNotDelivered(
-                    accountRef: accountID, groupIdHex: groupID, commitIdHex: commitID
-                )
-            }
-        }
-    }
-
     /// Whether the runtime is mid-suspension. AppState-internal only: the
     /// notification-presentation and settings-read gates that stay on AppState
     /// read it bare.
@@ -1697,7 +1515,7 @@ final class AppState {
         pendingAccountSetupReadiness.removeAll()
         latestAccountAttention = nil
         accountExitIntent = nil
-        checkedRetainedUndeliveredChanges = false
+        runtimeEvents.resetForErasure()
         toastState.discardAllQueued()
         pendingInviteAvatarReveals.clearAll()
         avatarManualReveals.clearAll()
@@ -2938,16 +2756,29 @@ extension AppState: NotificationCoordinatorHost {
     }
 }
 
-nonisolated enum GroupEventPresentationPolicy {
-    /// Device-local membership changes (MDK 0.13): this copy was terminated or
-    /// restored, or member-leave records were removed.
-    static func refreshesMembershipPresentation(_ kind: GroupEventKindFfi) -> Bool {
-        switch kind {
-        case .localGroupCopyTerminated, .localGroupCopyRestored, .groupMemberLeavesRemoved:
-            return true
-        default:
-            return false
+extension AppState: RuntimeEventHost {
+    func contactsMayHaveChanged() {
+        attachmentPolicyBridge.refreshContactsIfChanged()
+    }
+
+    func rescheduleRetentionSweep() {
+        retentionSweeper.reschedule()
+    }
+
+    func updateAccountStores(for event: MarmotEventFfi) {
+        if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await historyNotices.refresh(using: self) }
         }
+        if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await peerPqKeyAlerts.refresh(using: self) }
+        }
+        if case .relayHealthChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await relayHealth.handleRelayHealthChangedEvent(using: self) }
+        }
+        if case .deviceUnlinked(let accountID, let accountLabel) = event {
+            markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)
+        }
+        deviceLinks.observe(event, using: self)
     }
 }
 

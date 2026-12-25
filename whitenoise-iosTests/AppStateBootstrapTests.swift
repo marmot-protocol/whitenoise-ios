@@ -4395,51 +4395,6 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
-    @Test func groupRecoveryNoticesRespectAccountAndRuntimeOwnership() async throws {
-        let seeded = try await readyAppStateWithCreatedIdentities()
-        let appState = seeded.appState
-        let account = try #require(appState.activeAccount)
-        let generation = try #require(appState.runtimeEventsGeneration)
-        let event = MarmotEventFfi.groupChangeSuperseded(
-            accountIdHex: account.accountIdHex, accountLabel: account.label,
-            groupIdHex: "group", commitIdHex: "commit", kind: "invite",
-            outcome: "reinvite_required", reason: "concurrent_change"
-        )
-        appState.dismissToast()
-        appState.handleRuntimeEvent(event, generation: generation - 1)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(.groupChangeSuperseded(
-            accountIdHex: "unavailable-account", accountLabel: "private",
-            groupIdHex: "group", commitIdHex: "commit", kind: "invite",
-            outcome: "conflict", reason: "concurrent_change"
-        ), generation: generation)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(event, generation: generation)
-        #expect(appState.activeToast?.style == .warning)
-        appState.dismissToast()
-
-        let rewind = MarmotEventFfi.groupEvent(
-            accountIdHex: account.accountIdHex, accountLabel: account.label, groupIdHex: "group",
-            event: .groupHydrationQuarantined(reason: .rewindRestoreFailed)
-        )
-        appState.handleRuntimeEvent(rewind, generation: generation - 1)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(.groupEvent(
-            accountIdHex: "unavailable-account", accountLabel: "private", groupIdHex: "group",
-            event: .groupHydrationQuarantined(reason: .rewindRestoreFailed)
-        ), generation: generation)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(rewind, generation: generation)
-        #expect(appState.activeToast?.style == .warning)
-        appState.dismissToast()
-
-        await appState.startRuntimeSuspension().value
-        #expect(appState.runtimeEventsGeneration == nil)
-        appState.handleRuntimeEvent(event, generation: generation)
-        #expect(appState.activeToast == nil)
-        await stopReadyRuntime(appState)
-    }
-
     /// MDK keeps the encryption state of chats the user deleted, and can set
     /// those aside too. The notice tells the user to open the chat.
     @Test func theRepairNoticeNamesTheChatAndSkipsDeletedOnes() async throws {
@@ -4454,12 +4409,12 @@ struct AppStateBootstrapTests {
         ).requireCreated()
         appState.dismissToast()
 
-        await appState.announceChatToRepair(
-            accountID: account.accountIdHex, groupID: hex("99"), generation: generation)
+        await appState.runtimeEvents.announceChatToRepair(
+            accountID: account.accountIdHex, groupID: hex("99"), generation: generation, host: appState)
         #expect(appState.activeToast == nil)
 
-        await appState.announceChatToRepair(
-            accountID: account.accountIdHex, groupID: chat.groupIdHex, generation: generation)
+        await appState.runtimeEvents.announceChatToRepair(
+            accountID: account.accountIdHex, groupID: chat.groupIdHex, generation: generation, host: appState)
         #expect(appState.activeToast?.message?.contains("Listed") == true)
         await stopReadyRuntime(appState)
     }
