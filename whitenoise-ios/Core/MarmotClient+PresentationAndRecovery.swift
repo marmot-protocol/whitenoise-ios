@@ -25,10 +25,9 @@ extension MarmotClient {
         return try await marmot.acknowledgeOnboardingSingleDevice(accountRef: accountID, revision: revision)
     }
 
+    @concurrent
     func onboardingRecoveryRequired(accountRef: String) async throws -> Bool {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.onboardingRecoveryRequired(accountRef: accountRef)
-        }.value
+        try marmot.onboardingRecoveryRequired(accountRef: accountRef)
     }
 
     func recoverOnboarding(accountRef: String) async throws -> String {
@@ -78,25 +77,23 @@ extension MarmotClient {
             mode: mode, messageIdHex: messageIdHex, initialRows: 50, timeoutMs: 0)
     }
 
+    @concurrent
     func selectedMessageDraft(accountRef: String, groupIdHex: String) async throws -> SelectedMessageDraftFfi {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
-        }.value
+        try marmot.selectedMessageDraft(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
     /// Saves `snapshot`, keeping each attachment the draft holds by its id
     /// (`retainedIDs`) and leaving out large ones it doesn't hold yet. MDK
     /// keeps the draft's other attachments unless they're in `removing`.
+    @concurrent
     func saveMessageDraftIfRevision(accountRef: String, revision: MessageDraftRevisionFfi,
         snapshot: ConversationDraftSnapshot, retainedIDs: Set<String> = [],
         removingUnnamed removing: [String] = []) async throws -> SelectedMessageDraftFfi {
         let attachments = MessageDraftAttachmentInputs.inputs(for: snapshot.mediaAttachments,
             retainedIDs: retainedIDs, removingUnnamed: removing)
-        return try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.saveMessageDraftInputsIfRevision(accountRef: accountRef, revision: revision,
-                content: snapshot.canonicalText, replyToMessageIdHex: snapshot.replyToMessageIdHex,
-                mediaAttachments: attachments)
-        }.value
+        return try marmot.saveMessageDraftInputsIfRevision(accountRef: accountRef, revision: revision,
+            content: snapshot.canonicalText, replyToMessageIdHex: snapshot.replyToMessageIdHex,
+            mediaAttachments: attachments)
     }
 
     /// Copies `attachment` into the account's encrypted media store as a
@@ -109,12 +106,13 @@ extension MarmotClient {
             control: control)
     }
 
+    @concurrent
     func clearMessageDraftIfRevision(accountRef: String, revision: MessageDraftRevisionFfi) async throws -> SelectedMessageDraftFfi {
-        try await Task.detached(priority: .utility) { [marmot] in
-            try marmot.clearMessageDraftIfRevision(accountRef: accountRef, revision: revision)
-        }.value
+        try marmot.clearMessageDraftIfRevision(accountRef: accountRef, revision: revision)
     }
 
+    /// Leaving the chat cancels it, which removes a partly copied file.
+    @concurrent
     func hydrateSelectedDraft(accountRef: String, selected: SelectedMessageDraftFfi) async throws -> MessageDraftFfi? {
         guard let draft = selected.draft else { return nil }
         var attachments: [MessageDraftAttachmentFfi] = []
@@ -122,20 +120,13 @@ extension MarmotClient {
             let bytes: Data
             if item.fileBacked {
                 // Mapped from a private copy, never resident: it can be 512 MiB.
-                // Written off the MainActor, where this async method would otherwise run.
-                let copy = Task.detached(priority: .utility) { [marmot] in
-                    try await PickedMediaFile.mappedData(expectedSize: item.plaintextSize) { offset in
-                        try await marmot.readMessageDraftAttachment(accountRef: accountRef, revision: selected.revision,
-                            attachmentId: item.id, offset: offset, limit: MessageDraftAttachmentInputs.readChunkBytes)
-                    }
+                bytes = try await PickedMediaFile.mappedData(expectedSize: item.plaintextSize) { offset in
+                    try await marmot.readMessageDraftAttachment(accountRef: accountRef, revision: selected.revision,
+                        attachmentId: item.id, offset: offset, limit: MessageDraftAttachmentInputs.readChunkBytes)
                 }
-                // Leaving the chat stops the copy and removes the partial file.
-                bytes = try await withTaskCancellationHandler { try await copy.value } onCancel: { copy.cancel() }
             } else {
-                let inline = try await Task.detached(priority: .utility) { [marmot] in
-                    try marmot.messageDraftAttachmentIfRevision(accountRef: accountRef,
-                        revision: selected.revision, attachmentId: item.id)
-                }.value
+                let inline = try marmot.messageDraftAttachmentIfRevision(accountRef: accountRef,
+                    revision: selected.revision, attachmentId: item.id)
                 guard let inline else {
                     throw MarmotKitError.InvalidMessageDraft(details: "Draft attachment is unavailable.")
                 }
@@ -167,7 +158,8 @@ extension MarmotClient {
         try await marmot.openPresentedChatList(accountRef: accountRef, includeArchived: includeArchived)
     }
 
+    @concurrent
     func presentedChatListSubscriptionSnapshot(_ subscription: PresentedChatListSubscription) async -> PresentedChatListUpdateFfi? {
-        await Task.detached(priority: .utility) { subscription.snapshot() }.value
+        subscription.snapshot()
     }
 }
