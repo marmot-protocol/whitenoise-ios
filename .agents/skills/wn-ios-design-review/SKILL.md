@@ -25,15 +25,17 @@ Choose the guide rules for the requested screen or change.
 
 | Change touches | Review against |
 | --- | --- |
-| Any screen | A01–A05, N01–N05: existing components, native containers, type, symbols, motion |
-| Buttons, inputs, cards, switches | C01–C12: glass, monochrome roles, gray buttons, filled inputs, alignment |
+| Any screen | A01–A05, N01–N09: existing components, native containers, type, symbols, motion, sheets |
+| Buttons, inputs, cards, switches | C01–C18: glass, monochrome roles, gray and delete buttons, filled inputs, alignment, badges, success, warnings |
 | Text entry | K01–K04, C06, C08: dismissing the keyboard, focus, labels and errors under the field |
-| Settings | S01, N02: profile rows, native forms and lists |
-| Images and photos | C07, C09–C11: cards, URL field, preview, checks before Crop |
+| Settings | S01–S12, W08, N02, N09, E11: profile rows, order, explanations, choices, native forms and lists, scanning |
+| Chat list, New Chat, New Group | T01–T15: rows, badges, filter, selection, mute, starting a chat |
+| People, Chat Info, Group Info | P01–P12, T15: avatars, names, members, blocking, shared media, pasted people |
+| Images and photos | C07, C09–C11, P01, P02, P11, T31, T32: cards, URL field, preview, checks before Crop, avatars, waiting photos, albums, photo viewer |
 | iPad or regular width | L01–L09: sidebar, detail column, readable width, shortcuts |
-| Text of any kind | W01–W06: task first, action names, errors, destructive actions, localization |
-| Loading, saving, errors, copying | E01–E07: inline errors, alerts, progress in buttons, kept drafts |
-| Conversation | C01, C03, L05, R05: glass on controls only, bubbles, composer width, reaction strip |
+| Text of any kind | W01–W10: task first, action names, errors, destructive actions, capital letters, localization |
+| Loading, saving, errors, copying | E01–E11: inline errors, alerts, progress in buttons, kept drafts, messages at the top |
+| Conversation | T16–T47, P02, C01, C03, L05, R05: bubbles, reactions, message field, waiting photos, glass on controls only, composer width, reaction strip |
 
 Apply these checks to the changed lines, or to the named screen when reviewing it directly.
 
