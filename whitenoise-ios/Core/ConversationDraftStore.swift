@@ -775,6 +775,31 @@ final class ConversationDraftStore {
         typedWhileQueued[key] = .some(nil)
     }
 
+    /// Whether a tapped send still needs the chat's draft.
+    func isHeldBySend(accountRef: String, groupIdHex: String) -> Bool {
+        let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        return sendingKeys.contains(key) || unclaimedSends[key] != nil
+    }
+
+    /// For a message that goes out beside the send that holds the draft. What
+    /// was typed of it isn't the next draft any more, and the held one stays: if
+    /// its send fails, it's the only copy MDK has. The composer reports that it
+    /// was cleared only later, maybe after the claim.
+    func discardTypedDuringSend(accountRef: String, groupIdHex: String) {
+        let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        guard unclaimedSends[key] == nil else {
+            typedWhileQueued[key] = .some(nil)
+            return
+        }
+        guard sendingKeys.contains(key) else { return }
+        saveTasks.removeValue(forKey: key)?.cancel()
+        pendingWrites[key] = nil
+        editedWhileSending.remove(key)
+        suppressEmptyAfterSendKeys.insert(key)
+        summaries[key] = pendingSendHandoffs[key]?.submitted
+        generation &+= 1
+    }
+
     func prepareSend(_ snapshot: ConversationDraftSnapshot, accountRef: String, groupIdHex: String) async throws -> MessageDraftRevisionFfi {
         let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
         if unclaimedSends[key] == nil {

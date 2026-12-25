@@ -1537,12 +1537,19 @@ final class TimelineStore {
         })
     }
 
+    private func hasPendingMedia(_ item: TimelineItem) -> Bool {
+        mediaProjections.pending(forRowId: item.id)?.isEmpty == false
+    }
+
     private func orderedTimeline(_ items: [TimelineItem]) -> [TimelineItem] {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let durableIDs = Set(preparedOrder.map { displayID(for: $0) })
         let durable = preparedOrder.compactMap { byID[displayID(for: $0)] }
         // Local sends follow retained history until MDK gives them a position.
+        // Texts overtake attachments (`OutgoingSendQueue`), so they go first.
         let overlays = items.filter { !durableIDs.contains($0.id) }.sorted {
+            let isUpload = (hasPendingMedia($0), hasPendingMedia($1))
+            if isUpload.0 != isUpload.1 { return isUpload.1 }
             if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
             let left = localSendOrder[$0.id] ?? UInt64.max
             let right = localSendOrder[$1.id] ?? UInt64.max

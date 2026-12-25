@@ -319,7 +319,8 @@ the copy lands, or if it fails, the attachment is left out of saves and its mess
 sends without a draft revision, as before: no recovery copy, and a failed send stays
 in its bubble. From a draft send's tap until it claims its revision, composer edits are only
 recorded (a save would move the revision it claims), and a claimed revision that doesn't hold exactly
-its attachments fails the send. A composer that hasn't received its
+its attachments fails the send. Texts may overtake attachments (`OutgoingSendQueue`): one tapped while
+another send holds the draft goes out without a revision and leaves that draft as it is. A composer that hasn't received its
 saved draft writes with `keepsSavedFiles`, so its saves remove nothing and MDK keeps every attachment the draft holds; its
 read holds the draft's write slot and returns an earlier edit with the saved
 attachments, and once a read fails its writes stop keeping them. Until it has the draft, the
