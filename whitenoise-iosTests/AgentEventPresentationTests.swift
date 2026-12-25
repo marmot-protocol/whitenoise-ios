@@ -82,9 +82,12 @@ struct AgentEventPresentationTests {
         model.timelineStore.setHiddenMessageIds([answer.messageIdHex])
         #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == false)
 
-        model.timelineStore.setDurableRowStatus(.sending, messageIdHex: answer.messageIdHex)
+        var onItsWay = answer
+        onItsWay.direction = "sent"
+        onItsWay.sourceMessageIdHex = nil
+        show([activity, otherPerson, unrelatedAnswer, onItsWay])
         #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == true)
-        model.timelineStore.setDurableRowStatus(.sent, messageIdHex: answer.messageIdHex)
+        show([activity, otherPerson, unrelatedAnswer, answer])
         #expect(model.agents.eventDisplay(for: row)?.reportsWorkInProgress == false)
 
         var reprojected = answer
