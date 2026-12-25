@@ -231,6 +231,52 @@ struct OutgoingSendResponsivenessTests {
         #expect(tokens == [staged.clientToken, staged.clientToken])
     }
 
+    @Test func aSendWhoseStatusCouldNotBeReadIsSettledByALaterRead() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        var tokens: [String] = []
+        harness.marmot.sendText = { _, _, _, token in
+            tokens.append(token)
+            throw MarmotKitError.Runtime(details: "relay disconnected")
+        }
+        harness.marmot.localSendStatus = { _, _, _ in throw MarmotKitError.Runtime(details: "database is locked") }
+        let staged = try #require(harness.composer.stage(text: "unsettled"))
+        await harness.composer.submit(staged)
+        #expect(harness.statuses == [.sending])
+
+        // MDK never took it.
+        harness.marmot.localSendStatus = { _, _, _ in nil }
+        await harness.composer.settleUnknownSends()
+        #expect(harness.statuses == [.failed])
+
+        harness.marmot.sendText = { _, _, _, token in
+            tokens.append(token)
+            return accepted(hexId(25), token: token)
+        }
+        #expect(await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+        #expect(tokens == [staged.clientToken, staged.clientToken])
+    }
+
+    @Test func aSendMDKTookIsNeverMarkedNotDelivered() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        harness.marmot.sendText = { _, _, _, _ in throw MarmotKitError.Runtime(details: "relay disconnected") }
+        harness.marmot.localSendStatus = { _, _, _ in throw MarmotKitError.Runtime(details: "database is locked") }
+        let staged = try #require(harness.composer.stage(text: "taken"))
+        await harness.composer.submit(staged)
+
+        harness.marmot.localSendStatus = { _, _, _ in .queued(messageIdHex: hexId(26)) }
+        await harness.composer.settleUnknownSends()
+        // It is settled, so MDK isn't asked again.
+        harness.marmot.localSendStatus = { _, _, _ in Issue.record("asked again"); return nil }
+        await harness.composer.settleUnknownSends()
+        #expect(harness.statuses == [.sending])
+
+        harness.installWindow([harness.ownRecord(id: hexId(26), text: "taken", timelineAt: 14, delivered: true)])
+        #expect(harness.rowIDs == ["msg:\(staged.tempId)"])
+        #expect(harness.statuses == [.sent])
+    }
+
     /// The chat's own `error` is for one that couldn't load, and is shown only
     /// while the timeline is empty.
     @Test func retryingOfflineSaysSoAndKeepsTheMessage() async throws {

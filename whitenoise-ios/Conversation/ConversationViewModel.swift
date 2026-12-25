@@ -1532,6 +1532,7 @@ final class ConversationViewModel {
         readMarker.flushIfNeeded()
         startLiveGroupState(accountRef: accountRef)
         startDeferredGroupDetails(accountRef: accountRef)
+        await composer.settleUnknownSends()
     }
 
     private(set) var isLocallyReset = false
