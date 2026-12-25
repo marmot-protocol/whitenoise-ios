@@ -89,8 +89,8 @@ enum ConversationCommandRunner {
                 return .awaitingProjection(MarmotKitError.ConversationWindowTimedOut)
             } catch MarmotKitError.ConversationWindowNotReady {
                 // MDK is busy with the account, for example syncing it. It runs the command when it is
-                // done, but only a new call learns how that ended. A wait takes half a second at most,
-                // so this gives up after the 30 seconds that MDK itself allows a command.
+                // done, but only a new call learns how that ended. Sixty calls at most half a second
+                // apart are about the 30 seconds that MDK itself allows a command.
                 notReadyAnswers += 1
                 guard command.isNavigation, notReadyAnswers < 60 else {
                     return .awaitingProjection(MarmotKitError.ConversationWindowNotReady)

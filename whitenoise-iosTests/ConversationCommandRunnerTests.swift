@@ -43,11 +43,16 @@ struct ConversationCommandRunnerTests {
         if case .rejected = result {} else { Issue.record("Expected explicit rejection") }
     }
 
-    @Test(arguments: [MarmotKitError.ConversationWindowTimedOut, .ConversationWindowNotReady])
-    func admittedPageIsNeverReplayed(_ error: MarmotKitError) async {
+    @Test(arguments: [
+        (ConversationWindowCommand.page(.older), MarmotKitError.ConversationWindowTimedOut),
+        (.page(.older), .ConversationWindowNotReady),
+        (.anchor("message"), .ConversationWindowNotReady),
+        (.jump("message"), .ConversationWindowTimedOut)
+    ])
+    func admittedCommandIsNeverReplayed(_ command: ConversationWindowCommand, _ error: MarmotKitError) async {
         var attempts = 0
         let result: ConversationCommandResolution<Int> = await ConversationCommandRunner.run(
-            .page(.older), isCurrent: { true }, revision: { .init(generation: "handle", sequence: 1) },
+            command, isCurrent: { true }, revision: { .init(generation: "handle", sequence: 1) },
             waitForUpdate: { _ in Issue.record("Must not replay admitted command") },
             execute: { _ in attempts += 1; throw error })
         #expect(attempts == 1)
@@ -85,6 +90,22 @@ struct ConversationCommandRunnerTests {
             execute: { _ in attempts += 1; throw MarmotKitError.ConversationWindowNotReady })
         #expect(attempts == 1)
         if case .superseded = result {} else { Issue.record("Expected superseded intent") }
+    }
+
+    /// The newest messages can take a while, unless they are loaded already.
+    @Test(arguments: [(false, false, true), (false, true, false), (true, true, true)])
+    func returningToTheLatestMessagesTellsWhetherToShowThem(
+        areLoaded: Bool, readerGoesElsewhere: Bool, expected: Bool
+    ) async {
+        let model = ConversationViewModel(appState: AppState.test(), group: group(name: "Chat"))
+        model.show(TimelinePageFfi(messages: [timelineRecord(messageIdHex: hex("aa"), timelineAt: 1)],
+                                   hasMoreBefore: false, hasMoreAfter: !areLoaded))
+        model.setVisibleConversationAnchor(hex("aa"))
+        model.attach(ConversationWindowDouble(returnToLatest: {
+            if readerGoesElsewhere { await model.supersedePendingConversationNavigation() }
+            throw CancellationError()
+        }))
+        #expect(await model.returnConversationToLatest() == expected)
     }
 
     @Test func retiredHandleCannotApplyLateResult() async {
