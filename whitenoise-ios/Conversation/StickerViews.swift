@@ -15,16 +15,16 @@ nonisolated enum StickerMetrics {
 /// Only the task started by this tap may retry a gated download.
 struct StickerLoadRequest {
     private(set) var sequence = 0
-    private var pending: (StickerKey, StickerScope)?
+    private var pending: (StickerKey, LibraryScope)?
 
     var hasPendingRequest: Bool { pending != nil }
 
-    mutating func request(_ sticker: StickerKey, scope: StickerScope) {
+    mutating func request(_ sticker: StickerKey, scope: LibraryScope) {
         sequence &+= 1
         pending = (sticker, scope)
     }
 
-    mutating func consume(_ sticker: StickerKey, scope: StickerScope?, sequence: Int) -> Bool {
+    mutating func consume(_ sticker: StickerKey, scope: LibraryScope?, sequence: Int) -> Bool {
         guard sequence == self.sequence, let pending else { return false }
         self.pending = nil
         return pending.0 == sticker && pending.1 == scope

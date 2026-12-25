@@ -3633,9 +3633,9 @@ final class ConversationViewModel {
                                 groupIdHex: group.groupIdHex)
     }
 
-    var stickerScope: StickerScope? {
+    var stickerScope: LibraryScope? {
         guard let scope = customEmojiScope else { return nil }
-        return StickerScope(accountRef: scope.accountRef, runtimeGeneration: scope.runtimeGeneration)
+        return LibraryScope(accountRef: scope.accountRef, runtimeGeneration: scope.runtimeGeneration)
     }
 
     var canSendStickers: Bool { canSendMessages && !isLocallyReset }

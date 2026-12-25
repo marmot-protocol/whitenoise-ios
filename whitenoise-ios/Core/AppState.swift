@@ -614,7 +614,7 @@ final class AppState {
     @ObservationIgnored lazy var emojiSetLibrary = EmojiSetLibrary(
         scopeProvider: { [weak self] in
             guard let self, let account = self.activeAccountRef else { return nil }
-            return EmojiSetScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
+            return LibraryScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
         },
         calls: .live { [weak self] in
             guard let self else { throw CancellationError() }
@@ -625,7 +625,7 @@ final class AppState {
     @ObservationIgnored lazy var stickerAssets = StickerAssetStore(
         scopeProvider: { [weak self] in
             guard let self, let account = self.activeAccountRef else { return nil }
-            return StickerScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
+            return LibraryScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
         },
         fetch: { [weak self] accountRef, ref in
             guard let self else { throw CancellationError() }

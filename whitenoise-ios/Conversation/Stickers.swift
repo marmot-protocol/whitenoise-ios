@@ -9,12 +9,6 @@ import MarmotKit
 // image; its bytes come from a public URL the pack's author chose, so loading
 // one discloses this device's IP address to that server.
 
-/// The account and runtime sticker state is read under.
-nonisolated struct StickerScope: Hashable, Sendable {
-    let accountRef: String
-    let runtimeGeneration: Int
-}
-
 /// One sticker's immutable identity: pack, shortcode and image hash.
 nonisolated struct StickerKey: Hashable, Sendable {
     let packCoordinate: String
@@ -228,10 +222,10 @@ final class StickerAssetStore {
     /// Large enough for a timeline sticker at 3x.
     static let pixelSize = 480
 
-    private let scopeProvider: @MainActor () -> StickerScope?
+    private let scopeProvider: @MainActor () -> LibraryScope?
     private let fetch: Fetch
     private let decode: Decode
-    private var scope: StickerScope?
+    private var scope: LibraryScope?
     private var images = Bounded<Loaded>(limit: StickerAssetStore.imageLimit)
     private var downloads: Bounded<StickerAssetFfi>
     private var failures: Set<StickerKey> = []
@@ -241,7 +235,7 @@ final class StickerAssetStore {
     private var memoryObserver: AnyCancellable?
 
     init(
-        scopeProvider: @escaping @MainActor () -> StickerScope?,
+        scopeProvider: @escaping @MainActor () -> LibraryScope?,
         fetch: @escaping Fetch,
         decode: @escaping Decode = { data, pixelSize in
             await MessageMediaThumbnailDecoder.image(data: data, maxPixelSize: pixelSize, scale: 3)
@@ -258,7 +252,7 @@ final class StickerAssetStore {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.images.removeAll() } }
     }
 
-    var currentScope: StickerScope? {
+    var currentScope: LibraryScope? {
         scopeProvider()
     }
 
@@ -312,7 +306,7 @@ final class StickerAssetStore {
         epoch += 1
     }
 
-    private func load(_ sticker: StickerKey, in scope: StickerScope) async -> Loaded? {
+    private func load(_ sticker: StickerKey, in scope: LibraryScope) async -> Loaded? {
         let epoch = epoch
         // Taken now: another download may push it out before the task runs.
         let downloaded = downloads[sticker]
@@ -337,7 +331,7 @@ final class StickerAssetStore {
         return loaded
     }
 
-    private func syncedScope() -> StickerScope? {
+    private func syncedScope() -> LibraryScope? {
         let current = scopeProvider()
         if current != scope {
             if current?.accountRef == scope?.accountRef { endLoads() } else { clear() }
@@ -350,105 +344,35 @@ final class StickerAssetStore {
 /// The account's sticker packs as the picker and timeline need them.
 @Observable
 @MainActor
-final class StickerLibrary {
+final class StickerLibrary: InstalledLibrary<[StickerPackFfi]> {
     typealias Packs = @MainActor (_ accountRef: String, _ installedOnly: Bool, _ search: String?) async throws -> [StickerPackFfi]
     typealias Sync = @MainActor (_ accountRef: String) async throws -> Void
     typealias PackAction = @MainActor (_ accountRef: String, _ input: String) async throws -> StickerPackFfi
     typealias Uninstall = @MainActor (_ accountRef: String, _ input: String) async throws -> Void
     typealias ShareLink = @MainActor (_ accountRef: String, _ coordinate: String) async throws -> String
 
-    private(set) var installed: [StickerPackFfi] = []
-    private(set) var installedCoordinates: Set<String> = []
-    private(set) var hasLoadedInstalled = false
-    private(set) var isSyncing = false
+    var installed: [StickerPackFfi] { contents }
     private(set) var isInstallingDefaults = false
 
-    @ObservationIgnored private let scopeProvider: @MainActor () -> StickerScope?
     @ObservationIgnored private let packs: Packs
-    @ObservationIgnored private let syncPacks: Sync
     @ObservationIgnored private let fetchPack: PackAction
     @ObservationIgnored private let install: PackAction
     @ObservationIgnored private let uninstall: Uninstall
     @ObservationIgnored private let shareLink: ShareLink
     @ObservationIgnored private let defaultPackLedger: StickerDefaultPackLedger
-    @ObservationIgnored private var installingDefaults: (scope: StickerScope, task: Task<Void, Never>)?
-    @ObservationIgnored private var scope: StickerScope?
-    @ObservationIgnored private var loadingInstalled: Task<Void, Never>?
-    /// A reload after a change failed, so the list on screen may be stale.
-    @ObservationIgnored private var installedNeedsReload = false
-    @ObservationIgnored private var syncedScope: StickerScope?
-    @ObservationIgnored private var syncing: (scope: StickerScope, task: Task<Void, Error>)?
+    @ObservationIgnored private var installingDefaults: (scope: LibraryScope, task: Task<Void, Never>)?
 
-    init(scopeProvider: @escaping @MainActor () -> StickerScope?, packs: @escaping Packs, sync: @escaping Sync,
+    init(scopeProvider: @escaping @MainActor () -> LibraryScope?, packs: @escaping Packs, sync: @escaping Sync,
          fetchPack: @escaping PackAction, install: @escaping PackAction, uninstall: @escaping Uninstall,
          shareLink: @escaping ShareLink, defaultPackLedger: StickerDefaultPackLedger = StickerDefaultPackLedger()) {
-        self.scopeProvider = scopeProvider
         self.packs = packs
-        self.syncPacks = sync
         self.fetchPack = fetchPack
         self.install = install
         self.uninstall = uninstall
         self.shareLink = shareLink
         self.defaultPackLedger = defaultPackLedger
-    }
-
-    /// Read-only, so a view body can ask without changing observed state.
-    /// Reads the observed set first: `scope` is not observed, so a body that
-    /// stopped at the scope check would miss the first load.
-    func isInstalled(_ coordinate: String) -> Bool {
-        let contains = installedCoordinates.contains(coordinate)
-        return contains && scopeProvider() == scope
-    }
-
-    /// Reads the installed packs once per account and runtime.
-    func loadInstalledIfNeeded() async {
-        guard currentScope() != nil else { return }
-        if hasLoadedInstalled && !installedNeedsReload { return }
-        if let loadingInstalled { return await loadingInstalled.value }
-        let task = Task { await reloadInstalled() }
-        loadingInstalled = task
-        await task.value
-        loadingInstalled = nil
-    }
-
-    func reloadInstalled() async {
-        guard let scope = currentScope() else { return }
-        let packs = try? await packs(scope.accountRef, true, nil)
-        guard currentScope() == scope else { return }
-        guard let packs else {
-            installedNeedsReload = true
-            return
-        }
-        installed = packs
-        installedCoordinates = Set(packs.map(\.coordinate))
-        hasLoadedInstalled = true
-        installedNeedsReload = false
-    }
-
-    /// Refreshes discovery and the installed list from relays, once per
-    /// account and runtime unless forced by pull to refresh. The installed
-    /// packs on screen stay usable if it fails.
-    /// A caller arriving while a sync runs waits for it and gets its outcome.
-    func sync(force: Bool = false) async throws {
-        guard let scope = currentScope() else { return }
-        if let running = syncing, running.scope == scope {
-            try await running.task.value
-            if !force { return }
-        }
-        guard force || syncedScope != scope else { return }
-        let task = Task { [syncPacks] in try await syncPacks(scope.accountRef) }
-        syncing = (scope, task)
-        isSyncing = true
-        defer {
-            if syncing?.task == task {
-                syncing = nil
-                isSyncing = false
-            }
-        }
-        try await task.value
-        guard currentScope() == scope else { return }
-        syncedScope = scope
-        await reloadInstalled()
+        super.init(scopeProvider: scopeProvider, empty: [], coordinates: { $0.map(\.coordinate) },
+                   read: { try await packs($0, true, nil) }, refresh: sync)
     }
 
     /// Installs White Noise's default packs the account hasn't had yet. Waits
@@ -491,18 +415,13 @@ final class StickerLibrary {
     }
 
     func discover(search: String?) async throws -> [StickerPackFfi] {
-        guard let scope = currentScope() else { throw CancellationError() }
         let query = search?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let found = try await packs(scope.accountRef, false, query?.isEmpty == false ? query : nil)
-        guard currentScope() == scope else { throw CancellationError() }
+        let found = try await inScope { try await packs($0, false, query?.isEmpty == false ? query : nil) }
         return StickerPackPresentation.discoverable(found, installed: installedCoordinates)
     }
 
     func lookUp(_ input: String) async throws -> StickerPackFfi {
-        guard let scope = currentScope() else { throw CancellationError() }
-        let pack = try await fetchPack(scope.accountRef, input)
-        guard currentScope() == scope else { throw CancellationError() }
-        return pack
+        try await inScope { try await fetchPack($0, input) }
     }
 
     func install(_ pack: StickerPackFfi) async throws {
@@ -525,27 +444,14 @@ final class StickerLibrary {
 
     /// MDK's Sonar link for `pack`, built offline with up to eight safe relay hints.
     func shareURL(for pack: StickerPackFfi) async throws -> URL {
-        guard let scope = currentScope() else { throw CancellationError() }
-        let link = try await shareLink(scope.accountRef, pack.coordinate)
-        guard currentScope() == scope else { throw CancellationError() }
+        let link = try await inScope { try await shareLink($0, pack.coordinate) }
         guard let url = URL(string: link) else { throw URLError(.badURL) }
         return url
     }
 
-    private func currentScope() -> StickerScope? {
-        let current = scopeProvider()
-        if current != scope {
-            scope = current
-            installed = []
-            installedCoordinates = []
-            hasLoadedInstalled = false
-            loadingInstalled?.cancel()
-            loadingInstalled = nil
-            installedNeedsReload = false
-            installingDefaults?.task.cancel()
-            installingDefaults = nil
-            isInstallingDefaults = false
-        }
-        return current
+    override func scopeDidChange() {
+        installingDefaults?.task.cancel()
+        installingDefaults = nil
+        isInstallingDefaults = false
     }
 }
