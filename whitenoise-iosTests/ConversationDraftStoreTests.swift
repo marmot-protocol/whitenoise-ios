@@ -815,10 +815,12 @@ struct ConversationDraftStoreBindingTests {
             #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
 
             // The same if MDK couldn't say at first whether it took the send.
+            // Other text: MDK refuses the same message twice in one second.
             failDraftSend = true
             statusIsUnreadable = true
-            let unsettledRevision = try await store.prepareSend(firstDraft, accountRef: account.label, groupIdHex: groupIdHex)
-            let unsettled = try #require(composer.stage(text: "retry this draft"))
+            let unsettledDraft = ConversationDraftSnapshot(canonicalText: "retry this one too", replyToMessageIdHex: nil, mediaAttachments: [])
+            let unsettledRevision = try await store.prepareSend(unsettledDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            let unsettled = try #require(composer.stage(text: "retry this one too"))
             await composer.submit(unsettled, draftRevision: unsettledRevision) { accepted in
                 await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
             }
