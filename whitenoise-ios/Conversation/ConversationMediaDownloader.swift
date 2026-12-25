@@ -645,9 +645,6 @@ final class ConversationMediaDownloader {
                 lease.release()
                 throw CancellationError()
             }
-            if let reference = media.reference {
-                recordVerifiedKind(lease.verification?.kind, forPlaintextHash: reference.plaintextSha256.lowercased())
-            }
             return lease
         } catch {
             let failure = AttachmentHandoffOpening.failure(for: error, controlCancelled: control.isCancelled())
