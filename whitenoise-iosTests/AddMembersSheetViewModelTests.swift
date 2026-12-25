@@ -405,6 +405,7 @@ struct AddMembersSheetViewModelTests {
     }
 
     private func activateAccessibilityElement(in object: Any) -> Bool {
+        asksForAccessibilityElements
         if let element = object as? NSObject, element.accessibilityActivate() {
             return true
         }
