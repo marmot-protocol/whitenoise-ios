@@ -59,7 +59,6 @@ nonisolated enum MessageRetentionSweep {
     struct Outcome {
         var prunedGroupIds: Set<String> = []
         var prunedMessageCount: UInt64 = 0
-        var mediaPlaintextHashes: Set<String> = []
         var requiresFullMediaPurge = false
         var hadFailure = false
     }
@@ -92,6 +91,42 @@ nonisolated enum MessageRetentionSweep {
             }
         }
         return outcome
+    }
+
+    typealias ReadRemovals = @Sendable (
+        _ accountRef: String, _ cursor: String?
+    ) async throws -> AttachmentBodyRemovalPageFfi
+
+    /// The app's decrypted files are copies of attachments MDK stores. MDK
+    /// records each one it lets go of, for example because its message or chat
+    /// was deleted. By then nothing says which file it was, so all of them go,
+    /// and the others are read from MDK again. Returns false if the files
+    /// couldn't be removed; the next pass then reads the same record.
+    @concurrent
+    static func followMediaRemovals(
+        of accounts: [AccountSummaryFfi],
+        purge: Bool = false,
+        cachesDirectory: URL,
+        read: ReadRemovals
+    ) async -> Bool {
+        let known = MessageMediaCache.removalCursors(cachesDirectory: cachesDirectory)
+        var reached = known.filter { id, _ in accounts.contains { $0.accountIdHex == id } }
+        var purge = purge
+        for account in accounts where !account.signedOut {
+            var hasMore = true
+            while hasMore, let page = try? await read(account.label, reached[account.accountIdHex]) {
+                purge = purge || page.resetRequired || !page.removals.isEmpty
+                reached[account.accountIdHex] = page.nextCursor
+                hasMore = page.hasMore
+            }
+        }
+        if purge {
+            guard MessageMediaCache.purgeAllDecryptedMedia(cachesDirectory: cachesDirectory) else { return false }
+        } else if reached == known {
+            return true
+        }
+        MessageMediaCache.saveRemovalCursors(reached, cachesDirectory: cachesDirectory)
+        return true
     }
 
     /// One-shot snapshot loading for background maintenance. The foreground
@@ -161,14 +196,19 @@ final class MessageRetentionSweeper {
 
     private var sweepTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Error>?
+    private var wakeRequested = false
     private var groupSubscriptionsByAccountRef: [String: MessageRetentionGroupSubscription] = [:]
-    private var pendingMediaPlaintextHashes: Set<String> = []
     private var pendingFullMediaPurge = false
     private weak var appState: AppState?
     private let sleep: Sleep
+    private let cachesDirectory: URL?
 
-    init(sleep: @escaping Sleep = MessageRetentionSweeper.taskSleep) {
+    init(
+        sleep: @escaping Sleep = MessageRetentionSweeper.taskSleep,
+        cachesDirectory: URL? = MessageMediaCache.defaultCachesDirectory
+    ) {
         self.sleep = sleep
+        self.cachesDirectory = cachesDirectory
     }
 
     deinit {
@@ -211,15 +251,19 @@ final class MessageRetentionSweeper {
 
     /// Wakes a sleeping sweeper immediately so it re-queries
     /// `nextRetentionSweepDue` after a send, sync, retention change, read mark,
-    /// or block-list change that may have introduced an earlier deadline.
+    /// or block-list change that may have introduced an earlier deadline, and
+    /// clears the media of a deleted message. During a pass it asks for another.
     func reschedule() {
+        wakeRequested = true
         sleepTask?.cancel()
     }
 
     private func runSweepLoop() async {
         while !Task.isCancelled {
+            wakeRequested = false
             let wakeDelay = await sweepOnce()
             guard !Task.isCancelled else { return }
+            if wakeRequested { continue }
             let waiter = Task { [sleep] in
                 try await sleep(wakeDelay)
             }
@@ -245,17 +289,6 @@ final class MessageRetentionSweeper {
               ),
               let client = try? appState.currentMarmotClient()
         else { return MessageRetentionSweepPolicy.sweepIntervalNanoseconds }
-        if pendingFullMediaPurge {
-            if await MessageMediaCache.purgeAllDecryptedMedia() {
-                pendingFullMediaPurge = false
-                pendingMediaPlaintextHashes.removeAll()
-            }
-        } else if !pendingMediaPlaintextHashes.isEmpty,
-                  await MessageMediaCache.removeCachedData(
-                    forPlaintextHashes: pendingMediaPlaintextHashes
-                  ) {
-            pendingMediaPlaintextHashes.removeAll()
-        }
         let accountRefs = MessageRetentionSweepPolicy.sweepAccountRefs(from: appState.accounts)
         guard !accountRefs.isEmpty else { return MessageRetentionSweepPolicy.idlePollIntervalNanoseconds }
         let groupsByAccountRef = await groupSnapshots(client: client, accountRefs: accountRefs)
@@ -263,18 +296,13 @@ final class MessageRetentionSweeper {
             client: client,
             groupsByAccountRef: groupsByAccountRef
         )
-        if outcome.requiresFullMediaPurge {
-            if await MessageMediaCache.purgeAllDecryptedMedia() {
-                pendingFullMediaPurge = false
-                pendingMediaPlaintextHashes.removeAll()
-            } else {
-                pendingFullMediaPurge = true
-            }
-        } else if !outcome.mediaPlaintextHashes.isEmpty,
-                  !(await MessageMediaCache.removeCachedData(
-                    forPlaintextHashes: outcome.mediaPlaintextHashes
-                  )) {
-            pendingMediaPlaintextHashes.formUnion(outcome.mediaPlaintextHashes)
+        if let cachesDirectory {
+            pendingFullMediaPurge = await !MessageRetentionSweep.followMediaRemovals(
+                of: appState.accounts,
+                purge: pendingFullMediaPurge || outcome.requiresFullMediaPurge,
+                cachesDirectory: cachesDirectory,
+                read: { try await client.attachmentRemovals(accountRef: $0, cursor: $1) }
+            )
         }
         if !Task.isCancelled, !outcome.prunedGroupIds.isEmpty {
             appState.noteRetentionSweepCompleted(prunedGroupIds: outcome.prunedGroupIds)

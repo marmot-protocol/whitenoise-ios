@@ -3023,29 +3023,6 @@ nonisolated enum MessageMediaCache {
         }.value
     }
 
-    /// The files of messages that someone deleted, by plaintext hash. MDK drops
-    /// such a message's media at once. Its tags still name the files until the
-    /// deletion can no longer be undone.
-    static func plaintextHashes(ofDeleted messages: [TimelineMessageRecordFfi]) -> Set<String> {
-        Set(messages.lazy.filter(\.deleted).flatMap { message in
-            message.tags.lazy.filter { $0.values.first == MessageSemantics.imetaTag }.compactMap { tag in
-                // The epoch matters only for a download.
-                try? parseMediaImetaTag(tag: tag, sourceEpoch: message.sourceEpoch ?? 0).plaintextSha256.lowercased()
-            }
-        })
-    }
-
-    static func hasCachedData(forPlaintextHashes hashes: Set<String>) async -> Bool {
-        guard let cachesDirectory = defaultCachesDirectory else { return false }
-        return await Task.detached(priority: .utility) {
-            decryptedMediaDirectoryNames.contains { name in
-                let directory = cachesDirectory.appendingPathComponent(name, isDirectory: true)
-                let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-                return files.contains { hashes.contains(($0 as NSString).deletingPathExtension.lowercased()) }
-            }
-        }.value
-    }
-
     static let decryptedMediaDirectoryNames = ["EncryptedMedia", "EncryptedMediaPlayback"]
 
     /// Bumped by a purge; a store that straddles the bump removes its own
@@ -3084,6 +3061,24 @@ nonisolated enum MessageMediaCache {
             }
             return allRemoved
         }
+    }
+
+    /// How far MDK's record of removed attachments has been followed, by account
+    /// id. It lies with the decrypted files, so clearing them starts it over.
+    static func removalCursors(cachesDirectory: URL) -> [String: String] {
+        guard let data = try? Data(contentsOf: removalCursorsURL(cachesDirectory: cachesDirectory)) else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    static func saveRemovalCursors(_ cursors: [String: String], cachesDirectory: URL) {
+        let url = removalCursorsURL(cachesDirectory: cachesDirectory)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: protectedAttributes)
+        try? JSONEncoder().encode(cursors).write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
+    private static func removalCursorsURL(cachesDirectory: URL) -> URL {
+        cachesDirectory.appendingPathComponent("EncryptedMedia/.removal-cursors.json")
     }
 
     /// Captured by producers BEFORE the async gap that yields their bytes
@@ -3204,7 +3199,7 @@ nonisolated enum MessageMediaCache {
             .appendingPathComponent("\(hash).\(MediaAttachmentPolicy.fileExtension(for: reference.mediaType))")
     }
 
-    private static var defaultCachesDirectory: URL? {
+    static var defaultCachesDirectory: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
     }
 }

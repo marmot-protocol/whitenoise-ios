@@ -471,25 +471,25 @@ final class ConversationMediaDownloader {
                         throw MediaDataError.missingAccount
                     }
                     let client = try appState.currentMarmotClient()
-                    let producerEpoch = self.cache.producerGeneration
-                    let url = try await self.acquireAttachmentPlaybackFile(
-                        client,
-                        account,
-                        groupIdHex,
-                        target,
-                        media.demand,
-                        reference,
-                        producerEpoch,
-                        { [recorder, cacheTicket] milliseconds in
-                            recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
-                        },
-                        self.verificationRecorder(for: reference)
-                    )
+                    let url = try await self.writtenPlaybackFile { producerEpoch in
+                        try await self.acquireAttachmentPlaybackFile(
+                            client,
+                            account,
+                            groupIdHex,
+                            target,
+                            media.demand,
+                            reference,
+                            producerEpoch,
+                            { [recorder, cacheTicket] milliseconds in
+                                recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
+                            },
+                            self.verificationRecorder(for: reference)
+                        )
+                    }
                     try Task.checkCancellation()
                     guard !self.isStopped,
                           appState.activeAccountRef == account,
-                          appState.client === client,
-                          self.cache.producerGeneration == producerEpoch
+                          appState.client === client
                     else { throw CancellationError() }
                     loadOutcome = .success
                     return url
@@ -512,6 +512,21 @@ final class ConversationMediaDownloader {
                     loadOutcome: &loadOutcome
                 )
             }
+        }
+    }
+
+    /// Clearing the cache outdates a file that is being written to it. That is
+    /// usually about another message, so write it again. MDK checks each time
+    /// whether this attachment may still be read.
+    private func writtenPlaybackFile(_ write: (_ producerEpoch: Int) async throws -> URL) async throws -> URL {
+        var attempts = 0
+        while true {
+            attempts += 1
+            let producerEpoch = cache.producerGeneration
+            let result: Result<URL, any Error>
+            do { result = .success(try await write(producerEpoch)) } catch { result = .failure(error) }
+            if cache.producerGeneration == producerEpoch { return try result.get() }
+            guard attempts < 3, !isStopped, !Task.isCancelled else { throw CancellationError() }
         }
     }
 

@@ -1005,11 +1005,10 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.cancelLeave(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
-    /// The decrypted media cache doesn't know which chat a file belongs to, so
-    /// all of it goes. What other chats show is read again through MDK.
     func deleteGroupLocal(accountRef: String, groupIdHex: String) async throws -> Bool {
         let deleted = try await marmot.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
-        await MessageMediaCache.purgeAllDecryptedMedia()
+        // If this fails, the next pass over MDK's removals tries again.
+        if deleted { await MessageMediaCache.purgeAllDecryptedMedia() }
         return deleted
     }
 

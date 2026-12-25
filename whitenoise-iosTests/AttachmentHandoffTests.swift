@@ -768,6 +768,52 @@ struct AttachmentHandoffTests {
         }
     }
 
+    /// A message deleted in another chat clears the cache a video is being written to.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aVideoIsWrittenAgainWhenTheCacheIsClearedMeanwhile() async throws {
+        final class ClearedCache: ConversationMediaCacheAccessing {
+            var producerGeneration = 1
+            func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? { nil }
+            func store(_ data: Data, for reference: MediaAttachmentReferenceFfi, producerGeneration: Int?) async {}
+        }
+        let cache = ClearedCache()
+        var clearings = 0
+        var written: [Int] = []
+        let file = URL(fileURLWithPath: "/clip.mp4")
+        let downloader = ConversationMediaDownloader(
+            cache: cache,
+            acquireAttachmentPlaybackFile: { _, _, _, _, _, _, generation, _, _ in
+                written.append(generation)
+                guard clearings > 0 else { return file }
+                clearings -= 1
+                cache.producerGeneration += 1
+                // The cache refuses a file from before it was cleared, or it is gone right after.
+                if clearings == 0 { throw CancellationError() }
+                return file
+            }
+        )
+        let video = MessageMediaAttachment(
+            id: "row:0",
+            reference: encryptedMediaReference(fileName: "clip.mp4", mediaType: "video/mp4", sourceEpoch: 1),
+            fileName: "clip.mp4", mediaType: "video/mp4", dim: nil, localData: nil, localTarget: Self.target)
+
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            appState.activeAccountRef = "account-a"
+            func prepare() async throws -> URL {
+                try await downloader.playbackFileURL(for: video, groupIdHex: hex("ab"), appState: appState)
+            }
+
+            clearings = 2
+            let prepared = try await prepare()
+            #expect(prepared == file)
+            #expect(written == [1, 2, 3])
+
+            clearings = .max
+            await #expect(throws: CancellationError.self) { _ = try await prepare() }
+        }
+    }
+
     @Test(.marmotRuntimeConcurrencyLimit)
     func playbackFileURLRoutesTargetChecksStaleAccountAndToastsUserInitiatedStorageBlocked() async throws {
         let cachesDirectory = FileManager.default.temporaryDirectory

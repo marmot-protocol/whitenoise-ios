@@ -47,6 +47,7 @@ extension AppState {
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
         retentionSweepSleep: @escaping MessageRetentionSweeper.Sleep = MessageRetentionSweeper.taskSleep,
+        mediaCachesDirectory: URL? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) -> AppState {
@@ -77,7 +78,7 @@ extension AppState {
             notificationMentionNameRead: notificationMentionNameRead,
             hostPerformanceRecorder: hostPerformanceRecorder,
             moderationReportingAvailability: moderationReportingAvailability,
-            retentionSweepSleep: retentionSweepSleep,
+            retentionSweeper: MessageRetentionSweeper(sleep: retentionSweepSleep, cachesDirectory: mediaCachesDirectory),
             accountRefreshReads: accountRefreshReads,
             nativePushRestoreOperations: nativePushRestoreOperations
         )

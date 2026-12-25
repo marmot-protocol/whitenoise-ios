@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import whitenoise_ios
 @testable import MarmotKit
@@ -123,6 +124,117 @@ struct MessageRetentionSweepTests {
         #expect(!removed)
     }
 
+    /// MDK's record also has what it let go of while the app wasn't running.
+    @Test func decryptedFilesGoOnceMDKLetGoOfAnAttachment() async throws {
+        let caches = try DecryptedFiles()
+        let read = Mutex<[String?]>([])
+        func follow(_ page: AttachmentBodyRemovalPageFfi) async -> Bool {
+            await MessageRetentionSweep.followMediaRemovals(
+                of: [sweepTestAccount(label: "me", signedOut: false)], cachesDirectory: caches.directory
+            ) { _, cursor in
+                read.withLock { $0.append(cursor) }
+                return page
+            }
+        }
+
+        // Nothing says what happened before the first time.
+        try caches.add()
+        #expect(await follow(removalPage(next: "1", reset: true)))
+        #expect(!caches.hasFiles)
+        try caches.add()
+        #expect(await follow(removalPage(next: "1")))
+        #expect(caches.hasFiles)
+        #expect(await follow(removalPage(1, next: "2")))
+        #expect(!caches.hasFiles)
+        #expect(await follow(removalPage(next: "2")))
+        #expect(read.withLock { $0 } == [nil, "1", "1", "2"])
+    }
+
+    @Test func filesThatCannotBeRemovedAreTriedAgain() async throws {
+        let caches = try DecryptedFiles()
+        MessageMediaCache.saveRemovalCursors([hex("ee"): "1"], cachesDirectory: caches.directory)
+        try caches.add()
+        let read = Mutex<[String?]>([])
+        func follow() async -> Bool {
+            await MessageRetentionSweep.followMediaRemovals(
+                of: [sweepTestAccount(label: "me", signedOut: false)], cachesDirectory: caches.directory
+            ) { _, cursor in
+                read.withLock { $0.append(cursor) }
+                return removalPage(1, next: "2")
+            }
+        }
+
+        try caches.setRemovable(false)
+        #expect(await !follow())
+        #expect(caches.hasFiles)
+        try caches.setRemovable(true)
+        #expect(await follow())
+        #expect(!caches.hasFiles)
+        #expect(read.withLock { $0 } == ["1", "1"])
+    }
+
+    @Test func everyPageOfEveryProfileIsFollowed() async throws {
+        let caches = try DecryptedFiles()
+        MessageMediaCache.saveRemovalCursors(
+            [hex("a1"): "a", hex("b2"): "1", hex("c3"): "out", hex("d4"): "gone"], cachesDirectory: caches.directory)
+        try caches.add()
+        let accounts = [("closed", "a1", false), ("open", "b2", false), ("out", "c3", true)].map {
+            var account = sweepTestAccount(label: $0.0, signedOut: $0.2)
+            account.accountIdHex = hex($0.1)
+            return account
+        }
+
+        #expect(await MessageRetentionSweep.followMediaRemovals(of: accounts, cachesDirectory: caches.directory) {
+            account, cursor in
+            guard account == "open" else { throw CancellationError() }
+            return cursor == "1" ? removalPage(next: "2", hasMore: true) : removalPage(1, next: "3")
+        })
+
+        #expect(!caches.hasFiles)
+        // One that can't be read now goes on later. A removed profile leaves nothing.
+        #expect(MessageMediaCache.removalCursors(cachesDirectory: caches.directory)
+            == [hex("a1"): "a", hex("b2"): "3", hex("c3"): "out"])
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    @MainActor func aDeletedMessageStartsAPassOverMDKsRecord() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Following MDK's removals did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let caches = try DecryptedFiles()
+            let sleeper = ControlledSleeper()
+            let state = AppState.test(
+                client: client, retentionSweepSleep: { try await sleeper.sleep(.nanoseconds($0)) },
+                mediaCachesDirectory: caches.directory)
+            state.accountStore.accounts = [account]
+            state.activeAccountRef = account.label
+            state.setPhase(.ready)
+
+            try caches.add()
+            state.startRetentionSweeps()
+            try await eventually { sleeper.sleepingCount == 1 }
+            #expect(!caches.hasFiles)
+
+            try caches.add()
+            state.handleRuntimeEvent(.projectionUpdated(update: RuntimeProjectionUpdateFfi(
+                accountIdHex: account.accountIdHex, accountLabel: account.label,
+                update: TimelineProjectionUpdateFfi(
+                    groupIdHex: hex("aa"), messages: [],
+                    changes: [.upsert(trigger: .messageDeleted, message: timelineRecord(
+                        messageIdHex: hex("d1"), timelineAt: 10, deleted: true))],
+                    chatListRow: nil, chatListTrigger: .snapshotRefresh)
+            )), generation: try #require(state.runtimeEventsGeneration))
+            try await eventually { sleeper.requestedDelays.count == 2 }
+            // MDK has let go of nothing since the first pass.
+            #expect(caches.hasFiles)
+            await state.cancelRetentionSweeps()
+        }
+    }
+
     @Test func nextWakeDelayFollowsEarliestDueWithBoundsAndFailureBackoff() {
         let nowMs: UInt64 = 1_700_000_000_000
 
@@ -165,6 +277,42 @@ struct MessageRetentionSweepTests {
             nowMs: nowMs
         )
         #expect(failed == MessageRetentionSweepPolicy.failureBackoffNanoseconds)
+    }
+}
+
+private func removalPage(
+    _ removals: Int = 0, next cursor: String, reset: Bool = false, hasMore: Bool = false
+) -> AttachmentBodyRemovalPageFfi {
+    AttachmentBodyRemovalPageFfi(
+        removals: Array(repeating: AttachmentBodyRemovalFfi(
+            groupIdHex: hex("aa"), messageIdHex: hex("d1"), sourceMessageIdHex: hex("d1"), attachmentIndex: 0,
+            state: .unavailable), count: removals),
+        nextCursor: cursor, resetRequired: reset, hasMore: hasMore)
+}
+
+/// A caches directory of its own, removed afterwards.
+private final class DecryptedFiles {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("DecryptedFiles-\(UUID())")
+    private var media: URL { directory.appendingPathComponent("EncryptedMedia") }
+    private var file: URL { media.appendingPathComponent("photo.jpg") }
+
+    init() throws { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+
+    deinit {
+        try? setRemovable(true)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    var hasFiles: Bool { FileManager.default.fileExists(atPath: file.path) }
+
+    func add() throws {
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try Data("plaintext".utf8).write(to: file)
+    }
+
+    func setRemovable(_ removable: Bool) throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: removable ? 0o755 : 0o555], ofItemAtPath: media.path)
     }
 }
 

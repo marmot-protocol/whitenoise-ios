@@ -1531,7 +1531,6 @@ final class ConversationViewModel {
     }
 
     private(set) var isLocallyReset = false
-    @ObservationIgnored private var checkedDeletedMessageIDs: Set<String> = []
 
     func prepareForLocalGroupReset() async {
         isLocallyReset = true
@@ -2294,7 +2293,6 @@ final class ConversationViewModel {
         }
         timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: snapshot.messages.map(\.timeline),
             hasMoreBefore: snapshot.hasMoreBefore, hasMoreAfter: snapshot.hasMoreAfter))
-        if messagesChanged { purgeMediaDeletedMeanwhile(in: snapshot.messages.map(\.timeline)) }
         if messagesChanged || !agentAutoExpandTracker.hasProcessedInitialWindow {
             let autoExpandRows = snapshot.messages.map { msg -> AgentAutoExpandTracker.WindowRow in
                 let timeline = msg.timeline
@@ -4757,20 +4755,6 @@ final class ConversationViewModel {
         await purgeCachedMedia(for: canonical)
         Haptics.warning()
         return true
-    }
-
-    /// `AppState` clears the media of a message as it is deleted. It hears
-    /// nothing of deletions MDK took in without the app, such as for a push, so
-    /// their media goes when the chat shows them.
-    private func purgeMediaDeletedMeanwhile(in messages: [TimelineMessageRecordFfi]) {
-        let hashes = MessageMediaCache.plaintextHashes(
-            ofDeleted: messages.filter { $0.deleted && checkedDeletedMessageIDs.insert($0.messageIdHex).inserted })
-        guard !hashes.isEmpty else { return }
-        Task {
-            // Removing also stops every download under way, so only if needed.
-            guard await MessageMediaCache.hasCachedData(forPlaintextHashes: hashes) else { return }
-            await MessageMediaCache.removeCachedData(forPlaintextHashes: hashes)
-        }
     }
 
     /// Deleting a message also removes its decrypted plaintext from the
