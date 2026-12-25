@@ -591,11 +591,18 @@ enum ConversationEmptyState: Equatable {
     case error
     case connecting
     case loading
+    /// Every message loaded so far is hidden, so older ones are being read.
+    case lookingForOlder
+    /// The same after several pages. The user decides whether to go on.
+    case olderLeft
     case empty
 
-    static func resolve(hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool) -> ConversationEmptyState {
+    static func resolve(
+        hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool, hasMoreBefore: Bool, pausedLookingForOlder: Bool
+    ) -> ConversationEmptyState {
         if hasError { return .error }
         if isLoading { return isRuntimeWarmingUp ? .connecting : .loading }
+        if hasMoreBefore { return pausedLookingForOlder ? .olderLeft : .lookingForOlder }
         return .empty
     }
 }
@@ -3025,12 +3032,15 @@ struct ConversationView: View {
     }
 
     private func emptyTimeline(viewModel: ConversationViewModel) -> some View {
-        Group {
-            switch ConversationEmptyState.resolve(
-                hasError: viewModel.error != nil,
-                isLoading: viewModel.isLoading,
-                isRuntimeWarmingUp: appState.isRuntimeWarmingUp
-            ) {
+        let state = ConversationEmptyState.resolve(
+            hasError: viewModel.error != nil,
+            isLoading: viewModel.isLoading,
+            isRuntimeWarmingUp: appState.isRuntimeWarmingUp,
+            hasMoreBefore: viewModel.hasMoreBefore,
+            pausedLookingForOlder: viewModel.pausedLookingForOlder
+        )
+        return Group {
+            switch state {
             case .error:
                 ContentUnavailableView {
                     Label("Couldn't load conversation", systemImage: "exclamationmark.triangle")
@@ -3053,8 +3063,14 @@ struct ConversationView: View {
                         ProgressView()
                     }
                 }
-            case .loading:
+            case .loading, .lookingForOlder:
                 ProgressView()
+            case .olderLeft:
+                ContentUnavailableView {
+                    Label("Recent messages are hidden", systemImage: "eye.slash")
+                } actions: {
+                    WNButton(title: "Load older messages", size: .compact) { viewModel.resumeLookingForOlder() }
+                }
             case .empty:
                 if viewModel.canInviteFromEmptyGroup {
                     ContentUnavailableView {
@@ -3084,6 +3100,9 @@ struct ConversationView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(.rect)
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+        .task(id: state) {
+            if state == .lookingForOlder { await viewModel.lookForOlderVisibleMessages() }
+        }
     }
 
     @ViewBuilder

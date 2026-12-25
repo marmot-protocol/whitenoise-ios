@@ -95,26 +95,31 @@ struct ConversationChromeTests {
     }
 
     @Test func emptyStateLabelsConnectingWhileWarmingUpInsteadOfBareSpinner() {
-        #expect(
-            ConversationEmptyState.resolve(hasError: false, isLoading: true, isRuntimeWarmingUp: true)
-                == .connecting
-        )
-        #expect(
-            ConversationEmptyState.resolve(hasError: false, isLoading: true, isRuntimeWarmingUp: false)
-                == .loading
-        )
+        #expect(emptyState(isLoading: true, isRuntimeWarmingUp: true) == .connecting)
+        #expect(emptyState(isLoading: true) == .loading)
     }
 
     @Test func emptyStatePrefersErrorThenFallsBackToEmpty() {
         // Error wins even mid-warm-up so a failed load still surfaces Retry.
-        #expect(
-            ConversationEmptyState.resolve(hasError: true, isLoading: true, isRuntimeWarmingUp: true)
-                == .error
-        )
-        #expect(
-            ConversationEmptyState.resolve(hasError: false, isLoading: false, isRuntimeWarmingUp: false)
-                == .empty
-        )
+        #expect(emptyState(hasError: true, isLoading: true, isRuntimeWarmingUp: true, hasMoreBefore: true) == .error)
+        #expect(emptyState() == .empty)
+    }
+
+    /// "No messages yet" is only true when there are no older ones either.
+    @Test func aChatWithOlderMessagesIsNotEmpty() {
+        #expect(emptyState(hasMoreBefore: true) == .lookingForOlder)
+        #expect(emptyState(hasMoreBefore: true, pausedLookingForOlder: true) == .olderLeft)
+        #expect(emptyState(isLoading: true, hasMoreBefore: true) == .loading)
+        #expect(emptyState(pausedLookingForOlder: true) == .empty)
+    }
+
+    private func emptyState(
+        hasError: Bool = false, isLoading: Bool = false, isRuntimeWarmingUp: Bool = false,
+        hasMoreBefore: Bool = false, pausedLookingForOlder: Bool = false
+    ) -> ConversationEmptyState {
+        .resolve(
+            hasError: hasError, isLoading: isLoading, isRuntimeWarmingUp: isRuntimeWarmingUp,
+            hasMoreBefore: hasMoreBefore, pausedLookingForOlder: pausedLookingForOlder)
     }
 
     @Test func emptyGroupInviteRequiresConfirmedSoleMemberAdmin() {

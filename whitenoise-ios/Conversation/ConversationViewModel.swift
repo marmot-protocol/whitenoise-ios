@@ -248,6 +248,7 @@ final class ConversationViewModel {
     @ObservationIgnored private var activationReadSequence = 0
     private(set) var isEnablingAccountDevices = false
     private(set) var isLoadingOlder = false
+    private(set) var pausedLookingForOlder = false
     private(set) var isLoadingNewer = false
     private(set) var error: String?
     private(set) var inviteActionInFlight: ConversationInviteAction?
@@ -2680,6 +2681,26 @@ final class ConversationViewModel {
         defer { isLoadingOlder = false }
         enqueueConversationCommand(.page(.older))
         await windowCommandTask?.value
+    }
+
+    /// Reads older pages while every loaded message is hidden, for example
+    /// because someone you blocked wrote all of them. Rows ask for older pages
+    /// themselves, but here there are none.
+    func lookForOlderVisibleMessages(pages: Int = TimelineInitialTargetPolicy.maximumHistoryPages) async {
+        for _ in 0..<pages {
+            guard timeline.isEmpty, error == nil, !Task.isCancelled, canLoadOlderTimelinePage else { return }
+            // MDK keeps a limited number of rows around the anchor, which the
+            // screen reports from what it shows. Going back needs an older one.
+            if let oldest = conversationWindow?.messages.first?.timeline.messageIdHex {
+                setVisibleConversationAnchor(oldest)
+            }
+            await loadOlderTimelinePage()
+        }
+        pausedLookingForOlder = timeline.isEmpty && hasMoreBefore
+    }
+
+    func resumeLookingForOlder() {
+        pausedLookingForOlder = false
     }
 
     func loadNewerTimelinePage() async {

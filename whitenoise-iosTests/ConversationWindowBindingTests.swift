@@ -618,4 +618,60 @@ struct ConversationWindowBindingTests {
         }
     }
 
+    /// MDK keeps at most 200 rows, so the message is further back than the
+    /// chat can load without moving the window.
+    @Test func aChatWhoseRecentMessagesAreAllHiddenShowsOlderOnes() async throws {
+        try await withTestClient { client in
+            let state = AppState.test(client: client)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Looking for older messages did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            state.accountStore.accounts = [account]
+            state.activeAccountRef = account.label
+            let chat = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label, name: "Hidden", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            func send(_ text: String) async throws -> String {
+                try await ComposerMarmotCalls.live.sendText(state, account.label, chat, text, text).messageIdHex
+            }
+            _ = try await send("still here")
+            // Messages of the same second have no set order.
+            let second = Int(Date().timeIntervalSince1970)
+            try await eventually { Int(Date().timeIntervalSince1970) > second }
+            defer { MessageHideStore.clearAll(accountRef: account.label) }
+            for index in 0..<230 {
+                MessageHideStore.hideMessage(
+                    accountRef: account.label, groupIdHex: chat, messageIdHex: try await send("hidden \(index)"))
+            }
+
+            let model = ConversationViewModel(appState: state, group: group(name: "Hidden", id: chat))
+            do {
+                await model.start()
+                try await eventually { !model.isLoading && model.hasMoreBefore }
+                #expect(model.timeline.isEmpty)
+
+                await model.lookForOlderVisibleMessages(pages: 1)
+                #expect(model.timeline.isEmpty)
+                #expect(model.pausedLookingForOlder)
+
+                model.resumeLookingForOlder()
+                await model.lookForOlderVisibleMessages()
+                let shown = model.timeline.compactMap { item -> String? in
+                    guard case .message(let record, _) = item.kind else { return nil }
+                    return record.plaintext
+                }
+                #expect(shown.contains("still here"))
+                #expect(!model.pausedLookingForOlder)
+                await model.prepareForLocalGroupRemoval()
+            } catch {
+                await model.prepareForLocalGroupRemoval()
+                throw error
+            }
+        }
+    }
 }
