@@ -15,7 +15,7 @@ reused.
 | --- | --- |
 | A01–A05 | [Start with the existing app](#start-with-the-existing-app) |
 | N01–N05 | [Choose the native pattern](#choose-the-native-pattern) |
-| C01–C11 | [Shared control styling](#shared-control-styling) |
+| C01–C12 | [Shared control styling](#shared-control-styling) |
 | K01–K04 | [Keyboard and focus](#keyboard-and-focus) |
 | L01–L09 | [iPad and regular width](#ipad-and-regular-width) |
 | S01 | [Settings](#settings) |
@@ -161,6 +161,10 @@ behavior there; a separate screen specification is unnecessary.
   Crop. Present failures over the picker and preserve the selection/search. Only
   enter Crop with a usable image, carrying the prepared image forward rather
   than decoding twice.
+- **C12 Switches.** Use `WNToggle`. A switch that is on is black in light mode
+  and neutral gray in dark mode, never green or another color. Dark mode uses
+  gray because a white switch would hide its white knob. That gray must still
+  look clearly different from a switch that is off. *Decisions: I-6 (approved).*
 
 ## Keyboard and focus
 

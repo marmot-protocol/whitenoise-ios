@@ -42,7 +42,7 @@ When a shared component is added, renamed, removed or changes its role, update
 ## 3. Identity and restraint
 
 - **Monochrome** (C04). Controls and accents are black in Light and white in Dark. Color appears only
-  where it carries meaning.
+  where it carries meaning. Switches are gray in Dark, never green (C12).
 - **Text** uses Apple's text styles, never fixed point sizes, and it wraps and grows (N03).
 - **Glass** belongs to floating controls, never to content such as bubbles, rows and cards, and never
   sits on more glass (C01, C06).
