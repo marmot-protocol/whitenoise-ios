@@ -456,6 +456,7 @@ final class AppState {
     /// #7/#111). MainActor-owned; mutated only on the MainActor.
     private var isSigningOut = false
     @ObservationIgnored private var accountExitWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored private var isCreatingIdentity = false
     /// Account refs with an activation already running. Set before signed-out
     /// reactivation awaits so rapid repeated taps cannot start duplicate sign-ins.
     /// MainActor-owned; mutated only by `activateAccount`.
@@ -2354,6 +2355,11 @@ final class AppState {
     func createIdentityForProfileSetup(
         initialProfile: UserProfileMetadataFfi? = nil
     ) async throws -> IdentityCreationResultFfi {
+        // Two at once would both look for existing accounts before either adds
+        // its own, and MDK would give them the same one.
+        guard !isCreatingIdentity else { throw MarmotKitError.AccountSetupRetryRequired }
+        isCreatingIdentity = true
+        defer { isCreatingIdentity = false }
         let ticket = productAnalytics.ticket()
         productOnboardingTicket = ticket
         productAnalytics.record(.onboarding(.identitySelection, .create, .success), ticket: ticket)
@@ -2362,7 +2368,8 @@ final class AppState {
         let lease = try runtimeLifecycle.beginForegroundRuntimeMutation()
         defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
         let relays = lease.client.relayUrls
-        let existingAccountLabels = Set(accounts.map(\.label))
+        // `accounts` leaves out unfinished ones, which are the ones MDK returns again.
+        let existingAccounts = try await lease.client.listAccounts()
         let defaultRelays = AppContainerConfig.accountRelays(runtimeRelays: relays)
         let creation = if let initialProfile {
             try await lease.client.marmot.createIdentityWithInitialProfile(
@@ -2381,7 +2388,9 @@ final class AppState {
         // MDK deliberately coalesces generated-identity calls while an earlier
         // account is still publishing. Never let a second-account flow edit or
         // activate that already-existing identity as though it were new.
-        guard !existingAccountLabels.contains(creation.account.label) else {
+        guard !existingAccounts.contains(where: {
+            $0.label == creation.account.label || $0.accountIdHex == creation.account.accountIdHex
+        }) else {
             throw MarmotKitError.AccountSetupRetryRequired
         }
         created = true

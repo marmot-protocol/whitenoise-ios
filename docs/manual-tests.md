@@ -26,10 +26,13 @@ before every release tag.
 - [ ] Verify the app opens a direct conversation with Johnny containing real
       messages from both profiles, a reply from each profile, and reactions from
       both profiles. Switch profiles and confirm both sides can read the thread.
-- [ ] Interrupt once after Johnny is created and once after the conversation is
-      created. Reopen Developer Tools and Resume Demo Setup; it must reuse the
-      same profile, conversation, messages, replies, and reactions rather than
-      duplicating them.
+- [ ] Interrupt once after setup moves on from creating Johnny and once after the
+      conversation is created. Reopen Developer Tools and Resume Demo Setup; it
+      must reuse the same profile, conversation, messages, replies, and reactions
+      rather than duplicating them.
+- [ ] Interrupt while Johnny is still being created, then add a profile of your
+      own and resume. Setup may create another Johnny, but must not rename your
+      profile or send messages from it.
 - [ ] After completion, Open Demo Conversation returns to the original profile
       and opens the same thread. Clear Saved Demo Setup removes only the resume
       record; it must not delete either profile or published conversation data.
