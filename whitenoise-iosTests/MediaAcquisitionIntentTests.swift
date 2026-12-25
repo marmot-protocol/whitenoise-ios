@@ -494,7 +494,7 @@ struct MediaAcquisitionIntentTests {
             }
         }
         let staleEpoch = MessageMediaCache.currentProducerEpoch() - 1
-        await #expect(throws: CancellationError.self) {
+        await #expect(throws: MessageMediaCache.Cleared.self) {
             _ = try await MessageMediaCache.streamAndStore(
                 for: reference,
                 byteCount: UInt64(payload.count),

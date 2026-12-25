@@ -635,7 +635,14 @@ final class AppState {
 
     func handleRuntimeEvent(_ event: MarmotEventFfi, generation: Int) {
         guard runtimeEventsGeneration == generation else { return }
-        if case .projectionUpdated(let update) = event { attachmentProjectionUpdates.send(update) }
+        if case .projectionUpdated(let update) = event {
+            attachmentProjectionUpdates.send(update)
+            if update.update.changes.contains(where: {
+                if case .upsert(.messageDeleted, _) = $0 { true } else { false }
+            }) {
+                retentionSweeper.reschedule()
+            }
+        }
         pollVotesInvalidation.observe(event)
         if case .projectionUpdated(let update) = event,
            activeAccount?.accountIdHex == update.accountIdHex,
@@ -807,14 +814,14 @@ final class AppState {
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
-        retentionSweepSleep: @escaping MessageRetentionSweeper.Sleep = MessageRetentionSweeper.taskSleep,
+        retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live
     ) {
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
         self.nativePushRestoreOperations = nativePushRestoreOperations
-        self.retentionSweeper = MessageRetentionSweeper(sleep: retentionSweepSleep)
+        self.retentionSweeper = retentionSweeper ?? MessageRetentionSweeper()
         self.notificationCoordinator = NotificationCoordinator(
             catchUpCalls: notificationCatchUpCalls,
             mentionNameRead: notificationMentionNameRead
@@ -970,7 +977,7 @@ final class AppState {
     /// restart the sweep loop once a `.ready` runtime is back online.
     @MainActor
     func startRetentionSweeps() {
-        guard !blocksAccountWork else { return }
+        guard !blocksAccountWork, !isSigningOut else { return }
         retentionSweeper.start(appState: self)
     }
 
@@ -1281,6 +1288,8 @@ final class AppState {
             }
         }
         if destructive {
+            // A pass still running could write to the media cache after it is cleared.
+            await retentionSweeper.cancel()
             conversationDraftStore.removeDrafts(accountRef: removedRef)
             await conversationDraftStore.flush()
             MessageHideStore.clearAll(accountRef: removedRef)
@@ -1378,6 +1387,7 @@ final class AppState {
         finishAccountExit()
         if activeAccountRef != nil {
             scheduleNativePushRegistrationIfEnabled()
+            if destructive, !routesAway { startRetentionSweeps() }
         }
         return localCleanupFailures
     }

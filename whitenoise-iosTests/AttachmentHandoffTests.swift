@@ -768,6 +768,66 @@ struct AttachmentHandoffTests {
         }
     }
 
+    /// A message deleted in another chat clears the cache a video is being written to.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aVideoIsWrittenAgainOnlyWhenTheCacheWasCleared() async throws {
+        final class ClearedCache: ConversationMediaCacheAccessing {
+            var producerGeneration = 1
+            func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? { nil }
+            func store(_ data: Data, for reference: MediaAttachmentReferenceFfi, producerGeneration: Int?) async {}
+        }
+        let cache = ClearedCache()
+        let file = URL(fileURLWithPath: "/clip.mp4")
+        /// What each attempt ends with. The cache is cleared during all but the last.
+        var attempts: [Result<URL, any Error>] = []
+        var demands: [AttachmentDemand] = []
+        let downloader = ConversationMediaDownloader(
+            cache: cache,
+            acquireAttachmentPlaybackFile: { _, _, _, _, demand, _, generation, _, _ in
+                #expect(generation == cache.producerGeneration)
+                demands.append(demand)
+                let attempt = attempts.removeFirst()
+                if !attempts.isEmpty { cache.producerGeneration += 1 }
+                return try attempt.get()
+            }
+        )
+
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            appState.activeAccountRef = "account-a"
+            func prepare(_ demand: AttachmentDemand) async throws -> URL {
+                demands = []
+                var video = MessageMediaAttachment(
+                    id: "row:0",
+                    reference: encryptedMediaReference(fileName: "clip.mp4", mediaType: "video/mp4", sourceEpoch: 1),
+                    fileName: "clip.mp4", mediaType: "video/mp4", dim: nil, localData: nil, localTarget: Self.target)
+                video.demand = demand
+                return try await downloader.playbackFileURL(for: video, groupIdHex: hex("ab"), appState: appState)
+            }
+
+            // The file can be refused, or be gone right after it was written.
+            attempts = [.failure(MessageMediaCache.Cleared()), .success(file), .success(file)]
+            let retried = try await prepare(.retry)
+            #expect(retried == file)
+            // Another Retry could restart a download the user has cancelled since.
+            #expect(demands == [.retry, .explicit, .explicit])
+
+            attempts = [.failure(MessageMediaCache.Cleared()), .success(file)]
+            _ = try await prepare(.automatic)
+            #expect(demands == [.automatic, .automatic])
+
+            attempts = Array(repeating: .failure(MessageMediaCache.Cleared()), count: 4)
+            await #expect(throws: CancellationError.self) { _ = try await prepare(.explicit) }
+            #expect(demands.count == 3)
+
+            for error in [AttachmentReadError.unavailable, .storageBlocked] {
+                attempts = [.failure(error), .success(file)]
+                await #expect(throws: error) { _ = try await prepare(.retry) }
+                #expect(demands == [.retry])
+            }
+        }
+    }
+
     @Test(.marmotRuntimeConcurrencyLimit)
     func playbackFileURLRoutesTargetChecksStaleAccountAndToastsUserInitiatedStorageBlocked() async throws {
         let cachesDirectory = FileManager.default.temporaryDirectory

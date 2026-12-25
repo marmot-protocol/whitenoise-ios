@@ -1006,7 +1006,10 @@ nonisolated final class MarmotClient: Sendable {
     }
 
     func deleteGroupLocal(accountRef: String, groupIdHex: String) async throws -> Bool {
-        try await marmot.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
+        let deleted = try await marmot.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
+        // If this fails, the next pass over MDK's removals tries again.
+        if deleted { await MessageMediaCache.purgeAllDecryptedMedia() }
+        return deleted
     }
 
     func groupMembers(accountRef: String, groupIdHex: String) async throws -> [AppGroupMemberRecordFfi] {

@@ -181,6 +181,37 @@ struct MessageDeletionTests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit, .sharedAvatarCacheAccess)
+    func deletingAChatRemovesTheDecryptedMedia() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Deleting did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let chat = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label, name: "Chat", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let hash = await MediaPlaintextHash.digest(Data("photo".utf8))
+            let photo = MediaAttachmentReferenceFfi(
+                locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/\(hash)")],
+                ciphertextSha256: hash, plaintextSha256: hash, nonceHex: String(repeating: "2", count: 24),
+                fileName: "photo.jpg", mediaType: "image/jpeg", version: .v2, sourceEpoch: 0, dim: nil, thumbhash: nil)
+            await MessageMediaCache.store(Data("photo".utf8), for: photo)
+
+            #expect(try await client.deleteGroupLocal(accountRef: account.label, groupIdHex: chat))
+            #expect(await MessageMediaCache.cachedData(for: photo) == nil)
+
+            // There is no such chat any more, so other chats keep their files.
+            await MessageMediaCache.store(Data("photo".utf8), for: photo)
+            #expect(try await !client.deleteGroupLocal(accountRef: account.label, groupIdHex: chat))
+            #expect(await MessageMediaCache.cachedData(for: photo) != nil)
+            await MessageMediaCache.removeCachedData(forPlaintextHashes: [hash])
+        }
+    }
+
     @Test func reportingDoesNotRequireAdminOrMessageOwnership() throws {
         let me = hex("11")
         let other = hex("22")
