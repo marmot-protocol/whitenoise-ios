@@ -499,7 +499,7 @@ final class ComposerModel {
                 return nil
             }
             let submission = appState.productAnalytics.beginTiming()
-            let runtimeGeneration = appState.runtimeGeneration
+            weak let runtime = appState.client
             do {
                 timelineStore.markLocalSendSubmitted(tempId: staged.tempId)
                 let summary = try await sendText(
@@ -524,15 +524,13 @@ final class ComposerModel {
             } catch {
                 appState.productAnalytics.recordTiming(.sendSubmission, since: submission, outcome: .failure)
                 sendOutcome = .failure
-                let failure = FailedSubmission(staged: staged, error: error, runtimeGeneration: runtimeGeneration)
+                let failure = FailedSubmission(staged: staged, error: error, runtime: runtime)
                 let outcome = await recoverSubmission(failure, appState: appState)
                 // Refresh the selected revision after uncertain admission before releasing draft writes.
                 await completion?(outcome.mayBeAdmitted)
                 guard timelineStore.outgoingLifetime == staged.lifetime,
                       appState.activeAccountRef == staged.accountRef else { return nil }
-                if outcome != .accepted, let draftRevision, Self.retainsDraftRevision(after: error) {
-                    failedDraftRevisions["msg:\(staged.tempId)"] = draftRevision
-                }
+                keepDraftRevision(draftRevision, for: failure, outcome: outcome, appState: appState)
                 guard settle(failure, outcome: outcome) else { return nil }
                 return settleRejectedSubmission(staged, appState: appState, error: error, phase: .admission)
             }
@@ -589,7 +587,7 @@ final class ComposerModel {
             }
             _ = await staged.contentTokens.value
             let submission = appState.productAnalytics.beginTiming()
-            var runtimeGeneration = appState.runtimeGeneration
+            weak var runtime = appState.client
             var phase = OutgoingSendPhase.admission
             var retainedReferences: [MediaDraftAttachment.ID: MediaAttachmentReferenceFfi] = [:]
             do {
@@ -644,7 +642,7 @@ final class ComposerModel {
                 let sent: LocalSendAcceptanceFfi?
                 if let draftRevision {
                     // The uploads may have outlived the runtime they began in.
-                    runtimeGeneration = appState.runtimeGeneration
+                    runtime = appState.client
                     sent = try await marmotCalls.sendDraft(
                         appState, staged.accountRef, draftRevision, references, staged.clientToken
                     )
@@ -684,20 +682,15 @@ final class ComposerModel {
             } catch {
                 appState.productAnalytics.recordTiming(.sendSubmission, since: submission, outcome: .failure)
                 sendOutcome = .failure
-                let failure = FailedSubmission(staged: staged, error: error, runtimeGeneration: runtimeGeneration)
+                let failure = FailedSubmission(staged: staged, error: error, runtime: runtime)
                 let outcome = await recoverSubmission(failure, appState: appState)
                 // Refresh the selected revision after uncertain admission before releasing draft writes.
                 await completion?(outcome.mayBeAdmitted)
                 guard timelineStore.outgoingLifetime == staged.lifetime,
                       appState.activeAccountRef == staged.accountRef else { return nil }
-                if outcome != .accepted {
-                    let rowID = "msg:\(staged.tempId)"
-                    if let draftRevision, Self.retainsDraftRevision(after: error) {
-                        failedDraftRevisions[rowID] = draftRevision
-                    }
-                    if !retainedReferences.isEmpty, Self.retainsUploadedReferences(after: error) {
-                        failedUploadReferences[rowID] = retainedReferences
-                    }
+                keepDraftRevision(draftRevision, for: failure, outcome: outcome, appState: appState)
+                if outcome != .accepted, !retainedReferences.isEmpty, Self.retainsUploadedReferences(after: error) {
+                    failedUploadReferences["msg:\(staged.tempId)"] = retainedReferences
                 }
                 guard settle(failure, outcome: outcome) else { return nil }
                 return settleRejectedSubmission(staged, appState: appState, error: error, phase: phase)
@@ -781,10 +774,16 @@ final class ComposerModel {
     }
 
     /// A send that ended in an error, and the runtime it was given to.
-    private struct FailedSubmission {
+    private final class FailedSubmission {
         let staged: StagedOutgoingSend
         let error: Error
-        let runtimeGeneration: Int
+        private(set) weak var runtime: MarmotClient?
+
+        init(staged: StagedOutgoingSend, error: Error, runtime: MarmotClient?) {
+            self.staged = staged
+            self.error = error
+            self.runtime = runtime
+        }
     }
 
     private enum RecoveryOutcome {
@@ -801,7 +800,7 @@ final class ComposerModel {
     private func recoverSubmission(_ failure: FailedSubmission, appState: AppState) async -> RecoveryOutcome {
         let staged = failure.staged
         do {
-            let (status, answeredBy) = try await sendStatus(of: staged, appState: appState)
+            let (status, runtime) = try await sendStatus(of: staged, appState: appState)
             guard timelineStore.outgoingLifetime == staged.lifetime,
                   appState.activeAccountRef == staged.accountRef else { return .unknown }
             switch status {
@@ -823,7 +822,7 @@ final class ComposerModel {
                 return .rejected
             case nil:
                 // An abandoned call may still reach MDK while its runtime runs.
-                let mayStillRun = answeredBy == failure.runtimeGeneration
+                let mayStillRun = runtime === failure.runtime
                     && MediaSubmissionRecovery.isAmbiguousWithoutStatus(failure.error)
                 return mayStillRun ? .unknown : .missingStatus
             }
@@ -831,6 +830,19 @@ final class ComposerModel {
             // A failed status read is not evidence that admission failed.
             return .unknown
         }
+    }
+
+    /// Lets Retry consume the saved draft, unless it has changed since. After an
+    /// uncertain admission the store has read the draft again.
+    private func keepDraftRevision(
+        _ draftRevision: MessageDraftRevisionFfi?, for failure: FailedSubmission,
+        outcome: RecoveryOutcome, appState: AppState
+    ) {
+        guard let draftRevision, outcome != .accepted, Self.retainsDraftRevision(after: failure.error) else { return }
+        failedDraftRevisions["msg:\(failure.staged.tempId)"] = outcome == .unknown
+            ? appState.conversationDraftStore.savedRevision(
+                accountRef: failure.staged.accountRef, groupIdHex: groupIdHex)
+            : draftRevision
     }
 
     /// Keeps what the next step for a failed send needs. Returns whether it is
@@ -859,7 +871,7 @@ final class ComposerModel {
         guard let appState else { return }
         for (rowID, failure) in unknownSends {
             let outcome = await recoverSubmission(failure, appState: appState)
-            guard unknownSends[rowID] != nil,
+            guard unknownSends[rowID] === failure,
                   timelineStore.outgoingLifetime == failure.staged.lifetime,
                   appState.activeAccountRef == failure.staged.accountRef else { continue }
             if settle(failure, outcome: outcome) {
@@ -874,15 +886,16 @@ final class ComposerModel {
     /// the send or under this read, and then only the next one can answer.
     private func sendStatus(
         of staged: StagedOutgoingSend, appState: AppState
-    ) async throws -> (status: LocalSendStatusFfi?, runtimeGeneration: Int) {
+    ) async throws -> (status: LocalSendStatusFfi?, runtime: MarmotClient?) {
         let lifecycle = appState.runtimeLifecycle
         while true {
             await lifecycle.waitForBackgroundSuspensionToEnd()
             let generation = lifecycle.runtimeGeneration
+            let runtime = appState.client
             do {
                 let status = try await marmotCalls.localSendStatus(
                     appState, staged.accountRef, groupIdHex, staged.clientToken)
-                return (status, generation)
+                return (status, runtime)
             } catch {
                 await lifecycle.waitForBackgroundSuspensionToEnd()
                 guard lifecycle.runtimeGeneration != generation else { throw error }

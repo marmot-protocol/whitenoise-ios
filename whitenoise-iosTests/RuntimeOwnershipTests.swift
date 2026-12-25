@@ -460,12 +460,17 @@ struct RuntimeOwnershipTests {
             accountDefaults: IsolatedAccountDefaults.make()
         ))
         await appState.bootstrap()
-        _ = try await appState.createIdentity()
+        let account = try await appState.createIdentity()
+        let groupID = try await appState.currentMarmotClient().createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Chat", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
         let marmot = ComposerMarmotDouble()
         marmot.sendText = { _, _, _, _ in throw MarmotKitError.AccountWorkerResponseTimedOut }
-        marmot.localSendStatus = { _, _, _ in nil }
+        var questions = 0
+        marmot.localSendStatus = { _, _, _ in questions += 1; return nil }
         let chat = ConversationViewModel(
-            appState: appState, group: group(name: "Chat"), composerMarmotCalls: marmot.calls)
+            appState: appState, group: group(name: "Chat", id: groupID), composerMarmotCalls: marmot.calls)
         chat.composer.canSendMessages = { true }
         func hasFailed() throws -> Bool {
             let row = try #require(chat.timelineStore.timeline.first)
@@ -474,11 +479,13 @@ struct RuntimeOwnershipTests {
 
         await chat.composer.send("slow")
         await chat.start()
+        try await eventually { questions == 2 }
         #expect(try !hasFailed())
 
         await appState.startRuntimeSuspension().value
         await appState.startForegroundActivation().value
         await chat.start()
+        try await eventually { questions == 3 }
         #expect(try hasFailed())
 
         await appState.startRuntimeSuspension().value
