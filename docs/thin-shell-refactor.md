@@ -445,6 +445,7 @@ whole chat or app state. Code moves without changing what it does.
 | Dictation and voice recording | `ConversationView` | `ComposerVoiceInput` |
 | Drafts of the message being written | `ConversationView` | `ComposerDrafts` |
 | Sending, and editing a sent message | `ConversationView` | `ComposerSending`, `ComposerEditing` |
+| The timeline's scroll rules (moved as they were; their state is still in the screen) | `ConversationView` | `TimelineScrolling.swift`, `TimelineScrollState.swift` |
 | Header, scrolling, sheets, message actions, reading aloud and transcripts | `ConversationView` | open |
 | Profile removal, event routing, push defaults, sign-up and recovery | `AppState` | open |
 
