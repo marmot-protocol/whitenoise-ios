@@ -2166,7 +2166,7 @@ struct ConversationView: View {
                 replyCloseHitSize: replyCloseHitSize,
                 makeReplyPreview: composerReplyPreview(viewModel:),
                 makeDisabledAction: blockedLeaveComposerAction(viewModel:),
-                makeDictationBinding: { composerDictationBinding },
+                makeDictationBinding: { voiceInput.dictationBinding },
                 isEditSubmissionEnabled: { editSubmissionEnabled },
                 isDraftConflicted: draftAccountRef.map {
                     appState.conversationDraftStore.conflictedKeys.contains(
@@ -2189,12 +2189,12 @@ struct ConversationView: View {
                 onPasteFiles: attachments.pasteFiles,
                 onRemoveMediaDraft: attachments.remove,
                 onPreviewPreparedMedia: attachments.preview,
-                onCancelVoiceRecording: cancelVoiceRecording,
-                onReviewVoiceRecording: reviewLockedVoiceRecording,
-                onStopVoiceRecording: stopLockedVoiceRecording,
-                onVoicePressBegan: beginVoicePress,
-                onVoiceDragChanged: updateVoiceDrag,
-                onVoicePressEnded: endVoicePress,
+                onCancelVoiceRecording: voiceInput.cancelRecording,
+                onReviewVoiceRecording: voiceInput.reviewLockedRecording,
+                onStopVoiceRecording: voiceInput.stopLockedRecording,
+                onVoicePressBegan: voiceInput.beginPress,
+                onVoiceDragChanged: voiceInput.updateDrag,
+                onVoicePressEnded: voiceInput.endPress,
                 onSend: send,
                 agentFilesInCapability: primaryAgentParticipant?.filesInCapability,
                 topAccessory: agentAccessory
@@ -4166,7 +4166,7 @@ struct ConversationView: View {
             ?? viewModel.replyTargetMessageIdHex
         viewModel.replyingTo = nil
         composer.mediaDrafts.removeAll()
-        cancelVoiceRecording()
+        voiceInput.cancelRecording()
         // Dictation belongs to the draft it started on; it must not land in,
         // or be sent from, another one.
         composer.dictation.cancel()
@@ -4509,7 +4509,7 @@ struct ConversationView: View {
         cancelEdit()
         composer.dictation.cancel()
         if let recording = composer.voiceRecorder.finishIfActive() {
-            addVoiceRecording(recording)
+            voiceInput.addRecording(recording)
         }
         composer.showCameraCapture = false
         composer.showPhotoLibraryPicker = false
@@ -4682,6 +4682,25 @@ struct ConversationView: View {
         return VisibleChatRoute(accountRef: draftAccountRef, groupIdHex: chat.groupIdHex)
     }
 
+    private var voiceInput: ComposerVoiceInput {
+        ComposerVoiceInput(
+            composer: composer,
+            toasts: appState.toastState,
+            attachments: attachments,
+            voicePlayback: voicePlayback,
+            origin: {
+                VoiceRecordingPreparationOrigin(
+                    accountRef: appState.activeAccountRef,
+                    groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
+                    runtimeGeneration: appState.runtimeGeneration
+                )
+            },
+            replyTargetMessageIdHex: { viewModel?.replyTargetMessageIdHex },
+            send: send,
+            dismissKeyboard: dismissKeyboard
+        )
+    }
+
     private func openLocationPicker() {
         guard composer.editSession == nil else { return }
         guard admitSendOrWarn() else { return }
@@ -4728,222 +4747,6 @@ struct ConversationView: View {
         guard let viewModel, viewModel.canSendMessages,
               let text = SharedUserText.value(name: name, npub: npub) else { return }
         Task { await viewModel.sendPreparedComposerText(text) }
-    }
-
-    private var composerDictationBinding: ComposerDictationBinding? {
-        guard ComposerDictationSupport.isSupportedOS, composer.dictationPreferences.isEnabled else { return nil }
-        return ComposerDictationBinding(
-            state: composer.dictation.state,
-            transcript: composer.dictation.transcript,
-            onBegin: beginDictation,
-            onDrag: { composer.dictation.updateDrag($0) },
-            onEnd: { composer.dictation.endPress() },
-            onCancel: { composer.dictation.cancel() },
-            onStop: { composer.dictation.stopLocked() },
-            sendsOnFinish: ComposerDictationPresentation.sendsOnFinish(
-                isEditing: composer.editSession != nil,
-                composerAtHoldStart: composer.dictationBaseline,
-                composerNow: composerHoldSnapshot
-            )
-        )
-    }
-
-    private func beginDictation(keyboardLanguage: String?, locked: Bool) {
-        // A second hold during locked dictation must not move the running
-        // session's baseline.
-        guard !composer.voiceRecorder.isActive, !composer.dictation.isActive else { return }
-        voicePlayback.stop()
-        let languages = DictationLocalePolicy.candidateIdentifiers(
-            lastKeyboardLanguage: keyboardLanguage,
-            activeKeyboardLanguages: UITextInputMode.activeInputModes.compactMap(\.primaryLanguage),
-            preferredLanguages: Locale.preferredLanguages
-        )
-        composer.dictationBaseline = composerHoldSnapshot
-        composer.dictation.begin(
-            localeIdentifiers: languages,
-            locked: locked,
-            onFinish: finishDictation,
-            onError: presentDictationError
-        )
-    }
-
-    /// Dictation is the fast path: what was said goes out at once. Editing a
-    /// sent message only fills the field, since saving is a separate decision.
-    private var composerHoldSnapshot: ComposerHoldSnapshot {
-        ComposerHoldSnapshot(
-            draft: composer.draft,
-            attachmentIDs: composer.mediaDrafts.map(\.id),
-            replyTargetMessageIdHex: viewModel?.replyTargetMessageIdHex
-        )
-    }
-
-    private func finishDictation(_ result: DictationResult) {
-        let composerNow = composerHoldSnapshot
-        let merged = DictationTextMerge.merged(draft: composer.draft, transcript: result.text)
-        guard merged != composer.draft else {
-            if !result.isComplete {
-                appState.present(.error(L10n.string("Couldn't dictate")))
-            }
-            return
-        }
-        composer.draft = merged
-        if !result.isComplete {
-            appState.present(.warning(
-                L10n.string("Dictation stopped early"),
-                message: L10n.string("Check the message before sending.")
-            ))
-        }
-        guard ComposerDictationPresentation.sendsOnFinish(
-            isEditing: composer.editSession != nil,
-            isComplete: result.isComplete,
-            composerAtHoldStart: composer.dictationBaseline,
-            composerNow: composerNow
-        ) else { return }
-        // The text stays in the composer; say why it wasn't sent.
-        if composer.editSession == nil, composer.preparingAttachmentCount > 0 {
-            appState.present(.warning(
-                L10n.string("Message not sent yet"),
-                message: L10n.string("Send it once the attachments finish preparing.")
-            ))
-            return
-        }
-        send()
-    }
-
-    private func presentDictationError(_ error: Error) {
-        guard case DictationFailure.modelDownloading = error else {
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't dictate"), error: error))
-            return
-        }
-        appState.present(.warning(L10n.string("Getting dictation ready"), message: error.localizedDescription))
-        guard #available(iOS 26.0, *),
-              composer.dictationInstallWatch == nil,
-              let install = DictationModelInstaller.shared.currentInstall
-        else { return }
-        composer.dictationInstallWatch = Task { @MainActor in
-            let status = await install.value
-            composer.dictationInstallWatch = nil
-            guard !Task.isCancelled else { return }
-            switch status {
-            case .ready:
-                appState.present(.success(L10n.string("Dictation is ready")))
-            case .failed:
-                appState.present(.error(L10n.string("Couldn't download the speech model")))
-            default:
-                // Still downloading in iOS: the next hold reports it again.
-                break
-            }
-        }
-    }
-
-    private func beginVoicePress() {
-        guard !composer.dictation.isActive else { return }
-        guard attachments.canBeginSelection() else { return }
-        voicePlayback.stop()
-        composer.retireVoicePreparation()
-        composer.voiceBaseline = composerHoldSnapshot
-        composer.voiceRecorder.beginPress { error in
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't record audio"), error: error))
-        } onLimitReached: { result in
-            addVoiceRecording(result)
-        }
-    }
-
-    private func updateVoiceDrag(_ translation: CGSize) {
-        composer.voiceRecorder.updateDrag(translation)
-    }
-
-    private func endVoicePress() {
-        let shouldDismissKeyboard = composer.voiceRecorder.hasStartedRecording
-        let result = composer.voiceRecorder.endPress()
-        if shouldDismissKeyboard {
-            dismissKeyboard()
-        }
-        guard let result else { return }
-        addVoiceRecording(result, sendsWhenReady: true)
-    }
-
-    private func reviewLockedVoiceRecording() {
-        guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
-        dismissKeyboard()
-        addVoiceRecording(result, sendsWhenReady: false)
-    }
-
-    private func stopLockedVoiceRecording() {
-        guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
-        dismissKeyboard()
-        addVoiceRecording(result, sendsWhenReady: true)
-    }
-
-    private func cancelVoiceRecording() {
-        let shouldDismissKeyboard = composer.voiceRecorder.hasStartedRecording
-        composer.voiceRecorder.cancel()
-        composer.retireVoicePreparation()
-        if shouldDismissKeyboard {
-            dismissKeyboard()
-        }
-    }
-
-    private var currentVoicePreparationOrigin: VoiceRecordingPreparationOrigin {
-        VoiceRecordingPreparationOrigin(
-            accountRef: appState.activeAccountRef,
-            groupIdHex: viewModel?.group.groupIdHex ?? chat.groupIdHex,
-            runtimeGeneration: appState.runtimeGeneration
-        )
-    }
-
-    /// A finished hold sends its recording, like dictation, unless something
-    /// else changed the composer meanwhile; a locked Stop stages the recording
-    /// into the existing playable audio draft for review before sending.
-    private func addVoiceRecording(_ result: VoiceRecordingResult, sendsWhenReady: Bool = false) {
-        composer.retireVoicePreparation()
-        let generation = composer.voicePreparationGeneration
-        let baseline = composer.voiceBaseline
-        let origin = currentVoicePreparationOrigin
-        let finishPreparing = composer.beginAttachmentPreparation(showsInStrip: false)
-        composer.voicePreparationTask = Task { @MainActor in
-            defer {
-                finishPreparing()
-                if composer.voicePreparationGeneration == generation {
-                    composer.voicePreparationTask = nil
-                }
-            }
-            do {
-                guard !Task.isCancelled else {
-                    try? FileManager.default.removeItem(at: result.url)
-                    return
-                }
-                let attachment = try await MediaDraftProcessor.preparedVoiceAttachment(from: result)
-                // Released before the send below, which would otherwise wait on this file.
-                finishPreparing()
-                let disposition = VoiceRecordingPreparationPolicy.disposition(
-                    sendsWhenReady: sendsWhenReady,
-                    isEditing: composer.editSession != nil,
-                    originAtStart: origin,
-                    originNow: currentVoicePreparationOrigin,
-                    composerAtHoldStart: baseline,
-                    composerNow: composerHoldSnapshot,
-                    tokenMatches: !Task.isCancelled && composer.voicePreparationGeneration == generation
-                )
-                switch disposition {
-                case .discardStale:
-                    return
-                case .stageForReview:
-                    attachments.append(attachment, draftAtHoldStart: baseline?.draft ?? "")
-                case .stageAndSend:
-                    if attachments.append(attachment, draftAtHoldStart: baseline?.draft ?? "") {
-                        send()
-                    }
-                }
-            } catch is CancellationError {
-                try? FileManager.default.removeItem(at: result.url)
-                return
-            } catch {
-                guard composer.voicePreparationGeneration == generation,
-                      currentVoicePreparationOrigin == origin else { return }
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-            }
-        }
     }
 
     /// Opens a navigation epoch for the pop and dismisses input chrome once
