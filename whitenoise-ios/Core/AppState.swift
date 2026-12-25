@@ -670,23 +670,13 @@ final class AppState {
                 groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
             retentionSweeper.reschedule()
-            // Proactively copy host-local mute/notify preferences to a ReInit
-            // successor even when the chat is closed so background/NSE wakes
-            // inherit the mute state before the first successor push arrives.
             if let client = try? currentMarmotClient() {
                 Task {
-                    guard let record = (try? await client.groupDetails(
-                        accountRef: accountLabel, groupIdHex: groupID
-                    ))?.group else { return }
-                    if record.groupIdHex != groupID {
-                        ChatMuteStore.migrateGroup(
-                            accountIdHex: accountID, from: groupID, to: record.groupIdHex
-                        )
-                    } else if record.reinitialized, let successorID = record.successorGroupIdHex {
-                        ChatMuteStore.copyGroup(
-                            accountIdHex: accountID, from: groupID, to: successorID
-                        )
-                    }
+                    await ChatMuteStore.followReplacement(
+                        accountIdHex: accountID, groupIdHex: groupID,
+                        listRow: { try await client.chatListRow(accountRef: accountLabel, groupIdHex: groupID) },
+                        group: { try await client.groupDetails(accountRef: accountLabel, groupIdHex: groupID).group }
+                    )
                 }
             }
         }

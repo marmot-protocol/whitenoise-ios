@@ -99,6 +99,73 @@ struct PeerPqKeyAlertTests {
         #expect(ChatMuteStore.notifyMode(accountIdHex: account, groupIdHex: oldGroup, in: snapshot) == .all)
     }
 
+    @Test func aGroupIsReadOnlyIfItsNotificationSettingsHaveToMove() async throws {
+        let suiteName = "PeerPqKeyAlertTests.follow.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let account = hex("11")
+        /// Of the row, and of the group.
+        var reads = [0, 0]
+        /// MDK answers with the old group until its replacement has joined.
+        func change(_ row: ChatListRowFfi?, _ record: AppGroupRecordFfi) async {
+            await ChatMuteStore.followReplacement(
+                accountIdHex: account, groupIdHex: hex("aa"), defaults: defaults,
+                listRow: { reads[0] += 1; return row },
+                group: { reads[1] += 1; return record })
+        }
+        func mode(_ group: String) -> ChatNotifyMode {
+            ChatMuteStore.notifyMode(
+                accountIdHex: account, groupIdHex: hex(group), in: ChatMuteStore.notifyModeSnapshot(defaults: defaults))
+        }
+        func row(_ group: String, _ state: GroupLifecycleStateFfi) -> ChatListRowFfi {
+            var row = chatListRow(groupIdHex: hex(group), title: "Chat")
+            row.lifecycleState = state
+            return row
+        }
+        let current = group(name: "Old", id: hex("aa"))
+        let replaced = group(name: "Old", id: hex("aa"), reinitialized: true, successorGroupIdHex: hex("bb"))
+        let replacement = group(name: "New", id: hex("bb"))
+
+        await change(row("aa", .reinitialized), replaced)
+        #expect(reads == [0, 0])
+
+        let settings: [(ChatNotifyMode, () -> Void)] = [
+            (.nothing, {
+                ChatMuteStore.setNotifyMode(.nothing, accountIdHex: account, groupIdHex: hex("aa"), defaults: defaults)
+            }),
+            (.mentionsOnly, {
+                ChatMuteStore.setNotifyMode(.mentionsOnly, accountIdHex: account, groupIdHex: hex("aa"), defaults: defaults)
+            }),
+            // A timed mute.
+            (.nothing, {
+                ChatMuteStore.setTimedMute(
+                    until: .now + 3_600, accountIdHex: account, groupIdHex: hex("aa"), defaults: defaults)
+            }),
+        ]
+        for (expected, set) in settings {
+            ChatMuteStore.clearAll(accountIdHex: account, defaults: defaults)
+            set()
+            reads = [0, 0]
+            await change(row("aa", .stable), current)
+            await change(row("aa", .stable), current)
+            #expect(reads == [2, 0])
+            #expect(mode("bb") == .all)
+
+            await change(row("aa", .reinitialized), replaced)
+            #expect(reads == [3, 1])
+            #expect(mode("aa") == expected && mode("bb") == expected)
+
+            await change(row("bb", .stable), replacement)
+            #expect(mode("aa") == .all && mode("bb") == expected)
+        }
+
+        // Without a row, the group itself has to answer.
+        ChatMuteStore.setNotifyMode(.nothing, accountIdHex: account, groupIdHex: hex("aa"), defaults: defaults)
+        reads = [0, 0]
+        await change(nil, current)
+        #expect(reads == [1, 1])
+    }
+
     @Test func newMarmotKitErrorsHaveActionableUserFacingMessages() {
         let disbanding = UserFacingError.message(for: MarmotKitError.GroupDisbanding(groupIdHex: hex("11")))
         #expect(disbanding.localizedCaseInsensitiveContains("try"))
