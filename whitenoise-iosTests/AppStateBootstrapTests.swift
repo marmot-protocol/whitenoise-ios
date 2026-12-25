@@ -2292,6 +2292,22 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    /// MDK answers a second creation with the profile it is still setting up.
+    /// The app's own list leaves that one out until its setup is finished.
+    @Test func aProfileThatIsStillBeingSetUpIsNeverReturnedAsANewOne() async throws {
+        let appState = try testAppState()
+        await appState.bootstrap()
+        let unfinished = try await appState.createIdentityForProfileSetup().account
+        #expect(appState.accounts.isEmpty)
+
+        await #expect(throws: MarmotKitError.AccountSetupRetryRequired) {
+            try await appState.createIdentityForProfileSetup()
+        }
+        #expect(try await appState.currentMarmotClient().listAccounts().map(\.label) == [unfinished.label])
+
+        await appState.startRuntimeSuspension().value
+    }
+
     @Test func identityActivationReturnsBeforeNotificationDefaultsFinish() async throws {
         let checkpoint = AsyncTestCheckpoint()
         let notifications = AppNotifications.test(

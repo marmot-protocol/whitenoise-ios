@@ -1,5 +1,5 @@
 import Foundation
-@testable import MarmotKit
+import MarmotKit
 import Testing
 @testable import whitenoise_ios
 
@@ -75,17 +75,18 @@ struct AppReviewDemoCheckpointTests {
     /// Setup can also stop before it saves the profile it created. A profile
     /// added since could be the user's own, so none is taken for Johnny.
     @Test func resumingUsesOnlyTheJohnnyThatWasSaved() throws {
-        func account(_ label: String, id: String) -> AccountSummaryFfi {
-            AccountSummaryFfi(label: label, accountIdHex: id, localSigning: true, signedOut: false, running: true)
-        }
-        let accounts = [account("original", id: "01"), account("added-since", id: "02")]
-        var checkpoint = AppReviewDemoCheckpoint(originalAccountRef: "original", originalAccountIdHex: "01")
+        let accounts = [accountSummary("original", byte: "01"), accountSummary("added-since", byte: "02")]
+        var checkpoint = AppReviewDemoCheckpoint(originalAccountRef: "original", originalAccountIdHex: hex("01"))
         #expect(try checkpoint.savedJohnny(in: accounts) == nil)
 
         checkpoint.johnnyAccountRef = "johnny"
-        checkpoint.johnnyAccountIdHex = "03"
+        checkpoint.johnnyAccountIdHex = hex("03")
         checkpoint.createdJohnny = true
-        #expect(throws: AppReviewDemoCoordinator.DemoError.demoProfileMissing) { try checkpoint.savedJohnny(in: accounts) }
-        #expect(try checkpoint.savedJohnny(in: accounts + [account("johnny", id: "03")])?.label == "johnny")
+        for notJohnny in [accounts, accounts + [accountSummary("johnny", byte: "04")]] {
+            #expect(throws: AppReviewDemoCoordinator.DemoError.demoProfileMissing) {
+                try checkpoint.savedJohnny(in: notJohnny)
+            }
+        }
+        #expect(try checkpoint.savedJohnny(in: accounts + [accountSummary("johnny", byte: "03")])?.label == "johnny")
     }
 }

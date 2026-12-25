@@ -2362,7 +2362,8 @@ final class AppState {
         let lease = try runtimeLifecycle.beginForegroundRuntimeMutation()
         defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
         let relays = lease.client.relayUrls
-        let existingAccountLabels = Set(accounts.map(\.label))
+        // `accounts` leaves out unfinished ones, which are the ones MDK returns again.
+        let existingAccounts = try await lease.client.listAccounts()
         let defaultRelays = AppContainerConfig.accountRelays(runtimeRelays: relays)
         let creation = if let initialProfile {
             try await lease.client.marmot.createIdentityWithInitialProfile(
@@ -2381,7 +2382,9 @@ final class AppState {
         // MDK deliberately coalesces generated-identity calls while an earlier
         // account is still publishing. Never let a second-account flow edit or
         // activate that already-existing identity as though it were new.
-        guard !existingAccountLabels.contains(creation.account.label) else {
+        guard !existingAccounts.contains(where: {
+            $0.label == creation.account.label || $0.accountIdHex == creation.account.accountIdHex
+        }) else {
             throw MarmotKitError.AccountSetupRetryRequired
         }
         created = true
