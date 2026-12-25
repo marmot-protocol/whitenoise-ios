@@ -244,6 +244,17 @@ struct MediaConnectivityStateTests {
         #expect(state.apply(reading(5, satisfied: true)) == .restored)
     }
 
+    @Test func aReadingThatChangesNothingIsOnlyRemembered() {
+        var state = MediaConnectivityState()
+        #expect(state.apply(reading(1, satisfied: true)) == .applied)
+        #expect(state.apply(reading(3, satisfied: true)) == .unchanged)
+        // Older than the reading that changed nothing.
+        #expect(state.apply(reading(2, satisfied: false)) == .stale)
+        #expect(state.apply(reading(4, satisfied: true, networks: [.mobile])) == .applied)
+        #expect(state.apply(reading(5, satisfied: false)) == .applied)
+        #expect(state.apply(reading(6, satisfied: true, networks: [.mobile])) == .restored)
+    }
+
     @Test func unsatisfiedPathClearsActiveNetworks() {
         var state = MediaConnectivityState()
         _ = state.apply(reading(1, satisfied: true, networks: [.wifi]))

@@ -97,6 +97,19 @@ struct RuntimeConstructionRetryPolicy: Sendable {
     )
 }
 
+/// Whether a return to the app runs its foreground maintenance: relay
+/// catch-up, push registration and the disappearing-message sweep.
+nonisolated enum ForegroundReturnPolicy {
+    /// Control Center, the app switcher and permission prompts take less. The
+    /// runtime keeps running meanwhile, so nothing is missed.
+    static let briefInterruption = Duration.seconds(60)
+
+    static func runsMaintenance(isOwed: Bool, inactiveFor: Duration?) -> Bool {
+        guard !isOwed, let inactiveFor else { return true }
+        return inactiveFor >= briefInterruption
+    }
+}
+
 enum ForegroundRuntimeMutationError: LocalizedError {
     case runtimeUnavailable
 
@@ -249,6 +262,10 @@ final class RuntimeLifecycle {
     }
     private(set) var runtimeGeneration = 0
     @ObservationIgnored private var isBackgroundStorageCloseInProgress = false
+    /// Foreground maintenance was stopped, or turned away while the app was
+    /// inactive. The next return to the app makes up for it.
+    @ObservationIgnored private var owesForegroundMaintenance = false
+    @ObservationIgnored private var inactiveSince: ContinuousClock.Instant?
 
     @ObservationIgnored private weak var appState: AppState?
     private static let foregroundResumeLog = Logger(
@@ -875,9 +892,16 @@ final class RuntimeLifecycle {
     func setAppSceneActive(_ active: Bool) {
         appState?.isAppSceneActive = active
         appState?.sceneHasReportedPhase = true
-        if !active {
-            appState?.cancelNativePushRegistrationTaskSync()
+        if active {
+            inactiveSince = nil
+        } else {
+            inactiveSince = inactiveSince ?? .now
+            if appState?.cancelNativePushRegistrationTaskSync() == true { oweForegroundMaintenance() }
         }
+    }
+
+    func oweForegroundMaintenance() {
+        owesForegroundMaintenance = true
     }
 
     @discardableResult
@@ -1167,6 +1191,7 @@ final class RuntimeLifecycle {
         var startMilliseconds = 0.0
         if isRestartingAfterSuspension {
             isRuntimeWarmingUp = true
+            oweForegroundMaintenance()
         }
         // Cleared on success, cancellation, and failure exits so a failed
         // resume doesn't strand the "Connecting…" chrome on.
@@ -1352,12 +1377,18 @@ final class RuntimeLifecycle {
         // Reuse the coordinator-owned connectivity task. Suspension cancels and
         // drains this task before releasing the client, while a stale/inactive
         // activation is rejected by the coordinator's foreground gate.
-        appState?.scheduleConnectivityCatchUp()
+        let inactiveFor = inactiveSince.map { $0.duration(to: .now) }
+        inactiveSince = nil
+        if ForegroundReturnPolicy.runsMaintenance(isOwed: owesForegroundMaintenance, inactiveFor: inactiveFor) {
+            owesForegroundMaintenance = false
+            appState?.scheduleConnectivityCatchUp()
+            appState?.scheduleNativePushRegistrationIfEnabled()
+            appState?.startRetentionSweeps()
+        }
+        // These only continue what is waiting.
         appState?.resumePendingNotificationDefaultsIfNeeded()
-        appState?.scheduleNativePushRegistrationIfEnabled()
         appState?.resumeProfileFetchQueueIfNeeded()
         appState?.scheduleAccountUnreadSummaryRefresh()
-        appState?.startRetentionSweeps()
     }
 
     private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {
@@ -1946,6 +1977,7 @@ final class RuntimeLifecycle {
     }
 
     private func beginForegroundMaintenanceCancellation() -> ForegroundMaintenanceCancellation {
+        oweForegroundMaintenance()
         let foregroundTask = foregroundActivationTask
         foregroundActivationTask = nil
         foregroundActivationTaskID = UUID()

@@ -164,6 +164,8 @@ final class MessageRetentionSweeper {
         self.appState = appState
         guard appState.phase == .ready else { return }
         let previousTask = sweepTask
+        // Its sleep is a task of its own, so cancelling the loop doesn't end it.
+        sleepTask?.cancel()
         previousTask?.cancel()
         sweepTask = Task { [weak self] in
             // Drain the prior loop so two passes can never overlap.
@@ -226,7 +228,10 @@ final class MessageRetentionSweeper {
                 canUseRuntimeForLocalForegroundWork: appState.canUseRuntimeForLocalForegroundWork
               ),
               let client = try? appState.currentMarmotClient()
-        else { return MessageRetentionSweepPolicy.sweepIntervalNanoseconds }
+        else {
+            appState?.oweForegroundMaintenance()
+            return MessageRetentionSweepPolicy.sweepIntervalNanoseconds
+        }
         let accountRefs = MessageRetentionSweepPolicy.sweepAccountRefs(from: appState.accounts)
         guard !accountRefs.isEmpty else { return MessageRetentionSweepPolicy.idlePollIntervalNanoseconds }
         let outcome = await MessageRetentionSweep.run(client: client, accountRefs: accountRefs)
