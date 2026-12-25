@@ -45,10 +45,6 @@ struct UnreadCountBadgeTests {
         #expect(UnreadCountBadge.label(for: 42, locale: locale) != "42")
     }
 
-    @Test func mentionBadgeUsesTheAtIcon() {
-        #expect(MentionBadgePresentation.systemImageName == "at")
-    }
-
     @Test func pinnedChatUsesTheFilledPinIcon() {
         #expect(PinBadgePresentation.systemImageName == "pin.fill")
     }

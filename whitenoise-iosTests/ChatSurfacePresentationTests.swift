@@ -116,20 +116,6 @@ struct ChatSurfacePresentationTests {
         #expect(!MessageMediaUploadPresentation.isUploading(pendingAudio, status: .failed))
     }
 
-    @Test func reactionSummaryCombinesEmojisAndTotalCount() throws {
-        let summary = try #require(ReactionSummaryPresentation.value(from: [
-            .init(emoji: "👍", count: 4, mine: false),
-            .init(emoji: "❤️", count: 3, mine: true),
-            .init(emoji: "😂", count: 2, mine: false),
-            .init(emoji: "😮", count: 1, mine: false),
-        ]))
-
-        #expect(summary.emojis == ["❤️", "👍", "😂"])
-        #expect(summary.totalCount == 10)
-        #expect(summary.mine)
-        #expect(ReactionSummaryPresentation.value(from: []) == nil)
-    }
-
     @Test func emojiSearchPrefersExactAndPrefixNames() {
         let entries = [
             EmojiCatalogEntry(emoji: "😂", name: "face with tears of joy", group: 0, keywords: ["laugh"]),

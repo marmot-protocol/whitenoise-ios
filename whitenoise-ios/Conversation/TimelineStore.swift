@@ -1301,19 +1301,6 @@ final class TimelineStore {
             .map(\.projection)
     }
 
-    /// Latest liveness `notice(kind: "status")` item per agent (D-199), read from
-    /// `retainedAgentLivenessByAgent` with block and deletion filtering applied.
-    func latestAgentLivenessByAgent() -> [String: AgentItemProjection] {
-        _ = timelineProjectionGeneration
-        let deleted = deletedProjections.deletedMessageIds.union(deletedRetainedAgentItemIds)
-        var result: [String: AgentItemProjection] = [:]
-        for tracked in retainedAgentLivenessByAgent.values {
-            guard !isBlockedAuthor(tracked.sender), !deleted.contains(tracked.messageIdHex) else { continue }
-            result[tracked.sender] = tracked.projection
-        }
-        return result
-    }
-
     // MARK: - Page application (driven by the view model's IO)
 
     func applyTimelinePage(_ page: TimelinePageFfi, placement: ConversationViewModel.TimelinePagePlacement) {

@@ -368,30 +368,6 @@ enum MessageMediaUploadPresentation {
     }
 }
 
-nonisolated struct ReactionSummaryPresentation: Equatable {
-    let emojis: [String]
-    let totalCount: Int
-    let mine: Bool
-
-    static func value(
-        from reactions: [ConversationViewModel.ReactionTally],
-        maximumVisibleEmojis: Int = 3
-    ) -> Self? {
-        guard maximumVisibleEmojis > 0, !reactions.isEmpty else { return nil }
-
-        let sorted = reactions.sorted {
-            if $0.mine != $1.mine { return $0.mine && !$1.mine }
-            if $0.count != $1.count { return $0.count > $1.count }
-            return $0.emoji < $1.emoji
-        }
-        return Self(
-            emojis: sorted.prefix(maximumVisibleEmojis).map(\.emoji),
-            totalCount: sorted.reduce(0) { $0 + $1.count },
-            mine: reactions.contains(where: \.mine)
-        )
-    }
-}
-
 nonisolated enum ReactionPillPresentation {
     static let height: CGFloat = 22
     static let minimumWidth: CGFloat = 34

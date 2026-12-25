@@ -2685,7 +2685,7 @@ final class ConversationViewModel {
     }
 
     /// Goes to the newest message that can be shown when every loaded one is hidden.
-    func lookForOlderVisibleMessage(pages: Int = TimelineInitialTargetPolicy.maximumHistoryPages) async {
+    func lookForOlderVisibleMessage(pages: Int = OlderMessageSearch.pagesAtOnce) async {
         await olderSearch.run(in: OlderMessageSearch.Chat(
             isEmpty: { self.timeline.isEmpty },
             hasError: { self.error != nil },

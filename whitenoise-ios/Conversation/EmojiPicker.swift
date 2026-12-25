@@ -325,20 +325,6 @@ private struct QuickReactionEditorView: View {
     }
 }
 
-struct ComposerEmojiPanel: View {
-    let onPick: (String) -> Void
-    let onDeleteBackward: () -> Void
-
-    var body: some View {
-        EmojiPickerContent(
-            showsSearchField: false,
-            onDeleteBackward: onDeleteBackward,
-            onPick: onPick
-        )
-        .background(Color(.systemBackground))
-    }
-}
-
 private struct EmojiPickerContent: View {
     private static let standardColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 8)
     private static let accessibilityColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 6)

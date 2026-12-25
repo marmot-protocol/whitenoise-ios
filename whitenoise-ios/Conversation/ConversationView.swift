@@ -21,10 +21,6 @@ enum TimelineBottom {
         max(0, contentHeight + bottomContentInset - visibleBottomY)
     }
 
-    static func shouldShowScrollToBottomButton(distanceToBottom: CGFloat) -> Bool {
-        distanceToBottom > pinnedThreshold
-    }
-
     static func pinnedStateAfterScrollButtonTap(currentIsPinned: Bool) -> Bool {
         true
     }
@@ -49,15 +45,6 @@ enum TimelineBottom {
     /// read-mark are gated on this flag being clear.
     static func movedAwayFromBottomAfterOwnSend(previous: Bool) -> Bool {
         false
-    }
-
-    /// The scroll-to-bottom button lands on the conversation tail, not on the
-    /// loaded window's tail, so it drains forward pages — bounded, because a
-    /// page that reports more history without advancing would otherwise spin.
-    static let maximumScrollToBottomPageDrains = 20
-
-    static func shouldDrainNewerPage(hasMoreAfter: Bool, drainedPages: Int) -> Bool {
-        hasMoreAfter && drainedPages < maximumScrollToBottomPageDrains
     }
 
     static func overscrollPastBottom(
@@ -88,37 +75,6 @@ enum TimelineTailVisibility {
     ) -> Bool {
         !hasMoreAfter && visibleTargetIDs.contains(bottomSentinelID)
     }
-}
-
-struct TimelineBottomViewport: Equatable {
-    let contentHeight: CGFloat
-    let visibleBottomY: CGFloat
-    let bottomContentInset: CGFloat
-
-    var distanceToBottom: CGFloat {
-        TimelineBottom.distanceToBottom(
-            contentHeight: contentHeight,
-            visibleBottomY: visibleBottomY,
-            bottomContentInset: bottomContentInset
-        )
-    }
-
-    var overscrollPastBottom: CGFloat {
-        TimelineBottom.overscrollPastBottom(
-            contentHeight: contentHeight,
-            visibleBottomY: visibleBottomY,
-            bottomContentInset: bottomContentInset
-        )
-    }
-
-    var shouldShowScrollToBottomButton: Bool {
-        TimelineBottom.shouldShowScrollToBottomButton(distanceToBottom: distanceToBottom)
-    }
-
-    var isPinned: Bool {
-        !shouldShowScrollToBottomButton
-    }
-
 }
 
 enum TimelineBottomScrollReason: Equatable {
@@ -309,16 +265,6 @@ enum TimelineBottomScrollCoordinator {
             isPaging: isPaging
         ) != nil
     }
-
-    static func shouldFollowLayoutChange(
-        didFinishInitialPositioning: Bool,
-        userMovedAwayFromBottom: Bool,
-        isUserScrolling: Bool
-    ) -> Bool {
-        didFinishInitialPositioning
-            && !userMovedAwayFromBottom
-            && !isUserScrolling
-    }
 }
 
 private struct ConversationRuntimeStartToken: Equatable {
@@ -385,17 +331,6 @@ enum ConversationSendPreparation {
 }
 
 enum TimelineInitialScroll {
-    static func shouldStartAtBottom(hasItems: Bool, didPerformInitialScroll: Bool) -> Bool {
-        destination(
-            hasItems: hasItems,
-            didPerformInitialScroll: didPerformInitialScroll,
-            targetMessageIdHex: nil,
-            targetItemId: nil,
-            latestItemId: "latest",
-            unreadMessageIdHex: nil
-        ) == .target(.latest(id: "latest"))
-    }
-
     static func destination(
         hasItems: Bool,
         didPerformInitialScroll: Bool,
@@ -450,34 +385,6 @@ enum TimelineInitialPositionAnchor: Equatable {
         case .top: .top
         case .center: .center
         }
-    }
-}
-
-enum TimelineInitialTargetResolution: Equatable {
-    case ready
-    case loadOlder
-    case waitForPagination
-    case fallbackToBottom
-}
-
-enum TimelineInitialTargetPolicy {
-    /// Backward pages the hunt for a deep-link/unread target may fetch before
-    /// giving up. The timeline stays concealed while it hunts, so an aged-out
-    /// target must not walk the whole conversation.
-    static let maximumHistoryPages = 8
-
-    static func resolve(
-        targetMessageIdHex: String?,
-        targetItemId: String?,
-        hasMoreBefore: Bool,
-        canLoadOlder: Bool,
-        loadedHistoryPages: Int = 0,
-        historyPageBudget: Int = maximumHistoryPages
-    ) -> TimelineInitialTargetResolution {
-        guard targetMessageIdHex?.isEmpty == false else { return .ready }
-        if targetItemId?.isEmpty == false { return .ready }
-        guard hasMoreBefore, loadedHistoryPages < historyPageBudget else { return .fallbackToBottom }
-        return canLoadOlder ? .loadOlder : .waitForPagination
     }
 }
 
