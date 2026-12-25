@@ -338,6 +338,7 @@ private struct ConversationComposerInputView: View {
     let onVoicePressBegan: () -> Void
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
+    let onVoicePressCancelled: () -> Void
     let onSend: () -> Void
     var agentFilesInCapability: AgentItemBody.FilesInCapability? = nil
     var topAccessory: AnyView? = nil
@@ -492,6 +493,7 @@ private struct ConversationComposerInputView: View {
                 onVoicePressBegan: onVoicePressBegan,
                 onVoiceDragChanged: onVoiceDragChanged,
                 onVoicePressEnded: onVoicePressEnded,
+                onVoicePressCancelled: onVoicePressCancelled,
                 onMentionSelect: { candidate in
                     viewModel?.applyMentionSelection(candidate, to: &composer.draft)
                 },
@@ -1829,6 +1831,7 @@ struct ConversationView: View {
                 onVoicePressBegan: voiceInput.beginPress,
                 onVoiceDragChanged: voiceInput.updateDrag,
                 onVoicePressEnded: voiceInput.endPress,
+                onVoicePressCancelled: voiceInput.keepInterruptedRecording,
                 onSend: sending.send,
                 agentFilesInCapability: primaryAgentParticipant?.filesInCapability,
                 topAccessory: agentAccessory
