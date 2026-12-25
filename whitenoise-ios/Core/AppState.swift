@@ -1823,7 +1823,8 @@ final class AppState {
     /// points in `RuntimeLifecycle` (`setAppSceneActive`,
     /// `startRuntimeSuspension`); the drain-and-await happens later in
     /// `cancelForegroundMaintenance`.
-    func cancelNativePushRegistrationTaskSync() {
+    @discardableResult
+    func cancelNativePushRegistrationTaskSync() -> Bool {
         notificationCoordinator.cancelNativePushRegistrationTaskWithoutAwaiting()
     }
 
@@ -2913,6 +2914,10 @@ extension AppState: NotificationCoordinatorHost {
 
     var isRuntimeSuspendingForNotificationCoordinator: Bool { isRuntimeSuspending }
     var isSigningOutForNotificationCoordinator: Bool { isSigningOut }
+
+    func foregroundWorkWasTurnedAway() {
+        if !isAppSceneActive { runtimeLifecycle.oweForegroundMaintenance() }
+    }
 }
 
 nonisolated enum GroupEventPresentationPolicy {

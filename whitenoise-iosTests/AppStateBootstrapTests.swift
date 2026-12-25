@@ -970,6 +970,47 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(relaunched)
     }
 
+    /// Control Center opens and closes while the runtime keeps running.
+    @Test func aBriefInterruptionOnlyDoesWorkThatWasTurnedAwayDuringIt() async throws {
+        let catchUp = NotificationCatchUpStub()
+        var catchUps = 0
+        catchUp.onCatchUp = { catchUps += 1 }
+        catchUp.onConnectivityRestored = {}
+        let sweeps = ControlledSleeper()
+        let appState = try await readyAppStateWithCreatedIdentities(
+            notifications: deniedNotifications(), catchUp: catchUp, sweepSleeper: sweeps).appState
+        try await eventually { sweeps.sleepingCount == 1 }
+        await appState.cancelNativePushRegistrationTask()
+        catchUps = 0
+        let firstSweep = sweeps.requestedDelays.count
+        func interrupt(_ meanwhile: () async throws -> Void) async throws {
+            appState.setAppSceneActive(false)
+            try await meanwhile()
+            await appState.startForegroundActivation().value
+        }
+
+        // A sweep that comes due meanwhile is turned away. Its loop tries again.
+        try await interrupt {
+            sweeps.releaseAll()
+            try await eventually { sweeps.requestedDelays.count == firstSweep + 1 && sweeps.sleepingCount == 1 }
+        }
+        // Every return ends with this, after a catch-up would have run.
+        await appState.drainUnreadSummaryRefresh()
+        #expect(catchUps == 0)
+        #expect(sweeps.requestedDelays.count == firstSweep + 1)
+        #expect(sweeps.sleepingCount == 1)
+
+        try await interrupt { appState.scheduleConnectivityCatchUp(connectivityRestored: true) }
+        try await eventually { catchUps > 0 && sweeps.requestedDelays.count > firstSweep + 1 }
+
+        catchUps = 0
+        await appState.startRuntimeSuspension().value
+        await appState.startForegroundActivation().value
+        try await eventually { catchUps > 0 && sweeps.sleepingCount == 1 }
+
+        await stopReadyRuntime(appState)
+    }
+
     @Test func pendingErasureRecoveryBlocksNotificationRoutingAndSystemCallbacks() async throws {
         let catchUp = NotificationCatchUpStub()
         let seeded = try await readyAppStateWithCreatedIdentities(catchUp: catchUp)
@@ -4148,7 +4189,19 @@ struct AppStateBootstrapTests {
     @Test func transientInactiveToActiveKeepsLiveRuntimeAndRestoresPushRegistration() async throws {
         let catchUp = NotificationCatchUpStub()
         var remoteRegisterCalls = 0
-        let notifications = grantedNotifications(
+        let registering = TestLatch()
+        let release = TestLatch()
+        defer { release.signal() }
+        var holdsRegistration = false
+        let notifications = AppNotifications(
+            requestAuthorizationHandler: { true },
+            authorizationStatusProvider: {
+                if holdsRegistration {
+                    registering.signal()
+                    try? await release.wait()
+                }
+                return .authorized
+            },
             remoteNotificationRegistrar: { remoteRegisterCalls += 1 }
         )
         let seeded = try await readyAppStateWithCreatedIdentities(
@@ -4162,6 +4215,9 @@ struct AppStateBootstrapTests {
         var catchUpAttempts = 0
         catchUp.onCatchUp = { catchUpAttempts += 1 }
         try await eventually { remoteRegisterCalls >= 1 }
+        holdsRegistration = true
+        appState.scheduleNativePushRegistrationIfEnabled()
+        try await registering.wait()
         let registrationsBeforeInactive = remoteRegisterCalls
 
         // Transient `.inactive → .active` (Face ID, Control Center, Notification
@@ -4169,15 +4225,24 @@ struct AppStateBootstrapTests {
         // bump) while still restoring foreground maintenance such as push
         // registration that `.inactive` cancelled.
         appState.setAppSceneActive(false)
+        holdsRegistration = false
+        release.signal()
         await appState.startForegroundActivation().value
-        try await eventually { catchUpAttempts >= 1 && remoteRegisterCalls > registrationsBeforeInactive }
+        // The cancelled registration still asks iOS once; the restored one asks again.
+        try await eventually { catchUpAttempts >= 1 && remoteRegisterCalls >= registrationsBeforeInactive + 2 }
+
+        // That one has finished, so another interruption has nothing to make up for.
+        let registrationsAfterReturn = remoteRegisterCalls
+        appState.setAppSceneActive(false)
+        await appState.startForegroundActivation().value
+        await appState.drainUnreadSummaryRefresh()
+        #expect(remoteRegisterCalls == registrationsAfterReturn)
         catchUp.onCatchUp = nil
 
         #expect(appState.isAppSceneActive)
         #expect(!appState.runtimeSuspendedForBackground)
         #expect(appState.runtimeGeneration == generation)
         #expect(appState.client === initialClient)
-        #expect(remoteRegisterCalls > registrationsBeforeInactive)
 
         // Real `.background → .active` rebuilds the runtime and bumps generation.
         await appState.startRuntimeSuspension().value

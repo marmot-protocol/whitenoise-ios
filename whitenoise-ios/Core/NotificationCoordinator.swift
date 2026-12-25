@@ -166,6 +166,9 @@ protocol NotificationCoordinatorHost: AnyObject {
     func configureNotifications()
     func present(_ toast: Toast)
     func restorePendingNativePush() async
+    /// If it was turned away because the app is inactive, the next return to
+    /// the app makes up for it.
+    func foregroundWorkWasTurnedAway()
 }
 
 /// The Marmot calls behind the coordinator's best-effort catch-ups.
@@ -702,7 +705,10 @@ final class NotificationCoordinator {
             runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
             isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator,
             isSigningOut: host.isSigningOutForNotificationCoordinator
-        ) else { return nil }
+        ) else {
+            host.foregroundWorkWasTurnedAway()
+            return nil
+        }
         let previousTask = nativePushRegistrationTask
         previousTask?.cancel()
         let task = Task { [weak self, weak host] in
@@ -715,13 +721,18 @@ final class NotificationCoordinator {
             await previousTask?.value
             guard let self, let host else { return }
             await self.syncNativePushRegistrationIfEnabled(host: host)
+            // A replaced task was cancelled first, so this one is the current one.
+            if !Task.isCancelled { self.nativePushRegistrationTask = nil }
         }
         nativePushRegistrationTask = task
         return task
     }
 
-    func cancelNativePushRegistrationTaskWithoutAwaiting() {
+    /// Returns whether a registration was still under way.
+    @discardableResult
+    func cancelNativePushRegistrationTaskWithoutAwaiting() -> Bool {
         nativePushRegistrationTask?.cancel()
+        return nativePushRegistrationTask != nil
     }
 
     func cancelNativePushRegistrationTask() async {
@@ -741,7 +752,10 @@ final class NotificationCoordinator {
             isAppSceneActive: host.isAppSceneActive,
             runtimeSuspendedForBackground: host.runtimeSuspendedForBackground,
             isRuntimeSuspending: host.isRuntimeSuspendingForNotificationCoordinator
-        ) else { return }
+        ) else {
+            host.foregroundWorkWasTurnedAway()
+            return
+        }
 
         isForegroundCatchUpRunning = true
         defer { isForegroundCatchUpRunning = false }
