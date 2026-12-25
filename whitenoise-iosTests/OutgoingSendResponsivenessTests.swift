@@ -86,6 +86,7 @@ struct OutgoingSendResponsivenessTests {
         try await submission.value
         #expect(harness.statuses == [.failed])
         #expect(harness.store.failedTransientRecord(rowId: "msg:\(staged.tempId)") != nil)
+        #expect(harness.viewModel.error == nil)
     }
 
     @Test func aBlockedPublicationKeepsTheBubbleVisible() async throws {
@@ -228,6 +229,36 @@ struct OutgoingSendResponsivenessTests {
         let retried = await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)")
         #expect(retried)
         #expect(tokens == [staged.clientToken, staged.clientToken])
+    }
+
+    /// The chat's own `error` is for one that couldn't load, and is shown only
+    /// while the timeline is empty.
+    @Test func retryingOfflineSaysSoAndKeepsTheMessage() async throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        harness.marmot.sendText = { _, _, _, _ in throw MarmotKitError.Runtime(details: "relay disconnected") }
+        let staged = try #require(harness.composer.stage(text: "keep me"))
+        await harness.composer.submit(staged)
+        #expect(harness.viewModel.error == nil)
+
+        harness.composer.isOnline = { false }
+        let retried = await harness.composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)")
+        #expect(!retried)
+        #expect(harness.statuses == [.failed])
+        #expect(harness.appState.activeToast?.title == L10n.string("You're offline. Try again once you're connected."))
+        #expect(harness.viewModel.error == nil)
+    }
+
+    @Test func anOversizedFirstMessageLeavesAnEmptyChatEmpty() throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let staged = try #require(harness.composer.stage(text: "too long"))
+
+        harness.viewModel.settleSizeRejectedSend(staged, rejection: .text, restoredToComposer: true)
+
+        #expect(harness.rowIDs.isEmpty)
+        #expect(harness.appState.activeToast != nil)
+        #expect(harness.viewModel.error == nil)
     }
 
     @Test func retryingARejectedSendMintsAFreshClientToken() async throws {

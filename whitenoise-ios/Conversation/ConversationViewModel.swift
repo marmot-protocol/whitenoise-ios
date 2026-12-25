@@ -1472,7 +1472,6 @@ final class ConversationViewModel {
         composer.enqueueSubmission = { [weak self] submission in
             self?.enqueueStagedSubmission(submission) ?? Task {}
         }
-        composer.onError = { [weak self] message in self?.error = message }
         timelineStore.onAgentProjectionUpdated = { [weak self] in
             self?.reconcileAgentInteractions()
         }
@@ -1897,12 +1896,12 @@ final class ConversationViewModel {
     func retryFailedSend(rowId: String) async {
         if let messageIdHex = timelineStore.undeliveredDurableMessageId(rowId: rowId) {
             guard durableRetryOperations.isOnline() else {
-                composer.onError(L10n.string("You're offline. Try again once you're connected."))
+                appState?.present(.warning(L10n.string("You're offline. Try again once you're connected.")))
                 return
             }
             guard let appState, let accountRef = appState.activeAccountRef else { return }
             guard let client = try? appState.currentMarmotClient() else {
-                composer.onError(L10n.string("Send failed"))
+                appState.present(.error(L10n.string("Send failed")))
                 return
             }
             guard let retryState = timelineStore.durableRowStatusBeforeRetry(
@@ -1929,7 +1928,7 @@ final class ConversationViewModel {
             // into a still-reconnecting relay pool THROWS, so each attempt
             // catches and the window keeps retrying past those errors.
             var delivered = false
-            var lastFailure: String?
+            var lastFailure: Toast?
             retryLoop: for attempt in 0..<6 {
                 if attempt > 0 {
                     do {
@@ -1952,16 +1951,15 @@ final class ConversationViewModel {
                 } catch is CancellationError {
                     return
                 } catch {
-                    lastFailure = UserFacingError.present(
-                        title: L10n.string("Send failed"),
-                        error: error
-                    ).message
+                    lastFailure = UserFacingError.toast(title: L10n.string("Send failed"), error: error)
                     switch DurableConvergenceRetryPolicy.action(for: error) {
                     case .retry:
                         continue
                     case .refreshBeforeRetry:
-                        // The worker may have completed. Pull authoritative
-                        // state before another idempotent convergence attempt.
+                        // The worker may have completed, so this isn't a failure
+                        // to report. Pull authoritative state before another
+                        // idempotent convergence attempt.
+                        lastFailure = nil
                         await durableRetryOperations.refresh(self)
                         guard !Task.isCancelled else { return }
                         if timelineStore.undeliveredDurableMessageId(rowId: rowId) == nil {
@@ -1978,14 +1976,19 @@ final class ConversationViewModel {
             // The subscription may not push the healed row; pull it so the
             // bubble flips without leaving the chat.
             await durableRetryOperations.refresh(self)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
             if timelineStore.undeliveredDurableMessageId(rowId: rowId) != nil {
                 if delivered {
                     // The engine acked the publish but the healed row sits
                     // outside the refreshed tail page — trust the ack.
                     timelineStore.markDurableRowDelivered(messageIdHex: messageIdHex)
                 } else {
-                    composer.onError(lastFailure ?? L10n.string("Send failed"))
+                    let status = timelineStore.restoreDurableRowStatusAfterRetry(retryState, messageIdHex: messageIdHex)
+                    if lastFailure == nil, status == .sending {
+                        appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
+                    } else {
+                        appState.present(lastFailure ?? .error(L10n.string("Send failed")))
+                    }
                 }
             }
             return
@@ -2021,7 +2024,8 @@ final class ConversationViewModel {
                 Haptics.warning()
             case .stillSending:
                 // The group may still publish it, so nothing changed.
-                composer.onError(L10n.string("This message is still sending. Try again in a moment."))
+                guard appState.activeAccountRef == accountRef else { return }
+                appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
             case .notFailedSend:
                 // No longer a failed send (it may have been delivered since):
                 // keep the user's Delete as the local-only delete it was before.
@@ -2031,6 +2035,7 @@ final class ConversationViewModel {
         } catch is CancellationError {
             return
         } catch {
+            guard appState.activeAccountRef == accountRef else { return }
             appState.present(UserFacingError.toast(title: L10n.string("Couldn't delete message"), error: error))
         }
     }
@@ -4503,7 +4508,6 @@ final class ConversationViewModel {
             timelineStore.discardTransientRow(rowId: "msg:\(staged.tempId)")
         }
         let notice = ConversationSendRecovery.notice(for: rejection, restored: restoredToComposer)
-        error = notice.message
         appState?.present(.error(notice.title, message: notice.message))
     }
 
@@ -4517,7 +4521,6 @@ final class ConversationViewModel {
     func failStagedSend(_ staged: StagedOutgoingSend) {
         staged.cancelPreparedUploads()
         timelineStore.markFailed(tempId: staged.tempId)
-        error = L10n.string("Send failed")
     }
 
     func forwardDestinations() async throws -> [MessageForwardDestination] {

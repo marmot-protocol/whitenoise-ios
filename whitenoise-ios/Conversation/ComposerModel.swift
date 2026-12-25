@@ -131,8 +131,6 @@ final class ComposerModel {
     @ObservationIgnored private let draftMediaUploads: DraftMediaPreuploads
     /// Byte progress of file-backed uploads, read by the pending media bubble.
     @ObservationIgnored let uploadProgress: MediaUploadProgressStore
-    /// Surfaces a send failure to the view model (sets its observable `error`).
-    @ObservationIgnored var onError: (String) -> Void = { _ in }
     @ObservationIgnored private let marmotCalls: ComposerMarmotCalls
     /// Client tokens from failed sends whose `localSendStatus` was `nil`, reused
     /// on retry so MDK deduplicates if admission raced with the failure.
@@ -252,7 +250,7 @@ final class ComposerModel {
         // straight back into the same state and read as the button doing
         // nothing. Say why instead.
         guard isOnline() else {
-            onError(L10n.string("You're offline. Try again once you're connected."))
+            appState?.present(.warning(L10n.string("You're offline. Try again once you're connected.")))
             return false
         }
         // A retry usually follows a connectivity change, and relay recovery
@@ -279,14 +277,14 @@ final class ComposerModel {
         switch retry {
         case .text(let text):
             guard canSendMessages() else {
-                onError(L10n.string("Send failed"))
+                appState?.present(.error(L10n.string("Send failed")))
                 return false
             }
             retryText = text
             retryAttachments = []
         case .media(let attachments, let caption):
             guard canSendMediaAttachments() else {
-                onError(L10n.string("Send failed"))
+                appState?.present(.error(L10n.string("Send failed")))
                 return false
             }
             retryText = caption
@@ -301,7 +299,7 @@ final class ComposerModel {
             retryTempId: retryTempId,
             clientToken: reusableToken
         ) else {
-            onError(L10n.string("Send failed"))
+            appState?.present(.error(L10n.string("Send failed")))
             return false
         }
         reusableClientTokens.removeValue(forKey: rowId)
@@ -464,13 +462,10 @@ final class ComposerModel {
             return rejection
         }
         if case MarmotKitError.GroupDisbanding = error {
-            let message = UserFacingError.message(for: error)
-            onError(message)
             Haptics.warning()
-            appState.present(.warning(message))
+            appState.present(.warning(UserFacingError.message(for: error)))
             return nil
         }
-        onError(UserFacingError.message(for: error))
         Haptics.error()
         appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))
         return nil
@@ -530,7 +525,6 @@ final class ComposerModel {
                       appState.activeAccountRef == staged.accountRef else { return nil }
                 if outcome == .ambiguous {
                     timelineStore.markSendCompletionUnknown(tempId: staged.tempId)
-                    onError(UserFacingError.message(for: error))
                     return nil
                 }
                 let rowID = "msg:\(staged.tempId)"
@@ -694,7 +688,6 @@ final class ComposerModel {
                       appState.activeAccountRef == staged.accountRef else { return nil }
                 if outcome == .ambiguous {
                     timelineStore.markSendCompletionUnknown(tempId: staged.tempId)
-                    onError(UserFacingError.message(for: error))
                     return nil
                 }
                 let rowID = "msg:\(staged.tempId)"

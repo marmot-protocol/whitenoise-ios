@@ -1782,7 +1782,10 @@ struct ConversationTimelineProjectionTests {
 
             #expect(attempts == 1)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error != nil)
+            let toast = fixture.appState.activeToast
+            #expect(toast?.title == L10n.string("Send failed"))
+            #expect(toast?.message == L10n.string("This conversation needs to be rejoined before you can send messages."))
+            #expect(toast?.style == .error)
         }
     }
 
@@ -1796,7 +1799,7 @@ struct ConversationTimelineProjectionTests {
         await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
 
         #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-        #expect(fixture.viewModel.error == L10n.string("Send failed"))
+        #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -1818,12 +1821,15 @@ struct ConversationTimelineProjectionTests {
 
             #expect(retryCalls == 0)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error == L10n.string("You're offline. Try again once you're connected."))
+            #expect(fixture.appState.activeToast?.title == L10n.string("You're offline. Try again once you're connected."))
+            // The chat itself loaded; its error replaces an empty timeline.
+            #expect(fixture.viewModel.error == nil)
         }
     }
 
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func exhaustedDurableRetryKeepsNonInvalidatedRowSending() async throws {
+    /// An attempt that times out may have gone through, so it isn't a failure either.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: [false, true])
+    func exhaustedDurableRetryKeepsNonInvalidatedRowSending(timesOut: Bool) async throws {
         var attempts = 0
         var sleeps = 0
         try await withTestClient { client in
@@ -1831,6 +1837,7 @@ struct ConversationTimelineProjectionTests {
                 client: client,
                 converge: { _, _, _ in
                     attempts += 1
+                    if timesOut { throw MarmotKitError.AccountWorkerResponseTimedOut }
                     return unpublishedRetrySummary()
                 },
                 sleep: { _ in sleeps += 1 }
@@ -1841,7 +1848,62 @@ struct ConversationTimelineProjectionTests {
             #expect(attempts == 6)
             #expect(sleeps == 5)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
-            #expect(fixture.viewModel.error != nil)
+            #expect(fixture.appState.activeToast?.title == L10n.string("This message is still sending. Try again in a moment."))
+        }
+    }
+
+    /// MDK can fail a pending message, or take one it failed back, while the
+    /// retry runs. The toast has to agree with the bubble.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: [true, false])
+    func aRetryReportsTheStatusTheMessageEndsUpWith(endsUpFailed: Bool) async throws {
+        let settled = timelineRecord(
+            messageIdHex: hex("d1"),
+            sourceMessageIdHex: .some(nil),
+            direction: "sent",
+            groupIdHex: hex("aa"),
+            sender: hex("11"),
+            plaintext: "durable retry",
+            timelineAt: 20,
+            invalidationStatus: endsUpFailed ? "local_publish_failed" : nil
+        )
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                invalidationStatus: endsUpFailed ? nil : "local_publish_failed",
+                converge: { _, _, _ in unpublishedRetrySummary() },
+                refresh: { viewModel in
+                    viewModel.applyTimelinePage(
+                        TimelinePageFfi(messages: [settled], hasMoreBefore: true, hasMoreAfter: false),
+                        placement: .tailRefresh
+                    )
+                }
+            )
+
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == (endsUpFailed ? .failed : .sending))
+            let toast = fixture.appState.activeToast
+            #expect(toast?.title == L10n.string(endsUpFailed
+                ? "Send failed" : "This message is still sending. Try again in a moment."))
+            #expect(toast?.style == (endsUpFailed ? .error : .warning))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aRetryThatFailsAfterSwitchingProfilesSaysNothing() async throws {
+        var switchProfile = {}
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                invalidationStatus: "local_publish_failed",
+                converge: { _, _, _ in unpublishedRetrySummary() },
+                sleep: { _ in switchProfile() }
+            )
+            switchProfile = { fixture.appState.activeAccountRef = "other-account" }
+
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1866,7 +1928,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sent)
             #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1896,7 +1958,7 @@ struct ConversationTimelineProjectionTests {
             await retryTask.value
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1921,7 +1983,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(enteredFinalRefresh)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1956,7 +2018,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sent)
             #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.viewModel.error == nil)
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 
@@ -1992,7 +2054,7 @@ struct ConversationTimelineProjectionTests {
 
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
             #expect(fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.viewModel.error != nil)
+            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
         }
     }
 

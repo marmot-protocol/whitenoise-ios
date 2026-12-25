@@ -66,7 +66,7 @@ final class TimelineStore {
     @ObservationIgnored let visibilityPerformance = MessageVisibilityPerformance()
 
     struct DurableRowRetryState {
-        let status: MessageStatus
+        fileprivate let status: MessageStatus
         fileprivate let projectionRevision: UInt64
     }
 
@@ -2556,16 +2556,19 @@ final class TimelineStore {
     }
 
     /// Rolls back only the retry's temporary status. A newer authoritative
-    /// projection (including delivery) keeps precedence.
+    /// projection (including delivery) keeps precedence. Returns the status the
+    /// row is left with.
+    @discardableResult
     func restoreDurableRowStatusAfterRetry(
         _ retryState: DurableRowRetryState,
         messageIdHex: String
-    ) {
-        guard undeliveredOwnMessageIds.contains(messageIdHex),
-              durableRowProjectionRevisionById[messageIdHex] == retryState.projectionRevision,
-              messageStatusById[messageIdHex] == .sending
-        else { return }
-        setDurableRowStatus(retryState.status, messageIdHex: messageIdHex)
+    ) -> MessageStatus? {
+        if undeliveredOwnMessageIds.contains(messageIdHex),
+           durableRowProjectionRevisionById[messageIdHex] == retryState.projectionRevision,
+           messageStatusById[messageIdHex] == .sending {
+            setDurableRowStatus(retryState.status, messageIdHex: messageIdHex)
+        }
+        return messageStatusById[messageIdHex]
     }
 
     /// Temporary UI status for a durable row during a user-driven retry —
