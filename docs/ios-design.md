@@ -367,9 +367,9 @@ behavior there; a separate screen specification is unnecessary.
 - **T27 Cards inside bubbles.** Quotes, link previews and files have the same
   small gap and corners that follow the bubble, with no outline. A poll sits
   directly in the bubble with the same gap. *Decisions: I-43 (provisional).*
-- **T28 Poll votes.** The page with the votes says that votes aren't anonymous,
-  as long as people aren't told before they vote. *Decisions: I-44
-  (provisional).*
+- **T28 Poll votes.** The page with the votes says that votes aren't anonymous.
+  Remove that line only once the poll itself says so before people vote.
+  *Decisions: I-44 (provisional).*
 - **T29 Edit history.** Earlier versions of a message show as normal bubbles
   with their dates. *Decisions: I-45 (provisional).*
 - **T30 Emoji and stickers alone.** A message that is only one emoji or one
