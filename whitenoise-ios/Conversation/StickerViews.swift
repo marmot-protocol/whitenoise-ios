@@ -543,6 +543,7 @@ struct StickerPackDetailView: View {
     let pack: StickerPackFfi
 
     @State private var isWorking = false
+    @State private var confirmingRemove = false
     @State private var errorMessage: String?
     @State private var shareURL: URL?
 
@@ -580,14 +581,25 @@ struct StickerPackDetailView: View {
             ToolbarItem(placement: .confirmationAction) {
                 if isWorking {
                     ProgressView()
+                } else if isInstalled {
+                    Button(L10n.string("Remove"), role: .destructive) { confirmingRemove = true }
                 } else {
-                    Button(isInstalled ? L10n.string("Remove") : L10n.string("Add"), action: toggleInstall)
+                    Button(L10n.string("Add")) { perform { try await library.install(pack) } }
                 }
             }
         }
         // Built locally; a pack without a usable link just offers no Share.
         .task(id: pack.coordinate) {
             shareURL = try? await library.shareURL(for: pack)
+        }
+        .confirmationDialog(
+            L10n.string("Remove this sticker pack?"),
+            isPresented: $confirmingRemove,
+            titleVisibility: .visible
+        ) {
+            Button(L10n.string("Remove"), role: .destructive) { perform { try await library.uninstall(pack) } }
+        } message: {
+            Text(L10n.string("Its stickers leave your picker. Messages you already sent keep them."))
         }
         .alert(StickerPackPresentation.title(pack), isPresented: Binding(
             get: { errorMessage != nil },
@@ -599,18 +611,13 @@ struct StickerPackDetailView: View {
         }
     }
 
-    private func toggleInstall() {
+    private func perform(_ change: @escaping () async throws -> Void) {
         guard !isWorking else { return }
-        let installing = !isInstalled
         isWorking = true
         Task {
             defer { isWorking = false }
             do {
-                if installing {
-                    try await library.install(pack)
-                } else {
-                    try await library.uninstall(pack)
-                }
+                try await change()
             } catch is CancellationError {
                 return
             } catch {
