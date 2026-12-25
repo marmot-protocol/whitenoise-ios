@@ -100,58 +100,35 @@ struct ConversationChoiceProjectionTests {
         #expect(choices.map(\.groupIdHex) == ["a", "b"])
     }
 
-    @Test func pendingConfirmationChoiceSuppressesAvatarMetadata() {
-        let pendingRow = chatListRow(
-            groupIdHex: "pending-dm",
-            pendingConfirmation: true,
-            title: "Alice",
-            groupName: "",
-            avatar: ChatListAvatarFfi(
-                imageHashHex: hex("dd"),
-                imageKeyHex: hex("11"),
-                imageNonceHex: String(repeating: "22", count: 12),
-                imageUploadKeyHex: hex("33"),
-                mediaType: "image/jpeg"
-            ),
-            avatarUrl: "https://attacker.example/avatar.png",
-            updatedAt: 20,
-            conversationKind: .direct
-        )
-        let acceptedRow = chatListRow(
-            groupIdHex: "accepted-dm",
-            pendingConfirmation: false,
-            title: "Alice",
-            groupName: "",
-            avatar: ChatListAvatarFfi(
-                imageHashHex: hex("ee"),
-                imageKeyHex: hex("44"),
-                imageNonceHex: String(repeating: "55", count: 12),
-                imageUploadKeyHex: hex("66"),
-                mediaType: "image/jpeg"
-            ),
-            avatarUrl: "https://cdn.example/avatar.png",
-            updatedAt: 10,
-            conversationKind: .direct
-        )
-        let pendingSnapshot = RecipientGroupSnapshot(row: pendingRow, memberIdsHex: [me, alice])
-        let acceptedSnapshot = RecipientGroupSnapshot(row: acceptedRow, memberIdsHex: [me, alice])
+    /// An invitation's picture stays unloaded until the user accepts it, also
+    /// when they had asked for held pictures.
+    @Test func onlyAnAcceptedChatOffersItsPicture() {
+        let groupImage = ChatListAvatarFfi(
+            imageHashHex: hex("dd"), imageKeyHex: hex("11"), imageNonceHex: String(repeating: "22", count: 12),
+            imageUploadKeyHex: hex("33"), mediaType: "image/jpeg")
+        func avatar(pending: Bool, _ picture: SelectedAvatarFfi) -> ChatAvatar? {
+            let row = chatListRow(
+                groupIdHex: "chat", pendingConfirmation: pending, title: "Alice", conversationKind: .direct)
+            return ConversationChoiceProjection.choices(
+                in: [RecipientGroupSnapshot(
+                    presentedRow(row, avatar: picture, avatarAsset: storedAvatarAsset("alice")),
+                    memberIdsHex: [me, alice])],
+                targetAccountIdHex: alice,
+                myAccountIdHex: me
+            ).first?.avatar
+        }
 
-        let choices = ConversationChoiceProjection.choices(
-            in: [pendingSnapshot, acceptedSnapshot],
-            targetAccountIdHex: alice,
-            myAccountIdHex: me
-        )
+        for picture in [
+            SelectedAvatarFfi.remoteImage(url: "https://cdn.example/avatar.png", cacheKey: "key"),
+            .encryptedGroupImage(image: groupImage, cacheKey: "key"),
+        ] {
+            let accepted = avatar(pending: false, picture)
+            #expect(accepted?.asset == storedAvatarAsset("alice"))
+            #expect(accepted?.remoteURL != nil || accepted?.imageHashHex != nil)
 
-        #expect(choices.count == 2)
-        #expect(choices[0].groupIdHex == "pending-dm")
-        #expect(choices[0].pendingConfirmation)
-        #expect(choices[0].avatarUrl == nil)
-        #expect(choices[0].imageHashHex == nil)
-
-        #expect(choices[1].groupIdHex == "accepted-dm")
-        #expect(!choices[1].pendingConfirmation)
-        #expect(choices[1].avatarUrl == "https://cdn.example/avatar.png")
-        #expect(choices[1].imageHashHex == hex("ee"))
+            let pending = avatar(pending: true, picture)
+            #expect(pending?.asset == nil && pending?.remoteURL == nil && pending?.imageHashHex == nil)
+        }
     }
 
     @Test func startNewConversationCreatesEvenWhenExistingChoicesArePresent() async throws {
@@ -267,7 +244,6 @@ struct ConversationChoiceProjectionTests {
             groupIdHex: groupIdHex,
             sanitizedName: name,
             title: name ?? "Alice",
-            avatarUrl: nil,
             isArchived: isArchived,
             isSelfMember: isSelfMember,
             conversationKind: conversationKind,
@@ -287,8 +263,7 @@ struct ConversationChoiceProjectionTests {
                 ConversationChoice(
                     groupIdHex: "existing",
                     name: nil,
-                    avatarUrl: nil,
-                    imageHashHex: nil,
+                    avatar: ChatAvatar(groupIdHex: "existing", seed: alice),
                     isArchived: false,
                     lastActivityAt: 10
                 )

@@ -94,7 +94,7 @@ enum SelectedChatPresentation {
         return selected.peerId
     }
 
-    static func avatarSeed(for selected: ConversationPresentationFfi) -> String {
+    nonisolated static func avatarSeed(for selected: ConversationPresentationFfi) -> String {
         // Match profile/member colors without replacing MDK's selected avatar or cache key.
         if selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback,
            let peerId = selected.peerId {
@@ -103,6 +103,36 @@ enum SelectedChatPresentation {
         switch selected.avatar {
         case .remoteImage(_, let seed), .encryptedGroupImage(_, let seed), .placeholder(let seed, _):
             return seed
+        }
+    }
+}
+
+/// What a row outside the chat list needs to draw a chat's picture.
+nonisolated struct ChatAvatar: Hashable {
+    let groupIdHex: String
+    let seed: String
+    var ownerAccountIdHex: String?
+    var asset: AvatarAssetFfi?
+    /// Loaded once the user asks for a picture MDK holds back.
+    var remoteURL: URL?
+    var imageHashHex: String?
+}
+
+nonisolated extension ChatAvatar {
+    init(_ prepared: PresentedChatRowFfi) {
+        let selected = prepared.presentation
+        self.init(
+            groupIdHex: prepared.row.groupIdHex,
+            seed: SelectedChatPresentation.avatarSeed(for: selected),
+            ownerAccountIdHex: selected.peerId
+        )
+        // An invitation shows no picture until the user accepts it.
+        guard !prepared.row.pendingConfirmation else { return }
+        asset = prepared.avatarAsset
+        switch selected.avatar {
+        case .remoteImage(let url, _): remoteURL = ContentSanitizer.imageURL(url)
+        case .encryptedGroupImage(let image, _): imageHashHex = image.imageHashHex
+        case .placeholder: break
         }
     }
 }

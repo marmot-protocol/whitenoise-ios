@@ -2462,9 +2462,6 @@ private struct ChatDestinationConversation: View, Equatable {
             initialUnreadMessageIdHex: target.unreadMessageIdHex,
             initialAppState: appState,
             openPerformance: performance,
-            forwardDestinationProvider: {
-                try await viewModel.forwardDestinations(excludingGroupIdHex: target.groupIdHex)
-            },
             onChatListRowUpdated: { viewModel.enqueueChatListRowUpdate($0) },
             onGroupChanged: { viewModel.applyLocalGroupChange($0) },
             onGroupLeft: onGroupLeft,

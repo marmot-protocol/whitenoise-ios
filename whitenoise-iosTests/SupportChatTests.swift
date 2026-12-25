@@ -490,7 +490,6 @@ struct SupportChatTests {
             groupIdHex: groupIdHex,
             sanitizedName: nil,
             title: "Direct chat",
-            avatarUrl: nil,
             isSelfMember: true,
             conversationKind: conversationKind,
             lastActivityAt: lastActivityAt,

@@ -58,88 +58,54 @@ struct MessageMutationPolicyTests {
         #expect(MessageEditingPolicy.normalizedContent(exact + "y") == nil)
     }
 
+    @MainActor
     @Test func forwardingDestinationsIncludeAllExistingChatsExceptCurrentAndPending() {
-        let current = hex("01")
-        let alpha = hex("02")
-        let beta = hex("03")
-        let rows = [
-            chatRow(id: beta, title: "beta"),
-            chatRow(id: current, title: "Current"),
-            chatRow(id: alpha, title: "Alpha"),
-            chatRow(id: alpha, title: "Duplicate"),
-            chatRow(id: hex("04"), title: "Archived", archived: true),
-            chatRow(id: hex("05"), title: "Pending", pending: true),
-            chatRow(id: hex("06"), title: "Left", membership: .left),
-            chatRow(id: hex("07"), title: "Removed", membership: .removed),
-        ]
-
         let destinations = MessageForwardDestinationPresentation.destinations(
-            from: rows,
-            excludingGroupIdHex: current
+            from: [
+                chatListRow(groupIdHex: "beta", title: "beta"),
+                chatListRow(groupIdHex: "current", title: "Current"),
+                chatListRow(groupIdHex: "alpha", title: "Alpha"),
+                chatListRow(groupIdHex: "archived", archived: true, title: "Archived"),
+                chatListRow(groupIdHex: "pending", pendingConfirmation: true, title: "Pending"),
+                // A forward to a chat the user left, or is leaving, fails at send.
+                chatListRow(groupIdHex: "left", title: "Left", selfMembership: .left),
+                chatListRow(groupIdHex: "removed", title: "Removed", selfMembership: .removed),
+                chatListRow(groupIdHex: "leaving", title: "Leaving", leaveRequestPending: true),
+            ].map { presentedRow($0) },
+            excludingGroupIdHex: "current",
+            nickname: { _ in nil }
         )
-        // Archived chats remain valid destinations (still a member); left and
-        // removed chats are excluded — a forward to one fails at send.
-        #expect(destinations.map(\.id) == [alpha, hex("04"), beta])
+
+        #expect(destinations.map(\.id) == ["alpha", "archived", "beta"])
         #expect(destinations.map(\.title) == ["Alpha", "Archived", "beta"])
     }
 
+    /// As in the chat list: MDK's title and picture, with the user's nickname on top.
     @MainActor
-    @Test func forwardingDestinationsExcludeLeftAndRemovedChats() {
-        // Left/removed rows persist in the chat-list model but a forward to
-        // one fails at send; they must never be offered.
-        let items = [
-            chatItem(id: hex("01"), rowTitle: "Member", displayTitle: "Member"),
-            chatItem(id: hex("02"), rowTitle: "Left", displayTitle: "Left", membership: .left),
-            chatItem(id: hex("03"), rowTitle: "Removed", displayTitle: "Removed", membership: .removed),
-        ]
-        let fromItems = MessageForwardDestinationPresentation.destinations(
-            from: items,
-            excludingGroupIdHex: "other"
-        )
-        #expect(fromItems.map(\.id) == [hex("01")])
+    @Test func forwardingDestinationsLookLikeTheirChatListRows() throws {
+        let peer = hex("22")
+        // MDK's plain row has no name for a direct chat, only its id.
+        let direct = PresentedChatRowFfi(
+            row: chatListRow(groupIdHex: "direct", title: "direct", conversationKind: .direct),
+            presentation: ConversationPresentationFfi(
+                title: .literal(text: "Alice"), avatar: .placeholder(stableSeed: peer, source: .peerFallback),
+                titleSource: .peerProfile, avatarSource: .peerFallback, peerId: peer, resolution: .lastKnown),
+            avatarAsset: storedAvatarAsset("alice"))
+        func destination(nickname: String?) throws -> MessageForwardDestination {
+            try #require(MessageForwardDestinationPresentation.destinations(
+                from: [direct], excludingGroupIdHex: "other", nickname: { $0 == peer ? nickname : nil }).first)
+        }
 
-        let rows = [
-            chatRow(id: hex("01"), title: "Member"),
-            chatRow(id: hex("02"), title: "Left", membership: .left),
-            chatRow(id: hex("03"), title: "Removed", membership: .removed),
-        ]
-        let fromRows = MessageForwardDestinationPresentation.destinations(
-            from: rows,
-            excludingGroupIdHex: "other"
-        )
-        #expect(fromRows.map(\.id) == [hex("01")])
-    }
-
-    @MainActor
-    @Test func forwardingDestinationsUseEveryLiveEnrichedChatListItem() {
-        let current = hex("11")
-        let direct = hex("12")
-        let group = hex("13")
-        let items = [
-            chatItem(id: current, rowTitle: "Current", displayTitle: "Current"),
-            chatItem(id: direct, rowTitle: direct, displayTitle: "Alice"),
-            chatItem(
-                id: group,
-                rowTitle: "Raw group",
-                displayTitle: "Weekend plans",
-                archived: true
-            ),
-        ]
-
-        let destinations = MessageForwardDestinationPresentation.destinations(
-            from: items,
-            excludingGroupIdHex: current
-        )
-
-        #expect(destinations.map(\.id) == [direct, group])
-        #expect(destinations.map(\.title) == ["Alice", "Weekend plans"])
+        #expect(try destination(nickname: nil).title == "Alice")
+        #expect(try destination(nickname: "Ali").title == "Ali")
+        #expect(try destination(nickname: nil).avatar.asset == storedAvatarAsset("alice"))
     }
 
     @Test func forwardPickerFiltersTitlesWithoutChangingDestinationOrder() {
         let destinations = [
-            MessageForwardDestination(id: "1", title: "Weekend Plans", avatarURL: nil),
-            MessageForwardDestination(id: "2", title: "Alice", avatarURL: nil),
-            MessageForwardDestination(id: "3", title: "Work Updates", avatarURL: nil),
+            MessageForwardDestination(id: "1", title: "Weekend Plans", avatar: ChatAvatar(groupIdHex: "1", seed: "1")),
+            MessageForwardDestination(id: "2", title: "Alice", avatar: ChatAvatar(groupIdHex: "2", seed: "2")),
+            MessageForwardDestination(id: "3", title: "Work Updates", avatar: ChatAvatar(groupIdHex: "3", seed: "3")),
         ]
 
         #expect(ForwardMessagePresentation.filtered(destinations, query: "").map(\.id) == ["1", "2", "3"])
@@ -166,63 +132,6 @@ struct MessageMutationPolicyTests {
             tags: tags,
             recordedAt: 1,
             receivedAt: 1
-        )
-    }
-
-    private func chatRow(
-        id: String,
-        title: String,
-        archived: Bool = false,
-        pending: Bool = false,
-        membership: SelfMembershipFfi = .member
-    ) -> ChatListRowFfi {
-        ChatListRowFfi(
-            groupIdHex: id,
-            pinned: false,
-            pinnedPosition: nil,
-            archived: archived,
-            pendingConfirmation: pending,
-            title: title,
-            groupName: title,
-            avatarUrl: nil,
-            avatar: nil,
-            lastMessage: nil,
-            unreadCount: 0,
-            hasUnread: false,
-            manuallyMarkedUnread: false,
-            unreadMentionCount: 0,
-            unreadMention: false,
-            firstUnreadMessageIdHex: nil,
-            lastReadMessageIdHex: nil,
-            lastReadTimelineAt: nil,
-            conversationCreatedAt: 1,
-            activitySortAt: 1,
-            updatedAt: 1,
-            selfMembership: membership,
-            conversationKind: .group,
-            muted: false,
-            mutedUntilMs: nil,
-            leaveRequestPending: false,
-            leaveRequestedAtMs: nil
-        )
-    }
-
-    private func chatItem(
-        id: String,
-        rowTitle: String,
-        displayTitle: String,
-        archived: Bool = false,
-        membership: SelfMembershipFfi = .member
-    ) -> ChatsListViewModel.Item {
-        ChatsListViewModel.Item(
-            row: chatRow(
-                id: id,
-                title: rowTitle,
-                archived: archived,
-                membership: membership
-            ),
-            avatarURL: nil,
-            title: displayTitle
         )
     }
 }

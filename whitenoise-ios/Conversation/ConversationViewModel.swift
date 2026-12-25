@@ -4560,11 +4560,12 @@ final class ConversationViewModel {
 
     func forwardDestinations() async throws -> [MessageForwardDestination] {
         guard let appState, let accountRef = appState.activeAccountRef else { return [] }
-        let client = try appState.currentMarmotClient()
-        let rows = try await client.chatList(accountRef: accountRef, includeArchived: true)
+        let snapshot = try await appState.currentMarmotClient().presentedChatList(
+            accountRef: accountRef, includeArchived: true)
         return MessageForwardDestinationPresentation.destinations(
-            from: rows,
-            excludingGroupIdHex: group.groupIdHex
+            from: snapshot.rows,
+            excludingGroupIdHex: group.groupIdHex,
+            nickname: { appState.contactNickname(forAccountIdHex: $0) }
         )
     }
 

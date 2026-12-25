@@ -291,8 +291,7 @@ struct AddMembersSheetViewModelTests {
         let sharedGroup = SharedGroupsProjection.SharedGroup(
             groupIdHex: groupRecord.groupIdHex,
             title: "Design",
-            avatarUrl: nil,
-            imageHashHex: nil,
+            avatar: ChatAvatar(groupIdHex: groupRecord.groupIdHex, seed: groupRecord.groupIdHex),
             memberCount: 3,
             isDirectMessage: false
         )
