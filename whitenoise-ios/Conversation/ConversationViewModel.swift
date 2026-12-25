@@ -4118,23 +4118,12 @@ final class ConversationViewModel {
     }
 
     private func followSuccessorIfNeeded(from previousGroupID: String, to record: AppGroupRecordFfi) {
-        if record.groupIdHex != previousGroupID {
-            if let myAccountId {
-                ChatMuteStore.migrateGroup(
-                    accountIdHex: myAccountId,
-                    from: previousGroupID,
-                    to: record.groupIdHex
-                )
-            }
-            if let appState, appState.visibleChat?.groupIdHex == previousGroupID {
-                appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
-            }
-        } else if record.reinitialized, let successorID = record.successorGroupIdHex, let myAccountId {
-            ChatMuteStore.copyGroup(
-                accountIdHex: myAccountId,
-                from: record.groupIdHex,
-                to: successorID
-            )
+        if let myAccountId {
+            ChatMuteStore.carryOver(accountIdHex: myAccountId, from: previousGroupID, to: record)
+        }
+        if record.groupIdHex != previousGroupID,
+           let appState, appState.visibleChat?.groupIdHex == previousGroupID {
+            appState.followReinitializedChat(from: previousGroupID, to: record.groupIdHex)
         }
     }
 

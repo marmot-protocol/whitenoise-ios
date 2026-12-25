@@ -99,6 +99,40 @@ struct PeerPqKeyAlertTests {
         #expect(ChatMuteStore.notifyMode(accountIdHex: account, groupIdHex: oldGroup, in: snapshot) == .all)
     }
 
+    /// MDK returns the old group until its replacement has joined, then the replacement.
+    @Test func onlyAChatWithItsOwnNotificationSettingsIsReadForAReplacement() async throws {
+        let suiteName = "PeerPqKeyAlertTests.follow.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let account = hex("11")
+        let replaced = group(name: "Old", id: hex("aa"), reinitialized: true, successorGroupIdHex: hex("bb"))
+        let replacement = group(name: "New", id: hex("bb"))
+        var reads = 0
+        func change(_ record: AppGroupRecordFfi) async {
+            await ChatMuteStore.followReplacement(accountIdHex: account, groupIdHex: hex("aa"), defaults: defaults) {
+                reads += 1
+                return record
+            }
+        }
+        func modes() -> [ChatNotifyMode] {
+            let snapshot = ChatMuteStore.notifyModeSnapshot(defaults: defaults)
+            return ["aa", "bb"].map {
+                ChatMuteStore.notifyMode(accountIdHex: account, groupIdHex: hex($0), in: snapshot)
+            }
+        }
+
+        await change(replaced)
+        #expect(reads == 0)
+
+        ChatMuteStore.setNotifyMode(.nothing, accountIdHex: account, groupIdHex: hex("aa"), defaults: defaults)
+        await change(replaced)
+        #expect(reads == 1)
+        #expect(modes() == [.nothing, .nothing])
+
+        await change(replacement)
+        #expect(modes() == [.all, .nothing])
+    }
+
     @Test func newMarmotKitErrorsHaveActionableUserFacingMessages() {
         let disbanding = UserFacingError.message(for: MarmotKitError.GroupDisbanding(groupIdHex: hex("11")))
         #expect(disbanding.localizedCaseInsensitiveContains("try"))
