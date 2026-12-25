@@ -583,27 +583,40 @@ enum ConversationHeaderSecondary: Equatable {
     }
 }
 
+/// How far the search for a message behind the hidden ones has got.
+nonisolated enum OlderMessageSearch {
+    case looking
+    /// Enough pages for now. The user decides whether to go on.
+    case paused
+    /// Every older message is hidden too.
+    case finished
+}
+
 /// What the timeline area shows while it holds no rows. The `connecting` state
 /// distinguishes local runtime hydration after a background resume from a brief
 /// steady-state local read. Relay catch-up continues independently after this
 /// state clears.
-enum ConversationEmptyState: Equatable {
+nonisolated enum ConversationEmptyState: Equatable {
     case error
     case connecting
     case loading
-    /// Every message loaded so far is hidden, so older ones are being read.
+    /// Every loaded message is hidden, so older ones are being read.
     case lookingForOlder
-    /// The same after several pages. The user decides whether to go on.
+    /// The same after several pages.
     case olderLeft
     case empty
 
     static func resolve(
-        hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool, hasMoreBefore: Bool, pausedLookingForOlder: Bool
+        hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool, hasMoreBefore: Bool, olderSearch: OlderMessageSearch
     ) -> ConversationEmptyState {
         if hasError { return .error }
         if isLoading { return isRuntimeWarmingUp ? .connecting : .loading }
-        if hasMoreBefore { return pausedLookingForOlder ? .olderLeft : .lookingForOlder }
-        return .empty
+        guard hasMoreBefore else { return .empty }
+        switch olderSearch {
+        case .looking: return .lookingForOlder
+        case .paused: return .olderLeft
+        case .finished: return .empty
+        }
     }
 }
 
@@ -2644,11 +2657,18 @@ struct ConversationView: View {
             } else if viewModel.timeline.isEmpty {
                 let hasWindow = viewModel.windowHeader != nil
                 let loading = viewModel.isLoading
-                emptyTimeline(viewModel: viewModel)
+                let state = ConversationEmptyState.resolve(
+                    hasError: viewModel.error != nil,
+                    isLoading: loading,
+                    isRuntimeWarmingUp: appState.isRuntimeWarmingUp,
+                    hasMoreBefore: viewModel.hasMoreBefore,
+                    olderSearch: viewModel.olderSearch
+                )
+                emptyTimeline(state, viewModel: viewModel)
                     .onGeometryChange(for: Bool.self) { geometry in
                         ConversationOpenPerformance.localContentVisible(
                             height: geometry.size.height, hasWindow: hasWindow,
-                            loading: loading, empty: true, positionSettled: false)
+                            loading: loading, empty: state, positionSettled: false)
                     } action: { visible in
                         openPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
                     }
@@ -2849,7 +2869,7 @@ struct ConversationView: View {
                         .onGeometryChange(for: Bool.self) { geometry in
                             ConversationOpenPerformance.localContentVisible(
                                 height: geometry.size.height, hasWindow: hasWindow,
-                                loading: loading, empty: false,
+                                loading: loading, empty: nil,
                                 positionSettled: isInitialTimelinePositionSettled)
                         } action: { visible in
                             openPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
@@ -3031,15 +3051,8 @@ struct ConversationView: View {
         }
     }
 
-    private func emptyTimeline(viewModel: ConversationViewModel) -> some View {
-        let state = ConversationEmptyState.resolve(
-            hasError: viewModel.error != nil,
-            isLoading: viewModel.isLoading,
-            isRuntimeWarmingUp: appState.isRuntimeWarmingUp,
-            hasMoreBefore: viewModel.hasMoreBefore,
-            pausedLookingForOlder: viewModel.pausedLookingForOlder
-        )
-        return Group {
+    private func emptyTimeline(_ state: ConversationEmptyState, viewModel: ConversationViewModel) -> some View {
+        Group {
             switch state {
             case .error:
                 ContentUnavailableView {
@@ -3101,7 +3114,7 @@ struct ConversationView: View {
         .contentShape(.rect)
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         .task(id: state) {
-            if state == .lookingForOlder { await viewModel.lookForOlderVisibleMessages() }
+            if state == .lookingForOlder { await viewModel.lookForOlderVisibleMessage() }
         }
     }
 

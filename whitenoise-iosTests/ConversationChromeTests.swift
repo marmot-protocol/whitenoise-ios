@@ -105,21 +105,22 @@ struct ConversationChromeTests {
         #expect(emptyState() == .empty)
     }
 
-    /// "No messages yet" is only true when there are no older ones either.
+    /// "No messages yet" is only true when there are no older ones to show either.
     @Test func aChatWithOlderMessagesIsNotEmpty() {
         #expect(emptyState(hasMoreBefore: true) == .lookingForOlder)
-        #expect(emptyState(hasMoreBefore: true, pausedLookingForOlder: true) == .olderLeft)
+        #expect(emptyState(hasMoreBefore: true, olderSearch: .paused) == .olderLeft)
+        #expect(emptyState(hasMoreBefore: true, olderSearch: .finished) == .empty)
         #expect(emptyState(isLoading: true, hasMoreBefore: true) == .loading)
-        #expect(emptyState(pausedLookingForOlder: true) == .empty)
+        #expect(emptyState(olderSearch: .paused) == .empty)
     }
 
     private func emptyState(
         hasError: Bool = false, isLoading: Bool = false, isRuntimeWarmingUp: Bool = false,
-        hasMoreBefore: Bool = false, pausedLookingForOlder: Bool = false
+        hasMoreBefore: Bool = false, olderSearch: OlderMessageSearch = .looking
     ) -> ConversationEmptyState {
         .resolve(
             hasError: hasError, isLoading: isLoading, isRuntimeWarmingUp: isRuntimeWarmingUp,
-            hasMoreBefore: hasMoreBefore, pausedLookingForOlder: pausedLookingForOlder)
+            hasMoreBefore: hasMoreBefore, olderSearch: olderSearch)
     }
 
     @Test func emptyGroupInviteRequiresConfirmedSoleMemberAdmin() {

@@ -248,7 +248,9 @@ final class ConversationViewModel {
     @ObservationIgnored private var activationReadSequence = 0
     private(set) var isEnablingAccountDevices = false
     private(set) var isLoadingOlder = false
-    private(set) var pausedLookingForOlder = false
+    private(set) var olderSearch = OlderMessageSearch.looking
+    /// The oldest message that search has read.
+    @ObservationIgnored private var olderSearchPosition: (timelineAt: UInt64, messageIdHex: String)?
     private(set) var isLoadingNewer = false
     private(set) var error: String?
     private(set) var inviteActionInFlight: ConversationInviteAction?
@@ -1161,7 +1163,13 @@ final class ConversationViewModel {
     /// avatars wait (`avatarsHeld`).
     func applyBlockedAuthors(_ accountIdHexes: Set<String>?) {
         if blockListLoaded != (accountIdHexes != nil) { blockListLoaded = accountIdHexes != nil }
+        let previous = timelineStore.blockedAuthorIds
         timelineStore.setBlockedAuthorIds(accountIdHexes ?? [])
+        if timelineStore.blockedAuthorIds != previous {
+            // Unblocking can bring back messages the search has passed.
+            olderSearch = .looking
+            olderSearchPosition = nil
+        }
     }
 
     func record(for messageIdHex: String) -> AppMessageRecordFfi? {
@@ -2683,24 +2691,48 @@ final class ConversationViewModel {
         await windowCommandTask?.value
     }
 
-    /// Reads older pages while every loaded message is hidden, for example
-    /// because someone you blocked wrote all of them. Rows ask for older pages
-    /// themselves, but here there are none.
-    func lookForOlderVisibleMessages(pages: Int = TimelineInitialTargetPolicy.maximumHistoryPages) async {
+    /// Goes to the newest message that can be shown when every loaded one is
+    /// hidden, for example because someone you blocked wrote them. Rows ask for
+    /// older pages themselves, but here there are none. The pages are read
+    /// beside the window, so new messages keep appearing in the meantime.
+    func lookForOlderVisibleMessage(pages: Int = TimelineInitialTargetPolicy.maximumHistoryPages) async {
+        await returnConversationToLatest()
         for _ in 0..<pages {
-            guard timeline.isEmpty, error == nil, !Task.isCancelled, canLoadOlderTimelinePage else { return }
-            // MDK keeps a limited number of rows around the anchor, which the
-            // screen reports from what it shows. Going back needs an older one.
-            if let oldest = conversationWindow?.messages.first?.timeline.messageIdHex {
-                setVisibleConversationAnchor(oldest)
+            guard timeline.isEmpty, error == nil, !Task.isCancelled else { return }
+            let loaded = conversationWindow?.messages.first?.timeline
+            guard let before = olderSearchPosition ?? loaded.map({ ($0.timelineAt, $0.messageIdHex) }),
+                  let page = try? await timelinePage(before: before) else { break }
+            guard timeline.isEmpty, error == nil, !Task.isCancelled else { return }
+            let found = timelineStore.newestVisibleRecord(in: page)
+            guard let reached = found ?? (page.hasMoreBefore ? page.messages.first : nil) else {
+                olderSearch = .finished
+                return
             }
-            await loadOlderTimelinePage()
+            olderSearchPosition = (reached.timelineAt, reached.messageIdHex)
+            guard let found else { continue }
+            await jumpToConversationMessage(found.messageIdHex)
+            guard timeline.isEmpty else {
+                olderSearchPosition = nil
+                return
+            }
+            // Its neighbors there hide it after all.
+            await returnConversationToLatest()
         }
-        pausedLookingForOlder = timeline.isEmpty && hasMoreBefore
+        olderSearch = .paused
     }
 
     func resumeLookingForOlder() {
-        pausedLookingForOlder = false
+        olderSearch = .looking
+    }
+
+    private func timelinePage(before: (timelineAt: UInt64, messageIdHex: String)) async throws -> TimelinePageFfi {
+        guard let appState, let accountRef = appState.activeAccountRef else { throw CancellationError() }
+        return try await appState.currentMarmotClient().timelineMessages(
+            accountRef: accountRef,
+            query: TimelineMessageQueryFfi(
+                groupIdHex: group.groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
+                before: before.timelineAt, beforeMessageId: before.messageIdHex, after: nil, afterMessageId: nil,
+                limit: 100))
     }
 
     func loadNewerTimelinePage() async {

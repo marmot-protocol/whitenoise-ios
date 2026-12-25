@@ -618,8 +618,8 @@ struct ConversationWindowBindingTests {
         }
     }
 
-    /// MDK keeps at most 200 rows, so the message is further back than the
-    /// chat can load without moving the window.
+    /// The one message that can be shown is further back than the 200 rows MDK
+    /// keeps loaded. Until it is reached, the chat has to follow new messages.
     @Test func aChatWhoseRecentMessagesAreAllHiddenShowsOlderOnes() async throws {
         try await withTestClient { client in
             let state = AppState.test(client: client)
@@ -639,10 +639,13 @@ struct ConversationWindowBindingTests {
             func send(_ text: String) async throws -> String {
                 try await ComposerMarmotCalls.live.sendText(state, account.label, chat, text, text).messageIdHex
             }
+            /// Messages of the same second have no set order.
+            func waitForTheNextSecond() async throws {
+                let second = Int(Date().timeIntervalSince1970)
+                try await eventually { Int(Date().timeIntervalSince1970) > second }
+            }
             _ = try await send("still here")
-            // Messages of the same second have no set order.
-            let second = Int(Date().timeIntervalSince1970)
-            try await eventually { Int(Date().timeIntervalSince1970) > second }
+            try await waitForTheNextSecond()
             defer { MessageHideStore.clearAll(accountRef: account.label) }
             for index in 0..<230 {
                 MessageHideStore.hideMessage(
@@ -650,28 +653,53 @@ struct ConversationWindowBindingTests {
             }
 
             let model = ConversationViewModel(appState: state, group: group(name: "Hidden", id: chat))
+            @MainActor func shown() -> [String] { model.timeline.compactMap(\.sentText) }
+            @MainActor func deleteShownMessagesForMe() async {
+                for case .message(let record, _) in model.timeline.map(\.kind) { await model.deleteMessageForMe(record) }
+            }
             do {
                 await model.start()
                 try await eventually { !model.isLoading && model.hasMoreBefore }
                 #expect(model.timeline.isEmpty)
 
-                await model.lookForOlderVisibleMessages(pages: 1)
+                await model.lookForOlderVisibleMessage(pages: 1)
                 #expect(model.timeline.isEmpty)
-                #expect(model.pausedLookingForOlder)
+                #expect(model.olderSearch == .paused)
+                try await waitForTheNextSecond()
+                _ = try await send("new")
+                try await eventually { shown() == ["new"] }
+                await deleteShownMessagesForMe()
+                #expect(model.timeline.isEmpty)
 
                 model.resumeLookingForOlder()
-                await model.lookForOlderVisibleMessages()
-                let shown = model.timeline.compactMap { item -> String? in
-                    guard case .message(let record, _) = item.kind else { return nil }
-                    return record.plaintext
-                }
-                #expect(shown.contains("still here"))
-                #expect(!model.pausedLookingForOlder)
+                #expect(model.olderSearch == .looking)
+                await model.lookForOlderVisibleMessage()
+                #expect(shown().contains("still here"))
+
+                await deleteShownMessagesForMe()
+                #expect(model.timeline.isEmpty)
+                await model.lookForOlderVisibleMessage()
+                #expect(model.olderSearch == .finished)
+                try await waitForTheNextSecond()
+                _ = try await send("newest")
+                try await eventually { shown() == ["newest"] }
+
+                model.applyBlockedAuthors([])
+                #expect(model.olderSearch == .finished)
+                model.applyBlockedAuthors([hex("ff")])
+                #expect(model.olderSearch == .looking)
                 await model.prepareForLocalGroupRemoval()
             } catch {
                 await model.prepareForLocalGroupRemoval()
                 throw error
             }
         }
+    }
+}
+
+private extension TimelineItem {
+    var sentText: String? {
+        guard case .message(let record, _) = kind else { return nil }
+        return record.plaintext
     }
 }

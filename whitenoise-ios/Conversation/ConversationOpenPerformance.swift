@@ -81,8 +81,10 @@ final class ConversationOpenPerformance: Hashable {
 // A local-only window deliberately has canSend=false until epoch/authority arrives.
 extension ConversationOpenPerformance {
     nonisolated static func localContentVisible(height: CGFloat, hasWindow: Bool, loading: Bool,
-                                                empty: Bool, positionSettled: Bool) -> Bool {
-        height > 0 && hasWindow && (empty ? !loading : positionSettled)
+                                                empty: ConversationEmptyState?, positionSettled: Bool) -> Bool {
+        guard height > 0, hasWindow else { return false }
+        guard let empty else { return positionSettled }
+        return !loading && empty != .lookingForOlder
     }
 
     nonisolated static func composerOutcome(epoch: UInt64?, canSend: Bool?, blocked: Bool,
