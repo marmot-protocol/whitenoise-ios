@@ -95,26 +95,40 @@ struct ConversationChromeTests {
     }
 
     @Test func emptyStateLabelsConnectingWhileWarmingUpInsteadOfBareSpinner() {
-        #expect(
-            ConversationEmptyState.resolve(hasError: false, isLoading: true, isRuntimeWarmingUp: true)
-                == .connecting
-        )
-        #expect(
-            ConversationEmptyState.resolve(hasError: false, isLoading: true, isRuntimeWarmingUp: false)
-                == .loading
-        )
+        #expect(emptyState(isLoading: true, isRuntimeWarmingUp: true) == .connecting)
+        #expect(emptyState(isLoading: true) == .loading)
     }
 
     @Test func emptyStatePrefersErrorThenFallsBackToEmpty() {
         // Error wins even mid-warm-up so a failed load still surfaces Retry.
-        #expect(
-            ConversationEmptyState.resolve(hasError: true, isLoading: true, isRuntimeWarmingUp: true)
-                == .error
-        )
-        #expect(
-            ConversationEmptyState.resolve(hasError: false, isLoading: false, isRuntimeWarmingUp: false)
-                == .empty
-        )
+        #expect(emptyState(hasError: true, isLoading: true, isRuntimeWarmingUp: true, hasMoreBefore: true) == .error)
+        #expect(emptyState() == .empty)
+    }
+
+    /// "No messages yet" is only true when there are no older ones to show either.
+    @Test func aChatWithOlderMessagesIsNotEmpty() {
+        #expect(emptyState(hasMoreBefore: true) == .lookingForOlder)
+        #expect(emptyState(hasMoreBefore: true, olderSearch: .paused) == .olderLeft)
+        #expect(emptyState(hasMoreBefore: true, olderSearch: .finished) == .empty)
+        #expect(emptyState(isLoading: true, hasMoreBefore: true) == .loading)
+        #expect(emptyState(olderSearch: .paused) == .empty)
+    }
+
+    /// The reader can delete the only message shown in the history. The search
+    /// leads back to the newest messages, whatever an earlier one ended with.
+    @Test func anEmptiedHistoryIsNotAnEmptyChat() {
+        #expect(emptyState(hasMoreAfter: true) == .lookingForOlder)
+        #expect(emptyState(hasMoreAfter: true, olderSearch: .finished) == .lookingForOlder)
+        #expect(emptyState(hasMoreAfter: true, olderSearch: .paused) == .olderLeft)
+    }
+
+    private func emptyState(
+        hasError: Bool = false, isLoading: Bool = false, isRuntimeWarmingUp: Bool = false,
+        hasMoreBefore: Bool = false, hasMoreAfter: Bool = false, olderSearch: OlderMessageSearch.Phase = .looking
+    ) -> ConversationEmptyState {
+        .resolve(
+            hasError: hasError, isLoading: isLoading, isRuntimeWarmingUp: isRuntimeWarmingUp,
+            hasMoreBefore: hasMoreBefore, hasMoreAfter: hasMoreAfter, olderSearch: olderSearch)
     }
 
     @Test func emptyGroupInviteRequiresConfirmedSoleMemberAdmin() {

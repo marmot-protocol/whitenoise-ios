@@ -587,16 +587,30 @@ enum ConversationHeaderSecondary: Equatable {
 /// distinguishes local runtime hydration after a background resume from a brief
 /// steady-state local read. Relay catch-up continues independently after this
 /// state clears.
-enum ConversationEmptyState: Equatable {
+nonisolated enum ConversationEmptyState: Equatable {
     case error
     case connecting
     case loading
+    /// Every loaded message is hidden, so older ones are being read.
+    case lookingForOlder
+    /// The same after several pages.
+    case olderLeft
     case empty
 
-    static func resolve(hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool) -> ConversationEmptyState {
+    static func resolve(
+        hasError: Bool, isLoading: Bool, isRuntimeWarmingUp: Bool,
+        hasMoreBefore: Bool, hasMoreAfter: Bool, olderSearch: OlderMessageSearch.Phase
+    ) -> ConversationEmptyState {
         if hasError { return .error }
         if isLoading { return isRuntimeWarmingUp ? .connecting : .loading }
-        return .empty
+        // Away from the newest messages, a search starts by going back to them.
+        if hasMoreAfter { return olderSearch == .paused ? .olderLeft : .lookingForOlder }
+        guard hasMoreBefore else { return .empty }
+        switch olderSearch {
+        case .looking: return .lookingForOlder
+        case .paused: return .olderLeft
+        case .finished: return .empty
+        }
     }
 }
 
@@ -2637,11 +2651,19 @@ struct ConversationView: View {
             } else if viewModel.timeline.isEmpty {
                 let hasWindow = viewModel.windowHeader != nil
                 let loading = viewModel.isLoading
-                emptyTimeline(viewModel: viewModel)
+                let state = ConversationEmptyState.resolve(
+                    hasError: viewModel.error != nil,
+                    isLoading: loading,
+                    isRuntimeWarmingUp: appState.isRuntimeWarmingUp,
+                    hasMoreBefore: viewModel.hasMoreBefore,
+                    hasMoreAfter: viewModel.hasMoreAfter,
+                    olderSearch: viewModel.olderSearch.phase
+                )
+                emptyTimeline(state, viewModel: viewModel)
                     .onGeometryChange(for: Bool.self) { geometry in
                         ConversationOpenPerformance.localContentVisible(
                             height: geometry.size.height, hasWindow: hasWindow,
-                            loading: loading, empty: true, positionSettled: false)
+                            loading: loading, empty: state, positionSettled: false)
                     } action: { visible in
                         openPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
                     }
@@ -2842,7 +2864,7 @@ struct ConversationView: View {
                         .onGeometryChange(for: Bool.self) { geometry in
                             ConversationOpenPerformance.localContentVisible(
                                 height: geometry.size.height, hasWindow: hasWindow,
-                                loading: loading, empty: false,
+                                loading: loading, empty: nil,
                                 positionSettled: isInitialTimelinePositionSettled)
                         } action: { visible in
                             openPerformance?.rendered(local: visible, composer: nil, recorder: appState.productAnalytics)
@@ -3024,13 +3046,9 @@ struct ConversationView: View {
         }
     }
 
-    private func emptyTimeline(viewModel: ConversationViewModel) -> some View {
+    private func emptyTimeline(_ state: ConversationEmptyState, viewModel: ConversationViewModel) -> some View {
         Group {
-            switch ConversationEmptyState.resolve(
-                hasError: viewModel.error != nil,
-                isLoading: viewModel.isLoading,
-                isRuntimeWarmingUp: appState.isRuntimeWarmingUp
-            ) {
+            switch state {
             case .error:
                 ContentUnavailableView {
                     Label("Couldn't load conversation", systemImage: "exclamationmark.triangle")
@@ -3053,8 +3071,14 @@ struct ConversationView: View {
                         ProgressView()
                     }
                 }
-            case .loading:
+            case .loading, .lookingForOlder:
                 ProgressView()
+            case .olderLeft:
+                ContentUnavailableView {
+                    Label("Recent messages are hidden", systemImage: "eye.slash")
+                } actions: {
+                    WNButton(title: "Load older messages", size: .compact) { viewModel.olderSearch.resume() }
+                }
             case .empty:
                 if viewModel.canInviteFromEmptyGroup {
                     ContentUnavailableView {
@@ -3084,6 +3108,9 @@ struct ConversationView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(.rect)
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+        .task(id: state) {
+            if state == .lookingForOlder { await viewModel.lookForOlderVisibleMessage() }
+        }
     }
 
     @ViewBuilder

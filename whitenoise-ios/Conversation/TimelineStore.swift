@@ -295,7 +295,7 @@ final class TimelineStore {
     /// action. Records stay mirrored so reply/edit/reaction projections remain
     /// internally consistent; only the rendered timeline filters them.
     @ObservationIgnored private var hiddenMessageIds: Set<String>
-    @ObservationIgnored private var blockedAuthorIds: Set<String> = []
+    @ObservationIgnored private(set) var blockedAuthorIds: Set<String> = []
 
 
     @ObservationIgnored let markdownProjections: ConversationMarkdownProjectionCache
@@ -1391,6 +1391,16 @@ final class TimelineStore {
             rebuildProjectedState(projectionChanged: changed, changedReactionTargets: targets, appendedID: appendedID)
         }
         if isLoading { isLoading = false }
+    }
+
+    /// The newest message of a page that isn't loaded, if this chat would show any.
+    func newestVisibleRecord(in page: TimelinePageFfi) -> TimelineMessageRecordFfi? {
+        let preview = TimelineStore(
+            appState: appState, groupIdHex: groupIdHex, hiddenMessageIds: hiddenMessageIds,
+            timings: TimelineStoreTimings(begin: { nil }, record: { _, _ in }))
+        preview.blockedAuthorIds = blockedAuthorIds
+        preview.applyConversationWindowPage(page)
+        return page.messages.last { preview.timelineIndex(forMessageIdHex: $0.messageIdHex) != nil }
     }
 
     private func applyTimelineWindowPage(_ page: TimelinePageFfi, completeReplacement: Bool = false) {
