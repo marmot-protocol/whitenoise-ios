@@ -77,6 +77,7 @@ final class TimelineStore {
     /// Increments only when the set of inline custom-emoji candidates across
     /// timeline rows changes, so composer observers ignore ordinary messages.
     private(set) var customEmojiCatalogRevision = 0
+    @ObservationIgnored private var editedCustomEmojiRevision = 0
     private(set) var hasMoreBefore = false
     private(set) var hasMoreAfter = false
     private(set) var isLoading = false
@@ -1582,7 +1583,11 @@ final class TimelineStore {
                     changed = true
                 }
                 if let item = visibleTimelineItem(forMessageId: id) {
-                    changed = markdownProjections.update(for: item, force: true, resolver: mentionDisplayNameResolver) || changed
+                    let markdownChanged = markdownProjections.update(for: item, force: true, resolver: mentionDisplayNameResolver)
+                    if markdownChanged, !mediaProjections.customEmojiCandidates(for: item).isEmpty {
+                        editedCustomEmojiRevision &+= 1
+                    }
+                    changed = markdownChanged || changed
                 }
             }
         } else {
@@ -1655,6 +1660,9 @@ final class TimelineStore {
            timeline[existingIndex].timestamp == item.timestamp {
             let markdownChanged = markdownProjections.update(for: item, resolver: mentionDisplayNameResolver)
             let mediaChanged = mediaProjections.update(for: item)
+            if markdownChanged, !mediaProjections.customEmojiCandidates(for: item).isEmpty {
+                editedCustomEmojiRevision &+= 1
+            }
             return replaceTimelineItem(item, at: existingIndex) || markdownChanged || mediaChanged
         }
         var next = timeline.filter { $0.id != item.id }
@@ -1662,6 +1670,9 @@ final class TimelineStore {
         next = orderedTimeline(next)
         let markdownChanged = markdownProjections.update(for: item, resolver: mentionDisplayNameResolver)
         let mediaChanged = mediaProjections.update(for: item)
+        if markdownChanged, !mediaProjections.customEmojiCandidates(for: item).isEmpty {
+            editedCustomEmojiRevision &+= 1
+        }
         return assignTimeline(next) || markdownChanged || mediaChanged
     }
 
@@ -1822,8 +1833,9 @@ final class TimelineStore {
             withMutation(keyPath: \.canStageOutgoingMessage) { lastPublishedCapacity = capacity }
         }
         timelineProjectionGeneration += 1
-        if customEmojiCatalogRevision != mediaProjections.customEmojiRevision {
-            customEmojiCatalogRevision = mediaProjections.customEmojiRevision
+        let nextCustomEmojiRevision = mediaProjections.customEmojiRevision &+ editedCustomEmojiRevision
+        if customEmojiCatalogRevision != nextCustomEmojiRevision {
+            customEmojiCatalogRevision = nextCustomEmojiRevision
         }
         onAgentProjectionUpdated?()
         relativeTimestampRefresh.reschedule()
