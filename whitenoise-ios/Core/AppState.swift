@@ -605,7 +605,7 @@ final class AppState {
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var refusedIntentAnnouncements = RefusedIntentAnnouncements()
+    @ObservationIgnored private(set) var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
     @ObservationIgnored lazy var emojiSetLibrary = EmojiSetLibrary(
