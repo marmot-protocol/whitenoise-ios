@@ -118,6 +118,49 @@ struct AsyncReloadGateTests {
         #expect(dataSource.saveRequests == [["wss://new.example/"]])
     }
 
+    /// Relays that MDK stopped allowing used to block every edit of their list.
+    @Test func editingAListLeavesOutRelaysThatAreNoLongerAllowed() async throws {
+        let retired = ["wss://retired-a.example", "wss://retired-b.example"]
+        let dataSource = RelaysViewModelDataSourceStub()
+        dataSource.classify = { classify($0, retired: retired) }
+
+        let deleting = RelaysViewModel()
+        deleting.lists = relayLists(retired + ["wss://good.example"])
+        deleting.deleteRelays(at: IndexSet(integer: 0), using: dataSource)
+        await dataSource.waitUntilPresentedToastCount(1)
+        #expect(dataSource.saveRequests == [["wss://good.example"]])
+        #expect(dataSource.presentedToasts.last?.message?.contains("wss://retired-b.example") == true)
+        #expect(dataSource.presentedToasts.last?.message?.contains("wss://retired-a.example") == false)
+
+        let adding = RelaysViewModel()
+        adding.lists = relayLists(retired)
+        #expect(await adding.save(retired + ["wss://new.example"], using: dataSource))
+        #expect(dataSource.saveRequests.last == ["wss://new.example"])
+    }
+
+    @Test func aNewRelayThatIsNotAllowedAndAnEmptyListAreStillRefused() async {
+        let retired = ["wss://retired-a.example", "wss://retired-b.example"]
+        let dataSource = RelaysViewModelDataSourceStub()
+        dataSource.classify = { classify($0, retired: retired) }
+        let model = RelaysViewModel()
+
+        model.lists = relayLists(["wss://good.example"])
+        #expect(await !model.save(["wss://good.example", retired[0]], using: dataSource))
+        #expect(model.saveError?.contains("retired-a.example") == true)
+
+        model.lists = relayLists(retired)
+        #expect(await !model.save([retired[1]], using: dataSource))
+        #expect(model.saveError == L10n.string("Keep at least one relay."))
+        #expect(dataSource.saveRequests.isEmpty)
+    }
+
+    private func classify(_ endpoints: [String], retired: [String]) -> [RelayEndpointClassificationFfi] {
+        endpoints.map {
+            RelayEndpointClassificationFfi(
+                endpoint: $0, normalizedEndpoint: $0, policy: retired.contains($0) ? .retired : .allowed)
+        }
+    }
+
     @Test func relaySwipeDeleteQueuesSecondDeleteAgainstPostSaveList() async {
         let model = RelaysViewModel()
         let dataSource = RelaysViewModelDataSourceStub()

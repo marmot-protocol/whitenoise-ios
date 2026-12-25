@@ -135,22 +135,35 @@ nonisolated enum RelayEndpointPreflight {
         }
     }
 
+    struct NoRelayLeft: LocalizedError {
+        var errorDescription: String? { L10n.string("Keep at least one relay.") }
+    }
+
+    /// The relays to save for an edited list. One that MDK stopped allowing
+    /// after it was added is left out, so it can't block every later edit. One
+    /// that is being added is refused.
     static func validatedRelays(
         inputs: [String],
-        classifications: [RelayEndpointClassificationFfi]
-    ) throws -> [String] {
+        classifications: [RelayEndpointClassificationFfi],
+        alreadyListed: Set<String>
+    ) throws -> (relays: [String], leftOut: [String]) {
         guard classifications.count == inputs.count else {
             throw Rejection(policy: nil, endpoint: nil)
         }
 
         var seen = Set<String>()
         var relays: [String] = []
+        var leftOut: [String] = []
         for (input, classification) in zip(inputs, classifications) {
             guard classification.endpoint == input else {
                 throw Rejection(policy: nil, endpoint: nil)
             }
             guard classification.policy == .allowed else {
-                throw Rejection(policy: classification.policy, endpoint: input)
+                guard alreadyListed.contains(input) else {
+                    throw Rejection(policy: classification.policy, endpoint: input)
+                }
+                leftOut.append(input)
+                continue
             }
             guard let normalized = classification.normalizedEndpoint,
                   seen.insert(normalized).inserted
@@ -162,7 +175,7 @@ nonisolated enum RelayEndpointPreflight {
             }
             relays.append(normalized)
         }
-        return relays
+        return (relays, leftOut)
     }
 }
 
@@ -942,13 +955,12 @@ final class RelaysViewModel {
 
         do {
             let classifications = try await dataSource.classifyRelayEndpoints(locallyNormalized)
-            let normalized = try RelayEndpointPreflight.validatedRelays(
+            let (normalized, leftOut) = try RelayEndpointPreflight.validatedRelays(
                 inputs: locallyNormalized,
-                classifications: classifications
+                classifications: classifications,
+                alreadyListed: Set(self.relays(for: target))
             )
-            guard !normalized.isEmpty else {
-                throw RelayEndpointPreflight.Rejection(policy: nil, endpoint: nil)
-            }
+            guard !normalized.isEmpty else { throw RelayEndpointPreflight.NoRelayLeft() }
             guard dataSource.activeAccountRef == accountRef, !listsStale else {
                 requestReloadAfterSave()
                 actionGate.end()
@@ -972,7 +984,12 @@ final class RelaysViewModel {
             repairOutcome = nil
             repairNotice = nil
             Haptics.success()
-            dataSource.present(.success(L10n.string("Relay lists updated")))
+            dataSource.present(leftOut.isEmpty
+                ? .success(L10n.string("Relay lists updated"))
+                : .warning(L10n.string("Relay lists updated"), message: L10n.formatted(
+                    "Unusable relays also removed: %@",
+                    leftOut.map(RelaySettings.editableRelayDisplay).joined(separator: ", ")
+                )))
             // Safety net for accounts without a running worker (which don't emit RelayHealthChanged).
             // Keep actionGate held through the health refresh so any RelayHealthChanged
             // arriving during this await queues behind the gate rather than starting an
