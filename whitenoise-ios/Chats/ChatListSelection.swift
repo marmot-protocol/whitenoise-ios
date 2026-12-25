@@ -25,6 +25,23 @@ nonisolated enum ChatListSelection {
         !(!mutedFlags.isEmpty && mutedFlags.allSatisfy { $0 })
     }
 
+    /// Runs a bulk action on each chat in turn and returns the ones it didn't
+    /// finish. Stops once `isCurrent` is false, so an action started in one
+    /// profile never reaches the next one's chats.
+    @MainActor
+    static func runInTurn(
+        _ groupIds: [String],
+        isCurrent: () -> Bool,
+        action: (String) async -> Bool
+    ) async -> [String] {
+        var unfinished: [String] = []
+        for (index, id) in groupIds.enumerated() {
+            guard isCurrent() else { return unfinished + groupIds[index...] }
+            if await !action(id) { unfinished.append(id) }
+        }
+        return unfinished
+    }
+
     static func toggling(_ selected: Set<String>, id: String) -> Set<String> {
         if selected.contains(id) {
             return selected.subtracting([id])
