@@ -911,8 +911,8 @@ nonisolated enum MessageDraftAttachmentInputs {
     /// MDK's chunk size for reading a file-backed draft attachment.
     static let readChunkBytes: UInt32 = 1024 * 1024
 
-    /// Each attachment MDK already holds as a file is kept by id. Others go
-    /// inline while drafts can hold their bytes; a large one MDK doesn't hold
+    /// Each attachment the draft holds (`retainedIDs`) is kept by id. Others go
+    /// inline while drafts can hold their bytes; a large one it doesn't hold
     /// yet is left out, so the save never carries its bytes. MDK keeps every
     /// attachment a save doesn't name, after the named ones, so each one in
     /// `removing` (the draft's) that `attachments` don't name is removed.
