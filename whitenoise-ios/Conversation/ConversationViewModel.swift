@@ -83,13 +83,6 @@ nonisolated struct ExpandedMessageBodies: Equatable {
 @MainActor
 final class ConversationViewModel {
 
-    typealias DeleteMessageOperation = @MainActor (
-        _ client: MarmotClient,
-        _ accountRef: String,
-        _ groupIdHex: String,
-        _ messageIdHex: String
-    ) async throws -> SendSummaryFfi
-
     nonisolated struct DurableRetryOperations {
         let isOnline: @MainActor () -> Bool
         let catchUp: @MainActor (MarmotClient) async throws -> Void
@@ -193,6 +186,19 @@ final class ConversationViewModel {
     /// window, current-match cursor, and the budgeted older-history step.
     @ObservationIgnored let search: ConversationSearchModel
 
+    @ObservationIgnored private(set) lazy var forwarding = ConversationForwarding(
+        appState: appState, groupIdHex: { [weak self] in self?.group.groupIdHex ?? "" })
+    @ObservationIgnored private(set) lazy var moderation = ConversationModeration(
+        appState: appState,
+        timelineStore: timelineStore,
+        openedAccountRef: openedAccountRef,
+        chat: .init(
+            groupIdHex: { [weak self] in self?.group.groupIdHex ?? "" },
+            isDirectMessage: { [weak self] in self?.groupDisplay.isDirectMessage ?? true },
+            isSelfAdmin: { [weak self] in self?.isSelfAdmin ?? false },
+            canSendMessages: { [weak self] in self?.canSendMessages ?? false }
+        )
+    )
     @ObservationIgnored private(set) lazy var agents = ConversationAgents(
         appState: appState,
         timelineStore: timelineStore,
@@ -254,7 +260,7 @@ final class ConversationViewModel {
     var replyTargetMessageIdHex: String? { composer.replyTargetMessageIdHex }
 
     private weak var appState: AppState?
-    private let moderationAccountRef: String?
+    private let openedAccountRef: String?
     private let initialTitle: String?
     private let initialOtherMember: String?
     private let initialMemberCount: Int?
@@ -345,7 +351,6 @@ final class ConversationViewModel {
     @ObservationIgnored private var reactionArtworkMisses: Set<String> = []
     @ObservationIgnored private var reactionArtworkLookups: [String: Task<CustomEmojiReactionArtwork?, Error>] = [:]
     @ObservationIgnored private let daySectionProjections = ConversationDaySectionProjectionCache()
-    @ObservationIgnored private let deleteMessageOperation: DeleteMessageOperation
     @ObservationIgnored private let durableRetryOperations: DurableRetryOperations
     @ObservationIgnored private let inviteDeclineCalls: InviteDeclineCalls
     @ObservationIgnored private let groupCalls: ConversationGroupCalls
@@ -1339,13 +1344,6 @@ final class ConversationViewModel {
         initialMemberCount: Int? = nil,
         leaveRequestPending: Bool = false,
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)? = nil,
-        deleteMessageOperation: @escaping DeleteMessageOperation = { client, accountRef, groupIdHex, messageIdHex in
-            try await client.deleteMessage(
-                accountRef: accountRef,
-                groupIdHex: groupIdHex,
-                targetMessageId: messageIdHex
-            )
-        },
         durableRetryOperations: DurableRetryOperations = .live,
         projectionBuilders: ConversationProjectionBuilders = .live,
         timelineTimings: TimelineStoreTimings? = nil,
@@ -1357,7 +1355,7 @@ final class ConversationViewModel {
         readMarkerMarkRead: @escaping ConversationReadMarker.MarkReadHandler = ConversationReadMarker.defaultMarkRead
     ) {
         self.appState = appState
-        self.moderationAccountRef = appState.activeAccountRef
+        self.openedAccountRef = appState.activeAccountRef
         self.sendsAccountRef = appState.activeAccountRef
         self.group = group
         self.leaveRequestPending = leaveRequestPending || group.leaveRequestPending
@@ -1365,7 +1363,6 @@ final class ConversationViewModel {
         self.initialOtherMember = initialOtherMember
         self.initialMemberCount = initialMemberCount
         self.onChatListRowUpdated = onChatListRowUpdated
-        self.deleteMessageOperation = deleteMessageOperation
         self.durableRetryOperations = durableRetryOperations
         self.inviteDeclineCalls = inviteDeclineCalls
         self.groupCalls = groupCalls
@@ -1408,9 +1405,8 @@ final class ConversationViewModel {
         composer.enqueueSubmission = { [weak self] submission in
             self?.enqueueStagedSubmission(submission) ?? Task {}
         }
-        timelineStore.onAgentProjectionUpdated = { [weak self] in
-            self?.agents.reconcileInteractions()
-        }
+        // They follow the timeline from its first rows on.
+        _ = agents
         mediaDownloader.onVerifiedKind = { [weak self] hash, kind in
             self?.verifiedMediaKindsByHash[hash] = kind
         }
@@ -1724,86 +1720,6 @@ final class ConversationViewModel {
         }
     }
 
-    var canReadReports: Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && !groupDisplay.isDirectMessage
-    }
-
-    /// Shows Report in the message menu: a group report, a report to the
-    /// White Noise team, or both.
-    func canReport(_ message: AppMessageRecordFfi) -> Bool {
-        canReportToGroup(message) || canReportToDeveloper(message)
-    }
-
-    /// Group members see a group report, so a direct chat has none: it would
-    /// go only to the person being reported.
-    func canReportToGroup(_ message: AppMessageRecordFfi) -> Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && canSendMessages && !groupDisplay.isDirectMessage
-            && canonicalDeleteRecord(for: message) != nil
-            && !isDeleted(message.messageIdHex)
-    }
-
-    func canReportToDeveloper(_ message: AppMessageRecordFfi) -> Bool {
-        ModerationReportSender.isAvailable(appState)
-            && moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && MessageModerationPolicy.isOtherAuthor(
-                direction: message.direction,
-                sender: message.sender,
-                myAccountId: myAccountId,
-                isDeleted: isDeleted(message.messageIdHex)
-            )
-    }
-
-    /// Blocking needs no report destination; only "Block and Report" does.
-    func canBlockAuthor(of message: AppMessageRecordFfi) -> Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && MessageModerationPolicy.isOtherAuthor(
-                direction: message.direction,
-                sender: message.sender,
-                myAccountId: myAccountId,
-                isDeleted: isDeleted(message.messageIdHex)
-            )
-    }
-
-    var canBlockAndReport: Bool { ModerationReportSender.isAvailable(appState) }
-
-    var canModerateReports: Bool {
-        moderationAccountRef != nil && appState?.activeAccountRef == moderationAccountRef
-            && canSendMessages && isSelfAdmin && !groupDisplay.isDirectMessage
-    }
-
-    func deleteCapability(for message: AppMessageRecordFfi) -> MessageDeleteCapability {
-        guard let canonical = canonicalDeleteRecord(for: message) else {
-            return .unavailable
-        }
-        let hasActiveAccount = appState?.activeAccountRef?.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        ).isEmpty == false
-        return MessageDeletePolicy.capability(
-            isDirectMessage: groupDisplay.isDirectMessage,
-            isMine: isMessageMine(canonical),
-            isSelfAdmin: isSelfAdmin,
-            localDeleteSupported: hasActiveAccount,
-            remoteDeleteSupported: hasActiveAccount && canSendMessages,
-            isDeleted: isDeleted(canonical.messageIdHex),
-            isHidden: timelineStore.isHidden(canonical.messageIdHex)
-        )
-    }
-
-    private func canonicalDeleteRecord(for message: AppMessageRecordFfi) -> AppMessageRecordFfi? {
-        // Message ids are 32-byte nostr event ids and stay strictly
-        // validated; group ids are opaque engine hex (16 bytes today) and
-        // must not be forced through the 32-byte gate.
-        guard let messageId = Hex.normalized32Bytes(message.messageIdHex),
-              let canonical = timelineStore.record(for: messageId),
-              let canonicalGroupId = Hex.normalizedGroupIdHex(canonical.groupIdHex),
-              let currentGroupId = Hex.normalizedGroupIdHex(group.groupIdHex),
-              canonicalGroupId == currentGroupId
-        else { return nil }
-        return canonical
-    }
-
     /// Committed-but-undelivered rows retry via group convergence (any
     /// content). A failed transient row (nothing committed) retries its text,
     /// or its media while the row still holds the staged bytes.
@@ -1954,7 +1870,7 @@ final class ConversationViewModel {
                 // No longer a failed send (it may have been delivered since):
                 // keep the user's Delete as the local-only delete it was before.
                 // That delete writes under the active account, so skip it after a switch.
-                if let record, appState.activeAccountRef == accountRef { await deleteMessageForMe(record) }
+                if let record, appState.activeAccountRef == accountRef { await moderation.deleteForMe(record) }
             }
         } catch is CancellationError {
             return
@@ -2803,7 +2719,7 @@ final class ConversationViewModel {
     /// the active account is no longer the one this conversation opened under.
     var customEmojiScope: CustomEmojiScope? {
         guard let appState, let account = appState.activeAccountRef,
-              moderationAccountRef == nil || moderationAccountRef == account else { return nil }
+              openedAccountRef == nil || openedAccountRef == account else { return nil }
         return CustomEmojiScope(accountRef: account, runtimeGeneration: appState.runtimeGeneration,
                                 groupIdHex: group.groupIdHex)
     }
@@ -3438,161 +3354,6 @@ final class ConversationViewModel {
         timelineStore.markFailed(tempId: staged.tempId)
     }
 
-    func forwardDestinations(
-        chats: (AppState, _ accountRef: String) async throws -> [PresentedChatRowFfi] = { appState, accountRef in
-            try await appState.currentMarmotClient().presentedChatList(accountRef: accountRef, includeArchived: true).rows
-        }
-    ) async throws -> [MessageForwardDestination] {
-        guard let appState, let accountRef = appState.activeAccountRef else { return [] }
-        let generation = appState.runtimeGeneration
-        let rows = try await chats(appState, accountRef)
-        // The names and pictures below are looked up for the active profile.
-        guard appState.activeAccountRef == accountRef, appState.runtimeGeneration == generation else {
-            throw CancellationError()
-        }
-        return MessageForwardDestinationPresentation.destinations(
-            from: rows,
-            excludingGroupIdHex: group.groupIdHex,
-            nickname: { appState.contactNickname(forAccountIdHex: $0) }
-        )
-    }
-
-    /// Sends exact plaintext to each selected group as a fresh, unattributed
-    /// message. Fan-out is sequential so one failed destination does not race
-    /// or cancel successful sends to the others.
-    func forwardMessage(
-        _ message: AppMessageRecordFfi,
-        to groupIds: Set<String>
-    ) async -> MessageForwardResult {
-        await forwardMessages([message], to: groupIds)
-    }
-
-    /// Forwards selected text messages in timeline order. Messages and
-    /// destinations are processed sequentially so their ordering stays stable
-    /// and one destination's failure cannot cancel successful destinations.
-    /// Rows with no forwardable plaintext, such as an uncaptioned image, are
-    /// skipped rather than failing the batch — that is what lets the selection
-    /// bar enable Forward for a mixed selection.
-    func forwardMessages(
-        _ messages: [AppMessageRecordFfi],
-        to groupIds: Set<String>
-    ) async -> MessageForwardResult {
-        let destinations = groupIds.filter { !$0.isEmpty && $0 != group.groupIdHex }
-        let texts = messages.prefix(MessageSelectionPolicy.maximumForwardCount).compactMap {
-            MessageForwardingPolicy.forwardableText(for: $0)
-        }
-        guard !texts.isEmpty,
-              !destinations.isEmpty,
-              let appState,
-              let accountRef = appState.activeAccountRef,
-              let client = try? appState.currentMarmotClient()
-        else {
-            return MessageForwardResult(successfulGroupIds: [], failedGroupIds: Set(destinations))
-        }
-
-        var successful = Set<String>()
-        var failed = Set<String>()
-        for destination in destinations {
-            do {
-                for text in texts {
-                    _ = try await client.sendText(
-                        accountRef: accountRef,
-                        groupIdHex: destination,
-                        text: text
-                    )
-                }
-                successful.insert(destination)
-            } catch {
-                failed.insert(destination)
-            }
-        }
-        if failed.isEmpty {
-            Haptics.tap()
-        } else {
-            Haptics.error()
-        }
-        return MessageForwardResult(successfulGroupIds: successful, failedGroupIds: failed)
-    }
-
-    /// Re-encrypts the selected plaintext media independently for every
-    /// destination. Ciphertext references are group-bound and must never be
-    /// copied directly between conversations.
-    func forwardMedia(
-        _ media: MessageMediaAttachment,
-        data: Data,
-        to groupIds: Set<String>
-    ) async -> MessageForwardResult {
-        let destinations = groupIds.filter { !$0.isEmpty && $0 != group.groupIdHex }
-        guard !destinations.isEmpty,
-              let appState,
-              let accountRef = appState.activeAccountRef,
-              let client = try? appState.currentMarmotClient()
-        else {
-            return MessageForwardResult(successfulGroupIds: [], failedGroupIds: Set(destinations))
-        }
-
-        let prepared: MediaDraftAttachment
-        do {
-            prepared = try await MediaDraftProcessor.preparedAttachment(
-                from: data,
-                fileName: media.fileName,
-                typeIdentifier: nil
-            )
-        } catch {
-            return MessageForwardResult(successfulGroupIds: [], failedGroupIds: Set(destinations))
-        }
-
-        var successful = Set<String>()
-        var failed = Set<String>()
-        let route = MediaUploadRoute.route(for: [prepared])
-        for destination in destinations {
-            do {
-                switch route {
-                case .bytes:
-                    _ = try await client.uploadMedia(
-                        accountRef: accountRef,
-                        groupIdHex: destination,
-                        request: MediaUploadRequestFfi(
-                            attachments: [prepared.uploadRequest],
-                            caption: nil,
-                            send: true,
-                            blossomServer: nil
-                        )
-                    )
-                case .files:
-                    // One control per destination: each is its own MDK operation.
-                    let control = MediaFileTransferControlFfi()
-                    _ = try await MediaFileUploadRunner.run(
-                        [prepared],
-                        control: control,
-                        limit: maxFileMediaCiphertextBytes()
-                    ) { sources in
-                        try await client.uploadMediaFiles(
-                            accountRef: accountRef,
-                            groupIdHex: destination,
-                            request: MediaFileUploadRequestFfi(
-                                attachments: sources,
-                                caption: nil,
-                                send: true,
-                                blossomServer: nil
-                            ),
-                            control: control
-                        )
-                    }
-                }
-                successful.insert(destination)
-            } catch {
-                failed.insert(destination)
-            }
-        }
-        if failed.isEmpty {
-            Haptics.tap()
-        } else {
-            Haptics.error()
-        }
-        return MessageForwardResult(successfulGroupIds: successful, failedGroupIds: failed)
-    }
-
     /// Unsettled token-aware text or replies use MDK's durable pending-edit queue.
     nonisolated static func pendingEditOriginalToken(
         for message: AppMessageRecordFfi,
@@ -3653,68 +3414,6 @@ final class ConversationViewModel {
             timelineStore.rollbackOptimisticEdit(messageIdHex: message.messageIdHex)
             Haptics.error()
             appState.present(UserFacingError.toast(title: L10n.string("Send failed"), error: error))
-            return false
-        }
-    }
-
-    // MARK: - Reactions
-
-    /// Hides a message only in this account's local timeline. This path never
-    /// invokes Marmot and therefore cannot publish a delete event.
-    @discardableResult
-    func deleteMessageForMe(_ message: AppMessageRecordFfi) async -> Bool {
-        guard let canonical = canonicalDeleteRecord(for: message),
-              deleteCapability(for: canonical).canDeleteForMe,
-              let accountRef = appState?.activeAccountRef
-        else { return false }
-
-        let hidden = MessageHideStore.hideMessage(
-            accountRef: accountRef,
-            groupIdHex: group.groupIdHex,
-            messageIdHex: canonical.messageIdHex
-        )
-        guard !hidden.isEmpty else { return false }
-        timelineStore.setHiddenMessageIds(hidden)
-        guard timelineStore.isHidden(canonical.messageIdHex) else { return false }
-        await purgeCachedMedia(for: canonical)
-        Haptics.warning()
-        return true
-    }
-
-    /// Deleting a message also removes its decrypted plaintext from the
-    /// media caches — hiding or tombstoning the record while its attachments
-    /// stay readable on disk would contradict what "delete" promises.
-    private func purgeCachedMedia(for record: AppMessageRecordFfi) async {
-        let references = mediaItems(for: record).compactMap(\.reference)
-        guard !references.isEmpty else { return }
-        let hashes = Set(references.map { $0.ciphertextSha256.lowercased() })
-        await MessageMediaCache.removeCachedData(forCiphertextHashes: hashes, in: references)
-    }
-
-    /// Tombstones a message for every participant. Authorization is rechecked
-    /// here so stale UI state cannot request a broader delete scope.
-    @discardableResult
-    func deleteMessageForEveryone(_ message: AppMessageRecordFfi) async -> Bool {
-        guard let canonical = canonicalDeleteRecord(for: message),
-              deleteCapability(for: canonical).canDeleteForEveryone,
-              let appState, let accountRef = appState.activeAccountRef
-        else { return false }
-        timelineStore.applyOptimisticDelete(canonical.messageIdHex)
-        do {
-            let client = try appState.currentMarmotClient()
-            _ = try await deleteMessageOperation(
-                client,
-                accountRef,
-                group.groupIdHex,
-                canonical.messageIdHex
-            )
-            await purgeCachedMedia(for: canonical)
-            Haptics.warning()
-            return true
-        } catch {
-            timelineStore.rollbackOptimisticDelete(canonical.messageIdHex)
-            Haptics.error()
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't delete message"), error: error))
             return false
         }
     }

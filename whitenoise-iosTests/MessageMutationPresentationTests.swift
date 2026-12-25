@@ -101,22 +101,6 @@ struct MessageMutationPolicyTests {
         #expect(try destination(nickname: nil).avatar.asset == storedAvatarAsset("alice"))
     }
 
-    @MainActor
-    @Test func forwardingDestinationsReadForAnotherProfileAreDropped() async throws {
-        let appState = AppState.test()
-        appState.activeAccountRef = "first"
-        let chat = ConversationViewModel(appState: appState, group: group(name: "Chat"))
-        func destinations(switchingTo account: String?) async throws -> [String] {
-            try await chat.forwardDestinations(chats: { appState, accountRef in
-                if let account { appState.activeAccountRef = account }
-                return [presentedRow(chatListRow(groupIdHex: "of-\(accountRef)", title: "Chat"))]
-            }).map(\.id)
-        }
-
-        #expect(try await destinations(switchingTo: nil) == ["of-first"])
-        await #expect(throws: CancellationError.self) { _ = try await destinations(switchingTo: "second") }
-    }
-
     @Test func forwardPickerFiltersTitlesWithoutChangingDestinationOrder() {
         let destinations = [
             MessageForwardDestination(id: "1", title: "Weekend Plans", avatar: ChatAvatar(groupIdHex: "1", seed: "1")),

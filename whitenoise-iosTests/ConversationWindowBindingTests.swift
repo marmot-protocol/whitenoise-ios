@@ -670,7 +670,7 @@ struct ConversationWindowBindingTests {
             let model = ConversationViewModel(appState: state, group: group(name: "Hidden", id: chat))
             @MainActor func shown() -> [String] { model.timeline.compactMap(\.sentText) }
             @MainActor func deleteShownMessagesForMe() async {
-                for case .message(let record, _) in model.timeline.map(\.kind) { await model.deleteMessageForMe(record) }
+                for case .message(let record, _) in model.timeline.map(\.kind) { await model.moderation.deleteForMe(record) }
             }
             /// What the screen shows, and does then, while there are no rows.
             @MainActor func emptyState() -> ConversationEmptyState? {

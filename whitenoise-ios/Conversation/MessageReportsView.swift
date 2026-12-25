@@ -65,7 +65,7 @@ final class MessageReportsModel {
     init(client: (any MessageReportsClient)? = nil) { clientOverride = client }
 
     func load(messageID: String, conversation: ConversationViewModel, appState: AppState, more: Bool = false) async {
-        guard conversation.canReadReports, let account = appState.activeAccountRef else {
+        guard conversation.moderation.canReadReports, let account = appState.activeAccountRef else {
             requestID = UUID()
             reports = []
             nextCursor = nil
@@ -87,7 +87,7 @@ final class MessageReportsModel {
                                                        messageID: messageID, after: more ? nextCursor : nil)
             try Task.checkCancellation()
             guard requestID == request, appState.activeAccountRef == account,
-                  appState.runtimeGeneration == generation, conversation.canReadReports else { return }
+                  appState.runtimeGeneration == generation, conversation.moderation.canReadReports else { return }
             let existing = more ? reports : []
             let ids = Set(existing.map(\.reportIdHex))
             reports = existing + page.reports.filter { $0.messageIdHex == messageID && !ids.contains($0.reportIdHex) }
@@ -116,7 +116,7 @@ struct MessageReportsSection: View {
 
     var body: some View {
         Section("Reports") {
-            if conversation.canReadReports {
+            if conversation.moderation.canReadReports {
                 ForEach(model.reports, id: \.reportIdHex) { report in
                     ReportDetailsView(report: report, reporterName: conversation.windowDisplayName(for: report.reporter))
                         .padding(.vertical, 6)

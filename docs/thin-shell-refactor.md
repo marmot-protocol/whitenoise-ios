@@ -439,7 +439,7 @@ whole chat or app state. Code moves without changing what it does.
 | Agents, and their `/` commands | `ConversationViewModel` | `ConversationAgents`, `ConversationAgentCommands` |
 | Custom emoji and reactions | `ConversationViewModel` | open |
 | Members and roles | `ConversationViewModel` | open |
-| Forwarding, deletion and moderation | `ConversationViewModel` | open |
+| Forwarding, deletion and moderation | `ConversationViewModel` | `ConversationForwarding`, `ConversationModeration` |
 | Window session | `ConversationViewModel` | open, last |
 | Header, scrolling, sheets, message actions, composer, speech and voice | `ConversationView` | open |
 | Profile removal, event routing, push defaults, sign-up and recovery | `AppState` | open |

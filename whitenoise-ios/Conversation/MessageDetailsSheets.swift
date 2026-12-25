@@ -45,7 +45,7 @@ struct MessageInfoSheet: View {
                     AttachmentTransfersView(groupID: conversation.group.groupIdHex,
                         items: conversation.mediaItems(for: record))
                 }
-                if let conversation, conversation.canReadReports {
+                if let conversation, conversation.moderation.canReadReports {
                     MessageReportsSection(messageID: record.messageIdHex, conversation: conversation)
                 }
             }
