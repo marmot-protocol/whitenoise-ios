@@ -116,7 +116,7 @@ struct MessageDeletionTests {
             hasMoreBefore: false,
             hasMoreAfter: false
         )
-        viewModel.applyTimelinePage(page, placement: .window)
+        viewModel.show(page)
 
         // Own message in a named group: both scopes.
         let mineCapability = viewModel.deleteCapability(for: mine)
@@ -221,10 +221,10 @@ struct MessageDeletionTests {
         let model = ConversationViewModel(appState: state, group: group)
         let mine = appRecord(id: hex("44"), groupId: group.groupIdHex, sender: me, direction: "sent")
         let theirs = appRecord(id: hex("55"), groupId: group.groupIdHex, sender: other, direction: "received")
-        model.applyTimelinePage(TimelinePageFfi(messages: [
+        model.show(TimelinePageFfi(messages: [
             timelineRecord(id: mine.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1),
             timelineRecord(id: theirs.messageIdHex, groupId: group.groupIdHex, sender: other, at: 2)
-        ], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        ], hasMoreBefore: false, hasMoreAfter: false))
         #expect(model.canReport(mine))
         #expect(model.canReport(theirs))
         #expect(!model.canModerateReports)
@@ -248,10 +248,10 @@ struct MessageDeletionTests {
         let model = ConversationViewModel(appState: state, group: group, initialOtherMember: other, initialMemberCount: 2)
         let mine = appRecord(id: hex("44"), groupId: group.groupIdHex, sender: me, direction: "sent")
         let theirs = appRecord(id: hex("55"), groupId: group.groupIdHex, sender: other, direction: "received")
-        model.applyTimelinePage(TimelinePageFfi(messages: [
+        model.show(TimelinePageFfi(messages: [
             timelineRecord(id: mine.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1),
             timelineRecord(id: theirs.messageIdHex, groupId: group.groupIdHex, sender: other, at: 2)
-        ], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        ], hasMoreBefore: false, hasMoreAfter: false))
         try #require(model.groupDisplay.isDirectMessage)
         #expect(!model.canReportToGroup(theirs))
         #expect(model.canReportToDeveloper(theirs))
@@ -276,7 +276,7 @@ struct MessageDeletionTests {
         let conversation = ConversationViewModel(appState: state, group: group)
         var message = timelineRecord(id: hex("55"), groupId: group.groupIdHex, at: 1)
         func install(_ messages: [TimelineMessageRecordFfi]) {
-            conversation.applyTimelinePage(TimelinePageFfi(messages: messages, hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+            conversation.show(TimelinePageFfi(messages: messages, hasMoreBefore: false, hasMoreAfter: false))
         }
         install([message])
         #expect(!conversation.hasReports(message.messageIdHex))
@@ -315,6 +315,7 @@ struct MessageDeletionTests {
         let group = groupRecord(id: String(repeating: "ab", count: 16), name: "Moderation", admins: [me])
         let state = try appState(accountRef: "moderation-\(UUID())", accountIdHex: me)
         let conversation = ConversationViewModel(appState: state, group: group)
+        conversation.show()
         let message = timelineRecord(id: hex("55"), groupId: group.groupIdHex, at: 1)
         let client = ModerationFixture(message: message)
         let model = GroupModerationModel(client: client)
@@ -345,6 +346,7 @@ struct MessageDeletionTests {
         let group = groupRecord(id: String(repeating: "ab", count: 16), name: "Moderation", admins: [me])
         let state = try appState(accountRef: "moderation-\(UUID())", accountIdHex: me)
         let conversation = ConversationViewModel(appState: state, group: group)
+        conversation.show()
         var message = timelineRecord(id: hex("55"), groupId: group.groupIdHex, at: 1)
         message.media = [.accepted(attachmentIndex: 0, reference: MediaAttachmentReferenceFfi(
             locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://example.com/voice.m4a")],
@@ -423,10 +425,13 @@ struct MessageDeletionTests {
         let state = try appState(accountRef: "moderation-\(UUID())", accountIdHex: me)
         let client = ModerationFixture(message: timelineRecord(id: hex("55"), groupId: group.groupIdHex, at: 1))
         let model = GroupModerationModel(client: client)
-        await model.load(conversation: ConversationViewModel(appState: state, group: group), appState: state)
+        let asMember = ConversationViewModel(appState: state, group: group)
+        asMember.show()
+        await model.load(conversation: asMember, appState: state)
         #expect(await client.readCalls == 0)
         group.admins = [me]
         let conversation = ConversationViewModel(appState: state, group: group)
+        conversation.show()
         await model.load(conversation: conversation, appState: state)
         let entry = try #require(model.entries.first)
         await client.setFailing()
@@ -578,7 +583,7 @@ struct MessageDeletionTests {
             hasMoreAfter: false
         )
 
-        store.applyTimelinePage(page, placement: .window)
+        store.applyConversationWindowPage(page)
 
         #expect(renderedMessageIds(in: store) == [visibleId, replyId])
         #expect(store.record(for: hiddenId) != nil)
@@ -603,10 +608,7 @@ struct MessageDeletionTests {
             includeReplyPreview: false
         )
 
-        store.applyTimelinePage(
-            TimelinePageFfi(messages: [parent, reply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(messages: [parent, reply], hasMoreBefore: false, hasMoreAfter: false))
 
         let replyRecord = try #require(store.record(for: replyId))
         #expect(store.replyPreview(for: replyRecord)?.text == "This message was deleted")
@@ -635,7 +637,7 @@ struct MessageDeletionTests {
             group: group,
             deleteMessageOperation: operation
         )
-        first.applyTimelinePage(page, placement: .window)
+        first.show(page)
         #expect(await first.deleteMessageForMe(message))
         #expect(first.timeline.isEmpty)
         #expect(remoteDeleteCalls == 0)
@@ -645,7 +647,7 @@ struct MessageDeletionTests {
             group: group,
             deleteMessageOperation: operation
         )
-        recreated.applyTimelinePage(page, placement: .window)
+        recreated.show(page)
         #expect(recreated.timeline.isEmpty)
         #expect(remoteDeleteCalls == 0)
     }
@@ -668,19 +670,16 @@ struct MessageDeletionTests {
                 }
             )
             let message = appRecord(id: hex("55"), groupId: group.groupIdHex, sender: hex("22"), direction: "received")
-            viewModel.applyTimelinePage(
-                TimelinePageFfi(
-                    messages: [timelineRecord(
-                        id: message.messageIdHex,
-                        groupId: group.groupIdHex,
-                        sender: message.sender,
-                        at: 1
-                    )],
-                    hasMoreBefore: false,
-                    hasMoreAfter: false
-                ),
-                placement: .window
-            )
+            viewModel.show(TimelinePageFfi(
+                messages: [timelineRecord(
+                    id: message.messageIdHex,
+                    groupId: group.groupIdHex,
+                    sender: message.sender,
+                    at: 1
+                )],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            ))
 
             #expect(viewModel.deleteCapability(for: message).canDeleteForMe)
             #expect(!viewModel.deleteCapability(for: message).canDeleteForEveryone)
@@ -708,19 +707,16 @@ struct MessageDeletionTests {
                     return SendSummaryFfi(published: 1, messageIds: [])
                 }
             )
-            viewModel.applyTimelinePage(
-                TimelinePageFfi(
-                    messages: [timelineRecord(
-                        id: messageId,
-                        groupId: group.groupIdHex,
-                        sender: other,
-                        at: 1
-                    )],
-                    hasMoreBefore: false,
-                    hasMoreAfter: false
-                ),
-                placement: .window
-            )
+            viewModel.show(TimelinePageFfi(
+                messages: [timelineRecord(
+                    id: messageId,
+                    groupId: group.groupIdHex,
+                    sender: other,
+                    at: 1
+                )],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            ))
             let spoofed = appRecord(id: messageId, groupId: group.groupIdHex, sender: me, direction: "sent")
 
             let capability = viewModel.deleteCapability(for: spoofed)
@@ -749,14 +745,11 @@ struct MessageDeletionTests {
                 }
             )
             let message = appRecord(id: hex("66"), groupId: group.groupIdHex, sender: me, direction: "sent")
-            viewModel.applyTimelinePage(
-                TimelinePageFfi(
-                    messages: [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1)],
-                    hasMoreBefore: false,
-                    hasMoreAfter: false
-                ),
-                placement: .window
-            )
+            viewModel.show(TimelinePageFfi(
+                messages: [timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1)],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            ))
 
             let deleted = await viewModel.deleteMessageForEveryone(message)
             #expect(!deleted)
@@ -789,19 +782,16 @@ struct MessageDeletionTests {
                 }
             )
             let message = appRecord(id: hex("77"), groupId: group.groupIdHex, sender: me, direction: "sent")
-            viewModel.applyTimelinePage(
-                TimelinePageFfi(
-                    messages: [timelineRecord(
-                        id: message.messageIdHex,
-                        groupId: group.groupIdHex,
-                        sender: me,
-                        at: 1
-                    )],
-                    hasMoreBefore: false,
-                    hasMoreAfter: false
-                ),
-                placement: .window
-            )
+            viewModel.show(TimelinePageFfi(
+                messages: [timelineRecord(
+                    id: message.messageIdHex,
+                    groupId: group.groupIdHex,
+                    sender: me,
+                    at: 1
+                )],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            ))
 
             let first = Task { await viewModel.deleteMessageForEveryone(message) }
             try await barrier.entered.wait()

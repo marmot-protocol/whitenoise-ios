@@ -571,16 +571,6 @@ nonisolated final class MarmotClient: Sendable {
         try marmot.timelineMessages(accountRef: accountRef, query: query)
     }
 
-    /// Materializes a live timeline subscription snapshot off the main actor.
-    /// `TimelineMessagesSubscription.snapshot()` is a synchronous UniFFI call,
-    /// so callers on MainActor must await this wrapper before applying the page.
-    @concurrent
-    func timelineSubscriptionSnapshot(
-        _ subscription: TimelineMessagesSubscription
-    ) async -> TimelinePageFfi? {
-        subscription.snapshot()
-    }
-
     /// Materializes a live group-state subscription snapshot off the main actor.
     /// `GroupStateSubscription.snapshot()` is synchronous and may touch Marmot
     /// storage while building the current group record.

@@ -16,6 +16,7 @@ struct MediaComposerAvailabilityTests {
             appState: AppState.test(),
             group: group(name: "media-ready")
         )
+        viewModel.show()
 
         #expect(viewModel.canSendMediaAttachments)
         #expect(viewModel.canAddMediaAttachments)
@@ -29,6 +30,7 @@ struct MediaComposerAvailabilityTests {
                 encryptedMedia: encryptedMediaComponent(version: .v1)
             )
         )
+        viewModel.show()
 
         #expect(viewModel.canSendMediaAttachments)
     }
@@ -264,7 +266,6 @@ struct MediaComposerAvailabilityTests {
 
     @Test func openingConversationWindowAwaitsLiveState() {
         #expect(ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: true,
             hasWindowSnapshot: false,
             hasLiveEpoch: false,
             hasWindowSubscription: false,
@@ -272,7 +273,6 @@ struct MediaComposerAvailabilityTests {
             isActiveParticipant: true
         ))
         #expect(ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: true,
             hasWindowSnapshot: false,
             hasLiveEpoch: false,
             hasWindowSubscription: true,
@@ -280,7 +280,6 @@ struct MediaComposerAvailabilityTests {
             isActiveParticipant: true
         ))
         #expect(ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: true,
             hasWindowSnapshot: true,
             hasLiveEpoch: true,
             hasWindowSubscription: false,
@@ -291,18 +290,9 @@ struct MediaComposerAvailabilityTests {
 
     @Test func attachedConversationWindowReportsLiveState() {
         #expect(!ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: true,
             hasWindowSnapshot: true,
             hasLiveEpoch: true,
             hasWindowSubscription: true,
-            isLocallyReset: false,
-            isActiveParticipant: true
-        ))
-        #expect(!ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: false,
-            hasWindowSnapshot: false,
-            hasLiveEpoch: false,
-            hasWindowSubscription: false,
             isLocallyReset: false,
             isActiveParticipant: true
         ))
@@ -310,7 +300,6 @@ struct MediaComposerAvailabilityTests {
 
     @Test func locallyResetConversationDoesNotAwaitLiveState() {
         #expect(!ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: true,
             hasWindowSnapshot: false,
             hasLiveEpoch: false,
             hasWindowSubscription: false,
@@ -321,7 +310,6 @@ struct MediaComposerAvailabilityTests {
 
     @Test func cachedConversationKeepsTheComposerWhileLiveCapabilitiesLoad() {
         #expect(ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: true,
             hasWindowSnapshot: true,
             hasLiveEpoch: false,
             hasWindowSubscription: true,
@@ -334,7 +322,6 @@ struct MediaComposerAvailabilityTests {
         // MDK preserves departed membership in its local-only snapshot even
         // while the epoch and live send permissions are unavailable.
         #expect(!ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: true,
             hasWindowSnapshot: true,
             hasLiveEpoch: false,
             hasWindowSubscription: true,
@@ -349,7 +336,6 @@ struct MediaComposerAvailabilityTests {
         for hasSnapshot in [false, true] {
             for hasSubscription in [false, true] {
                 #expect(!ComposerAvailabilityPresentation.awaitsLiveConversationState(
-                    usesLiveWindow: true,
                     hasWindowSnapshot: hasSnapshot,
                     hasLiveEpoch: false,
                     hasWindowSubscription: hasSubscription,
@@ -366,7 +352,6 @@ struct MediaComposerAvailabilityTests {
         let disbanded = ConversationViewModel(appState: appState, group: group(name: "ended", disbanded: true))
         let left = ConversationViewModel(appState: appState, group: group(name: "gone", selfMembership: .left))
 
-        #expect(!disbanded.isAwaitingLiveConversationState)
         #expect(disbanded.inactiveGroupMessage == GroupManagementPresentation.disbandedComposerMessage)
         #expect(left.inactiveGroupMessage == GroupManagementPresentation.leftGroupComposerMessage)
     }

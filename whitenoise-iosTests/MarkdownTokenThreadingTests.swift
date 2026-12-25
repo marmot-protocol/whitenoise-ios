@@ -93,31 +93,25 @@ struct MarkdownTokenThreadingTests {
             appState: AppState.test(),
             group: testGroup()
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [retentionTimelineRecord(
-                    sourceEpoch: nil,
-                    retentionSeconds: nil,
-                    retentionExpiresAt: nil
-                )],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [retentionTimelineRecord(
+                sourceEpoch: nil,
+                retentionSeconds: nil,
+                retentionExpiresAt: nil
+            )],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [retentionTimelineRecord(
-                    sourceEpoch: 7,
-                    retentionSeconds: 300,
-                    retentionExpiresAt: 600
-                )],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [retentionTimelineRecord(
+                sourceEpoch: 7,
+                retentionSeconds: 300,
+                retentionExpiresAt: 600
+            )],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         let displayed = try #require(viewModel.timeline.first)
         guard case .message(let record, _) = displayed.kind else {
@@ -159,10 +153,7 @@ struct MarkdownTokenThreadingTests {
             invalidationStatus: nil
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
 
         let item = try #require(viewModel.timeline.first)
         let blocks = try #require(viewModel.markdownDisplayBlocks(for: item))
@@ -200,28 +191,6 @@ struct MarkdownTokenThreadingTests {
             welcomerAccountIdHex: nil,
             viaWelcomeMessageIdHex: nil
         )
-    }
-
-    @Test func liveReceiveConversionKeepsContentTokens() {
-        let received = RuntimeMessageReceivedFfi(
-            accountIdHex: "22",
-            accountLabel: "label",
-            message: ReceivedMessageFfi(
-                messageIdHex: "02",
-                groupIdHex: "aa",
-                sender: "11",
-                senderDisplayName: nil,
-                plaintext: "**hi**",
-                contentTokens: tokens,
-                kind: MessageSemantics.kindChat,
-                tags: [],
-                recordedAt: 5
-            )
-        )
-
-        let converted = ConversationViewModel.receivedToRecord(received, now: 9)
-        #expect(converted.contentTokens == tokens)
-        #expect(converted.recordedAt == 5)
     }
 
     private func retentionTimelineRecord(

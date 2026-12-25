@@ -170,7 +170,7 @@ struct ConversationEditProjectionTests {
         let rejected = editRecord(
             id: hex("20"), target: target.messageIdHex, sender: target.sender, text: "rejected edit", at: 2
         )
-        _ = cache.setRecord(rejected, invalidated: true, deleted: false)
+        cache.setRecord(rejected, invalidated: true, deleted: false)
 
         #expect(cache.displayRecord(for: target).plaintext == "original")
     }
@@ -183,9 +183,9 @@ struct ConversationEditProjectionTests {
         let wrongAuthor = editRecord(id: hex("30"), target: target.messageIdHex, sender: hex("bb"), text: "wrong", at: 3)
         let invalidated = editRecord(id: hex("40"), target: target.messageIdHex, sender: target.sender, text: "invalid", at: 4)
 
-        _ = cache.setRecord(valid, invalidated: false, deleted: false)
-        _ = cache.setRecord(wrongAuthor, invalidated: false, deleted: false)
-        _ = cache.setRecord(invalidated, invalidated: true, deleted: false)
+        cache.setRecord(valid, invalidated: false, deleted: false)
+        cache.setRecord(wrongAuthor, invalidated: false, deleted: false)
+        cache.setRecord(invalidated, invalidated: true, deleted: false)
         #expect(cache.displayRecord(for: target).plaintext == "valid")
         #expect(cache.isEdited(target))
 
@@ -199,92 +199,37 @@ struct ConversationEditProjectionTests {
         cache.removeOptimistic(targetMessageIdHex: target.messageIdHex)
         #expect(cache.displayRecord(for: target).plaintext == "valid")
 
-        _ = cache.setRecord(valid, invalidated: false, deleted: true)
+        cache.setRecord(valid, invalidated: false, deleted: true)
         #expect(cache.displayRecord(for: target).plaintext == "original")
         #expect(!cache.isEdited(target))
     }
 
-    @Test func timelineRendersOneOriginalRowWithLatestEditBodyAndEditedState() throws {
-        let groupId = hex("cc")
-        let sender = hex("dd")
-        let targetId = hex("10")
-        let store = TimelineStore(appState: nil, groupIdHex: groupId)
-        let target = timelineRecord(
-            id: targetId,
-            groupId: groupId,
-            sender: sender,
-            text: "original",
-            kind: MessageSemantics.kindChat,
-            at: 1
-        )
+    /// MDK puts the edited text into the message's own row. The edit's row shows nothing.
+    @Test func anEditedMessageIsOneRowUntilTheEditIsGone() throws {
+        let store = TimelineStore(appState: nil, groupIdHex: hex("cc"))
+        let original = timelineRecord(
+            id: hex("10"), groupId: hex("cc"), sender: hex("dd"), text: "original",
+            kind: MessageSemantics.kindChat, at: 1)
+        var edited = original
+        edited.plaintext = "replacement"
+        edited.edit = TimelineEditSummaryFfi(editCount: 1, latestEditMessageIdHex: hex("20"), editedAt: 2)
         let edit = timelineRecord(
-            id: hex("20"),
-            groupId: groupId,
-            sender: sender,
-            text: "replacement",
+            id: hex("20"), groupId: hex("cc"), sender: hex("dd"), text: "replacement",
             kind: MessageSemantics.kindEdit,
-            tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, targetId])],
-            at: 2
-        )
+            tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, original.messageIdHex])], at: 2)
 
-        store.applyTimelinePage(
-            TimelinePageFfi(messages: [target, edit], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-
-        #expect(store.timeline.count == 1)
-        let item = try #require(store.timeline.first)
-        guard case .message(let rendered, _) = item.kind else {
-            Issue.record("Expected an edited message row")
-            return
+        for (rows, text, isEdited) in [
+            ([original], "original", false), ([edited, edit], "replacement", true), ([original], "original", false),
+        ] {
+            store.show(rows)
+            #expect(store.timeline.count == 1)
+            guard case .message(let shown, _) = try #require(store.timeline.first).kind else {
+                Issue.record("Expected a message row")
+                return
+            }
+            #expect(shown.messageIdHex == original.messageIdHex && shown.plaintext == text)
+            #expect(store.isEdited(original.messageIdHex) == isEdited)
         }
-        #expect(rendered.messageIdHex == targetId)
-        #expect(rendered.plaintext == "replacement")
-        #expect(store.isEdited(targetId))
-    }
-
-    @Test func liveEditUpsertRefreshesOriginalRowAndRemovalRestoresIt() throws {
-        let groupId = hex("cc")
-        let sender = hex("dd")
-        let targetId = hex("10")
-        let editId = hex("20")
-        let store = TimelineStore(appState: nil, groupIdHex: groupId)
-        let target = timelineRecord(
-            id: targetId,
-            groupId: groupId,
-            sender: sender,
-            text: "original",
-            kind: MessageSemantics.kindChat,
-            at: 1
-        )
-        let edit = timelineRecord(
-            id: editId,
-            groupId: groupId,
-            sender: sender,
-            text: "replacement",
-            kind: MessageSemantics.kindEdit,
-            tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, targetId])],
-            at: 2
-        )
-
-        _ = store.applyTimelineRecord(target, updateTimeline: true)
-        _ = store.applyTimelineRecord(edit, updateTimeline: true)
-        let editedItem = try #require(store.timeline.first)
-        guard case .message(let editedRecord, _) = editedItem.kind else {
-            Issue.record("Expected an edited message row")
-            return
-        }
-        #expect(store.timeline.count == 1)
-        #expect(editedRecord.plaintext == "replacement")
-
-        _ = store.removeTimelineRecord(messageIdHex: editId, updateTimeline: true)
-        let restoredItem = try #require(store.timeline.first)
-        guard case .message(let restoredRecord, _) = restoredItem.kind else {
-            Issue.record("Expected the original message row")
-            return
-        }
-        #expect(restoredRecord.plaintext == "original")
-        #expect(!store.isEdited(targetId))
     }
 
     private func appRecord(

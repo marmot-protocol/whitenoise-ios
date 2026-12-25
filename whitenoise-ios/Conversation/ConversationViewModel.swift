@@ -6,7 +6,7 @@ import os
 
 nonisolated enum DurableConvergenceRetryAction: Equatable {
     case retry
-    case refreshBeforeRetry
+    case checkBeforeRetry
     case stop
 }
 
@@ -14,7 +14,7 @@ nonisolated enum DurableConvergenceRetryPolicy {
     static func action(for error: Error) -> DurableConvergenceRetryAction {
         guard let marmotError = error as? MarmotKitError else { return .retry }
         if marmotError.isGroupUnrecoverableRepairRequired { return .stop }
-        if marmotError.isAccountWorkerResponseTimedOut { return .refreshBeforeRetry }
+        if marmotError.isAccountWorkerResponseTimedOut { return .checkBeforeRetry }
         return .retry
     }
 }
@@ -35,14 +35,6 @@ enum ConversationRuntimeStartDecision: Equatable {
         return .loadLocalSnapshot(startLiveWork: canStartLiveWork)
     }
 }
-
-private struct TimelineTailRefreshRequest {
-    let client: MarmotClient
-    let accountRef: String
-    let groupIdHex: String
-}
-
-typealias TimelineTailRefreshOperation = @MainActor () async -> Void
 
 nonisolated struct ConversationGroupRosterProjection: Equatable {
     let memberRecords: [AppGroupMemberRecordFfi]
@@ -105,7 +97,6 @@ final class ConversationViewModel {
         let catchUp: @MainActor (MarmotClient) async throws -> Void
         let converge: @MainActor (MarmotClient, String, String) async throws -> SendSummaryFfi
         let sleep: @MainActor (UInt64) async throws -> Void
-        let refresh: @MainActor (ConversationViewModel) async -> Void
 
         static let live = DurableRetryOperations(
             isOnline: { MediaAutoDownloadStore.shared.isOnline },
@@ -116,8 +107,7 @@ final class ConversationViewModel {
                     groupIdHex: groupIdHex
                 )
             },
-            sleep: { try await Task.sleep(nanoseconds: $0) },
-            refresh: { viewModel in await viewModel.refreshTimelineTail() }
+            sleep: { try await Task.sleep(nanoseconds: $0) }
         )
     }
 
@@ -270,14 +260,11 @@ final class ConversationViewModel {
     private var timelineTask: Task<Void, Never>?
     private var groupStateTask: Task<Void, Never>?
     private var groupDetailsTask: Task<Void, Never>?
-    private var tailRefreshTask = OwnedTask()
 
-    private static let timelinePageLimit: UInt32 = 50
     private static let liveSubscriptionInitialRetryDelayNanoseconds: UInt64 = 500_000_000
     private static let liveSubscriptionMaximumRetryDelayNanoseconds: UInt64 = 8_000_000_000
     nonisolated static let maxSystemTimelineItems = 64
 
-    private var usesConversationWindow = false
     private var hasComposerLoadingGraceExpired = false
     @ObservationIgnored var openingMessageId: String?
     private(set) var openingTargetUnavailable = false
@@ -499,11 +486,6 @@ final class ConversationViewModel {
         let elapsedMs = Double(elapsed.seconds) * 1000
             + Double(elapsed.attoseconds) / 1_000_000_000_000_000
         Self.loadLog.debug("\(label, privacy: .public): \(elapsedMs, format: .fixed(precision: 0), privacy: .public)ms")
-    }
-
-    enum TimelinePagePlacement {
-        case window
-        case tailRefresh
     }
 
     private struct GroupMlsRefreshIdentity: Equatable {
@@ -728,7 +710,6 @@ final class ConversationViewModel {
 
     private func awaitsLiveConversationState(hasLoadingGraceExpired: Bool) -> Bool {
         ComposerAvailabilityPresentation.awaitsLiveConversationState(
-            usesLiveWindow: usesConversationWindow,
             hasWindowSnapshot: windowHeader != nil,
             hasLiveEpoch: windowHeader?.epoch != nil,
             hasWindowSubscription: windowSubscription != nil,
@@ -754,19 +735,7 @@ final class ConversationViewModel {
 
     var canSendMessages: Bool {
         guard timelineStore.canStageOutgoingMessage else { return false }
-        if let header = windowHeader { return !isLocallyReset && header.capabilities.canSend && windowSubscription != nil }
-        if usesConversationWindow { return false }
-        guard !isLocallyReset, !group.pendingConfirmation else { return false }
-        guard !leaveRequestPending else { return false }
-        guard !isGroupDisbandingOrDisbanded else { return false }
-        guard !isGroupUnrecoverable else { return false }
-        return GroupManagementPresentation.isActiveMember(
-            state: managementState,
-            members: members,
-            groupMemberDetails: groupMemberDetails,
-            myAccountId: myAccountId,
-            fallbackSelfMembership: group.selfMembership
-        )
+        return !isLocallyReset && windowHeader?.capabilities.canSend == true && windowSubscription != nil
     }
 
     /// One reading of the departure state, shared with the chat list so a
@@ -1337,16 +1306,6 @@ final class ConversationViewModel {
         }
     }
 
-    // Timeline drive points — forwarded to `timelineStore`.
-    func applyTimelinePage(_ page: TimelinePageFfi, placement: TimelinePagePlacement) {
-        guard !isLocallyReset else { return }
-        timelineStore.applyTimelinePage(page, placement: placement)
-    }
-
-    func applyTimelineSubscriptionUpdate(_ update: TimelineSubscriptionUpdateFfi) {
-        timelineStore.applyTimelineSubscriptionUpdate(update)
-    }
-
     func applyPendingOutgoingMessage(tempId: String, record: AppMessageRecordFfi) {
         timelineStore.applyPendingOutgoingMessage(tempId: tempId, record: record)
     }
@@ -1484,7 +1443,6 @@ final class ConversationViewModel {
         if let windowSubscription { Task { await windowSubscription.cancel() } }
         groupStateTask?.cancel()
         groupDetailsTask?.cancel()
-        tailRefreshTask.cancel()
         agentRequestSenderLoadTask?.cancel()
         agentStateHydrationTask?.cancel()
         agentProjectionCancellable?.cancel()
@@ -1519,7 +1477,6 @@ final class ConversationViewModel {
         if timeline.isEmpty {
             timelineStore.setLoading(true)
         }
-        if !usesConversationWindow { usesConversationWindow = true }
         startLiveTimeline(accountRef: accountRef)
         startOffWindowAgentStateHydration(accountRef: accountRef)
         startOffWindowAgentProjectionObservation(accountRef: accountRef)
@@ -1625,7 +1582,6 @@ final class ConversationViewModel {
             state.disbandRequest = request
             managementState = state
         }
-        scheduleTimelineTailRefresh()
     }
 
     func clearDisbandFailure() {
@@ -1954,13 +1910,10 @@ final class ConversationViewModel {
                     switch DurableConvergenceRetryPolicy.action(for: error) {
                     case .retry:
                         continue
-                    case .refreshBeforeRetry:
+                    case .checkBeforeRetry:
                         // The worker may have completed, so this isn't a failure
-                        // to report. Pull authoritative state before another
-                        // idempotent convergence attempt.
+                        // to report, and the window may show the row as delivered.
                         lastFailure = nil
-                        await durableRetryOperations.refresh(self)
-                        guard !Task.isCancelled else { return }
                         if timelineStore.undeliveredDurableMessageId(rowId: rowId) == nil {
                             delivered = true
                             break retryLoop
@@ -1972,14 +1925,11 @@ final class ConversationViewModel {
                     }
                 }
             }
-            // The subscription may not push the healed row; pull it so the
-            // bubble flips without leaving the chat.
-            await durableRetryOperations.refresh(self)
             guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
             if timelineStore.undeliveredDurableMessageId(rowId: rowId) != nil {
                 if delivered {
-                    // The engine acked the publish but the healed row sits
-                    // outside the refreshed tail page — trust the ack.
+                    // The engine acked the publish, but the window hasn't
+                    // shown it yet: trust the ack.
                     timelineStore.markDurableRowDelivered(messageIdHex: messageIdHex)
                 } else {
                     let status = timelineStore.restoreDurableRowStatusAfterRetry(retryState, messageIdHex: messageIdHex)
@@ -2089,7 +2039,6 @@ final class ConversationViewModel {
         } else {
             readMarker.cancelPendingReadMarks()
         }
-        cancelTimelineTailRefresh()
     }
 
     private func startLiveTimeline(accountRef: String) {
@@ -2135,8 +2084,7 @@ final class ConversationViewModel {
                         await window.cancel()
                         return
                     }
-                    self?.windowSubscription = window
-                    self?.pageAdmission = ConversationPageAdmission()
+                    self?.attach(window)
                     if targetUnavailable {
                         self?.openingTargetUnavailable = true
                         self?.viewportIntent = .followingLatest
@@ -2202,6 +2150,12 @@ final class ConversationViewModel {
                 retryDelay = Self.nextLiveSubscriptionRetryDelay(after: retryDelay)
             }
         }
+    }
+
+    /// Commands go to `window` from now on.
+    func attach(_ window: ConversationWindowSubscription) {
+        windowSubscription = window
+        pageAdmission = ConversationPageAdmission()
     }
 
     private func acceptConversationWindow(
@@ -2584,99 +2538,10 @@ final class ConversationViewModel {
         }
     }
 
-    func refreshTimelineTail() async {
-        guard !usesConversationWindow, let request = timelineTailRefreshRequest() else { return }
-        do {
-            let page = try await Self.timelineTailPage(for: request)
-            guard !Task.isCancelled else { return }
-            applyTimelineTailRefreshPageIfCurrent(page, request: request)
-        } catch { }
-    }
-
+    /// Reopens around the retained viewport after explicit local deletion.
     func refreshTimelineWindowAfterLocalPrune() async {
-        if usesConversationWindow {
-            // Reopen around the retained viewport after explicit local deletion.
-            openingMessageId = windowAnchorMessageId
-            await start()
-            return
-        }
-        guard let request = timelineTailRefreshRequest() else { return }
-        do {
-            let page = try await Self.timelineTailPage(for: request)
-            guard !Task.isCancelled, appState?.activeAccountRef == request.accountRef else { return }
-            applyTimelinePage(page, placement: .window)
-        } catch { }
-    }
-
-    private func scheduleTimelineTailRefresh() {
-        guard !usesConversationWindow else { return }
-        guard let request = timelineTailRefreshRequest() else {
-            cancelTimelineTailRefresh()
-            return
-        }
-        scheduleTimelineTailRefresh { [weak self] in
-            do {
-                let page = try await Self.timelineTailPage(for: request)
-                guard !Task.isCancelled else { return }
-                self?.applyTimelineTailRefreshPageIfCurrent(page, request: request)
-            } catch {
-                // Timeline subscription remains the primary live path.
-            }
-        }
-    }
-
-    private func scheduleTimelineTailRefresh(operation: @escaping TimelineTailRefreshOperation) {
-        let id = UUID()
-        tailRefreshTask.install(id, Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
-            await operation()
-            self?.tailRefreshTask.finish(id)
-        })
-    }
-
-    private func cancelTimelineTailRefresh() {
-        tailRefreshTask.cancel()
-    }
-
-    private func timelineTailRefreshRequest() -> TimelineTailRefreshRequest? {
-        guard let appState, let accountRef = appState.activeAccountRef else { return nil }
-        do {
-            return TimelineTailRefreshRequest(
-                client: try appState.currentMarmotClient(),
-                accountRef: accountRef,
-                groupIdHex: group.groupIdHex
-            )
-        } catch {
-            return nil
-        }
-    }
-
-    private static func timelineTailPage(for request: TimelineTailRefreshRequest) async throws -> TimelinePageFfi {
-        try await request.client.timelineMessages(
-            accountRef: request.accountRef,
-            query: TimelineMessageQueryFfi(
-                groupIdHex: request.groupIdHex,
-                search: nil,
-                sender: nil,
-                since: nil,
-                until: nil,
-                cursorGroupId: nil,
-                before: nil,
-                beforeMessageId: nil,
-                after: nil,
-                afterMessageId: nil,
-                limit: Self.timelinePageLimit
-            )
-        )
-    }
-
-    private func applyTimelineTailRefreshPageIfCurrent(
-        _ page: TimelinePageFfi,
-        request: TimelineTailRefreshRequest
-    ) {
-        guard appState?.activeAccountRef == request.accountRef,
-              group.groupIdHex == request.groupIdHex else { return }
-        applyTimelinePage(page, placement: .tailRefresh)
+        openingMessageId = windowAnchorMessageId
+        await start()
     }
 
     func loadOlderTimelinePage() async {
@@ -2741,104 +2606,6 @@ final class ConversationViewModel {
             receivedAt: record.receivedAt,
             invalidated: record.invalidationStatus != nil
         )
-    }
-
-    /// Builds the canonical timeline ordering from an arbitrary set of rows:
-    /// sort by `timelineItemComesBefore` (timestamp, then id), then pull replies
-    /// directly under their parent via `normalizedReplyOrdering`. Both the full
-    /// `rebuildTimeline()` and the incremental single-row upsert path go through
-    /// here so they can never diverge — incrementally inserting into the already
-    /// reply-normalized (non-monotonic) array and binary-searching it produced an
-    /// order that disagreed with a full rebuild (#202).
-    static func normalizedTimeline(
-        from items: [TimelineItem],
-        replyTargetId: (AppMessageRecordFfi) -> String?
-    ) -> [TimelineItem] {
-        var sorted = items
-        sorted.sort(by: timelineItemComesBefore)
-        return normalizedReplyOrdering(sorted, replyTargetId: replyTargetId)
-    }
-
-    private static func timelineItemComesBefore(_ lhs: TimelineItem, _ rhs: TimelineItem) -> Bool {
-        if lhs.timestamp == rhs.timestamp {
-            return lhs.id < rhs.id
-        }
-        return lhs.timestamp < rhs.timestamp
-    }
-
-    static func normalizedReplyOrdering(
-        _ items: [TimelineItem],
-        replyTargetId: (AppMessageRecordFfi) -> String?
-    ) -> [TimelineItem] {
-        var messageIds: Set<String> = []
-        for item in items {
-            guard let messageId = messageId(in: item) else { continue }
-            messageIds.insert(messageId)
-        }
-        guard !messageIds.isEmpty else { return items }
-
-        var ordered: [TimelineItem] = []
-        ordered.reserveCapacity(items.count)
-        var emittedMessageIds: Set<String> = []
-        var deferredRepliesByParentId: [String: [TimelineItem]] = [:]
-
-        func appendDrainingDeferredReplies(from root: TimelineItem) {
-            var stack = [root]
-            while let item = stack.popLast() {
-                ordered.append(item)
-                guard let messageId = Self.messageId(in: item) else { continue }
-                emittedMessageIds.insert(messageId)
-
-                let deferredReplies = deferredRepliesByParentId.removeValue(forKey: messageId) ?? []
-                for deferred in deferredReplies.reversed() {
-                    guard let deferredId = Self.messageId(in: deferred),
-                          !emittedMessageIds.contains(deferredId)
-                    else { continue }
-                    stack.append(deferred)
-                }
-            }
-        }
-
-        for item in items {
-            guard case .message(let record, _) = item.kind,
-                  let childId = Self.messageId(in: item),
-                  let parentId = replyTargetId(record),
-                  parentId != childId,
-                  messageIds.contains(parentId),
-                  !emittedMessageIds.contains(parentId)
-            else {
-                appendDrainingDeferredReplies(from: item)
-                continue
-            }
-
-            deferredRepliesByParentId[parentId, default: []].append(item)
-        }
-
-        if !deferredRepliesByParentId.isEmpty {
-            for item in items {
-                guard let messageId = Self.messageId(in: item),
-                      !emittedMessageIds.contains(messageId)
-                else { continue }
-                appendDrainingDeferredReplies(from: item)
-            }
-        }
-
-        return ordered
-    }
-
-    static func messageId(in item: TimelineItem) -> String? {
-        guard case .message(let record, _) = item.kind,
-              !record.messageIdHex.isEmpty
-        else { return nil }
-        return record.messageIdHex
-    }
-
-    private var oldestLoadedTimelineMessageId: String? {
-        timeline.lazy.compactMap(Self.messageId(in:)).first
-    }
-
-    private var newestLoadedTimelineMessageId: String? {
-        timeline.lazy.compactMap(Self.messageId(in:)).last
     }
 
     struct SearchRowContext: Equatable {
@@ -3751,95 +3518,11 @@ final class ConversationViewModel {
         return current
     }
 
-    static func pendingOutgoingMessage(
-        _ item: TimelineItem,
-        matches record: AppMessageRecordFfi,
-        replyTargetId: String?,
-        pendingHasStagedMedia: Bool
-    ) -> Bool {
-        guard case .message(let pending, let status) = item.kind,
-              status == .sending || status == .sent || status == .failed,
-              pending.messageIdHex.isEmpty,
-              pending.direction == "sent" else {
-            return false
-        }
-
-        // A media optimistic record has no `imeta` tags yet (only the `e` + `q`
-        // pair when it is a reply, as for text) and `plaintext: caption`, so it
-        // is otherwise indistinguishable from a text send carrying the same text. Without a media
-        // discriminator, the incoming confirmation for one can reconcile away
-        // the other's pending bubble (#262). Treat the pending row as media
-        // when it has staged local attachments or its own record already
-        // classifies as media, and require it to agree with the incoming
-        // record's media classification.
-        let pendingIsMedia = pendingHasStagedMedia || isMediaRecord(pending)
-        guard pendingIsMedia == isMediaRecord(record) else {
-            return false
-        }
-
-        return pending.groupIdHex == record.groupIdHex
-            && pending.sender == record.sender
-            && pending.plaintext == record.plaintext
-            && pending.kind == record.kind
-            && replyTargetMessageId(in: pending) == replyTargetId
-    }
-
-    static func isMediaRecord(_ record: AppMessageRecordFfi) -> Bool {
-        if case .media = MessageSemantics.classify(record) {
-            return true
-        }
-        return false
-    }
-
-    static func pendingOutgoingMessage(
-        _ lhs: TimelineItem,
-        isCloserTo record: AppMessageRecordFfi,
-        than rhs: TimelineItem
-    ) -> Bool {
-        let lhsDistance = pendingOutgoingRecordedAtDistance(lhs, to: record.recordedAt)
-        let rhsDistance = pendingOutgoingRecordedAtDistance(rhs, to: record.recordedAt)
-        if lhsDistance == rhsDistance {
-            return lhs.id < rhs.id
-        }
-        return lhsDistance < rhsDistance
-    }
-
-    static func pendingOutgoingRecordedAtDistance(_ item: TimelineItem, to recordedAt: UInt64) -> UInt64 {
-        guard case .message(let pending, _) = item.kind else {
-            return .max
-        }
-        return pending.recordedAt > recordedAt
-            ? pending.recordedAt - recordedAt
-            : recordedAt - pending.recordedAt
-    }
-
     static func replyTargetMessageId(in record: AppMessageRecordFfi) -> String? {
         guard case .reply(let messageId) = MessageSemantics.classify(record) else {
             return nil
         }
         return messageId
-    }
-
-    /// Prefer the event's own `recordedAt` so the timeline sorts by send time;
-    /// fall back to `now` only when the FFI omitted it (zero sentinel).
-    static func receivedToRecord(_ r: RuntimeMessageReceivedFfi, now: UInt64) -> AppMessageRecordFfi {
-        AppMessageRecordFfi(
-            messageIdHex: r.message.messageIdHex,
-            direction: "received",
-            groupIdHex: r.message.groupIdHex,
-            sender: r.message.sender,
-            plaintext: r.message.plaintext,
-            contentTokens: r.message.contentTokens,
-            kind: r.message.kind,
-            tags: r.message.tags,
-            sticker: r.message.sticker,
-            sourceEpoch: r.message.sourceEpoch,
-            retentionSeconds: r.message.retentionSeconds,
-            retentionExpiresAt: r.message.retentionExpiresAt,
-            recordedAt: r.message.recordedAt > 0 ? r.message.recordedAt : now,
-            receivedAt: r.message.receivedAt > 0 ? r.message.receivedAt : now,
-            invalidated: false
-        )
     }
 
     /// Pure per-target reaction tally: folds the server summary, optimistic
@@ -3951,27 +3634,12 @@ final class ConversationViewModel {
     private func applyGroupUpdate(_ record: AppGroupRecordFfi) async {
         let previousName = group.name
         let wasArchived = group.archived
-        let previousAdmins = Set(group.admins)
-        let wasDisbanding = group.disbanding
-        let wasDisbanded = group.disbanded
         let previousGroupID = group.groupIdHex
-        let needsTimelineRefresh = Self.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: previousName,
-            previousArchived: wasArchived,
-            previousAdmins: previousAdmins,
-            previousDisbanding: wasDisbanding,
-            previousDisbanded: wasDisbanded,
-            next: record
-        )
         reconcileLeaveRequest(with: record.leaveRequestPending)
         applyGroupMlsTrackedChanges {
             group = record
         }
         followSuccessorIfNeeded(from: previousGroupID, to: record)
-
-        if needsTimelineRefresh {
-            scheduleTimelineTailRefresh()
-        }
 
         if !previousName.isEmpty && previousName != record.name {
             appState?.present(.success(L10n.string("Group renamed"), message: ContentSanitizer.groupName(record.name)))
@@ -4090,27 +3758,6 @@ final class ConversationViewModel {
         }
     }
 
-    /// Group-state subscriptions expose snapshots, not the source timeline
-    /// record that caused the snapshot to change. If a visible group-system
-    /// change arrives through this path, refresh Marmot's durable kind-1210
-    /// timeline rows instead of synthesizing a local wall-clock row.
-    nonisolated static func groupSnapshotNeedsTimelineTailRefresh(
-        previousName: String,
-        previousArchived: Bool,
-        previousAdmins: Set<String>,
-        previousDisbanding: Bool = false,
-        previousDisbanded: Bool = false,
-        next: AppGroupRecordFfi
-    ) -> Bool {
-        let nameChanged = !previousName.isEmpty && previousName != next.name
-        let archiveStateChanged = next.archived != previousArchived
-        let adminsChanged = Set(next.admins) != previousAdmins
-        let disbandingChanged = next.disbanding != previousDisbanding
-        let disbandedChanged = next.disbanded != previousDisbanded
-        return nameChanged || archiveStateChanged || adminsChanged
-            || disbandingChanged || disbandedChanged
-    }
-
     func applyGroupRecord(_ record: AppGroupRecordFfi) {
         let previousGroupID = group.groupIdHex
         reconcileLeaveRequest(with: record.leaveRequestPending)
@@ -4131,22 +3778,12 @@ final class ConversationViewModel {
     }
 
     func applyGroupMutation(_ result: GroupMutationResultFfi) {
-        applyGroupChange(details: result.details, managementState: result.managementState)
+        applyGroupDetails(result.details, managementState: result.managementState)
     }
 
     /// An invite that reached nobody still returns the current group state.
     func applyGroupMutation(_ result: GroupInviteResultFfi) {
-        applyGroupChange(details: result.details, managementState: result.managementState)
-    }
-
-    private func applyGroupChange(details: GroupDetailsFfi, managementState: GroupManagementStateFfi) {
-        applyGroupDetails(details, managementState: managementState)
-        // Group system rows for our own commits are persisted in Marmot but
-        // not yet broadcast on the timeline subscription (see whitenoise
-        // remember_published_reports). Reload the tail after every mutation,
-        // and don't rely on admin/member diffs — optimistic UI updates them
-        // before the mutation returns.
-        scheduleTimelineTailRefresh()
+        applyGroupDetails(result.details, managementState: result.managementState)
     }
 
     func applyOptimisticAdminStatus(memberIdHex: String, isAdmin: Bool) {
@@ -4210,8 +3847,6 @@ final class ConversationViewModel {
         managementState state: GroupManagementStateFfi,
         announceRosterChanges: Bool = false
     ) {
-        let previousAdmins = Set(group.admins)
-        let previousMemberIds = members.map(\.memberIdHex)
         let previousIdentity = groupMlsRefreshIdentity
         let nextMembers = details.members.map {
             AppGroupMemberRecordFfi(
@@ -4220,13 +3855,7 @@ final class ConversationViewModel {
                 local: $0.local
             )
         }
-        let nextMemberIds = nextMembers.map(\.memberIdHex)
-        let membersChanged = Self.groupMembersNeedTimelineTailRefresh(
-            previousMemberIds: previousMemberIds,
-            nextMemberIds: nextMemberIds
-        )
-        let adminsChanged = Set(details.group.admins) != previousAdmins
-        if announceRosterChanges && membersChanged {
+        if announceRosterChanges && members.map(\.memberIdHex) != nextMembers.map(\.memberIdHex) {
             appState?.present(.success(L10n.string("Group membership updated")))
         }
         let previousGroupID = group.groupIdHex
@@ -4238,9 +3867,6 @@ final class ConversationViewModel {
         members = nextMembers
         mentionRosterResolution = .resolved
         bumpGroupMlsRefreshGenerationIfNeeded(previousIdentity: previousIdentity)
-        if adminsChanged || membersChanged {
-            scheduleTimelineTailRefresh()
-        }
     }
 
     func applyGroupRoster(
@@ -4249,20 +3875,12 @@ final class ConversationViewModel {
     ) {
         guard roster.groupIdHex == group.groupIdHex else { return }
         let projection = ConversationGroupRosterProjection(roster: roster)
-        let previousAdmins = Set(group.admins)
-        let previousMemberIds = members.map(\.memberIdHex)
         let previousIdentity = groupMlsRefreshIdentity
         let nextMembers = projection.memberRecords
-        let nextMemberIds = nextMembers.map(\.memberIdHex)
-        let nextAdmins = projection.adminIdsHex
-        let membersChanged = Self.groupMembersNeedTimelineTailRefresh(
-            previousMemberIds: previousMemberIds,
-            nextMemberIds: nextMemberIds
-        )
-        let adminsChanged = Set(nextAdmins) != previousAdmins
+        let membersChanged = members.map(\.memberIdHex) != nextMembers.map(\.memberIdHex)
 
         var nextGroup = group
-        nextGroup.admins = nextAdmins
+        nextGroup.admins = projection.adminIdsHex
         nextGroup.selfMembership = projection.selfMembership
         nextGroup.unrecoverable = projection.isUnrecoverable
         nextGroup.disbanded = projection.isDisbanded
@@ -4275,9 +3893,6 @@ final class ConversationViewModel {
 
         if announceRosterChanges && membersChanged {
             appState?.present(.success(L10n.string("Group membership updated")))
-        }
-        if adminsChanged || membersChanged {
-            scheduleTimelineTailRefresh()
         }
     }
 
@@ -4327,16 +3942,6 @@ final class ConversationViewModel {
         } catch {
             // Silent; the next subscription tick will retry.
         }
-    }
-
-    /// Member-detail snapshots also lack the causative group-system record, so
-    /// membership diffs refresh the durable timeline instead of adding local
-    /// roster rows with receipt-time ordering.
-    nonisolated static func groupMembersNeedTimelineTailRefresh(
-        previousMemberIds: [String],
-        nextMemberIds: [String]
-    ) -> Bool {
-        nextMemberIds != previousMemberIds
     }
 
     // MARK: - Send
