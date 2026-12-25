@@ -933,6 +933,72 @@
         }
       }
     },
+    "Its stickers leave your picker. Messages you already sent keep them." : {
+      "comment" : "Confirmation message before removing a sticker pack.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seine Sticker verschwinden aus deiner Auswahl. Bereits gesendete Nachrichten behalten sie."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sus stickers desaparecerán de tu selector. Los mensajes que ya enviaste los conservan."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sen tarrat poistuvat valitsimesta. Jo lähettämissäsi viesteissä ne säilyvät."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ses autocollants disparaîtront de votre sélecteur. Les messages déjà envoyés les conservent."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I suoi sticker spariranno dal selettore. I messaggi già inviati li mantengono."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As figurinhas dele saem do seu seletor. As mensagens que você já enviou as mantêm."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Его стикеры исчезнут из панели выбора. В уже отправленных сообщениях они останутся."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çıkartmaları seçicinizden kalkar. Daha önce gönderdiğiniz mesajlarda kalırlar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中的贴纸将从选择器中移除。已发送的消息会保留它们。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中的貼圖將從選擇器中移除。已傳送的訊息會保留它們。"
+          }
+        }
+      }
+    },
     "Load older messages" : {
       "comment" : "Button in a chat whose most recent messages are all hidden. Loads messages from further back.",
       "extractionState" : "manual",
@@ -2023,6 +2089,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "中繼可能仍會保留此金鑰套件。"
+          }
+        }
+      }
+    },
+    "Remove this sticker pack?" : {
+      "comment" : "Confirmation title before removing a sticker pack.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Sticker-Paket entfernen?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Eliminar este paquete de stickers?"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poistetaanko tämä tarrapaketti?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer ce pack d’autocollants ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rimuovere questo pacchetto di sticker?"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover este pacote de figurinhas?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалить этот набор стикеров?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu çıkartma paketi kaldırılsın mı?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要移除此贴纸包吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要移除此貼圖包嗎？"
           }
         }
       }

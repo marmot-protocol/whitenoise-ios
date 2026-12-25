@@ -935,6 +935,8 @@ Sonar sticker pack link ready.
 - [ ] Open a pack (from Discover or Add by Link): its stickers load, with the
       IP-address disclosure under them. Add installs it; back in the picker it
       is the first tab.
+- [ ] Open that pack again and tap Remove: it asks first. Cancel keeps the pack,
+      and Remove takes it out of the picker.
 - [ ] Paste the pack link under Add by Link → Open Link: the pack opens. A
       malformed link shows an error and opens nothing.
 - [ ] Tap a sticker in the picker: the sheet closes and the sticker appears
