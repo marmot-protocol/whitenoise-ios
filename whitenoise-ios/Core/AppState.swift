@@ -456,6 +456,7 @@ final class AppState {
     /// #7/#111). MainActor-owned; mutated only on the MainActor.
     private var isSigningOut = false
     @ObservationIgnored private var accountExitWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored private var isCreatingIdentity = false
     /// Account refs with an activation already running. Set before signed-out
     /// reactivation awaits so rapid repeated taps cannot start duplicate sign-ins.
     /// MainActor-owned; mutated only by `activateAccount`.
@@ -2354,6 +2355,11 @@ final class AppState {
     func createIdentityForProfileSetup(
         initialProfile: UserProfileMetadataFfi? = nil
     ) async throws -> IdentityCreationResultFfi {
+        // Two at once would both look for existing accounts before either adds
+        // its own, and MDK would give them the same one.
+        guard !isCreatingIdentity else { throw MarmotKitError.AccountSetupRetryRequired }
+        isCreatingIdentity = true
+        defer { isCreatingIdentity = false }
         let ticket = productAnalytics.ticket()
         productOnboardingTicket = ticket
         productAnalytics.record(.onboarding(.identitySelection, .create, .success), ticket: ticket)
