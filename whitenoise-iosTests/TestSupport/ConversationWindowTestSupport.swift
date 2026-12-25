@@ -4,6 +4,10 @@ import MarmotKit
 
 /// The live window of an open chat, without a runtime. A chat can send while it
 /// has one. It has no pages to give and nowhere to go.
+///
+/// It holds no state of its own, and it must subclass the UniFFI object, whose
+/// Sendable conformance is unchecked.
+// swiftlint:disable:next no_unchecked_sendable
 final class ConversationWindowDouble: ConversationWindowSubscription, @unchecked Sendable {
     init() { super.init(noPointer: .init()) }
 

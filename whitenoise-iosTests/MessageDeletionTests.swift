@@ -296,6 +296,7 @@ struct MessageDeletionTests {
         let group = groupRecord(id: hex("ab"), name: "Reports", admins: [])
         let state = try appState(accountRef: "reports-\(UUID())", accountIdHex: hex("11"))
         let conversation = ConversationViewModel(appState: state, group: group)
+        conversation.show()
         let message = timelineRecord(id: hex("55"), groupId: group.groupIdHex, at: 1)
         let client = ModerationFixture(message: message)
         _ = try await client.dismissReport(accountRef: "fixture", groupID: group.groupIdHex, reportID: "one")

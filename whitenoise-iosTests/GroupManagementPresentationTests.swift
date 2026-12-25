@@ -240,7 +240,7 @@ struct GroupManagementPresentationTests {
         #expect(names == ["Zoe (You)", "Alice", "Bob"])
     }
 
-    @Test func pendingAndTerminalDisbandStatesDisableTheComposer() throws {
+    @Test func pendingAndTerminalDisbandStatesReplaceTheComposer() throws {
         let appState = AppState.test()
         let pending = group(
             name: "Ending",
@@ -251,7 +251,6 @@ struct GroupManagementPresentationTests {
         let terminal = group(name: "Ended", disbanded: true)
         let terminalConversation = ConversationViewModel(appState: appState, group: terminal)
 
-        #expect(!pendingConversation.canSendMessages)
         #expect(
             pendingConversation.inactiveGroupMessage
                 == GroupManagementPresentation.disbandingComposerMessage
@@ -260,7 +259,6 @@ struct GroupManagementPresentationTests {
             GroupManagementPresentation.disbandStatus(group: pending, state: nil)
                 == .pending
         )
-        #expect(!terminalConversation.canSendMessages)
         #expect(
             terminalConversation.inactiveGroupMessage
                 == GroupManagementPresentation.disbandedComposerMessage

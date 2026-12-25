@@ -11,6 +11,20 @@ import Synchronization
 @MainActor
 struct MediaComposerAvailabilityTests {
 
+    /// MDK's window decides whether a chat can send, not the group's record.
+    @Test func aChatSendsOnlyOnceItsWindowAllowsIt() {
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "new"))
+        #expect(!viewModel.canSendMessages)
+
+        viewModel.show()
+        #expect(viewModel.canSendMessages)
+
+        var window = conversationWindowSnapshot(groupIdHex: viewModel.group.groupIdHex)
+        window.header.capabilities.canSend = false
+        viewModel.installConversationWindow(window)
+        #expect(!viewModel.canSendMessages)
+    }
+
     @Test func v2MediaComponentEnablesAttachments() throws {
         let viewModel = ConversationViewModel(
             appState: AppState.test(),
@@ -49,7 +63,9 @@ struct MediaComposerAvailabilityTests {
             appState: AppState.test(),
             group: group(name: "unknown-media", encryptedMedia: component)
         )
+        viewModel.show()
 
+        #expect(viewModel.canSendMessages)
         #expect(!viewModel.canSendMediaAttachments)
     }
 
@@ -58,25 +74,25 @@ struct MediaComposerAvailabilityTests {
             appState: AppState.test(),
             group: group(name: "legacy", encryptedMedia: legacyEncryptedMediaComponent())
         )
+        viewModel.show()
 
+        #expect(viewModel.canSendMessages)
         #expect(!viewModel.canSendMediaAttachments)
         #expect(!viewModel.canAddMediaAttachments)
     }
 
-    @Test func pendingInviteDisablesComposerAndAttachments() throws {
+    @Test func pendingInviteOffersNoAttachments() throws {
         let viewModel = ConversationViewModel(
             appState: AppState.test(),
             group: group(name: "invited", pendingConfirmation: true)
         )
 
         #expect(viewModel.hasPendingInvite)
-        #expect(!viewModel.canSendMessages)
-        #expect(!viewModel.canSendMediaAttachments)
         #expect(!viewModel.canAddMediaAttachments)
         #expect(viewModel.sendBlockedMessage == nil)
     }
 
-    @Test func inactiveMembershipDisablesComposerAndAttachments() throws {
+    @Test func inactiveMembershipSaysSoAndOffersNoAttachments() throws {
         let me = hex("11")
         let other = hex("22")
         let viewModel = ConversationViewModel(
@@ -113,13 +129,11 @@ struct MediaComposerAvailabilityTests {
             )
         )
 
-        #expect(!viewModel.canSendMessages)
         #expect(viewModel.inactiveGroupMessage == GroupManagementPresentation.inactiveGroupComposerMessage)
-        #expect(!viewModel.canSendMediaAttachments)
         #expect(!viewModel.canAddMediaAttachments)
     }
 
-    @Test func durablePendingLeaveFromGroupDetailsDisablesComposer() throws {
+    @Test func durablePendingLeaveFromGroupDetailsReplacesTheComposer() throws {
         let me = hex("11")
         let other = hex("22")
         let viewModel = ConversationViewModel(
@@ -162,9 +176,7 @@ struct MediaComposerAvailabilityTests {
         )
 
         #expect(viewModel.leaveRequestPending)
-        #expect(!viewModel.canSendMessages)
         #expect(viewModel.inactiveGroupMessage == GroupManagementPresentation.leavingGroupComposerMessage)
-        #expect(!viewModel.canSendMediaAttachments)
     }
 
     @Test func resolvedTerminalLeaveClearsPendingProjection() throws {
@@ -180,7 +192,6 @@ struct MediaComposerAvailabilityTests {
         ))
 
         #expect(!viewModel.leaveRequestPending)
-        #expect(!viewModel.canSendMessages)
         #expect(viewModel.inactiveGroupMessage == GroupManagementPresentation.leftGroupComposerMessage)
     }
 
@@ -197,7 +208,6 @@ struct MediaComposerAvailabilityTests {
         ))
 
         #expect(viewModel.leaveRequestPending)
-        #expect(!viewModel.canSendMessages)
         // The departure is settled even though the group has not committed the
         // removal, and that commit may never arrive — reporting it as progress
         // is what stranded these chats.

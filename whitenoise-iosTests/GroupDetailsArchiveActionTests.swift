@@ -905,7 +905,6 @@ struct GroupDetailsArchiveActionTests {
             #expect(disbandRequests.first?.1 == groupIdHex)
             #expect(conversation.group.disbanding)
             #expect(conversation.group.disbandRequest == .pending(requestedAtMs: 1_000))
-            #expect(!conversation.canSendMessages)
             #expect(
                 conversation.inactiveGroupMessage
                     == GroupManagementPresentation.disbandingComposerMessage

@@ -6,16 +6,18 @@ import Testing
 
 @MainActor
 struct TimelineProjectionBoundaryTests {
-    @Test func readerFollowsItsMessageWhileTheRowIsLoaded() throws {
+    @Test func readerUsesUpdatedSourceBytesWhileItsRowIsLoaded() throws {
         let model = ConversationViewModel(appState: AppState.test(), group: testGroup())
         let id = hexId(1)
         var record = timelineRecord(messageIdHex: id, plaintext: "Café")
         model.show(.init(messages: [record], hasMoreBefore: true, hasMoreAfter: false))
         let row = try #require(model.timeline.first)
-        record.plaintext = "Café, edited"
+        // Swift calls both spellings equal, so the row itself may stay as it is.
+        record.plaintext = "Cafe\u{301}"
+        record.edit = TimelineEditSummaryFfi(editCount: 1, latestEditMessageIdHex: hexId(2), editedAt: 2)
         model.show(.init(messages: [record], hasMoreBefore: true, hasMoreAfter: false))
         let reader = try #require(model.readerMessage(rowID: row.id, messageID: id))
-        #expect(reader.record.plaintext == record.plaintext)
+        #expect(reader.record.plaintext.utf8.elementsEqual(record.plaintext.utf8))
         model.show(.init(messages: [], hasMoreBefore: false, hasMoreAfter: false))
         #expect(model.readerMessage(rowID: row.id, messageID: id) == nil)
     }
