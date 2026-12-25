@@ -95,6 +95,8 @@ final class ChatsListViewModel {
         let isTitlePending: Bool
         let isDirectMessage: Bool?
         let directPeerAccountIdHex: String?
+        /// Whose profile picture `avatarAsset` is. Nil for a group's own.
+        let avatarOwnerAccountIdHex: String?
         /// Who invited this account, for rows still awaiting a reply. Marmot's
         /// chat-list row carries no welcomer, so this is enriched separately.
         let inviterAccountIdHex: String?
@@ -125,6 +127,7 @@ final class ChatsListViewModel {
             isTitlePending: Bool = false,
             isDirectMessage: Bool? = nil,
             directPeerAccountIdHex: String? = nil,
+            avatarOwnerAccountIdHex: String? = nil,
             inviterAccountIdHex: String? = nil,
             isMuted: Bool = false,
             leaveRequestPending: Bool = false,
@@ -154,6 +157,7 @@ final class ChatsListViewModel {
             self.isTitlePending = isTitlePending
             self.isDirectMessage = isDirectMessage
             self.directPeerAccountIdHex = directPeerAccountIdHex
+            self.avatarOwnerAccountIdHex = avatarOwnerAccountIdHex
             self.inviterAccountIdHex = inviterAccountIdHex
             self.isMuted = isMuted
             self.leaveRequestPending = leaveRequestPending
@@ -1458,6 +1462,7 @@ final class ChatsListViewModel {
             ),
             isDirectMessage: display.isDirectMessage,
             directPeerAccountIdHex: display.directPeerAccountIdHex,
+            avatarOwnerAccountIdHex: selected.map(SelectedChatPresentation.avatarPeer) ?? display.directPeerAccountIdHex,
             inviterAccountIdHex: Self.inviterAccountIdHex(
                 pendingConfirmation: row.pendingConfirmation,
                 welcomerAccountIdHex: inviterAccountIdByGroupId[row.groupIdHex],

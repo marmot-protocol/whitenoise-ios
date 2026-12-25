@@ -887,8 +887,8 @@ final class ConversationViewModel {
     /// The peer account id when this chat's header avatar represents a person
     /// (direct message), or nil for a multi-member group avatar.
     var headerAvatarOwnerAccountIdHex: String? {
-        windowHeader?.selected.peerId
-            ?? (groupDisplay.isDirectMessage ? otherMember : nil)
+        guard let selected = windowHeader?.selected else { return groupDisplay.isDirectMessage ? otherMember : nil }
+        return SelectedChatPresentation.avatarPeer(for: selected)
     }
 
     var isHeaderAvatarManuallyRevealed: Bool {

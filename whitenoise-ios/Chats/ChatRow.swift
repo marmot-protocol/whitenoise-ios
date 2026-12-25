@@ -24,7 +24,7 @@ struct ChatRow: View {
                 seed: item.avatarSeed,
                 title: title,
                 pictureURL: avatarURLForDisplay,
-                profileAccountIdHex: item.directPeerAccountIdHex,
+                profileAccountIdHex: item.avatarOwnerAccountIdHex,
                 loadPriority: .chatList,
                 nativeAsset: showsAvatars ? item.avatarAsset : nil,
                 usesNativeAsset: item.selectedAvatar != nil
