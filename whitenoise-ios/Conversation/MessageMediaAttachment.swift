@@ -2664,10 +2664,9 @@ nonisolated enum MediaPlaybackFileStore {
         let fileExtension = MediaAttachmentPolicy.fileExtension(for: item.mediaType, fileName: item.fileName)
         let directory = cachesDirectory.appendingPathComponent("EncryptedMediaPlayback", isDirectory: true)
         let url = directory.appendingPathComponent("\(sha256Hex(of: data)).\(fileExtension)")
-        // Same critical section as the display cache: stale producers are
-        // rejected before writing and no write interleaves with a purge.
-        let stored: Bool = MessageMediaCache.purgeGeneration.withLock { generation in
-            if let producerEpoch, producerEpoch != generation { return false }
+        // Same gate as the display cache: stale producers are rejected before
+        // writing and no write interleaves with a purge.
+        let stored = MessageMediaCache.fileGate.write(from: producerEpoch) { () -> Bool in
             do {
                 try FileManager.default.createDirectory(
                     at: directory,
@@ -2684,7 +2683,7 @@ nonisolated enum MediaPlaybackFileStore {
                 return false
             }
         }
-        guard stored else { return nil }
+        guard stored == true else { return nil }
         DecryptedMediaCacheEvictor.touch(url, at: now)
         DecryptedMediaCacheEvictor.trim(
             directory: directory,
@@ -2702,7 +2701,50 @@ nonisolated enum MediaPlaybackFileStore {
     }
 }
 
+/// Lets one caller at a time change the decrypted-media files. A producer notes
+/// the epoch before it gets its bytes. Removing files moves the epoch on, so
+/// bytes from before a removal aren't written after it.
+nonisolated final class DecryptedMediaFileGate: Sendable {
+    private let fileWork = Mutex(())
+    private let epoch = Atomic<Int>(0)
+
+    /// Never waits for file work: the main thread reads it for every send. It is
+    /// odd while files are being removed.
+    var currentEpoch: Int { epoch.load(ordering: .sequentiallyConsistent) }
+
+    /// Whether no files were removed since `epoch`, nor are being removed now.
+    func isCurrent(_ epoch: Int) -> Bool {
+        epoch.isMultiple(of: 2) && epoch == currentEpoch
+    }
+
+    func alone<Result: Sendable, Failure: Error>(_ work: () throws(Failure) -> Result) throws(Failure) -> Result {
+        try fileWork.withLock { _ throws(Failure) in try work() }
+    }
+
+    /// Returns nil without writing if files were removed since `producerEpoch`.
+    func write<Result: Sendable, Failure: Error>(
+        from producerEpoch: Int?, _ write: () throws(Failure) -> Result
+    ) throws(Failure) -> Result? {
+        try alone { () throws(Failure) -> Result? in
+            if let producerEpoch, !isCurrent(producerEpoch) { return nil }
+            return try write()
+        }
+    }
+
+    /// Moves the epoch on before and after: a producer that starts meanwhile
+    /// may have read a file that is about to go.
+    func remove<Result: Sendable>(_ remove: () -> Result) -> Result {
+        alone {
+            epoch.add(1, ordering: .sequentiallyConsistent)
+            defer { epoch.add(1, ordering: .sequentiallyConsistent) }
+            return remove()
+        }
+    }
+}
+
 nonisolated enum MessageMediaCache {
+    static let fileGate = DecryptedMediaFileGate()
+
     private static let protectedAttributes: [FileAttributeKey: Any] = [
         .protectionKey: FileProtectionType.complete
     ]
@@ -2766,11 +2808,9 @@ nonisolated enum MessageMediaCache {
     ) {
         guard let url = cacheURL(for: reference, cachesDirectory: cachesDirectory) else { return }
         let directory = url.deletingLastPathComponent()
-        // The write happens inside the purge's own critical section: a stale
-        // producer (bytes obtained before a wipe) is rejected before touching
-        // the filesystem, and no write can interleave with directory removal.
-        let stored: Bool = purgeGeneration.withLock { generation in
-            if let producerGeneration, producerGeneration != generation { return false }
+        // A stale producer (bytes obtained before a wipe) is rejected before
+        // touching the filesystem, and no write can interleave with removal.
+        let stored = fileGate.write(from: producerGeneration) { () -> Bool in
             do {
                 try FileManager.default.createDirectory(
                     at: directory,
@@ -2785,7 +2825,7 @@ nonisolated enum MessageMediaCache {
                 return false
             }
         }
-        guard stored else { return }
+        guard stored == true else { return }
         DecryptedMediaCacheEvictor.touch(url, at: now)
         DecryptedMediaCacheEvictor.trim(
             directory: directory,
@@ -2889,11 +2929,10 @@ nonisolated enum MessageMediaCache {
         let manager = FileManager.default
         let stagingName = "\(stagingPrefix)\(UUID().uuidString)"
         let staging = directory.appendingPathComponent(stagingName, isDirectory: false)
-        // Validate producerGeneration under the purge lock BEFORE creating the
-        // cache directory or opening a staging file so a stale producer after a
-        // cache purge never writes plaintext or recreates the directory.
-        let fd: Int32 = try purgeGeneration.withLock { generation in
-            if let producerGeneration, producerGeneration != generation { throw Cleared() }
+        // Pass the gate BEFORE creating the cache directory or opening a staging
+        // file so a stale producer after a cache purge never writes plaintext or
+        // recreates the directory.
+        let staged = try fileGate.write(from: producerGeneration) { () -> Int32 in
             try manager.createDirectory(
                 at: directory,
                 withIntermediateDirectories: true,
@@ -2921,6 +2960,7 @@ nonisolated enum MessageMediaCache {
             }
             return opened
         }
+        guard let fd = staged else { throw Cleared() }
         var fdClosed = false
         defer {
             if !fdClosed { _ = Darwin.close(fd) }
@@ -2954,8 +2994,7 @@ nonisolated enum MessageMediaCache {
             throw ConversationMediaDownloader.MediaDataError.plaintextHashMismatch
         }
 
-        let published: Bool = try purgeGeneration.withLock { generation in
-            if let producerGeneration, producerGeneration != generation { throw Cleared() }
+        let published = fileGate.write(from: producerGeneration) { () -> Bool in
             do {
                 try manager.createDirectory(
                     at: directory,
@@ -2971,6 +3010,7 @@ nonisolated enum MessageMediaCache {
                 return false
             }
         }
+        guard let published else { throw Cleared() }
         guard published else { throw CancellationError() }
         DecryptedMediaCacheEvictor.touch(destination, at: now)
         DecryptedMediaCacheEvictor.trim(
@@ -3026,11 +3066,6 @@ nonisolated enum MessageMediaCache {
     /// The cache was cleared while a file was being written to it.
     struct Cleared: Error {}
 
-    /// Bumped by a purge; a store that straddles the bump removes its own
-    /// file so an in-flight decrypt can't quietly resurrect plaintext the
-    /// wipe just promised was gone.
-    static let purgeGeneration = Mutex(0)
-
     /// Destructive sign-out removes every decrypted plaintext copy — the
     /// content-addressed display cache and the playback store. The wipe's
     /// "removed from this device" promise covers media the user has viewed;
@@ -3045,13 +3080,10 @@ nonisolated enum MessageMediaCache {
         }.value
     }
 
-    /// The bump and the removal share one critical section with every cache
-    /// write, so no writer can interleave with the purge — generation checks
-    /// alone left a window where a write could land between removal and a
-    /// later bump and survive.
+    /// Shares the gate with every cache write, so no writer can interleave with
+    /// the purge.
     static func purgeAllDecryptedMedia(cachesDirectory: URL) -> Bool {
-        purgeGeneration.withLock { generation in
-            generation += 1
+        fileGate.remove {
             var allRemoved = true
             for name in decryptedMediaDirectoryNames {
                 let directory = cachesDirectory.appendingPathComponent(name, isDirectory: true)
@@ -3067,7 +3099,7 @@ nonisolated enum MessageMediaCache {
     /// How far MDK's record of removed attachments has been followed, by account
     /// id. It lies with the decrypted files, so clearing them starts it over.
     static func removalCursors(cachesDirectory: URL) -> [String: String] {
-        purgeGeneration.withLock { _ in
+        fileGate.alone {
             guard let data = try? Data(contentsOf: removalCursorsURL(cachesDirectory: cachesDirectory)) else { return [:] }
             return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
         }
@@ -3075,7 +3107,7 @@ nonisolated enum MessageMediaCache {
 
     static func saveRemovalCursors(_ cursors: [String: String], cachesDirectory: URL) {
         let url = removalCursorsURL(cachesDirectory: cachesDirectory)
-        purgeGeneration.withLock { _ in
+        fileGate.alone {
             guard !cursors.isEmpty else {
                 try? FileManager.default.removeItem(at: url)
                 return
@@ -3094,7 +3126,12 @@ nonisolated enum MessageMediaCache {
     /// (cache read, download, upload round-trip); the write rejects a stale
     /// epoch before touching the filesystem.
     static func currentProducerEpoch() -> Int {
-        purgeGeneration.withLock { $0 }
+        fileGate.currentEpoch
+    }
+
+    /// Whether what was read or made since `producerEpoch` may still be used.
+    static func isCurrent(_ producerEpoch: Int) -> Bool {
+        fileGate.isCurrent(producerEpoch)
     }
 
     static func removeCachedData(
@@ -3102,11 +3139,7 @@ nonisolated enum MessageMediaCache {
         in references: [MediaAttachmentReferenceFfi],
         cachesDirectory: URL
     ) {
-        purgeGeneration.withLock { generation in
-            // Invalidate every producer that began before this deletion, then
-            // remove under the same lock used by stores. No in-flight decrypt
-            // can recreate plaintext after the delete operation returns.
-            generation += 1
+        fileGate.remove {
             removeCachedDataUnlocked(
                 forCiphertextHashes: hashes,
                 in: references,
@@ -3124,8 +3157,7 @@ nonisolated enum MessageMediaCache {
             $0.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
         })
         guard !validHashes.isEmpty else { return true }
-        return purgeGeneration.withLock { generation in
-            generation += 1
+        return fileGate.remove {
             var allRemoved = true
             for directoryName in decryptedMediaDirectoryNames {
                 let directory = cachesDirectory.appendingPathComponent(directoryName, isDirectory: true)

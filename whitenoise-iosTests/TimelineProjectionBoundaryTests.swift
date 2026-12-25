@@ -949,6 +949,8 @@ private final class CountingConversationMediaCache: ConversationMediaCacheAccess
     private let cachedDataReadStarted = TestLatch()
     private let cachedDataReadReleased = TestLatch()
 
+    func isCurrent(_ producerGeneration: Int) -> Bool { producerGeneration == self.producerGeneration }
+
     func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? {
         cachedDataCalls += 1
         if blocksCachedDataRead {

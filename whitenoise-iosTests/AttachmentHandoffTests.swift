@@ -598,6 +598,7 @@ struct AttachmentHandoffTests {
             var producerGeneration = 1
             var cachedReads = 0
             var stores = 0
+            func isCurrent(_ producerGeneration: Int) -> Bool { producerGeneration == self.producerGeneration }
             func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? {
                 cachedReads += 1
                 return nil
@@ -773,6 +774,7 @@ struct AttachmentHandoffTests {
     func aVideoIsWrittenAgainOnlyWhenTheCacheWasCleared() async throws {
         final class ClearedCache: ConversationMediaCacheAccessing {
             var producerGeneration = 1
+            func isCurrent(_ producerGeneration: Int) -> Bool { producerGeneration == self.producerGeneration }
             func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? { nil }
             func store(_ data: Data, for reference: MediaAttachmentReferenceFfi, producerGeneration: Int?) async {}
         }
