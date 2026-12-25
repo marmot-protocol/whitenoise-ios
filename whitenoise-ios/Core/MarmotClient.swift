@@ -177,6 +177,12 @@ nonisolated final class MarmotClient: Sendable {
         }.value
     }
 
+    func subscribeOnboarding(accountID: String) async throws -> OnboardingSubscription {
+        try await Task.detached { [marmot] in
+            try marmot.subscribeOnboarding(accountRef: accountID)
+        }.value
+    }
+
     /// Reads the durable generated-identity setup state off MainActor. Demo
     /// setup uses this local milestone instead of guessing when its KeyPackage
     /// publication has finished.
