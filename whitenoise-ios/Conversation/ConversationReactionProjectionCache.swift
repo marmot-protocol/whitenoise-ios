@@ -17,8 +17,7 @@ import MarmotKit
 /// timeline's `deletedMessageIds` / local account id, both passed in) into UI
 /// tallies. It does not rescan loaded timeline rows to rebuild server truth; the
 /// only `MessageSemantics` classification here is for optimistic records created
-/// by the local toggle path. The pure reconciliation that drops confirmed
-/// optimistic placeholders lives in `ConversationReactionPolicy`. Sibling to
+/// by the local toggle path. Sibling to
 /// `ConversationMarkdownProjectionCache` / `ConversationMediaProjectionCache` —
 /// another row-display projection peeled out of the view model ahead of the core
 /// message mirror. The optimistic toggle's FFI + rollback orchestration stays in
@@ -78,24 +77,6 @@ final class ConversationReactionProjectionCache {
     func removeSummary(forMessageId messageIdHex: String) {
         summariesByTarget[messageIdHex] = nil
         preparedCache[messageIdHex] = nil
-    }
-
-    /// Drop optimistic react / un-react placeholders the server summary for
-    /// `target` has now confirmed (#47/#349).
-    func pruneConfirmedOptimistic(target: String, summary: TimelineReactionSummaryFfi, me: String) {
-        optimisticRecords = ConversationReactionPolicy.prunedConfirmedOptimisticReactions(
-            optimisticRecords,
-            target: target,
-            summary: summary,
-            me: me
-        )
-        optimisticRemovals = ConversationReactionPolicy.prunedConfirmedOptimisticReactionRemovals(
-            optimisticRemovals,
-            target: target,
-            summary: summary,
-            me: me
-        )
-        preparedCache[target] = nil
     }
 
     func reconcileAfterAuthoritativeRead(_ reactions: [TimelineUserReactionFfi], target: String, me: String) {

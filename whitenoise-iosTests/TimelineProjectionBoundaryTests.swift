@@ -10,13 +10,15 @@ struct TimelineProjectionBoundaryTests {
         let model = ConversationViewModel(appState: AppState.test(), group: testGroup())
         let id = hexId(1)
         var record = timelineRecord(messageIdHex: id, plaintext: "Café")
-        model.applyTimelinePage(.init(messages: [record], hasMoreBefore: true, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: [record], hasMoreBefore: true, hasMoreAfter: false))
         let row = try #require(model.timeline.first)
+        // Swift calls both spellings equal, so the row itself may stay as it is.
         record.plaintext = "Cafe\u{301}"
-        model.applyTimelinePage(.init(messages: [record], hasMoreBefore: true, hasMoreAfter: false), placement: .window)
+        record.edit = TimelineEditSummaryFfi(editCount: 1, latestEditMessageIdHex: hexId(2), editedAt: 2)
+        model.show(.init(messages: [record], hasMoreBefore: true, hasMoreAfter: false))
         let reader = try #require(model.readerMessage(rowID: row.id, messageID: id))
         #expect(reader.record.plaintext.utf8.elementsEqual(record.plaintext.utf8))
-        model.applyTimelinePage(.init(messages: [], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: [], hasMoreBefore: false, hasMoreAfter: false))
         #expect(model.readerMessage(rowID: row.id, messageID: id) == nil)
     }
 
@@ -95,10 +97,7 @@ struct TimelineProjectionBoundaryTests {
             media: []
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
 
         let item = try #require(viewModel.timeline.first)
         #expect(viewModel.mediaItems(for: item).isEmpty)
@@ -122,10 +121,7 @@ struct TimelineProjectionBoundaryTests {
             replyPreview: nil
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [target, reply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [target, reply], hasMoreBefore: false, hasMoreAfter: false))
 
         let replyRecord = try #require(viewModel.record(for: reply.messageIdHex))
         if let preview = viewModel.replyPreview(for: replyRecord) {
@@ -143,7 +139,6 @@ struct TimelineProjectionBoundaryTests {
         if inDirectChat { group.name = "" }
         let model = ConversationViewModel(appState: app, group: group, initialMemberCount: 2)
         let first = timelineRecord(messageIdHex: hexId(1), plaintext: "First message")
-        app.seedDiscoveredProfile(profileMetadata(displayName: "Dan"), forAccountIdHex: first.sender)
         let grouped = timelineRecord(messageIdHex: hexId(2), plaintext: "Second message")
         var own = timelineRecord(messageIdHex: hexId(3), plaintext: "My reply")
         own.direction = "sent"
@@ -151,7 +146,10 @@ struct TimelineProjectionBoundaryTests {
         ownWithMatch.direction = "sent"
         var otherDevice = timelineRecord(messageIdHex: hexId(5), plaintext: "From my laptop")
         otherDevice.sender = me.accountIdHex
-        model.applyTimelinePage(.init(messages: [first, grouped, own, ownWithMatch, otherDevice], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(
+            .init(messages: [first, grouped, own, ownWithMatch, otherDevice], hasMoreBefore: false, hasMoreAfter: false),
+            names: [first.sender: "Dan"]
+        )
         model.search.activate()
         model.search.query = "Dan"
         #expect(model.search.matches.map(\.messageIdHex) == (inDirectChat ? [] : [first.messageIdHex]))
@@ -162,13 +160,14 @@ struct TimelineProjectionBoundaryTests {
     }
 
     @Test func searchCanSelectTheAgentNameOnTheActivityThatStartsItsCluster() {
-        let app = AppState.test()
-        let model = ConversationViewModel(appState: app, group: testGroup())
+        let model = ConversationViewModel(appState: AppState.test(), group: testGroup())
         var activity = timelineRecord(messageIdHex: hexId(1), plaintext: #"{"status":"thinking","text":"Checking the route"}"#)
         activity.kind = MessageSemantics.kindAgentActivity
-        app.seedDiscoveredProfile(profileMetadata(displayName: "Trail guide"), forAccountIdHex: activity.sender)
         let answer = timelineRecord(messageIdHex: hexId(2), plaintext: "Take the east path")
-        model.applyTimelinePage(.init(messages: [activity, answer], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(
+            .init(messages: [activity, answer], hasMoreBefore: false, hasMoreAfter: false),
+            names: [activity.sender: "Trail guide"]
+        )
         model.search.activate()
         for query in ["Trail guide", "Checking"] {
             model.search.query = query
@@ -184,7 +183,7 @@ struct TimelineProjectionBoundaryTests {
         thread.kind = MessageSemantics.kindComment
         var unrelated = timelineRecord(messageIdHex: hexId(72), plaintext: "Near the station")
         unrelated.kind = MessageSemantics.kindComment
-        model.applyTimelinePage(.init(messages: [parent, thread, unrelated], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: [parent, thread, unrelated], hasMoreBefore: false, hasMoreAfter: false))
         model.search.activate()
         model.search.query = "station"
         #expect(model.search.matches.map(\.messageIdHex) == [thread.messageIdHex])
@@ -203,7 +202,7 @@ struct TimelineProjectionBoundaryTests {
         document.fileName = "itinerary.pdf"
         let photo = timelineRecord(messageIdHex: hexId(1), plaintext: "", media: [image])
         let file = timelineRecord(messageIdHex: hexId(2), plaintext: "", media: [document])
-        model.applyTimelinePage(.init(messages: [photo, file], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: [photo, file], hasMoreBefore: false, hasMoreAfter: false))
         model.search.activate()
         for query in [image.fileName, L10n.string("Photo"), "File"] {
             model.search.query = query
@@ -219,7 +218,7 @@ struct TimelineProjectionBoundaryTests {
         captioned.sticker = .init(packCoordinate: "pack", shortcode: "wave", plaintextSha256: "hash")
         var standalone = timelineRecord(messageIdHex: hexId(2), plaintext: "")
         standalone.sticker = captioned.sticker
-        model.applyTimelinePage(.init(messages: [captioned, standalone], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: [captioned, standalone], hasMoreBefore: false, hasMoreAfter: false))
         model.search.activate()
         model.search.query = "six"
         #expect(model.search.matches.map(\.messageIdHex) == [captioned.messageIdHex])
@@ -231,7 +230,7 @@ struct TimelineProjectionBoundaryTests {
         let model = ConversationViewModel(appState: AppState.test(), group: testGroup())
         let gif = timelineRecord(messageIdHex: hexId(1), plaintext: "https://media.giphy.com/media/abc/giphy.mp4\nvia GIPHY · Otter")
         let location = timelineRecord(messageIdHex: hexId(2), plaintext: SharedLocationText.value(latitude: 45, longitude: 20))
-        model.applyTimelinePage(.init(messages: [gif, location], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: [gif, location], hasMoreBefore: false, hasMoreAfter: false))
         model.search.activate()
         model.search.query = "Otter"
         #expect(model.search.matches.map(\.messageIdHex) == [gif.messageIdHex])
@@ -244,7 +243,7 @@ struct TimelineProjectionBoundaryTests {
     @Test func replyWithAnUnloadedTargetShowsOnlyAGenericQuote() throws {
         let model = ConversationViewModel(appState: AppState.test(), group: testGroup())
         let reply = timelineRecord(messageIdHex: hexId(4), plaintext: "My reply", replyToMessageIdHex: hexId(3))
-        model.applyTimelinePage(.init(messages: [reply], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: [reply], hasMoreBefore: false, hasMoreAfter: false))
         let record = try #require(model.record(for: reply.messageIdHex))
         let preview = try #require(model.replyPreview(for: record))
         #expect(preview.name == L10n.string("Message"))
@@ -265,10 +264,7 @@ struct TimelineProjectionBoundaryTests {
             replyPreview: nil
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [target, reply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [target, reply], hasMoreBefore: false, hasMoreAfter: false))
 
         let replyRecord = try #require(viewModel.record(for: reply.messageIdHex))
         let preview = try #require(viewModel.replyPreview(for: replyRecord))
@@ -294,10 +290,7 @@ struct TimelineProjectionBoundaryTests {
                 mediaJson: nil, media: [], deleted: false
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [poll, fromTarget, fromProjection], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [poll, fromTarget, fromProjection], hasMoreBefore: false, hasMoreAfter: false))
         for reply in [fromTarget, fromProjection] {
             let record = try #require(viewModel.record(for: reply.messageIdHex))
             let quote = try #require(viewModel.replyPreview(for: record))
@@ -314,7 +307,7 @@ struct TimelineProjectionBoundaryTests {
         let projected = timelineRecord(messageIdHex: hexId(22), plaintext: "Another reply", replyToMessageIdHex: poll.messageIdHex,
             replyPreview: .init(messageIdHex: poll.messageIdHex, sender: poll.sender, plaintext: poll.plaintext,
                                 kind: poll.kind, mediaJson: nil, media: [], deleted: false))
-        viewModel.applyTimelinePage(.init(messages: [poll, fallback, projected], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        viewModel.show(.init(messages: [poll, fallback, projected], hasMoreBefore: false, hasMoreAfter: false))
         for reply in [fallback, projected] {
             let record = try #require(viewModel.record(for: reply.messageIdHex))
             #expect(viewModel.replyPreview(for: record)?.text == L10n.string("This poll can’t be displayed."))
@@ -345,10 +338,7 @@ struct TimelineProjectionBoundaryTests {
             )
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [reply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [reply], hasMoreBefore: false, hasMoreAfter: false))
 
         let replyRecord = try #require(viewModel.record(for: reply.messageIdHex))
         let preview = try #require(viewModel.replyPreview(for: replyRecord))
@@ -358,7 +348,7 @@ struct TimelineProjectionBoundaryTests {
 
         var target = timelineRecord(messageIdHex: targetID, plaintext: "", media: [reference])
         target.sourceMessageIdHex = hexId(35)
-        _ = viewModel.timelineStore.applyTimelineRecord(target, updateTimeline: true)
+        viewModel.show(TimelinePageFfi(messages: [target, reply], hasMoreBefore: false, hasMoreAfter: false))
         #expect(viewModel.replyPreview(for: replyRecord)?.media?.localTarget?.sourceMessageIdHex == hexId(35))
     }
 
@@ -376,16 +366,10 @@ struct TimelineProjectionBoundaryTests {
             contentTokens: tokens
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         #expect(counter.markdownBuilds == 1)
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         #expect(counter.markdownBuilds == 1)
 
         let updated = timelineRecord(
@@ -393,10 +377,7 @@ struct TimelineProjectionBoundaryTests {
             plaintext: "hello again",
             contentTokens: doc([.paragraph(inlines: [.text(content: "hello again")])])
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [updated], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [updated], hasMoreBefore: false, hasMoreAfter: false))
         #expect(counter.markdownBuilds == 2)
     }
 
@@ -415,16 +396,10 @@ struct TimelineProjectionBoundaryTests {
             media: [reference]
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         #expect(counter.mediaBuilds == 1)
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         #expect(counter.mediaBuilds == 1)
 
         let updatedReference = mediaReference(sourceEpoch: 8)
@@ -434,10 +409,7 @@ struct TimelineProjectionBoundaryTests {
             tags: [MessageSemantics.imetaTag(for: updatedReference)],
             media: [updatedReference]
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [updated], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [updated], hasMoreBefore: false, hasMoreAfter: false))
         #expect(counter.mediaBuilds == 2)
     }
 

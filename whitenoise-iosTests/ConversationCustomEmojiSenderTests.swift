@@ -338,6 +338,7 @@ struct ConversationCustomEmojiSenderTests {
         let state = AppState.test()
         state.activeAccountRef = "alice"
         let model = ConversationViewModel(appState: state, group: Self.group())
+        model.show()
         let bundled = try #require(CustomEmojiShortcode("marmot"))
         let unknown = try #require(CustomEmojiShortcode("party"))
         #expect(model.canRepeatReaction(bundled, reactionID: nil))
@@ -356,7 +357,7 @@ struct ConversationCustomEmojiSenderTests {
             let group = Self.group()
             let model = ConversationViewModel(appState: state, group: group)
             let row = timelineRecord(messageIdHex: F.messageID, groupIdHex: group.groupIdHex, timelineAt: 1)
-            model.applyTimelinePage(.init(messages: [row], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+            model.show(.init(messages: [row], hasMoreBefore: false, hasMoreAfter: false))
             let message = try #require(model.record(for: F.messageID))
             let harness = Harness()
             harness.scope = model.customEmojiSendScope

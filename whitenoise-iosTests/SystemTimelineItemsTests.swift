@@ -112,66 +112,6 @@ struct SystemTimelineItemsTests {
         #expect(viewModel.timeline.isEmpty)
     }
 
-    @Test func groupSnapshotChangesRefreshDurableTimelineRows() {
-        let admins = Set(["admin-a"])
-        #expect(!ConversationViewModel.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: "Test Group",
-            previousArchived: false,
-            previousAdmins: admins,
-            next: testGroup(admins: ["admin-a"])
-        ))
-        #expect(ConversationViewModel.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: "Test Group",
-            previousArchived: false,
-            previousAdmins: admins,
-            next: testGroup(name: "Renamed", admins: ["admin-a"])
-        ))
-        #expect(!ConversationViewModel.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: "",
-            previousArchived: false,
-            previousAdmins: admins,
-            next: testGroup(name: "Initial snapshot", admins: ["admin-a"])
-        ))
-        #expect(ConversationViewModel.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: "Test Group",
-            previousArchived: false,
-            previousAdmins: admins,
-            next: testGroup(admins: ["admin-a"], archived: true)
-        ))
-        #expect(ConversationViewModel.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: "Test Group",
-            previousArchived: false,
-            previousAdmins: admins,
-            next: testGroup(admins: ["admin-a", "admin-b"])
-        ))
-        #expect(ConversationViewModel.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: "Test Group",
-            previousArchived: false,
-            previousAdmins: admins,
-            next: testGroup(admins: ["admin-a"], disbanding: true)
-        ))
-        #expect(ConversationViewModel.groupSnapshotNeedsTimelineTailRefresh(
-            previousName: "Test Group",
-            previousArchived: false,
-            previousAdmins: admins,
-            next: testGroup(admins: ["admin-a"], disbanded: true)
-        ))
-    }
-
-    @Test func groupMembershipChangesRefreshDurableTimelineRows() {
-        #expect(!ConversationViewModel.groupMembersNeedTimelineTailRefresh(
-            previousMemberIds: ["alice", "bob"],
-            nextMemberIds: ["alice", "bob"]
-        ))
-        #expect(ConversationViewModel.groupMembersNeedTimelineTailRefresh(
-            previousMemberIds: ["alice"],
-            nextMemberIds: ["alice", "bob"]
-        ))
-        #expect(ConversationViewModel.groupMembersNeedTimelineTailRefresh(
-            previousMemberIds: ["alice", "bob"],
-            nextMemberIds: ["bob", "alice"]
-        ))
-    }
 }
 
 private func testGroup(

@@ -370,10 +370,7 @@ struct AgentItemSupportTests {
             agentItem: nil
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [runningTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [runningTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(viewModel.timeline.count == 2)
         #expect(viewModel.agentItemProjection(forMessageId: toolId)?.item.state == .running)
@@ -397,10 +394,7 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"tool","body":{"kind":"command","name":"shell","command":"python3 greet.py","exit_code":0,"output":"Hello\n"}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [doneTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [doneTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false))
         #expect(viewModel.timeline.count == 2)
         let updated = try #require(viewModel.agentItemProjection(forMessageId: toolId))
         #expect(updated.item.version == 2)
@@ -499,14 +493,11 @@ struct AgentItemSupportTests {
             thread: threadRef
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [turnRecord, taskRecord, childTool, childApproval, childWords],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [turnRecord, taskRecord, childTool, childApproval, childWords],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         // Main timeline hides the running turn (surfaced in the bottom activity bar)
         // and keeps only the subagent task row — child items live in the thread.
@@ -913,14 +904,11 @@ struct AgentItemSupportTests {
             )
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [sessionRecord, turnRecord, mainApprovalRecord, taskRecord, childApprovalRecord],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [sessionRecord, turnRecord, mainApprovalRecord, taskRecord, childApprovalRecord],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
         #expect(viewModel.agentItemProjection(forMessageId: mainApprovalId) != nil)
         #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) != nil)
         #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
@@ -954,14 +942,11 @@ struct AgentItemSupportTests {
         deletedChildApproval.deleted = true
         deletedChildApproval.deletionSource = .admin
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [deletedSession, deletedTurn, deletedMainApproval, taskRecord, deletedChildApproval],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [deletedSession, deletedTurn, deletedMainApproval, taskRecord, deletedChildApproval],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
         #expect(viewModel.isDeleted(mainApprovalId))
         #expect(viewModel.agentItemProjection(forMessageId: mainApprovalId) == nil)
         #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) == nil)
@@ -1140,14 +1125,11 @@ struct AgentItemSupportTests {
             )
 
             viewModel.applyBlockedAuthors([blockedAuthor])
-            viewModel.applyTimelinePage(
-                TimelinePageFfi(
-                    messages: [earlierMain, taskRecord, unreadMain, childReply, blockedReply],
-                    hasMoreBefore: false,
-                    hasMoreAfter: false
-                ),
-                placement: .window
-            )
+            viewModel.show(TimelinePageFfi(
+                messages: [earlierMain, taskRecord, unreadMain, childReply, blockedReply],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            ))
 
             // Before scrolling past unread main rows, inspecting the subagent thread
             // does not advance the watermark past unseen main-chat messages.
@@ -1222,10 +1204,7 @@ struct AgentItemSupportTests {
             )
         }
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [taskRecord, activeReply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [taskRecord, activeReply], hasMoreBefore: false, hasMoreAfter: false))
         let activeDisplay = try resolvedDisplay()
         #expect(!activeDisplay.isDeleted)
         #expect(activeDisplay.isCommentary)
@@ -1234,10 +1213,7 @@ struct AgentItemSupportTests {
         var authorDeletedReply = activeReply
         authorDeletedReply.deleted = true
         authorDeletedReply.deletionSource = .author
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [taskRecord, authorDeletedReply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [taskRecord, authorDeletedReply], hasMoreBefore: false, hasMoreAfter: false))
         let authorDeletedDisplay = try resolvedDisplay()
         #expect(authorDeletedDisplay.isDeleted)
         #expect(!authorDeletedDisplay.isCommentary)
@@ -1247,10 +1223,7 @@ struct AgentItemSupportTests {
         var adminDeletedReply = activeReply
         adminDeletedReply.deleted = true
         adminDeletedReply.deletionSource = .admin
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [taskRecord, adminDeletedReply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [taskRecord, adminDeletedReply], hasMoreBefore: false, hasMoreAfter: false))
         let adminDeletedDisplay = try resolvedDisplay()
         #expect(adminDeletedDisplay.isDeleted)
         #expect(!adminDeletedDisplay.text.isEmpty)
@@ -1324,10 +1297,7 @@ struct AgentItemSupportTests {
                 settles: [olderRequestId]
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [settledApproval], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [settledApproval], hasMoreBefore: false, hasMoreAfter: false))
 
         let projection = try #require(viewModel.agentItemProjection(forMessageId: approvalId))
         try await eventually {
@@ -1372,10 +1342,7 @@ struct AgentItemSupportTests {
             tags: [MessageTagFfi(values: ["settles", reqId])],
             timelineAt: 50
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [reply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [reply], hasMoreBefore: false, hasMoreAfter: false))
         #expect(!viewModel.agentInteractions.isPending(key: key))
     }
 
@@ -1422,10 +1389,7 @@ struct AgentItemSupportTests {
             agentItem: makeAgentItem(itemId: "a1", itemType: "approval", state: .waiting, title: "Allow?", fieldsJson: #"{"type":"approval","body":{"choices":[{"id":"c0","label":"Allow","effect":"allow"}]}}"#)
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sessionRecord, turnRecord, taskRecord, approvalRecord], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [sessionRecord, turnRecord, taskRecord, approvalRecord], hasMoreBefore: false, hasMoreAfter: false))
         #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
         #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [sessionId])
         #expect(viewModel.allWaitingAgentInteractions.compactMap(\.parentSubagentTask?.messageIdHex) == [taskId])
@@ -1468,10 +1432,7 @@ struct AgentItemSupportTests {
             timelineAt: 3,
             agentItem: makeAgentItem(itemId: "sa3", itemType: "session", state: .running, title: "A3", fieldsJson: #"{"type":"session","body":{}}"#)
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sA1, sB2, sA3], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [sA1, sB2, sA3], hasMoreBefore: false, hasMoreAfter: false))
         #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [hex("52"), hex("53")])
     }
 
@@ -1906,10 +1867,7 @@ struct AgentItemSupportTests {
             ),
         ]
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false))
 
         // Sessions (both done + running), liveness status, and non-failed turns are hidden;
         // reasoning, tool, commentary, reply, approval, and FAILED turn remain visible!
@@ -1950,7 +1908,7 @@ struct AgentItemSupportTests {
                 alerts: true
             )
         )
-        store.applyTimelinePage(TimelinePageFfi(messages: [waiting], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        store.applyConversationWindowPage(TimelinePageFfi(messages: [waiting], hasMoreBefore: false, hasMoreAfter: false))
         #expect(store.consumeSettledWaitingNotificationIds().isEmpty)
 
         let done = timelineRecord(
@@ -1969,7 +1927,7 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"approval","body":{"choices":[{"id":"allow","label":"Allow","effect":"allow"}],"answer":{"choice":"allow"}}}"#
             )
         )
-        store.applyTimelinePage(TimelinePageFfi(messages: [done], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        store.applyConversationWindowPage(TimelinePageFfi(messages: [done], hasMoreBefore: false, hasMoreAfter: false))
         #expect(store.consumeSettledWaitingNotificationIds() == [approvalId])
         #expect(store.consumeSettledWaitingNotificationIds().isEmpty)
     }
@@ -2018,10 +1976,7 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","capabilities":{"interrupt":false,"mid_turn":"restart","files_in":"images"}}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sessionRecord], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [sessionRecord], hasMoreBefore: false, hasMoreAfter: false))
         #expect(!viewModel.canInterruptAgent(agent))
         #expect(viewModel.canInterruptAgent(hex("dd"))) // unknown agent defaults true
 
@@ -2146,10 +2101,7 @@ struct AgentItemSupportTests {
             tags: [MessageTagFfi(values: ["settles", reqEventId])],
             timelineAt: 50
         )
-        timelineStore.applyTimelinePage(
-            TimelinePageFfi(messages: [wordsRecord], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: [wordsRecord], hasMoreBefore: false, hasMoreAfter: false))
         store.reconcile(settledEvents: timelineStore.settledAgentEvents)
         #expect(!store.isPending(key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)))
     }
@@ -2246,10 +2198,7 @@ struct AgentItemSupportTests {
         ]
 
         let store = TimelineStore(appState: AppState.test(), groupIdHex: groupId)
-        store.applyTimelinePage(
-            TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false))
 
         let pendingEarlierSessionControl = AgentInteractionStore.PendingRequest(
             key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agentA, settingId: "model"),
@@ -2595,16 +2544,6 @@ struct AgentItemSupportTests {
         let codexHex = hex("bb")
         let claudeNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: claudeHex))
         let codexNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: codexHex))
-        appState.profileStore.profileProjectionCache[claudeHex] = ProfileDisplayProjection(
-            profile: nil,
-            projectedName: "Claude",
-            localAccountLabel: nil
-        )
-        appState.profileStore.profileProjectionCache[codexHex] = ProfileDisplayProjection(
-            profile: nil,
-            projectedName: "Codex",
-            localAccountLabel: nil
-        )
 
         let sharedGroup = group(name: "Shared Agents", id: hex("cc"))
         let viewModel = ConversationViewModel(appState: appState, group: sharedGroup)
@@ -2640,9 +2579,9 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"agent":"Codex","commands":[{"name":"review","description":"Codex review","hint":""}]}}"#
             )
         )
-        viewModel.applyTimelinePage(
+        viewModel.show(
             TimelinePageFfi(messages: [claudeSession, codexSession], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
+            names: [claudeHex: "Claude", codexHex: "Codex"]
         )
 
         // Typing `/rev` offers both agents' `/review` commands with distinct IDs and badges.
@@ -2719,9 +2658,9 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"agent":"Claude","commands":[{"name":"review","description":"Solo review","hint":""}]}}"#
             )
         )
-        singleVM.applyTimelinePage(
+        singleVM.show(
             TimelinePageFfi(messages: [soloSession], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
+            names: [claudeHex: "Claude"]
         )
 
         #expect(viewModel.agentSlashCommandSessionToken(for: "/rev", selectionUTF16: nil)
@@ -2748,12 +2687,6 @@ struct AgentItemSupportTests {
         let agentBNpub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: agentBHex))
 
         // 1. Two agents sharing display name "Alex" disambiguate via IdentityPresentation npub, never raw hex.
-        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
-            profile: nil, projectedName: "Alex", localAccountLabel: nil
-        )
-        appState.profileStore.profileProjectionCache[agentBHex] = ProfileDisplayProjection(
-            profile: nil, projectedName: "Alex", localAccountLabel: nil
-        )
         let sharedGroup = group(name: "Duplicate Names", id: hex("ee"))
         let viewModel = ConversationViewModel(appState: appState, group: sharedGroup)
         let sessionA = timelineRecord(
@@ -2788,10 +2721,8 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"agent":"Alex","commands":[{"name":"review","description":"B review","hint":""}]}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sessionA, sessionB], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        let sessions = TimelinePageFfi(messages: [sessionA, sessionB], hasMoreBefore: false, hasMoreAfter: false)
+        viewModel.show(sessions, names: [agentAHex: "Alex", agentBHex: "Alex"])
 
         let duplicateCandidates = viewModel.agentSlashCommandCandidates(
             for: "/rev",
@@ -2833,9 +2764,7 @@ struct AgentItemSupportTests {
         )
 
         // 3. Display name spoofing another account's canonical npub inserts the selected agent's canonical npub.
-        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
-            profile: nil, projectedName: agentBNpub, localAccountLabel: nil
-        )
+        viewModel.show(sessions, names: [agentAHex: agentBNpub, agentBHex: "Alex"])
         var spoofDraft = "/rev"
         _ = viewModel.applyAgentSlashCommand(
             candidateA,
@@ -2902,10 +2831,7 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"task","body":{"kind":"subagent","description":"Find fixtures"}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [parentTask, childTask], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [parentTask, childTask], hasMoreBefore: false, hasMoreAfter: false))
 
         let running = viewModel.activeRunningAgentSubagents
         #expect(running.count == 2)
@@ -3107,10 +3033,7 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"stopped","updated_at":100,"heartbeat_secs":900}}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [historicalSession, historicalLiveness], hasMoreBefore: false, hasMoreAfter: true),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [historicalSession, historicalLiveness], hasMoreBefore: false, hasMoreAfter: true))
 
         #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [currentSessionId])
         #expect(viewModel.primaryAgentParticipant?.session?.messageIdHex == currentSessionId)

@@ -64,12 +64,12 @@ struct AgentEventPresentationTests {
                                     timelineAt: 4, replyToMessageIdHex: request)
 
         func show(_ records: [TimelineMessageRecordFfi]) {
-            model.applyTimelinePage(.init(messages: records, hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+            model.show(.init(messages: records, hasMoreBefore: false, hasMoreAfter: false))
         }
         show([activity, otherPerson, unrelatedAnswer])
         let row = try #require(model.timeline.first)
         #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == true)
-        model.applyTimelinePage(.init(messages: [activity], hasMoreBefore: false, hasMoreAfter: true), placement: .window)
+        model.show(.init(messages: [activity], hasMoreBefore: false, hasMoreAfter: true))
         let historical = try #require(model.agentEventDisplay(for: row))
         #expect(!historical.reportsWorkInProgress)
         #expect(historical.secondaryText == nil)
@@ -89,9 +89,9 @@ struct AgentEventPresentationTests {
 
         var reprojected = answer
         reprojected.replyToMessageIdHex = nil
-        _ = model.timelineStore.applyTimelineRecord(reprojected, updateTimeline: true)
+        show([activity, otherPerson, unrelatedAnswer, reprojected])
         #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == true)
-        _ = model.timelineStore.applyTimelineRecord(answer, updateTimeline: true)
+        show([activity, otherPerson, unrelatedAnswer, answer])
         #expect(model.agentEventDisplay(for: row)?.reportsWorkInProgress == false)
     }
 
@@ -201,10 +201,7 @@ struct AgentEventPresentationTests {
             timelineAt: 1
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [operation], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [operation], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(viewModel.timeline.count == 1)
         guard case .message(let record, _) = viewModel.timeline.first?.kind else {
@@ -227,10 +224,7 @@ struct AgentEventPresentationTests {
             tags: [MessageTagFfi(values: ["operation", "approval"])],
             timelineAt: operation.timelineAt
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [updated], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [updated], hasMoreBefore: false, hasMoreAfter: false))
         let updatedItem = try #require(viewModel.timeline.first)
         #expect(viewModel.agentEventDisplay(for: updatedItem)?.iconName == "hand.raised")
         #expect(counter.agentEventBuilds == 2)

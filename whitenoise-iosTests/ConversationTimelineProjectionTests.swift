@@ -18,7 +18,7 @@ struct ConversationTimelineProjectionTests {
         catchUp: @escaping @MainActor (MarmotClient) async throws -> Void = { _ in },
         converge: @escaping @MainActor (MarmotClient, String, String) async throws -> SendSummaryFfi,
         sleep: @escaping @MainActor (UInt64) async throws -> Void = { _ in },
-        refresh: @escaping @MainActor (ConversationViewModel) async -> Void = { _ in }
+        whileConverging: @escaping @MainActor (ConversationViewModel) -> Void = { _ in }
     ) throws -> (
         appState: AppState,
         viewModel: ConversationViewModel,
@@ -28,17 +28,21 @@ struct ConversationTimelineProjectionTests {
         let groupIdHex = hex("aa")
         let appState = AppState.test(client: client)
         appState.activeAccountRef = "account-ref"
+        weak var chat: ConversationViewModel?
         let viewModel = ConversationViewModel(
             appState: appState,
             group: group(name: "", id: groupIdHex),
             durableRetryOperations: ConversationViewModel.DurableRetryOperations(
                 isOnline: isOnline,
                 catchUp: catchUp,
-                converge: converge,
-                sleep: sleep,
-                refresh: refresh
+                converge: { client, accountRef, groupIdHex in
+                    if let chat { whileConverging(chat) }
+                    return try await converge(client, accountRef, groupIdHex)
+                },
+                sleep: sleep
             )
         )
+        chat = viewModel
         let record = timelineRecord(
             messageIdHex: hex("d1"),
             sourceMessageIdHex: .some(nil),
@@ -49,10 +53,7 @@ struct ConversationTimelineProjectionTests {
             timelineAt: 20,
             invalidationStatus: invalidationStatus
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: true, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: true, hasMoreAfter: false))
         return (appState, viewModel, record, "msg:\(record.messageIdHex)")
     }
 
@@ -323,29 +324,6 @@ struct ConversationTimelineProjectionTests {
             tags: [],
             isDeleted: false
         ) == nil)
-    }
-
-    @Test func tailRefreshNarrowsAStaleForwardEdge() {
-        #expect(ConversationPaginationPolicy.forwardEdgeAfterTailRefresh(
-            currentHasMoreAfter: true,
-            pageHasMoreAfter: false,
-            droppedNewerRecords: false
-        ) == false)
-        #expect(ConversationPaginationPolicy.forwardEdgeAfterTailRefresh(
-            currentHasMoreAfter: true,
-            pageHasMoreAfter: false,
-            droppedNewerRecords: true
-        ) == true)
-        #expect(ConversationPaginationPolicy.forwardEdgeAfterTailRefresh(
-            currentHasMoreAfter: true,
-            pageHasMoreAfter: true,
-            droppedNewerRecords: false
-        ) == true)
-        #expect(ConversationPaginationPolicy.forwardEdgeAfterTailRefresh(
-            currentHasMoreAfter: false,
-            pageHasMoreAfter: true,
-            droppedNewerRecords: false
-        ) == true)
     }
 
     @Test func scrollToBottomControlStaysHiddenWhenAlreadyPinned() {
@@ -1226,26 +1204,24 @@ struct ConversationTimelineProjectionTests {
             canStartLiveWork: true
         ) == .loadLocalSnapshot(startLiveWork: true))
 
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: group(name: "")
-        )
+        let appState = AppState.test()
+        let me = accountSummary("Me", byte: "22")
+        appState.accountStore.accounts = [me]
+        appState.activeAccountRef = me.label
+        let viewModel = ConversationViewModel(appState: appState, group: group(name: ""))
         let message = timelineRecord(messageIdHex: hex("44"), timelineAt: 1)
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [message], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [message], hasMoreBefore: false, hasMoreAfter: false))
 
         seedOptimisticState(
             in: viewModel,
             deletedMessageIdHex: message.messageIdHex,
             reactionTargetMessageIdHex: message.messageIdHex,
             emoji: "🔥",
-            sender: hex("22")
+            sender: me.accountIdHex
         )
         #expect(viewModel.isDeleted(message.messageIdHex))
         #expect(viewModel.reactions(for: message.messageIdHex) == [
-            ConversationViewModel.ReactionTally(emoji: "🔥", count: 1, mine: false)
+            ConversationViewModel.ReactionTally(emoji: "🔥", count: 1, mine: true)
         ])
 
         viewModel.timelineStore.resetOptimisticState()
@@ -1258,7 +1234,7 @@ struct ConversationTimelineProjectionTests {
         let records = [82_740, 82_860].enumerated().map { index, time in
             timelineRecord(messageIdHex: hex(index == 0 ? "11" : "22"), timelineAt: UInt64(time))
         }
-        model.applyTimelinePage(.init(messages: records, hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        model.show(.init(messages: records, hasMoreBefore: false, hasMoreAfter: false))
         let first = try #require(model.timeline.first)
         let last = try #require(model.timeline.last)
         var calendar = Calendar(identifier: .gregorian)
@@ -1307,10 +1283,7 @@ struct ConversationTimelineProjectionTests {
             deleted: true
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [parent, reply, deleted], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [parent, reply, deleted], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(viewModel.timeline.count == 3)
         #expect(viewModel.reactions(for: reply.messageIdHex) == [
@@ -1338,19 +1311,19 @@ struct ConversationTimelineProjectionTests {
         #expect(projection.source(for: "pending") == .unknown)
     }
 
-    @Test func convergenceRetryPolicyRefreshesAmbiguousResultsAndStopsUnrecoverableGroups() {
+    @Test func convergenceRetryPolicyChecksAmbiguousResultsAndStopsUnrecoverableGroups() {
         #expect(DurableConvergenceRetryPolicy.action(
             for: MarmotKitError.AccountWorkerBusy
         ) == .retry)
         #expect(DurableConvergenceRetryPolicy.action(
             for: MarmotKitError.AccountWorkerResponseTimedOut
-        ) == .refreshBeforeRetry)
+        ) == .checkBeforeRetry)
         #expect(DurableConvergenceRetryPolicy.action(
             for: MarmotKitError.GroupUnrecoverableRepairRequired(groupIdHex: "group")
         ) == .stop)
     }
 
-    @Test func replyResponseStaysBelowParentWhenSameTimestampWouldSortByIdFirst() throws {
+    @Test func rowsKeepTheWindowsOrderWhateverTheirTimesAndIds() throws {
         let viewModel = ConversationViewModel(
             appState: AppState.test(),
             group: group(name: "")
@@ -1379,116 +1352,13 @@ struct ConversationTimelineProjectionTests {
             )
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [response, approve], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [approve, response], hasMoreBefore: false, hasMoreAfter: false))
 
         let ids = viewModel.timeline.compactMap { item -> String? in
             guard case .message(let record, _) = item.kind else { return nil }
             return record.messageIdHex
         }
         #expect(ids == [approve.messageIdHex, response.messageIdHex])
-    }
-
-    @Test func windowReplyResponseStaysBelowParentWhenSameTimestampWouldInsertAbove() throws {
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: group(name: "")
-        )
-        let approve = timelineRecord(
-            messageIdHex: hex("ff"),
-            direction: "sent",
-            sender: hex("22"),
-            plaintext: "/approve",
-            timelineAt: 1
-        )
-        let response = timelineRecord(
-            messageIdHex: hex("aa"),
-            sender: hex("11"),
-            plaintext: "Command approved.",
-            timelineAt: 1,
-            replyToMessageIdHex: approve.messageIdHex
-        )
-
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [approve], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [approve, response], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-
-        let ids = viewModel.timeline.compactMap { item -> String? in
-            guard case .message(let record, _) = item.kind else { return nil }
-            return record.messageIdHex
-        }
-        #expect(ids == [approve.messageIdHex, response.messageIdHex])
-    }
-
-    @Test func normalizedReplyOrderingMovesNestedRepliesAfterParents() {
-        let parent = timelineRecord(messageIdHex: hex("ff"), timelineAt: 1)
-        let middle = timelineRecord(
-            messageIdHex: hex("bb"),
-            timelineAt: 1,
-            replyToMessageIdHex: parent.messageIdHex
-        )
-        let leaf = timelineRecord(
-            messageIdHex: hex("aa"),
-            timelineAt: 1,
-            replyToMessageIdHex: middle.messageIdHex
-        )
-        let unrelated = timelineRecord(messageIdHex: hex("cc"), timelineAt: 1)
-        let targetById = [
-            middle.messageIdHex: parent.messageIdHex,
-            leaf.messageIdHex: middle.messageIdHex,
-        ]
-        let items = [leaf, middle, unrelated, parent].map {
-            TimelineItem.message(ConversationViewModel.appMessageRecord(from: $0))
-        }
-
-        let ordered = ConversationViewModel.normalizedReplyOrdering(items) {
-            targetById[$0.messageIdHex]
-        }
-
-        #expect(messageIds(in: ordered) == [
-            unrelated.messageIdHex,
-            parent.messageIdHex,
-            middle.messageIdHex,
-            leaf.messageIdHex,
-        ])
-    }
-
-    @Test func normalizedReplyOrderingPreservesEarlySiblingReplyOrder() {
-        let parent = timelineRecord(messageIdHex: hex("ff"), timelineAt: 1)
-        let firstReply = timelineRecord(
-            messageIdHex: hex("aa"),
-            timelineAt: 1,
-            replyToMessageIdHex: parent.messageIdHex
-        )
-        let secondReply = timelineRecord(
-            messageIdHex: hex("bb"),
-            timelineAt: 1,
-            replyToMessageIdHex: parent.messageIdHex
-        )
-        let targetById = [
-            firstReply.messageIdHex: parent.messageIdHex,
-            secondReply.messageIdHex: parent.messageIdHex,
-        ]
-        let items = [firstReply, secondReply, parent].map {
-            TimelineItem.message(ConversationViewModel.appMessageRecord(from: $0))
-        }
-
-        let ordered = ConversationViewModel.normalizedReplyOrdering(items) {
-            targetById[$0.messageIdHex]
-        }
-
-        #expect(messageIds(in: ordered) == [
-            parent.messageIdHex,
-            firstReply.messageIdHex,
-            secondReply.messageIdHex,
-        ])
     }
 
     @Test func timelineWindowPageReplacesRowsOutsideAuthoritativeWindow() throws {
@@ -1499,51 +1369,11 @@ struct ConversationTimelineProjectionTests {
         let latest = timelineRecord(messageIdHex: hex("f2"), plaintext: "latest", timelineAt: 20)
         let older = timelineRecord(messageIdHex: hex("e1"), plaintext: "older", timelineAt: 10)
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [latest], hasMoreBefore: true, hasMoreAfter: false),
-            placement: .window
-        )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [older], hasMoreBefore: false, hasMoreAfter: true),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [latest], hasMoreBefore: true, hasMoreAfter: false))
+        viewModel.show(TimelinePageFfi(messages: [older], hasMoreBefore: false, hasMoreAfter: true))
 
         #expect(messageIds(in: viewModel.timeline) == [older.messageIdHex])
         #expect(viewModel.record(for: latest.messageIdHex) == nil)
-        #expect(!viewModel.hasMoreBefore)
-        #expect(viewModel.hasMoreAfter)
-    }
-
-    @Test func tailRefreshWhileDetachedOnlyUpdatesLoadedRows() throws {
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: group(name: "")
-        )
-        let loaded = timelineRecord(messageIdHex: hex("e1"), plaintext: "loaded", timelineAt: 10)
-        let loadedWithReaction = timelineRecord(
-            messageIdHex: loaded.messageIdHex,
-            plaintext: loaded.plaintext,
-            timelineAt: loaded.timelineAt,
-            reactions: TimelineReactionSummaryFfi(
-                byEmoji: [TimelineReactionEmojiFfi(emoji: "🔥", count: 1, senders: [hex("33")])],
-                userReactions: []
-            )
-        )
-        let newHead = timelineRecord(messageIdHex: hex("f2"), plaintext: "new head", timelineAt: 20)
-
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [loaded], hasMoreBefore: false, hasMoreAfter: true),
-            placement: .window
-        )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [loadedWithReaction, newHead], hasMoreBefore: true, hasMoreAfter: false),
-            placement: .tailRefresh
-        )
-
-        #expect(messageIds(in: viewModel.timeline) == [loaded.messageIdHex])
-        #expect(viewModel.reactions(for: loaded.messageIdHex) == [
-            ConversationViewModel.ReactionTally(emoji: "🔥", count: 1, mine: false)
-        ])
         #expect(!viewModel.hasMoreBefore)
         #expect(viewModel.hasMoreAfter)
     }
@@ -1557,21 +1387,18 @@ struct ConversationTimelineProjectionTests {
         // Built the way the app builds it, so the view model's default counts too.
         let viewModel = ConversationViewModel(appState: appState, group: group(name: "", id: groupIdHex))
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [timelineRecord(messageIdHex: hex("e1"), groupIdHex: groupIdHex, timelineAt: 10)],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [timelineRecord(messageIdHex: hex("e1"), groupIdHex: groupIdHex, timelineAt: 10)],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         try await eventually {
-            stages.withLock { Set($0).isSuperset(of: [.timelineWindow, .timelineRebuild]) }
+            stages.withLock { $0.contains(.timelineRebuild) }
         }
     }
 
-    @Test func liveProjectionUpdateMaintainsTimelineWithoutFullRebuild() throws {
+    @Test func aNewMessageAtTheEndNeedsNoRebuild() throws {
         let groupIdHex = hex("aa")
         let stages = TimelineStageRecorder()
         let viewModel = ConversationViewModel(
@@ -1581,27 +1408,36 @@ struct ConversationTimelineProjectionTests {
         )
         let first = timelineRecord(messageIdHex: hex("e1"), groupIdHex: groupIdHex, timelineAt: 10)
         let second = timelineRecord(messageIdHex: hex("e2"), groupIdHex: groupIdHex, timelineAt: 20)
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [first], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [first], hasMoreBefore: false, hasMoreAfter: false))
         let rebuildCount = stages.count(.timelineRebuild)
         #expect(rebuildCount > 0)
 
-        viewModel.applyTimelineSubscriptionUpdate(.projection(update: RuntimeProjectionUpdateFfi(
-            accountIdHex: hex("01"),
-            accountLabel: "account",
-            update: TimelineProjectionUpdateFfi(
-                groupIdHex: groupIdHex,
-                messages: [],
-                changes: [.upsert(trigger: .newMessage, message: second)],
-                chatListRow: nil,
-                chatListTrigger: .newLastMessage
-            )
-        )))
+        viewModel.show(TimelinePageFfi(messages: [first, second], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(messageIds(in: viewModel.timeline) == [first.messageIdHex, second.messageIdHex])
         #expect(stages.count(.timelineRebuild) == rebuildCount)
+    }
+
+    @Test func aFullWindowBuildsOnlyItsNewRow() {
+        let counter = ProjectionBuildCounter()
+        let viewModel = ConversationViewModel(
+            appState: AppState.test(), group: group(name: ""), projectionBuilders: counter.builders)
+        let records = (1...6).map { n in
+            timelineRecord(
+                messageIdHex: hex("0\(n)"),
+                contentTokens: .init(blocks: [.paragraph(inlines: [.text(content: "message \(n)")])], truncated: false),
+                timelineAt: UInt64(n)
+            )
+        }
+        viewModel.show(TimelinePageFfi(messages: Array(records[0..<5]), hasMoreBefore: true, hasMoreAfter: false))
+        let before = (counter.markdownBuilds, counter.mediaBuilds)
+
+        // It gains one row and drops one.
+        viewModel.show(TimelinePageFfi(messages: Array(records[1..<6]), hasMoreBefore: true, hasMoreAfter: false))
+
+        #expect(messageIds(in: viewModel.timeline) == records[1..<6].map(\.messageIdHex))
+        #expect(counter.markdownBuilds == before.0 + 1)
+        #expect(counter.mediaBuilds <= before.1 + 1)
     }
 
     @Test func projectedOutgoingMessageReplacesMatchingPendingBubble() throws {
@@ -1634,10 +1470,7 @@ struct ConversationTimelineProjectionTests {
         viewModel.applyPendingOutgoingMessage(tempId: "pending-1", record: pending)
         projected.clientToken = "pending-1"
         viewModel.timelineStore.markLocalSendSubmitted(tempId: "pending-1")
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [projected], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [projected], hasMoreBefore: false, hasMoreAfter: false))
 
         let messages = viewModel.timeline.compactMap { item -> (String, MessageStatus, UInt64)? in
             guard case .message(let record, let status) = item.kind else { return nil }
@@ -1685,10 +1518,7 @@ struct ConversationTimelineProjectionTests {
             return status
         }.first == .sending)
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [durablyPending], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [durablyPending], hasMoreBefore: false, hasMoreAfter: false))
 
         let rowId = "msg:\(durablyPending.messageIdHex)"
         func status() -> MessageStatus? {
@@ -1707,10 +1537,7 @@ struct ConversationTimelineProjectionTests {
 
         // Repeating the same nil-source projection must not reinterpret the
         // durable unresolved state as failure after reconciliation is complete.
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [durablyPending], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [durablyPending], hasMoreBefore: false, hasMoreAfter: false))
         #expect(status() == .sending)
         #expect(MessageFooterPresentation.value(for: try #require(status()), isFromMe: true).accessibilityLabel == L10n.string("Sending…"))
 
@@ -1723,10 +1550,7 @@ struct ConversationTimelineProjectionTests {
             plaintext: durablyPending.plaintext,
             timelineAt: 20
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [delivered], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [delivered], hasMoreBefore: false, hasMoreAfter: false))
         #expect(status() == .sent)
         #expect(MessageFooterPresentation.value(for: try #require(status()), isFromMe: true).accessibilityLabel == L10n.string("Sent"))
         #expect(!viewModel.canRetryFailedSend(rowId: rowId))
@@ -1750,10 +1574,7 @@ struct ConversationTimelineProjectionTests {
             invalidationStatus: "local_publish_failed"
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [invalidated], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [invalidated], hasMoreBefore: false, hasMoreAfter: false))
 
         let status = viewModel.timeline.compactMap { item -> MessageStatus? in
             guard item.id == "msg:\(invalidated.messageIdHex)", case .message(_, let status) = item.kind else {
@@ -1766,7 +1587,7 @@ struct ConversationTimelineProjectionTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func unsuccessfulDurableRetryRestoresInvalidatedFailureOutsideRefreshedTail() async throws {
+    func unsuccessfulDurableRetryRestoresInvalidatedFailure() async throws {
         var attempts = 0
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
@@ -1871,12 +1692,7 @@ struct ConversationTimelineProjectionTests {
                 client: client,
                 invalidationStatus: endsUpFailed ? nil : "local_publish_failed",
                 converge: { _, _, _ in unpublishedRetrySummary() },
-                refresh: { viewModel in
-                    viewModel.applyTimelinePage(
-                        TimelinePageFfi(messages: [settled], hasMoreBefore: true, hasMoreAfter: false),
-                        placement: .tailRefresh
-                    )
-                }
+                whileConverging: { $0.show(TimelinePageFfi(messages: [settled], hasMoreBefore: true, hasMoreAfter: false)) }
             )
 
             await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
@@ -1908,7 +1724,7 @@ struct ConversationTimelineProjectionTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func publishedDurableRetryMarksRowSentWhenRefreshedTailOmitsIt() async throws {
+    func publishedDurableRetryMarksRowSentBeforeTheWindowDoes() async throws {
         let messageIdHex = hex("d1")
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
@@ -1963,16 +1779,16 @@ struct ConversationTimelineProjectionTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func cancelledDuringFinalRefreshRestoresPriorFailureWithoutError() async throws {
-        var enteredFinalRefresh = false
+    func cancelledDuringTheLastAttemptRestoresPriorFailureWithoutError() async throws {
+        var attempts = 0
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
                 client: client,
                 invalidationStatus: "local_publish_failed",
-                converge: { _, _, _ in unpublishedRetrySummary() },
-                refresh: { _ in
-                    enteredFinalRefresh = true
-                    withUnsafeCurrentTask { $0?.cancel() }
+                converge: { _, _, _ in
+                    attempts += 1
+                    if attempts == 6 { withUnsafeCurrentTask { $0?.cancel() } }
+                    return unpublishedRetrySummary()
                 }
             )
             let retryTask = Task { @MainActor in
@@ -1981,7 +1797,7 @@ struct ConversationTimelineProjectionTests {
 
             await retryTask.value
 
-            #expect(enteredFinalRefresh)
+            #expect(attempts == 6)
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
             #expect(fixture.appState.activeToast == nil)
         }
@@ -2006,12 +1822,7 @@ struct ConversationTimelineProjectionTests {
                 converge: { _, _, groupIdHex in
                     throw MarmotKitError.GroupUnrecoverableRepairRequired(groupIdHex: groupIdHex)
                 },
-                refresh: { viewModel in
-                    viewModel.applyTimelinePage(
-                        TimelinePageFfi(messages: [delivered], hasMoreBefore: true, hasMoreAfter: false),
-                        placement: .tailRefresh
-                    )
-                }
+                whileConverging: { $0.show(TimelinePageFfi(messages: [delivered], hasMoreBefore: true, hasMoreAfter: false)) }
             )
 
             await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
@@ -2023,7 +1834,7 @@ struct ConversationTimelineProjectionTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func authoritativePendingRefreshDuringRetryIsNotOverwrittenByCleanup() async throws {
+    func aWindowThatMakesTheRowPendingAgainIsNotOverwrittenByCleanup() async throws {
         let groupIdHex = hex("aa")
         let messageIdHex = hex("d1")
         let revalidatedPending = timelineRecord(
@@ -2042,11 +1853,8 @@ struct ConversationTimelineProjectionTests {
                 converge: { _, _, groupIdHex in
                     throw MarmotKitError.GroupUnrecoverableRepairRequired(groupIdHex: groupIdHex)
                 },
-                refresh: { viewModel in
-                    viewModel.applyTimelinePage(
-                        TimelinePageFfi(messages: [revalidatedPending], hasMoreBefore: true, hasMoreAfter: false),
-                        placement: .tailRefresh
-                    )
+                whileConverging: {
+                    $0.show(TimelinePageFfi(messages: [revalidatedPending], hasMoreBefore: true, hasMoreAfter: false))
                 }
             )
 
@@ -2090,10 +1898,7 @@ struct ConversationTimelineProjectionTests {
             plaintext: pending.plaintext,
             timelineAt: 10
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [localProjection], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [localProjection], hasMoreBefore: false, hasMoreAfter: false))
 
         let rowId = viewModel.displayID(for: messageId)
         func status() -> MessageStatus? {
@@ -2106,10 +1911,7 @@ struct ConversationTimelineProjectionTests {
         #expect(status() == .sent)
         #expect(!viewModel.canRetryFailedSend(rowId: rowId))
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [localProjection], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [localProjection], hasMoreBefore: false, hasMoreAfter: false))
         #expect(status() == .sent)
 
         let deliveredProjection = timelineRecord(
@@ -2120,10 +1922,7 @@ struct ConversationTimelineProjectionTests {
             plaintext: pending.plaintext,
             timelineAt: 10
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [deliveredProjection], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [deliveredProjection], hasMoreBefore: false, hasMoreAfter: false))
         #expect(status() == .sent)
     }
 
@@ -2303,10 +2102,7 @@ struct ConversationTimelineProjectionTests {
 
         projected.clientToken = tempId
         viewModel.timelineStore.markLocalSendSubmitted(tempId: tempId)
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [projected], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [projected], hasMoreBefore: false, hasMoreAfter: false))
 
         let messages = viewModel.timeline.compactMap { item -> (String, MessageStatus, UInt64)? in
             guard case .message(let record, let status) = item.kind else { return nil }
@@ -2350,10 +2146,7 @@ struct ConversationTimelineProjectionTests {
         viewModel.confirmSent(tempId: "pending-1", record: pending, messageId: nil)
         projected.clientToken = "pending-1"
         viewModel.timelineStore.markLocalSendSubmitted(tempId: "pending-1")
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [projected], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [projected], hasMoreBefore: false, hasMoreAfter: false))
 
         let messages = viewModel.timeline.compactMap { item -> (String, MessageStatus, UInt64)? in
             guard case .message(let record, let status) = item.kind else { return nil }
@@ -2465,10 +2258,7 @@ struct ConversationTimelineProjectionTests {
             timelineAt: 20,
             media: [reference]
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [authoritative], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [authoritative], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(viewModel.timelineStore.mediaProjections.pending(forRowId: realRowId) == nil)
         let mediaRow = try #require(viewModel.timeline.first { $0.id == realRowId })
@@ -2521,10 +2311,7 @@ struct ConversationTimelineProjectionTests {
         viewModel.applyPendingOutgoingMessage(tempId: tempIds.newer, record: newerPending)
         projectedOlder.clientToken = tempIds.older
         viewModel.timelineStore.markLocalSendSubmitted(tempId: tempIds.older)
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [projectedOlder], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [projectedOlder], hasMoreBefore: false, hasMoreAfter: false))
 
         let messages = viewModel.timeline.compactMap { item -> (id: String, status: MessageStatus, timestamp: UInt64)? in
             guard case .message(let record, let status) = item.kind else { return nil }
@@ -2603,10 +2390,7 @@ struct ConversationTimelineProjectionTests {
         )
         projectedText.clientToken = textTempId
         viewModel.timelineStore.markLocalSendSubmitted(tempId: textTempId)
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [projectedText], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [projectedText], hasMoreBefore: false, hasMoreAfter: false))
 
         let messages = viewModel.timeline.compactMap { item -> (id: String, status: MessageStatus, rowId: String)? in
             guard case .message(let record, let status) = item.kind else { return nil }
@@ -2685,10 +2469,7 @@ struct ConversationTimelineProjectionTests {
         )
         projectedMedia.clientToken = mediaTempId
         viewModel.timelineStore.markLocalSendSubmitted(tempId: mediaTempId)
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [projectedMedia], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [projectedMedia], hasMoreBefore: false, hasMoreAfter: false))
 
         let messages = viewModel.timeline.compactMap { item -> (id: String, status: MessageStatus, rowId: String)? in
             guard case .message(let record, let status) = item.kind else { return nil }
@@ -2702,33 +2483,6 @@ struct ConversationTimelineProjectionTests {
         #expect(messages.contains { $0.rowId == textRowId && $0.status == .sending })
         // The media pending row was removed (reconciled away).
         #expect(viewModel.timelineStore.mediaProjections.pending(forRowId: mediaRowId) == nil)
-    }
-
-    @Test func paginationProgressRequiresWindowEdgeMovement() {
-        #expect(ConversationPaginationPolicy.movedOlder(
-            previousOldestMessageId: "message-b",
-            nextMessageIds: ["message-a", "message-b"]
-        ))
-        #expect(!ConversationPaginationPolicy.movedOlder(
-            previousOldestMessageId: "message-b",
-            nextMessageIds: ["message-b", "message-c"]
-        ))
-        #expect(!ConversationPaginationPolicy.movedOlder(
-            previousOldestMessageId: "message-b",
-            nextMessageIds: []
-        ))
-        #expect(ConversationPaginationPolicy.movedNewer(
-            previousNewestMessageId: "message-b",
-            nextMessageIds: ["message-b", "message-c"]
-        ))
-        #expect(!ConversationPaginationPolicy.movedNewer(
-            previousNewestMessageId: "message-b",
-            nextMessageIds: ["message-a", "message-b"]
-        ))
-        #expect(!ConversationPaginationPolicy.movedNewer(
-            previousNewestMessageId: "message-b",
-            nextMessageIds: []
-        ))
     }
 
     private func messageIds(in items: [TimelineItem]) -> [String] {

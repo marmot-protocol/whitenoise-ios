@@ -314,6 +314,40 @@ struct PreparedConversationLiveUpdateTests {
         #expect(cache.preparedDetails(updated, target: "target", me: "me").totalReactionCount == 34)
     }
 
+    /// A local react or un-react lasts until the window agrees with it.
+    @Test func aWindowEndsOnlyTheLocalReactionsItConfirms() {
+        let cache = ConversationReactionProjectionCache()
+        func react(_ emoji: String, to target: String) {
+            cache.setRecord(AppMessageRecordFfi(
+                messageIdHex: target + emoji, direction: "sent", groupIdHex: "group", sender: "me", plaintext: emoji,
+                kind: MessageSemantics.kindReaction, tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, target])],
+                recordedAt: 1, receivedAt: 1
+            ), forKey: target + emoji)
+        }
+        func unreact(_ emoji: String, to target: String) {
+            cache.insertRemoval(ReactionRemoval(targetMessageIdHex: target, emoji: emoji, sender: "me"))
+        }
+        func window(_ mine: String...) -> ConversationReactionsFfi {
+            ConversationReactionsFfi(totalCount: UInt64(mine.count), totalKinds: UInt64(mine.count), items: mine.map {
+                ConversationReactionFfi(emoji: $0, count: 1, reactors: ["me"], viewerReacted: true, reactionMessageIdHex: nil)
+            }, omittedKinds: 0)
+        }
+        func shown(_ value: ConversationReactionsFfi, on target: String) -> [String: Int] {
+            let groups = cache.preparedDetails(value, target: target, me: "me").groups
+            return Dictionary(uniqueKeysWithValues: groups.map { ($0.emoji, $0.count) })
+        }
+        react("👍", to: "message"); react("🔥", to: "message"); react("👍", to: "other")
+        unreact("❤️", to: "message"); unreact("👀", to: "message"); unreact("❤️", to: "other")
+
+        // MDK has my 👍 and took my ❤️ back. It still lists my 👀, and has no 🔥 yet.
+        cache.installPrepared(window("👍", "👀"), target: "message", me: "me")
+
+        #expect(shown(window("👍", "👀"), on: "message") == ["👍": 1, "🔥": 1])
+        // I react with ❤️ again on another device, and take 👍 back there.
+        #expect(shown(window("❤️", "👀"), on: "message") == ["❤️": 1, "🔥": 1])
+        #expect(shown(window("❤️"), on: "other") == ["👍": 1])
+    }
+
     @Test func canonicalOrderCanRevisitCalendarDayWithoutDuplicateSectionIDs() {
         let cache = ConversationDaySectionProjectionCache()
         let rows = [TimelineItem.systemEvent(id: "one", event: .groupCreated, timestamp: 1),
@@ -414,10 +448,7 @@ struct PreparedConversationLiveUpdateTests {
             identityLookups += 1
             return "Bob"
         }
-        store.applyTimelinePage(
-            TimelinePageFfi(messages: [plainMarkdown, builtinEmojiMarkdown, fallbackGroupSystem], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(messages: [plainMarkdown, builtinEmojiMarkdown, fallbackGroupSystem], hasMoreBefore: false, hasMoreAfter: false))
         let plainRow = try #require(store.timeline.first { $0.id == "msg:\(plainMarkdown.messageIdHex)" })
         let builtinRow = try #require(store.timeline.first { $0.id == "msg:\(builtinEmojiMarkdown.messageIdHex)" })
         let fallbackRow = try #require(store.timeline.first { $0.id == "msg:\(fallbackGroupSystem.messageIdHex)" })
