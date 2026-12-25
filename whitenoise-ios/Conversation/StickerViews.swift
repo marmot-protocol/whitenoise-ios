@@ -158,7 +158,8 @@ struct StickerImage: View {
             return
         }
         if loaded != nil { loaded = nil }
-        guard loadsAutomatically || explicit else {
+        // A copy that is already here contacts nobody, so it needs no tap.
+        guard loadsAutomatically || explicit || store.isDownloaded(sticker) else {
             if phase != .waitingForTap { phase = .waitingForTap }
             return
         }

@@ -314,6 +314,7 @@ final class AppState {
                 productAccountChanged()
                 releaseIncomingFiles(outside: newValue)
                 relayHealth.clear()
+                stickerAssets.accountDidChange()
             }
         }
     }
@@ -619,6 +620,17 @@ final class AppState {
         calls: .live { [weak self] in
             guard let self else { throw CancellationError() }
             return try self.currentMarmotClient()
+        }
+    )
+    /// The active account's sticker images, shared by every chat.
+    @ObservationIgnored lazy var stickerAssets = StickerAssetStore(
+        scopeProvider: { [weak self] in
+            guard let self, let account = self.activeAccountRef else { return nil }
+            return StickerScope(accountRef: account, runtimeGeneration: self.runtimeGeneration)
+        },
+        fetch: { [weak self] accountRef, ref in
+            guard let self else { throw CancellationError() }
+            return try await self.currentMarmotClient().fetchStickerAsset(accountRef: accountRef, stickerRef: ref)
         }
     )
     /// Visible attachment collections subscribe independently to off-window changes.
