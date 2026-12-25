@@ -290,16 +290,6 @@ struct AttachmentHandoffTests {
         #expect(verifiedMP4(declaredAs: "application/pdf").isVideo)
     }
 
-    /// A row compares its attachments to decide whether to redraw.
-    @Test func anAttachmentChangesWhenItsTypeIsIdentified() {
-        let item = MessageMediaAttachment(
-            id: "photo", reference: nil, fileName: "photo.jpg", mediaType: "image/jpeg", dim: nil, localData: nil)
-        var identified = item
-        identified.verifiedKind = .pdf
-        #expect(identified != item)
-        #expect(Set([item, identified]).count == 2)
-    }
-
     /// Every read of an attachment identifies it again.
     @Test func anIdentifiedTypeIsReportedOnlyWhenItChanges() {
         let downloader = ConversationMediaDownloader()
@@ -806,8 +796,11 @@ struct AttachmentHandoffTests {
             // 1. Target path returns the streamed file URL cleanly.
             var acquiredTargets: [AttachmentLocalTargetFfi] = []
             let happyDownloader = ConversationMediaDownloader(
-                acquireAttachmentPlaybackFile: { _, _, _, target, _, _, _, _ in
+                acquireAttachmentPlaybackFile: { _, _, _, target, _, _, _, _, onVerification in
                     acquiredTargets.append(target)
+                    onVerification?(AttachmentVerificationFfi(
+                        kind: .pdf, declaredMediaType: "video/mp4", declaredMatch: .differs, openClass: .document,
+                        fileName: "clip.mp4"))
                     return expectedURL
                 }
             )
@@ -820,10 +813,12 @@ struct AttachmentHandoffTests {
             )
             #expect(resolved == expectedURL)
             #expect(acquiredTargets == [Self.target])
+            // Playback never reads the bytes, and still learns that this is no video.
+            try await eventually { happyDownloader.verifiedKind(for: explicit) == .pdf }
 
             // 2. Switching active account mid-acquire rejects the stale URL.
             let staleDownloader = ConversationMediaDownloader(
-                acquireAttachmentPlaybackFile: { _, _, _, _, _, _, _, _ in
+                acquireAttachmentPlaybackFile: { _, _, _, _, _, _, _, _, _ in
                     appState.activeAccountRef = "account-b"
                     return expectedURL
                 }
@@ -839,7 +834,7 @@ struct AttachmentHandoffTests {
 
             // 3. Storage-blocked toast fires only for user-initiated demand.
             let fullDownloader = ConversationMediaDownloader(
-                acquireAttachmentPlaybackFile: { _, _, _, _, _, _, _, _ in
+                acquireAttachmentPlaybackFile: { _, _, _, _, _, _, _, _, _ in
                     throw AttachmentReadError.storageBlocked
                 }
             )

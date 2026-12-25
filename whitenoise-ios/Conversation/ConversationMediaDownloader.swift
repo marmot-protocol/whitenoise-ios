@@ -144,7 +144,8 @@ final class ConversationMediaDownloader {
         _ demand: AttachmentDemand,
         _ reference: MediaAttachmentReferenceFfi,
         _ producerGeneration: Int,
-        _ onLocalHit: (@Sendable (UInt64) -> Void)?
+        _ onLocalHit: (@Sendable (UInt64) -> Void)?,
+        _ onVerification: (@Sendable (AttachmentVerificationFfi?) -> Void)?
     ) async throws -> URL
 
     private let inFlight = MediaDownloadInFlightStore<Data>()
@@ -170,6 +171,17 @@ final class ConversationMediaDownloader {
         guard let kind, kind != .unknown, verifiedKindByPlaintextHash[hash] != kind else { return }
         verifiedKindByPlaintextHash[hash] = kind
         onVerifiedKind?(hash, kind)
+    }
+
+    private func verificationRecorder(
+        for reference: MediaAttachmentReferenceFfi
+    ) -> @Sendable (AttachmentVerificationFfi?) -> Void {
+        { [weak self, hash = reference.plaintextSha256.lowercased()] verification in
+            guard let kind = verification?.kind, kind != .unknown else { return }
+            Task { @MainActor [weak self] in
+                self?.recordVerifiedKind(kind, forPlaintextHash: hash)
+            }
+        }
     }
 
     init(
@@ -199,7 +211,7 @@ final class ConversationMediaDownloader {
                 control: control
             )
         },
-        acquireAttachmentPlaybackFile: @escaping AcquireAttachmentPlaybackFile = { client, accountRef, groupIdHex, target, demand, reference, producerGeneration, onLocalHit in
+        acquireAttachmentPlaybackFile: @escaping AcquireAttachmentPlaybackFile = { client, accountRef, groupIdHex, target, demand, reference, producerGeneration, onLocalHit, onVerification in
             try await client.acquireAttachmentPlaybackFile(
                 accountRef: accountRef,
                 groupID: groupIdHex,
@@ -207,7 +219,8 @@ final class ConversationMediaDownloader {
                 demand: demand,
                 reference: reference,
                 producerGeneration: producerGeneration,
-                onLocalHit: onLocalHit
+                onLocalHit: onLocalHit,
+                onVerification: onVerification
             )
         }
     ) {
@@ -263,6 +276,7 @@ final class ConversationMediaDownloader {
                 let assets = try await client.marmot.attachmentLocalAssets(accountRef: account,
                     groupIdHex: groupIdHex, targets: [target])
                 guard let asset = assets.first, asset.reference != nil else { return nil }
+                self.recordVerifiedKind(asset.verification?.kind, forPlaintextHash: reference.plaintextSha256.lowercased())
                 return Int(exactly: asset.byteCount)
             }
             if let size = try await retainedSize() { return size }
@@ -332,12 +346,7 @@ final class ConversationMediaDownloader {
                         onLocalHit: { [recorder, cacheTicket] milliseconds in
                             recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
                         },
-                        onVerification: { [weak self, hash = reference.plaintextSha256.lowercased()] verification in
-                            guard let kind = verification?.kind, kind != .unknown else { return }
-                            Task { @MainActor [weak self] in
-                                self?.recordVerifiedKind(kind, forPlaintextHash: hash)
-                            }
-                        }
+                        onVerification: self.verificationRecorder(for: reference)
                     )
                     try Task.checkCancellation()
                     guard !self.isStopped, appState.activeAccountRef == account, appState.client === client else {
@@ -473,7 +482,8 @@ final class ConversationMediaDownloader {
                         producerEpoch,
                         { [recorder, cacheTicket] milliseconds in
                             recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
-                        }
+                        },
+                        self.verificationRecorder(for: reference)
                     )
                     try Task.checkCancellation()
                     guard !self.isStopped,
@@ -634,6 +644,9 @@ final class ConversationMediaDownloader {
             guard !Task.isCancelled, !control.isCancelled(), isCurrent() else {
                 lease.release()
                 throw CancellationError()
+            }
+            if let reference = media.reference {
+                recordVerifiedKind(lease.verification?.kind, forPlaintextHash: reference.plaintextSha256.lowercased())
             }
             return lease
         } catch {
