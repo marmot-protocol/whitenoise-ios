@@ -80,11 +80,6 @@ struct TimelineBottomTests {
         ))
     }
 
-    @Test func ownSendRepinsTheViewportWhateverItWasBefore() {
-        #expect(!TimelineBottom.movedAwayFromBottomAfterOwnSend(previous: true))
-        #expect(!TimelineBottom.movedAwayFromBottomAfterOwnSend(previous: false))
-    }
-
     @Test func ownSendBottomScrollIsTreatedAsUserInitiated() {
         #expect(TimelineBottomScrollReason.send.isUserInitiated)
         // Same exemption `.buttonTap` gets: an explicit send must not be

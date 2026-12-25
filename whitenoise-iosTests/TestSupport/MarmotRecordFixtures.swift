@@ -104,6 +104,11 @@ func message(
     )
 }
 
+/// A timeline row for tests that only look at ids and times.
+func timelineRow(_ id: String, at timestamp: UInt64) -> TimelineItem {
+    .message(message(id: id, recordedAt: timestamp))
+}
+
 func hex(_ byte: String) -> String {
     String(repeating: byte, count: 32)
 }

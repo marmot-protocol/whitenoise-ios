@@ -95,7 +95,6 @@ struct ConversationTimelineProjectionTests {
             forKey: reactionId
         )
         _ = store.deletedProjections.rebuild()
-        _ = store.recomputeReactions()
     }
 
     private func unpublishedRetrySummary() -> SendSummaryFfi {
@@ -1227,6 +1226,28 @@ struct ConversationTimelineProjectionTests {
         viewModel.timelineStore.resetOptimisticState()
         #expect(!viewModel.isDeleted(message.messageIdHex))
         #expect(viewModel.reactions(for: message.messageIdHex).isEmpty)
+    }
+
+    @Test func resetOptimisticStateClearsTransientMessageRows() {
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: ""))
+        let pending = AppMessageRecordFfi(
+            messageIdHex: "",
+            direction: "sent",
+            groupIdHex: viewModel.group.groupIdHex,
+            sender: hex("11"),
+            plaintext: "pending",
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 1,
+            receivedAt: 1
+        )
+
+        viewModel.applyPendingOutgoingMessage(tempId: "pending", record: pending)
+        #expect(!viewModel.timeline.isEmpty)
+
+        viewModel.timelineStore.resetOptimisticState()
+
+        #expect(viewModel.timeline.isEmpty)
     }
 
     @Test func changingTimeZoneRegroupsTheSameMessagesAroundMidnight() throws {

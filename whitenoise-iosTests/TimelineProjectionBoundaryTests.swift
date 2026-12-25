@@ -78,7 +78,7 @@ struct TimelineProjectionBoundaryTests {
         // Once Marmot's row projection has been mirrored, even an empty projection
         // is truth. Do not re-derive media from tags and reintroduce source-epoch
         // or drop-bad disagreement in Swift.
-        cache.setReferences([], forMessageId: record.messageIdHex)
+        cache.setOutcomes([], forMessageId: record.messageIdHex)
         #expect(cache.build(for: record, ownerId: "msg:\(record.messageIdHex)").isEmpty)
     }
 

@@ -1,13 +1,6 @@
 import SwiftUI
 
 enum ConversationDateHeader {
-    static func dayStart(
-        timestamp: UInt64,
-        calendar: Calendar = .autoupdatingCurrent
-    ) -> Date {
-        calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(timestamp)))
-    }
-
     static func label(
         timestamp: UInt64,
         now: Date = Date(),

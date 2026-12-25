@@ -1,27 +1,17 @@
 import Foundation
 import MarmotKit
 
-/// Per-target reaction tally cache for the conversation timeline. Owns the three
-/// reaction inputs and the aggregated output:
-///
-/// - `summariesByTarget` — the authoritative server reaction summary mirrored
-///   from each timeline row at ingest.
-/// - `optimisticRecords` — synthesized kind-7 reaction events for the local
-///   "react" optimistic overlay, keyed by their own temporary id.
-/// - `optimisticRemovals` — `ReactionRemoval` placeholders suppressing `me` from
-///   a target+emoji tally until an "un-react" lands server-side (#349).
-/// - `detailsByTarget` — sender-level reactions per target message, from which
-///   the bubble tallies and reaction-details sheet are both derived.
-///
-/// `recompute` folds the mirrored summary plus local optimistic diffs (and the
-/// timeline's `deletedMessageIds` / local account id, both passed in) into UI
-/// tallies. It does not rescan loaded timeline rows to rebuild server truth; the
-/// only `MessageSemantics` classification here is for optimistic records created
-/// by the local toggle path. Sibling to
-/// `ConversationMarkdownProjectionCache` / `ConversationMediaProjectionCache` —
-/// another row-display projection peeled out of the view model ahead of the core
-/// message mirror. The optimistic toggle's FFI + rollback orchestration stays in
-/// the view model; only the state and the aggregation live here.
+/// A local "un-react" that hides `sender` from an emoji's tally until the
+/// window agrees (#349).
+nonisolated struct ReactionRemoval: Hashable {
+    let targetMessageIdHex: String
+    let emoji: String
+    let sender: String
+}
+
+/// The reactions shown on each message: MDK's preview from the conversation
+/// window, with this account's own changes laid over it until a window agrees.
+/// A local "react" is a made-up kind-7 event, keyed by its own temporary id.
 @MainActor
 final class ConversationReactionProjectionCache {
     typealias PreparedDetailsBuilder = @MainActor (
@@ -41,10 +31,8 @@ final class ConversationReactionProjectionCache {
 
     private static let emptyDetails = ConversationViewModel.ReactionDetails(groups: [])
 
-    private var summariesByTarget: [String: TimelineReactionSummaryFfi] = [:]
     private var optimisticRecords: [String: AppMessageRecordFfi] = [:]
     private var optimisticRemovals: Set<ReactionRemoval> = []
-    private var detailsByTarget: [String: ConversationViewModel.ReactionDetails] = [:]
     private var preparedCache: [String: PreparedCacheEntry] = [:]
     private let preparedDetailsBuilder: PreparedDetailsBuilder
 
@@ -54,40 +42,7 @@ final class ConversationReactionProjectionCache {
         self.preparedDetailsBuilder = preparedDetailsBuilder
     }
 
-    // MARK: Read
-
-    func tallies(forMessageId messageIdHex: String) -> [ConversationViewModel.ReactionTally] {
-        detailsByTarget[messageIdHex]?.tallies ?? []
-    }
-
-    func details(forMessageId messageIdHex: String) -> ConversationViewModel.ReactionDetails {
-        detailsByTarget[messageIdHex] ?? Self.emptyDetails
-    }
-
-    // MARK: Server summary (ingest write-path)
-
-    func setSummary(_ summary: TimelineReactionSummaryFfi, forMessageId messageIdHex: String) {
-        if summary.byEmoji.isEmpty && summary.userReactions.isEmpty {
-            summariesByTarget.removeValue(forKey: messageIdHex)
-        } else {
-            summariesByTarget[messageIdHex] = summary
-        }
-    }
-
-    func removeSummary(forMessageId messageIdHex: String) {
-        summariesByTarget[messageIdHex] = nil
-        preparedCache[messageIdHex] = nil
-    }
-
-    func reconcileAfterAuthoritativeRead(_ reactions: [TimelineUserReactionFfi], target: String, me: String) {
-        summariesByTarget[target] = ConversationReactionPolicy.summary(from: reactions)
-        optimisticRemovals = ConversationReactionPolicy.removalsAfterAuthoritativeRead(
-            optimisticRemovals,
-            target: target,
-            me: me
-        )
-        preparedCache[target] = nil
-    }
+    // MARK: Window preview
 
     func installPrepared(_ value: ConversationReactionsFfi, target: String, me: String) {
         let mine = Set(value.items.filter(\.viewerReacted).map(\.emoji))
@@ -236,71 +191,5 @@ final class ConversationReactionProjectionCache {
             preparedCache[target] = nil
         }
         return removed
-    }
-
-    // MARK: Aggregation
-
-    /// All aggregated tallies, keyed by target.
-    var allTallies: [String: [ConversationViewModel.ReactionTally]] {
-        detailsByTarget.mapValues(\.tallies)
-    }
-
-    /// Rebuild every per-target tally. Reserved for full projection refreshes or
-    /// delete-state changes; live deltas should prefer `recompute(targets:…)` so
-    /// they don't rescan unrelated targets (#380).
-    @discardableResult
-    func recompute(deletedMessageIds: Set<String>, me: String) -> Bool {
-        var targets = Set(summariesByTarget.keys)
-        targets.formUnion(optimisticRemovals.map(\.targetMessageIdHex))
-        for record in optimisticRecords.values {
-            guard case .reaction(let target) = MessageSemantics.classify(record) else { continue }
-            targets.insert(target)
-        }
-
-        var result: [String: ConversationViewModel.ReactionDetails] = [:]
-        for target in targets where !target.isEmpty {
-            let details = ConversationViewModel.reactionDetails(
-                for: target,
-                summary: summariesByTarget[target],
-                optimisticRemovals: optimisticRemovals,
-                optimisticRecords: optimisticRecords,
-                deletedMessageIds: deletedMessageIds,
-                me: me
-            )
-            if !details.groups.isEmpty {
-                result[target] = details
-            }
-        }
-        guard detailsByTarget != result else { return false }
-        detailsByTarget = result
-        return true
-    }
-
-    /// Recompute only the supplied targets — used for live single-row projection
-    /// updates and local optimistic toggles (#380).
-    @discardableResult
-    func recompute(targets: Set<String>, deletedMessageIds: Set<String>, me: String) -> Bool {
-        guard !targets.isEmpty else { return false }
-        if summariesByTarget.isEmpty, detailsByTarget.isEmpty,
-           optimisticRecords.isEmpty, optimisticRemovals.isEmpty { return false }
-        var next = detailsByTarget
-        for target in targets where !target.isEmpty {
-            let details = ConversationViewModel.reactionDetails(
-                for: target,
-                summary: summariesByTarget[target],
-                optimisticRemovals: optimisticRemovals,
-                optimisticRecords: optimisticRecords,
-                deletedMessageIds: deletedMessageIds,
-                me: me
-            )
-            if details.groups.isEmpty {
-                next[target] = nil
-            } else {
-                next[target] = details
-            }
-        }
-        guard detailsByTarget != next else { return false }
-        detailsByTarget = next
-        return true
     }
 }

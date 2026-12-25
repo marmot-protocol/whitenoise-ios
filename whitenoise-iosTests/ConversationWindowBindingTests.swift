@@ -611,6 +611,21 @@ struct ConversationWindowBindingTests {
                         && model.projectedReactionDetails(for: id)?.groups.isEmpty == true
                 }
                 await model.prepareForLocalGroupRemoval()
+
+                // This window is behind: it lists a reaction MDK no longer has.
+                let behind = ConversationViewModel(appState: state, group: model.group)
+                @MainActor func show(_ reactions: [TimelineReactionEmojiFfi]) {
+                    behind.show(TimelinePageFfi(messages: [timelineRecord(
+                        messageIdHex: id, groupIdHex: created.groupIdHex, timelineAt: 1,
+                        reactions: TimelineReactionSummaryFfi(byEmoji: reactions, userReactions: []))],
+                        hasMoreBefore: false, hasMoreAfter: false))
+                }
+                show([TimelineReactionEmojiFfi(emoji: "👍", count: 1, senders: [account.accountIdHex])])
+                await behind.toggleReaction("👍", on: message)
+                #expect(behind.reactions(for: id).isEmpty)
+                #expect(state.activeToast == nil)
+                show([])
+                #expect(!behind.timelineStore.reactionProjections.hasOptimistic)
             } catch {
                 await model.prepareForLocalGroupRemoval()
                 throw error

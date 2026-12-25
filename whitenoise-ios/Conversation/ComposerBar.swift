@@ -1,40 +1,6 @@
 import SwiftUI
 
 nonisolated enum ComposerInputChrome {
-    enum FillBase: Equatable {
-        case systemBackground
-        case black
-
-        var color: Color {
-            switch self {
-            case .systemBackground:
-                Color(.systemBackground)
-            case .black:
-                Color.black
-            }
-        }
-    }
-
-    struct OverlayFill: Equatable {
-        let base: FillBase
-        let opacity: Double
-
-        var color: Color {
-            base.color.opacity(opacity)
-        }
-    }
-
-    static func overlayFill(for colorScheme: ColorScheme) -> OverlayFill {
-        switch colorScheme {
-        case .light:
-            OverlayFill(base: .systemBackground, opacity: 0.88)
-        case .dark:
-            OverlayFill(base: .black, opacity: 0.26)
-        @unknown default:
-            OverlayFill(base: .systemBackground, opacity: 0.88)
-        }
-    }
-
     static let controlSize: CGFloat = 44
     static let rowSpacing: CGFloat = 8
     static let inputSpacing: CGFloat = 4

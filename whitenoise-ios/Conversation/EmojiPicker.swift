@@ -199,7 +199,6 @@ struct EmojiPickerSheet: View {
 
     var body: some View {
         EmojiPickerContent(
-            showsSearchField: true,
             customEmoji: allCustomEmoji,
             onConfigure: quickReactions != nil && onQuickReactionsSave != nil
                 ? { isConfiguringReactions = true }
@@ -314,7 +313,7 @@ private struct QuickReactionEditorView: View {
                 set: { if !$0 { editingIndex = nil } }
             )
         ) {
-            EmojiPickerContent(showsSearchField: true) { emoji in
+            EmojiPickerContent { emoji in
                 guard let editingIndex, draft.indices.contains(editingIndex) else { return }
                 draft = QuickReactionChoices.replacing(draft, at: editingIndex, with: emoji)
                 self.editingIndex = nil
@@ -329,11 +328,9 @@ private struct EmojiPickerContent: View {
     private static let standardColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 8)
     private static let accessibilityColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 6)
 
-    let showsSearchField: Bool
     var customEmoji: [CustomEmojiSendable] = []
     var onConfigure: (() -> Void)?
     var onBrowseEmojiSets: (() -> Void)?
-    var onDeleteBackward: (() -> Void)?
     let onPick: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -343,38 +340,32 @@ private struct EmojiPickerContent: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                if showsSearchField {
-                    HStack(spacing: 4) {
-                        searchField
-                        if let onBrowseEmojiSets {
-                            Button(action: onBrowseEmojiSets) {
-                                Image(systemName: "square.grid.3x3.square")
-                                    .frame(width: 44, height: 44)
-                                    .compatibleInputCircleChrome()
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(L10n.string("Emoji Sets"))
+                HStack(spacing: 4) {
+                    searchField
+                    if let onBrowseEmojiSets {
+                        Button(action: onBrowseEmojiSets) {
+                            Image(systemName: "square.grid.3x3.square")
+                                .frame(width: 44, height: 44)
+                                .compatibleInputCircleChrome()
                         }
-                        if let onConfigure {
-                            Button(action: onConfigure) {
-                                Image(systemName: "gearshape")
-                                    .frame(width: 44, height: 44)
-                                    .compatibleInputCircleChrome()
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Customize reactions")
-                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.string("Emoji Sets"))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.top, 8)
+                    if let onConfigure {
+                        Button(action: onConfigure) {
+                            Image(systemName: "gearshape")
+                                .frame(width: 44, height: 44)
+                                .compatibleInputCircleChrome()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Customize reactions")
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
                 emojiGrid
                 Divider()
-                EmojiCategoryRail(
-                    hasCustomEmoji: !customEmoji.isEmpty,
-                    proxy: proxy,
-                    onDeleteBackward: onDeleteBackward
-                )
+                EmojiCategoryRail(hasCustomEmoji: !customEmoji.isEmpty, proxy: proxy)
             }
         }
         .task { await catalog.load() }
@@ -495,45 +486,30 @@ private struct EmojiPickerContent: View {
 private struct EmojiCategoryRail: View {
     let hasCustomEmoji: Bool
     let proxy: ScrollViewProxy
-    let onDeleteBackward: (() -> Void)?
 
     @State private var selectedCategory = 0
 
     var body: some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    if hasCustomEmoji {
-                        railButton(systemImage: "face.smiling.inverse", selected: false) {
-                            withAnimation(.smooth) { proxy.scrollTo("custom", anchor: .top) }
-                        }
-                        .accessibilityLabel(L10n.string("Custom emoji"))
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                if hasCustomEmoji {
+                    railButton(systemImage: "face.smiling.inverse", selected: false) {
+                        withAnimation(.smooth) { proxy.scrollTo("custom", anchor: .top) }
                     }
-                    railButton(systemImage: "clock.fill", selected: false) {
-                        withAnimation(.smooth) { proxy.scrollTo("recent", anchor: .top) }
-                    }
-                    ForEach(EmojiCategory.all) { category in
-                        railButton(systemImage: category.systemImage, selected: selectedCategory == category.id) {
-                            selectedCategory = category.id
-                            withAnimation(.smooth) { proxy.scrollTo("category-\(category.id)", anchor: .top) }
-                        }
-                        .accessibilityLabel(Text(category.title))
-                    }
+                    .accessibilityLabel(L10n.string("Custom emoji"))
                 }
-                .padding(4)
-            }
-            if let onDeleteBackward {
-                Divider()
-                    .frame(height: 30)
-                Button(action: onDeleteBackward) {
-                    Image(systemName: "delete.left.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 46, height: 46)
+                railButton(systemImage: "clock.fill", selected: false) {
+                    withAnimation(.smooth) { proxy.scrollTo("recent", anchor: .top) }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.string("Delete"))
+                ForEach(EmojiCategory.all) { category in
+                    railButton(systemImage: category.systemImage, selected: selectedCategory == category.id) {
+                        selectedCategory = category.id
+                        withAnimation(.smooth) { proxy.scrollTo("category-\(category.id)", anchor: .top) }
+                    }
+                    .accessibilityLabel(Text(category.title))
+                }
             }
+            .padding(4)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

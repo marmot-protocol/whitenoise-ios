@@ -78,9 +78,8 @@ nonisolated struct ExpandedMessageBodies: Equatable {
     }
 }
 
-/// Owns the live state of a single conversation: the merged timeline of
-/// message bubbles + system events, aggregated reactions, the group roster,
-/// the in-progress reply, and the send pipeline.
+/// Owns the live state of a single conversation: its timeline, reactions, the
+/// group roster, the in-progress reply, and the send pipeline.
 @Observable
 @MainActor
 final class ConversationViewModel {
@@ -215,9 +214,6 @@ final class ConversationViewModel {
     var hasMoreBefore: Bool { timelineStore.hasMoreBefore }
     var hasMoreAfter: Bool { timelineStore.hasMoreAfter }
     var isLoading: Bool { timelineStore.isLoading }
-    var canLoadOlderTimelinePage: Bool {
-        hasMoreBefore && !isLoadingOlder && windowSubscription != nil
-    }
 
     let recovery = GroupRecoveryModel()
 
@@ -263,7 +259,6 @@ final class ConversationViewModel {
 
     private static let liveSubscriptionInitialRetryDelayNanoseconds: UInt64 = 500_000_000
     private static let liveSubscriptionMaximumRetryDelayNanoseconds: UInt64 = 8_000_000_000
-    nonisolated static let maxSystemTimelineItems = 64
 
     private var hasComposerLoadingGraceExpired = false
     @ObservationIgnored var openingMessageId: String?
@@ -474,11 +469,6 @@ final class ConversationViewModel {
     private static let loadLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "dev.ipf.whitenoise",
         category: "conversation-load"
-    )
-
-    private static let readStateLog = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "dev.ipf.whitenoise",
-        category: "read-state"
     )
 
     private func logLoadDuration(_ label: String, since start: ContinuousClock.Instant) {
@@ -1021,23 +1011,13 @@ final class ConversationViewModel {
     // Timeline projection accessors — forwarded to `timelineStore`.
     func reactions(for messageIdHex: String) -> [ReactionTally] {
         _ = timelineStore.timelineProjectionGeneration
-        if let reactions = windowReactions[messageIdHex] {
-            return timelineStore.reactionProjections.preparedTallies(reactions, target: messageIdHex, me: myAccountId ?? "")
-        }
-        return timelineStore.reactions(for: messageIdHex)
+        guard let reactions = windowReactions[messageIdHex] else { return [] }
+        return timelineStore.reactionProjections.preparedTallies(reactions, target: messageIdHex, me: myAccountId ?? "")
     }
 
     func windowDisplayName(for accountId: String) -> String {
         guard windowHeader != nil else { return appState?.displayName(forAccountIdHex: accountId) ?? L10n.string("Unknown user") }
         return IdentityPresentation.resolve(accountIdHex: accountId, knownName: windowIdentities[accountId]?.displayName).text
-    }
-
-    func reactionDetails(for messageIdHex: String) -> ReactionDetails {
-        _ = timelineStore.timelineProjectionGeneration
-        if let value = windowReactions[messageIdHex] {
-            return timelineStore.reactionProjections.preparedDetails(value, target: messageIdHex, me: myAccountId ?? "")
-        }
-        return timelineStore.reactionDetails(for: messageIdHex)
     }
 
     /// The window's bounded reaction preview for a message, with local
@@ -1097,9 +1077,6 @@ final class ConversationViewModel {
     func historyImportBoundary(before item: TimelineItem) -> HistoryImportOrigin? {
         timelineStore.historyImportBoundary(before: item)
     }
-
-    /// All aggregated reaction tallies (full dict). Used by reaction tests.
-    var reactions: [String: [ReactionTally]] { timelineStore.reactions }
 
     func markdownDisplayBlocks(for item: TimelineItem) -> [MarkdownDisplayBlock]? {
         timelineStore.markdownDisplayBlocks(for: item)
@@ -3525,29 +3502,6 @@ final class ConversationViewModel {
         return messageId
     }
 
-    /// Pure per-target reaction tally: folds the server summary, optimistic
-    /// un-react removals, and local optimistic reaction records (dropping
-    /// tombstoned un-reacts) into the sorted tally for one message (#380). Lives
-    /// here so `ConversationReactionProjectionCache` (full + incremental) and the
-    /// tests share one implementation.
-    nonisolated static func reactionTallies(
-        for target: String,
-        summary: TimelineReactionSummaryFfi?,
-        optimisticRemovals: Set<ReactionRemoval>,
-        optimisticRecords: [String: AppMessageRecordFfi],
-        deletedMessageIds: Set<String>,
-        me: String
-    ) -> [ReactionTally] {
-        reactionDetails(
-            for: target,
-            summary: summary,
-            optimisticRemovals: optimisticRemovals,
-            optimisticRecords: optimisticRecords,
-            deletedMessageIds: deletedMessageIds,
-            me: me
-        ).tallies
-    }
-
     /// Marmot's un-react command removes every active reaction from this
     /// account on the target message, regardless of which emoji was tapped.
     nonisolated static func reactionRemovalsForUnreact(
@@ -3564,71 +3518,6 @@ final class ConversationViewModel {
                 sender: sender
             )
         })
-    }
-
-    /// The earliest active kind-7 with `emoji`, matching what the conversation
-    /// window reports as `reactionMessageIdHex`.
-    nonisolated static func earliestReactionMessageId(emoji: String, in summary: TimelineReactionSummaryFfi) -> String? {
-        summary.userReactions
-            .filter { $0.emoji == emoji && !$0.reactionMessageIdHex.isEmpty }
-            .min { ($0.reactedAt, $0.reactionMessageIdHex) < ($1.reactedAt, $1.reactionMessageIdHex) }?
-            .reactionMessageIdHex
-    }
-
-    /// Sender-level counterpart to `reactionTallies`. This is the canonical
-    /// fold of Marmot's authenticated summary and the local optimistic overlay.
-    nonisolated static func reactionDetails(
-        for target: String,
-        summary: TimelineReactionSummaryFfi?,
-        optimisticRemovals: Set<ReactionRemoval>,
-        optimisticRecords: [String: AppMessageRecordFfi],
-        deletedMessageIds: Set<String>,
-        me: String
-    ) -> ReactionDetails {
-        var emojis: [String: Set<String>] = [:]
-
-        if let summary {
-            for reaction in summary.byEmoji where !reaction.emoji.isEmpty {
-                emojis[reaction.emoji] = Set(reaction.senders)
-            }
-        }
-
-        for removal in optimisticRemovals where removal.targetMessageIdHex == target {
-            guard var senders = emojis[removal.emoji] else { continue }
-            senders.remove(removal.sender)
-            emojis[removal.emoji] = senders
-        }
-
-        // Local optimistic reaction records are kind-7 messages: emoji content,
-        // target in the `e` tag. A reaction is dropped when its own event id has
-        // been tombstoned by a delete (the un-react path).
-        for record in optimisticRecords.values {
-            guard case .reaction(let recordTarget) = MessageSemantics.classify(record),
-                  recordTarget == target
-            else { continue }
-            if !record.messageIdHex.isEmpty, deletedMessageIds.contains(record.messageIdHex) {
-                continue
-            }
-            let emoji = record.plaintext
-            guard !emoji.isEmpty else { continue }
-            var senders: Set<String> = emojis[emoji] ?? []
-            senders.insert(record.sender)
-            emojis[emoji] = senders
-        }
-
-        var groups: [ReactionDetails.EmojiGroup] = []
-        for (emoji, senders) in emojis where !senders.isEmpty {
-            groups.append(ReactionDetails.EmojiGroup(
-                emoji: emoji,
-                senders: senders.sorted(),
-                mine: senders.contains(me),
-                reactionMessageIdHex: summary.flatMap { earliestReactionMessageId(emoji: emoji, in: $0) }
-            ))
-        }
-        groups.sort { lhs, rhs in
-            lhs.count == rhs.count ? lhs.emoji < rhs.emoji : lhs.count > rhs.count
-        }
-        return ReactionDetails(groups: groups)
     }
 
     private func applyGroupUpdate(_ record: AppGroupRecordFfi) async {
@@ -3900,30 +3789,6 @@ final class ConversationViewModel {
         leaveRequestPending = pending
     }
 
-    static func retainedSystemTimelineItems(
-        _ current: [TimelineItem],
-        appending item: TimelineItem,
-        limit: Int = maxSystemTimelineItems
-    ) -> [TimelineItem] {
-        let boundedLimit = max(0, limit)
-        guard boundedLimit > 0 else { return [] }
-
-        var next = current
-        if next.last?.kind == item.kind {
-            next[next.count - 1] = TimelineItem(
-                id: next[next.count - 1].id,
-                kind: item.kind,
-                timestamp: item.timestamp
-            )
-        } else {
-            next.append(item)
-        }
-        if next.count > boundedLimit {
-            next.removeFirst(next.count - boundedLimit)
-        }
-        return next
-    }
-
     private func refreshMembers() async {
         guard let appState,
               appState.canUseRuntimeForForegroundWork,
@@ -4084,11 +3949,6 @@ final class ConversationViewModel {
     func sendPreparedComposerText(_ text: String, draftRevision: MessageDraftRevisionFfi? = nil,
         completion: (@MainActor (Bool) async -> Void)? = nil) async {
         await composer.send(text, draftRevision: draftRevision, completion: completion)
-    }
-
-    func sendPreparedMedia(_ attachments: [MediaDraftAttachment], caption: String,
-        draftRevision: MessageDraftRevisionFfi? = nil, completion: (@MainActor (Bool) async -> Void)? = nil) async {
-        await composer.sendMedia(attachments, caption: caption, draftRevision: draftRevision, completion: completion)
     }
 
     /// Parks a composed message in the timeline at the Send tap, before any
@@ -4574,19 +4434,6 @@ final class ConversationViewModel {
         await performReaction(.removeAll, on: message)
     }
 
-    private func reconcileReactions(on messageIdHex: String, accountRef: String, me: String) async {
-        guard let client = try? appState?.currentMarmotClient(),
-              let reactions = try? await client.messageReactions(
-                  accountRef: accountRef, groupIdHex: group.groupIdHex, messageIdHex: messageIdHex
-              ),
-              appState?.activeAccountRef == accountRef
-        else { return }
-        timelineStore.reactionProjections.reconcileAfterAuthoritativeRead(reactions, target: messageIdHex, me: me)
-        if timelineStore.recomputeReactions(for: [messageIdHex]) {
-            timelineStore.noteProjectionChanged()
-        }
-    }
-
     private func performReaction(_ operation: PendingReaction, on message: AppMessageRecordFfi) async {
         guard canSendMessages,
               let appState, let accountRef = appState.activeAccountRef,
@@ -4639,8 +4486,8 @@ final class ConversationViewModel {
         case .add(let emoji):
             // Re-react: clear any pending optimistic un-react for this
             // target+emoji so the new add isn't immediately subtracted by a
-            // stale removal in `timelineStore.recomputeReactions()` (#349). The removal is
-            // tracked so failure can re-insert it.
+            // stale removal (#349). The removal is tracked so failure can
+            // re-insert it.
             let pending = ReactionRemoval(
                 targetMessageIdHex: message.messageIdHex,
                 emoji: emoji,
@@ -4665,9 +4512,7 @@ final class ConversationViewModel {
             timelineStore.reactionProjections.setRecord(synthetic, forKey: key)
             addedKey = key
         }
-        if timelineStore.recomputeReactions(for: [message.messageIdHex]) {
-            timelineStore.noteProjectionChanged()
-        }
+        timelineStore.noteProjectionChanged()
         Haptics.tap()
 
         do {
@@ -4690,11 +4535,9 @@ final class ConversationViewModel {
                 }
             }
         } catch {
-            // Nothing to remove: the reaction is already gone, as the optimistic change shows.
-            if operation == .removeAll, case .ReactionNotFound = error as? MarmotKitError {
-                await reconcileReactions(on: message.messageIdHex, accountRef: accountRef, me: me)
-                return
-            }
+            // The reaction is already gone, as the optimistic change shows. The
+            // window is behind and is about to agree.
+            if operation == .removeAll, case .ReactionNotFound = error as? MarmotKitError { return }
             // Revert the optimistic change.
             if let addedKey { timelineStore.reactionProjections.removeRecord(forKey: addedKey) }
             for removal in removals {
@@ -4702,9 +4545,7 @@ final class ConversationViewModel {
             }
             if let clearedRemoval { timelineStore.reactionProjections.insertRemoval(clearedRemoval) }
             timelineStore.reactionProjections.restoreRecords(removedRecords)
-            if timelineStore.recomputeReactions(for: [message.messageIdHex]) {
-                timelineStore.noteProjectionChanged()
-            }
+            timelineStore.noteProjectionChanged()
             if error is CancellationError { return }
             Haptics.error()
             appState.present(UserFacingError.toast(title: L10n.string("Reaction failed"), error: error,
