@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import whitenoise_ios
 
+/// What happens to a finished recording or dictation. `VoiceMessageRecorderLifecycleTests`
+/// and `ComposerDictationTests` cover the hold itself.
 @MainActor
 final class ComposerVoiceInputTests {
     private let composer = ConversationComposerState()
@@ -26,13 +28,17 @@ final class ComposerVoiceInputTests {
                 requestFocus: {}, dismissKeyboard: {}),
             voicePlayback: ConversationVoicePlaybackCoordinator(),
             origin: { self.origin }, replyTargetMessageIdHex: { nil },
-            send: { self.sends.append((self.composer.draft, self.composer.mediaDrafts.count)) },
+            send: {
+                // Send refuses while an attachment is being prepared.
+                #expect(self.composer.preparingAttachmentCount == 0)
+                self.sends.append((self.composer.draft, self.composer.mediaDrafts.count))
+            },
             dismissKeyboard: {})
     }
 
     private var notice: String? { toasts.activeToast?.title }
 
-    /// Records with the composer as it is now, then prepares the recording.
+    /// Finishes a recording that began with the composer as it is now.
     private func record(sendsWhenReady: Bool, meanwhile: () -> Void = {}) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
         try Data("voice".utf8).write(to: url)
@@ -46,7 +52,7 @@ final class ComposerVoiceInputTests {
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
-    @Test func aReleasedRecordingIsSentUnlessTheComposerChanged() async throws {
+    @Test func aRecordingToSendIsSentUnlessTheComposerChanged() async throws {
         try await record(sendsWhenReady: true)
         #expect(sends.map(\.attachments) == [1])
 
@@ -89,6 +95,7 @@ final class ComposerVoiceInputTests {
         #expect(notice == L10n.string("Message not sent yet"))
     }
 
+    @available(iOS 26.0, *)
     @Test func dictationAndRecordingDoNotListenTogether() throws {
         composer.dictationPreferences = ComposerDictationPreferenceStore(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         composer.dictation = ComposerDictationController(engine: DictationEngine { _, _ in
