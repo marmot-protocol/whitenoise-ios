@@ -351,6 +351,30 @@ struct ConversationDraftStoreTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.file.path))
     }
 
+    /// The file also holds the drafts of profiles that haven't been opened since.
+    @Test func anOldDraftFileThatCannotBeReadIsNotDeleted() async throws {
+        let fixture = makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+        let entries = ["account", "other"].map {
+            #"{"key":{"accountRef":"\#($0)","groupIdHex":"group"},"text":"old","mentions":[],"updatedAt":1}"#
+        }
+        let legacyDocument = Data(#"{"version":1,"entries":[\#(entries.joined(separator: ","))]}"#.utf8)
+        try legacyDocument.write(to: fixture.file)
+        func setPermissions(_ permissions: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: fixture.file.path)
+        }
+        let persistence = DraftPersistenceProbe()
+        persistence.beforePersist = { try? setPermissions(0) }
+        let store = ConversationDraftStore(persistence: persistence, legacyFileURL: fixture.file)
+
+        await store.loadIfNeeded(accountRef: "account")
+
+        #expect(persistence.draft(accountRef: "account", groupIdHex: "group")?.content == "old")
+        try setPermissions(0o600)
+        #expect(try Data(contentsOf: fixture.file) == legacyDocument)
+    }
+
     @Test func blankDraftDeletesTheBindingRowWhileReplyOnlyDraftPersists() async {
         let persistence = DraftPersistenceProbe()
         let store = ConversationDraftStore(persistence: persistence)

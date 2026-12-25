@@ -599,6 +599,8 @@ final class AppState {
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
     let avatarManualReveals = AvatarManualRevealStore()
+    /// Profiles whose notifications must not appear any more: unlinked by
+    /// another device, or removed from this one.
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
@@ -1266,12 +1268,6 @@ final class AppState {
             avatarManualReveals.clear(account: removedAccountIdHex)
         }
         LockdownModeStore.shared.clearContacts(forAccount: removedRef, accountIdHex: removedAccountIdHex)
-        if destructive {
-            if let removedAccountIdHex {
-                MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedAccountIdHex)
-            }
-            MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedRef)
-        }
         // Hold the avatar-cache erasure gate across disk cleanup, account
         // refresh, and routing so a still-displayed departing profile cannot
         // repopulate the cleared avatar cache while `refreshAccounts()` awaits.
@@ -1286,20 +1282,13 @@ final class AppState {
         if destructive {
             // A pass still running could write to the media cache after it is cleared.
             await retentionSweeper.cancel()
-            conversationDraftStore.removeDrafts(accountRef: removedRef)
-            await conversationDraftStore.flush()
-            MessageHideStore.clearAll(accountRef: removedRef)
-
-            // Drop the wiped account's private contact nicknames so they don't
-            // outlive the identity on this device. Only on a destructive wipe —
-            // a normal sign-out retains the account (and its local state,
-            // including nicknames) for reactivation.
-            if let removedAccountIdHex {
-                profileStore.clearContactNicknames(ownerAccountIdHex: removedAccountIdHex)
-                // The wiped identity's per-chat mute and notify-mode entries
-                // live in the shared suite for the NSE; they must not outlive
-                // the account either.
-                ChatMuteStore.clearAll(accountIdHex: removedAccountIdHex)
+            // Only on a wipe: a normal sign-out keeps all this for signing back in.
+            if await !clearLocalData(ofRemovedProfile: removedRef, accountIdHex: removedAccountIdHex) {
+                localCleanupFailures.append(WipeFailureItem(
+                    subject: nil,
+                    reason: L10n.string("Some drafts may remain on this device."),
+                    kind: .drafts
+                ))
             }
             let clearedInteractions = await NotificationCommunicationDecorator.deleteAllDonatedInteractions()
             let clearedNotificationAvatars = await Task.detached(priority: .utility) {
@@ -1386,6 +1375,41 @@ final class AppState {
             if destructive, !routesAway { startRetentionSweeps() }
         }
         return localCleanupFailures
+    }
+
+    /// Clears what the app itself keeps on this device for one profile, after
+    /// MDK has removed that profile. Each way of removing one calls this, so a
+    /// new per-profile store is added here and nowhere else. The record of an
+    /// App Review demo stays; Developer Tools clears it. Returns false if some
+    /// drafts may be left.
+    @MainActor
+    @discardableResult
+    func clearLocalData(
+        ofRemovedProfile accountRef: String,
+        accountIdHex: String?,
+        sharedDefaults: UserDefaults? = AppContainerConfig.sharedUserDefaults
+    ) async -> Bool {
+        pendingAccountSetupReadiness.removeValue(forKey: accountRef)
+        pendingNotificationDefaults.clear(accountRef)
+        nativePushRestoreIntents.clear(accountRef)
+        let draftsRemoved = await conversationDraftStore.removeDrafts(accountRef: accountRef)
+        MessageHideStore.clearAll(accountRef: accountRef, defaults: sharedDefaults)
+        StickerDefaultPackLedger(defaults: preferenceDefaults).clear(accountRef: accountRef)
+        var notifiedAs: (ids: Set<String>, refs: Set<String>) = ([], accountRef.isEmpty ? [] : [accountRef])
+        if let accountIdHex, !accountIdHex.isEmpty {
+            ChatMuteStore.clearAll(accountIdHex: accountIdHex, defaults: sharedDefaults)
+            profileStore.clearContactNicknames(ownerAccountIdHex: accountIdHex)
+            PostLinkChatsNoticeDismissal.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
+            MediaAutoDownloadStore.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
+            // The mark also withdraws a notification that is just being
+            // scheduled. Adding the profile again lifts it and cancels a sweep
+            // still running for it, so this one doesn't rely on an earlier one.
+            notifiedAs = ([accountIdHex], recordUnlinkedNotificationSuppression(
+                accountIdHex: accountIdHex, accountRef: accountRef).refs)
+            unlinkedNotificationSweepTasks.removeValue(forKey: accountIdHex)?.cancel()
+        }
+        await notifications.removeNotifications(forAccountIdHexes: notifiedAs.ids, accountRefs: notifiedAs.refs)
+        return draftsRemoved
     }
 
     /// Destructive "Sign Out & Wipe" of the active account. Drives the engine's
@@ -1503,8 +1527,6 @@ final class AppState {
             throw ProfileDataRemainsError()
         }
 
-        nativePushRestoreIntents.clear(wipingRef)
-        pendingNotificationDefaults.clear(wipingRef)
         // MDK removed the account: the ref is invalid now. Do the same local
         // removal (and, for the active profile, routing) the normal sign-out
         // does — regardless of per-stage best-effort failures — then surface a
@@ -1580,15 +1602,13 @@ final class AppState {
             let stored = try await erasingClient.listAccounts()
             for account in stored {
                 _ = try? await erasingClient.marmot.clearPushRegistration(accountRef: account.label)
-                conversationDraftStore.removeDrafts(accountRef: account.label)
+                await conversationDraftStore.removeDrafts(accountRef: account.label)
             }
             await conversationDraftStore.flush(using: erasingClient)
             for account in stored {
                 // Local removal also handles retained signed-out and unfinished profiles.
                 try await erasingClient.marmot.removeAccount(accountRef: account.label)
-                ChatMuteStore.clearAll(accountIdHex: account.accountIdHex)
-                MessageHideStore.clearAll(accountRef: account.label)
-                profileStore.clearContactNicknames(ownerAccountIdHex: account.accountIdHex)
+                await clearLocalData(ofRemovedProfile: account.label, accountIdHex: account.accountIdHex)
             }
             guard try await erasingClient.listAccounts().isEmpty else {
                 throw ForegroundRuntimeMutationError.runtimeUnavailable
@@ -2426,7 +2446,7 @@ final class AppState {
         await notificationCoordinator.cancelNativePushRegistrationTask()
         _ = try? await lease.client.marmot.clearPushRegistration(accountRef: account.label)
         try await lease.client.marmot.removeAccount(accountRef: account.label)
-        pendingAccountSetupReadiness.removeValue(forKey: account.label)
+        await clearLocalData(ofRemovedProfile: account.label, accountIdHex: account.accountIdHex)
     }
 
     func recoverOnboardingSetup(accountID: String) async throws {
@@ -2481,12 +2501,7 @@ final class AppState {
         if pendingAccountSetup?.accountID == account.accountIdHex { pendingAccountSetup = nil }
         onboardingRecoveryAccounts.removeAll { $0.accountIdHex == account.accountIdHex }
         accountSetupSnapshots.removeAll { $0.accountIdHex == account.accountIdHex }
-        pendingAccountSetupReadiness.removeValue(forKey: account.label)
-        conversationDraftStore.removeDrafts(accountRef: account.label)
-        await conversationDraftStore.flush()
-        MessageHideStore.clearAll(accountRef: account.label)
-        ChatMuteStore.clearAll(accountIdHex: account.accountIdHex)
-        profileStore.clearContactNicknames(ownerAccountIdHex: account.accountIdHex)
+        await clearLocalData(ofRemovedProfile: account.label, accountIdHex: account.accountIdHex)
         profileStore.clearForAccountRemoval(accountIdHex: account.accountIdHex)
         // Removal has committed; a later refresh failure must not report it as failed.
         try? await refreshAccounts(refreshUnreadSummaries: false)
@@ -2665,18 +2680,8 @@ final class AppState {
         accountRef: String?
     ) -> Task<Void, Never>? {
         guard !accountIdHex.isEmpty else { return nil }
-        var refs = unlinkedNotificationAccountRefsById[accountIdHex] ?? []
-        if let accountRef, !accountRef.isEmpty {
-            refs.insert(accountRef)
-        }
-        if let knownLabel = accountStore.accounts.first(where: { $0.accountIdHex == accountIdHex })?.label,
-           !knownLabel.isEmpty {
-            refs.insert(knownLabel)
-        }
-        if !refs.isEmpty {
-            unlinkedNotificationAccountRefsById[accountIdHex] = refs
-        }
-        guard unlinkedNotificationAccountIds.insert(accountIdHex).inserted else { return nil }
+        let (inserted, refs) = recordUnlinkedNotificationSuppression(accountIdHex: accountIdHex, accountRef: accountRef)
+        guard inserted else { return nil }
         unlinkedNotificationSweepTasks[accountIdHex]?.cancel()
         let sweepTask = Task { @MainActor [weak self, notifications] in
             await notifications.removeNotifications(
@@ -2689,6 +2694,25 @@ final class AppState {
         }
         unlinkedNotificationSweepTasks[accountIdHex] = sweepTask
         return sweepTask
+    }
+
+    /// Keeps a profile's notifications from appearing until it is activated
+    /// again. Returns whether that is new, and the labels it is known by.
+    private func recordUnlinkedNotificationSuppression(
+        accountIdHex: String, accountRef: String?
+    ) -> (inserted: Bool, refs: Set<String>) {
+        var refs = unlinkedNotificationAccountRefsById[accountIdHex] ?? []
+        if let accountRef, !accountRef.isEmpty {
+            refs.insert(accountRef)
+        }
+        if let knownLabel = accountStore.accounts.first(where: { $0.accountIdHex == accountIdHex })?.label,
+           !knownLabel.isEmpty {
+            refs.insert(knownLabel)
+        }
+        if !refs.isEmpty {
+            unlinkedNotificationAccountRefsById[accountIdHex] = refs
+        }
+        return (unlinkedNotificationAccountIds.insert(accountIdHex).inserted, refs)
     }
 
     private func sweepUnlinkedNotifications(in accounts: [AccountSummaryFfi]) {
