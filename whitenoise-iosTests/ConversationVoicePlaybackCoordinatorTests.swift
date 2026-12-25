@@ -1,10 +1,11 @@
 import Foundation
 import MarmotKit
+import SwiftUI
 import Testing
 @testable import whitenoise_ios
 
 @MainActor
-private final class FakeVoiceNotePlayer: VoiceNoteAudioPlaying {
+final class FakeVoiceNotePlayer: VoiceNoteAudioPlaying {
     var duration: TimeInterval
     var currentTime: TimeInterval = 0
     var isPlaying = false
@@ -161,6 +162,26 @@ struct ConversationVoicePlaybackCoordinatorTests {
         #expect(coordinator.isPlaying(message))
         coordinator.stop(message)
         #expect(coordinator.activeKey == nil && !players[2].isPlaying)
+    }
+
+    @Test func theComposersDraftPlaysInTheCoordinatorUntilItIsRemoved() async throws {
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in FakeVoiceNotePlayer() }, acquireSession: { nil }, releaseSession: { _ in })
+        let attachment = try #require(MediaDraftAttachment(retrying: makeAudioItem(id: "d1")))
+        let host = UIHostingController(rootView: AnyView(
+            ComposerAudioDraftInput(attachment: attachment, onRemove: {})
+                .environment(\.voicePlaybackCoordinator, coordinator)))
+        try await withHostedWindow(host) { window in
+            let play = try #require(accessibilityElement(labeled: L10n.string("Play audio message"), in: host.view as Any))
+            #expect(play.accessibilityActivate())
+            try await eventually { coordinator.isPlaying(.draft("d1")) }
+
+            host.rootView = AnyView(EmptyView())
+            try await eventually {
+                window.layoutIfNeeded()
+                return coordinator.activeKey == nil
+            }
+        }
     }
 
     @Test func naturalCompletionAdvancesOnceToNextAdjacentVoiceNote() async throws {

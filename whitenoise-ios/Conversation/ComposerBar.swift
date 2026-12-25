@@ -1184,7 +1184,7 @@ private struct ComposerDictationInput: View {
     }
 }
 
-private struct ComposerAudioDraftInput: View {
+struct ComposerAudioDraftInput: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.voicePlaybackCoordinator) private var voicePlaybackCoordinator
     let attachment: MediaDraftAttachment

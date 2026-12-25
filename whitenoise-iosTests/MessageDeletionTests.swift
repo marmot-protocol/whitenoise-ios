@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import whitenoise_ios
 @testable import MarmotKit
+import SwiftUI
 
 @MainActor
 struct MessageDeletionTests {
@@ -337,6 +338,83 @@ struct MessageDeletionTests {
         #expect(model.pendingActions.isEmpty)
         #expect(model.entries.first?.message?.deleted == true)
         #expect(model.entries.first?.message?.plaintext == "")
+    }
+
+    @Test func aReviewedVoiceMessageStopsWithItsReportOrTheScreen() async throws {
+        let me = hex("11")
+        let group = groupRecord(id: String(repeating: "ab", count: 16), name: "Moderation", admins: [me])
+        let state = try appState(accountRef: "moderation-\(UUID())", accountIdHex: me)
+        let conversation = ConversationViewModel(appState: state, group: group)
+        var message = timelineRecord(id: hex("55"), groupId: group.groupIdHex, at: 1)
+        message.media = [.accepted(attachmentIndex: 0, reference: MediaAttachmentReferenceFfi(
+            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://example.com/voice.m4a")],
+            ciphertextSha256: hex("aa"), plaintextSha256: hex("bb"), nonceHex: String(repeating: "2", count: 24),
+            fileName: "voice.m4a", mediaType: "audio/mp4", version: .v1, sourceEpoch: 1, dim: nil, thumbhash: nil))]
+        let model = GroupModerationModel(client: ModerationFixture(message: message))
+        let playback = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in FakeVoiceNotePlayer() }, acquireSession: { nil }, releaseSession: { _ in })
+        func key(_ entry: GroupModerationModel.Entry) throws -> VoicePlaybackItemKey {
+            VoicePlaybackItemKey(messageIdHex: message.messageIdHex, attachmentID: try #require(entry.mediaItems.first).id)
+        }
+        func play(_ entry: GroupModerationModel.Entry) async throws {
+            let key = try key(entry)
+            playback.togglePlayback(key: key, item: try #require(entry.mediaItems.first),
+                                    loader: ConversationMediaLoader { _ in Data([1]) })
+            try await eventually { playback.isPlaying(key) }
+        }
+        let host = UIHostingController(rootView: AnyView(GroupModerationView(
+            conversation: conversation, model: model, voicePlayback: playback).environment(state)))
+        try await withHostedWindow(host) { window in
+            @MainActor func stops() async throws {
+                try await eventually {
+                    window.layoutIfNeeded()
+                    return playback.activeKey == nil
+                }
+            }
+            var button: NSObject?
+            try await eventually {
+                window.layoutIfNeeded()
+                button = accessibilityElement(labeled: L10n.string("Play audio message"), in: host.view as Any)
+                return button != nil
+            }
+            // Without a runtime there is nothing to play, but the press arrives.
+            #expect(try #require(button).accessibilityActivate())
+            let first = try key(model.entries[0])
+            try await eventually { playback.didFail(first) }
+
+            // The other report of the same message stays.
+            try await play(model.entries[0])
+            await model.act(on: model.entries[0], deleting: false, conversation: conversation, appState: state)
+            #expect(model.entries.count == 1)
+            try await stops()
+
+            try await play(model.entries[0])
+            host.rootView = AnyView(EmptyView())
+            try await stops()
+        }
+    }
+
+    @Test func theReviewScreenStopsPlaybackWhenTheAccountChanges() async throws {
+        let state = try appState(accountRef: "moderation-\(UUID())", accountIdHex: hex("11"))
+        // Without admin rights the list is empty, so nothing else can stop it.
+        let group = groupRecord(id: String(repeating: "ab", count: 16), name: "Moderation", admins: [])
+        let playback = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in FakeVoiceNotePlayer() }, acquireSession: { nil }, releaseSession: { _ in })
+        let host = UIHostingController(rootView: GroupModerationView(
+            conversation: ConversationViewModel(appState: state, group: group), voicePlayback: playback).environment(state))
+        try await withHostedWindow(host) { window in
+            let key = VoicePlaybackItemKey(messageIdHex: hex("55"), attachmentID: "voice")
+            let item = MessageMediaAttachment(
+                id: "voice", reference: nil, fileName: "voice.m4a", mediaType: "audio/mp4", dim: nil, localData: Data([1]))
+            playback.togglePlayback(key: key, item: item, loader: ConversationMediaLoader { _ in Data([1]) })
+            try await eventually { playback.isPlaying(key) }
+
+            state.activeAccountRef = "other"
+            try await eventually {
+                window.layoutIfNeeded()
+                return playback.activeKey == nil
+            }
+        }
     }
 
     @Test func moderationPanelRejectsNonAdminsAndKeepsFailedActionsReviewable() async throws {
