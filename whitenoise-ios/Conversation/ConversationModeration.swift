@@ -43,8 +43,12 @@ final class ConversationModeration {
 
     private var myAccountId: String? { appState?.activeAccount?.accountIdHex }
 
-    var canReadReports: Bool {
+    private var isOpenedAccountActive: Bool {
         openedAccountRef != nil && appState?.activeAccountRef == openedAccountRef
+    }
+
+    var canReadReports: Bool {
+        isOpenedAccountActive
             && !chat.isDirectMessage()
     }
 
@@ -57,7 +61,7 @@ final class ConversationModeration {
     /// Group members see a group report, so a direct chat has none: it would
     /// go only to the person being reported.
     func canReportToGroup(_ message: AppMessageRecordFfi) -> Bool {
-        openedAccountRef != nil && appState?.activeAccountRef == openedAccountRef
+        isOpenedAccountActive
             && chat.canSendMessages() && !chat.isDirectMessage()
             && canonicalDeleteRecord(for: message) != nil
             && !timelineStore.isDeleted(message.messageIdHex)
@@ -65,7 +69,7 @@ final class ConversationModeration {
 
     func canReportToDeveloper(_ message: AppMessageRecordFfi) -> Bool {
         ModerationReportSender.isAvailable(appState)
-            && openedAccountRef != nil && appState?.activeAccountRef == openedAccountRef
+            && isOpenedAccountActive
             && MessageModerationPolicy.isOtherAuthor(
                 direction: message.direction,
                 sender: message.sender,
@@ -76,7 +80,7 @@ final class ConversationModeration {
 
     /// Blocking needs no report destination; only "Block and Report" does.
     func canBlockAuthor(of message: AppMessageRecordFfi) -> Bool {
-        openedAccountRef != nil && appState?.activeAccountRef == openedAccountRef
+        isOpenedAccountActive
             && MessageModerationPolicy.isOtherAuthor(
                 direction: message.direction,
                 sender: message.sender,
@@ -88,7 +92,7 @@ final class ConversationModeration {
     var canBlockAndReport: Bool { ModerationReportSender.isAvailable(appState) }
 
     var canModerateReports: Bool {
-        openedAccountRef != nil && appState?.activeAccountRef == openedAccountRef
+        isOpenedAccountActive
             && chat.canSendMessages() && chat.isSelfAdmin() && !chat.isDirectMessage()
     }
 
@@ -96,17 +100,14 @@ final class ConversationModeration {
         guard let canonical = canonicalDeleteRecord(for: message) else {
             return .unavailable
         }
-        let hasActiveAccount = appState?.activeAccountRef?.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        ).isEmpty == false
         return MessageDeletePolicy.capability(
             isDirectMessage: chat.isDirectMessage(),
             isMine: MessageOwnership.isMine(
                 direction: canonical.direction, sender: canonical.sender, myAccountId: myAccountId
             ),
             isSelfAdmin: chat.isSelfAdmin(),
-            localDeleteSupported: hasActiveAccount,
-            remoteDeleteSupported: hasActiveAccount && chat.canSendMessages(),
+            localDeleteSupported: isOpenedAccountActive,
+            remoteDeleteSupported: isOpenedAccountActive && chat.canSendMessages(),
             isDeleted: timelineStore.isDeleted(canonical.messageIdHex),
             isHidden: timelineStore.isHidden(canonical.messageIdHex)
         )

@@ -129,9 +129,12 @@ struct MessageDeletionTests {
         #expect(theirsCapability.canDeleteForEveryone)
         #expect(viewModel.moderation.canModerateReports)
         #expect(viewModel.moderation.canReport(theirs))
+        // A batch goes on after the user switched to another profile.
         appState.activeAccountRef = "replacement-account"
         #expect(!viewModel.moderation.canModerateReports)
         #expect(!viewModel.moderation.canReport(theirs))
+        #expect(viewModel.moderation.deleteCapability(for: mine) == .unavailable)
+        #expect(!(await viewModel.moderation.deleteForMe(mine)))
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -712,6 +715,42 @@ struct MessageDeletionTests {
             #expect(!store.isDeleted(message.messageIdHex))
             #expect(store.timeline.count == 1)
             #expect(moderation.deleteCapability(for: message).canDeleteForEveryone)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit, .sharedAvatarCacheAccess)
+    func deletingAMessageRemovesItsDecryptedMediaUnlessItFails() async throws {
+        let accountRef = "delete-media-\(UUID().uuidString)"
+        let me = hex("11")
+        let group = groupRecord(id: hex("aa"), name: "Media test")
+        let bytes = Data("photo in a message".utf8)
+        let hash = await MediaPlaintextHash.digest(bytes)
+        let photo = MediaAttachmentReferenceFfi(
+            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/\(hash)")],
+            ciphertextSha256: hash, plaintextSha256: hash, nonceHex: String(repeating: "2", count: 24),
+            fileName: "photo.jpg", mediaType: "image/jpeg", version: .v2, sourceEpoch: 0, dim: nil, thumbhash: nil)
+        let message = appRecord(id: hex("88"), groupId: group.groupIdHex, sender: me, direction: "sent")
+        var row = timelineRecord(id: message.messageIdHex, groupId: group.groupIdHex, sender: me, at: 1)
+        row.media = [.accepted(attachmentIndex: 0, reference: photo)]
+        defer { MessageHideStore.clearAll(accountRef: accountRef) }
+
+        try await withTestClient { client in
+            let appState = try appState(accountRef: accountRef, accountIdHex: me, client: client)
+            @MainActor func deletes(forEveryone: Bool, succeeding: Bool) async -> Bool {
+                let (_, moderation) = moderatedChat(appState, group, rows: [row]) { _, _, _, _ in
+                    if !succeeding { throw DeleteTestError.failed }
+                    return SendSummaryFfi(published: 1, messageIds: [])
+                }
+                await MessageMediaCache.store(bytes, for: photo)
+                return forEveryone ? await moderation.deleteForEveryone(message) : await moderation.deleteForMe(message)
+            }
+
+            #expect(await !deletes(forEveryone: true, succeeding: false))
+            #expect(await MessageMediaCache.cachedData(for: photo) != nil)
+            #expect(await deletes(forEveryone: true, succeeding: true))
+            #expect(await MessageMediaCache.cachedData(for: photo) == nil)
+            #expect(await deletes(forEveryone: false, succeeding: true))
+            #expect(await MessageMediaCache.cachedData(for: photo) == nil)
         }
     }
 
