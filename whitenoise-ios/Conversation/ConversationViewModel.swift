@@ -294,6 +294,9 @@ final class ConversationViewModel {
     /// Send capability from the last window snapshot that had a live epoch.
     private(set) var lastLiveCanSend: Bool?
     private var windowSubscription: ConversationWindowSubscription?
+    private var hasInstalledActiveWindow = false
+    private var forceLatestOnNextOpen = false
+    var hasActiveWindowSubscription: Bool { windowSubscription != nil && hasInstalledActiveWindow }
     @ObservationIgnored private var windowCursor: ProjectionSequenceCursor?
     @ObservationIgnored private var windowLifetime = UUID()
     private var startRequest = UUID()
@@ -2061,6 +2064,7 @@ final class ConversationViewModel {
         let previous = timelineTask
         let commands = windowCommandTask
         let window = windowSubscription
+        hasInstalledActiveWindow = false
         if windowSubscription != nil { windowSubscription = nil }
         windowCursor = nil
         if pageAdmission.unresolvedRevision != nil { pageAdmission = ConversationPageAdmission() }
@@ -2116,19 +2120,23 @@ final class ConversationViewModel {
                     let client = try appState.currentMarmotClient()
                     openedClient = ObjectIdentifier(client)
                     openTiming = .some(appState.productAnalytics.beginTiming())
+                    self?.hasInstalledActiveWindow = false
+                    let target: String?
+                    var forceLatest = false
                     let window: ConversationWindowSubscription
                     var targetUnavailable = false
                     do {
-                        let target: String?
                         if self?.conversationWindow != nil {
                             if case .history(let anchor) = self?.viewportIntent { target = anchor }
                             else { target = nil }
                         } else { target = self?.openingMessageId }
-                        let mode: ConversationOpenModeFfi = target != nil ? .message : (self?.conversationWindow == nil ? .automatic : .latest)
+                        forceLatest = self?.forceLatestOnNextOpen == true
+                        let mode: ConversationOpenModeFfi = target != nil ? .message : ((self?.conversationWindow == nil && !forceLatest) ? .automatic : .latest)
                         window = try await client.openConversationWindow(accountRef: accountRef, groupIdHex: groupIdHex,
                             mode: mode, messageIdHex: target)
                     } catch MarmotKitError.ConversationWindowMessageNotRetained {
                         targetUnavailable = true
+                        forceLatest = false
                         window = try await client.openConversationWindow(accountRef: accountRef, groupIdHex: groupIdHex, mode: .latest)
                     }
                     guard !Task.isCancelled, self?.windowLifetime == lifetime,
@@ -2136,6 +2144,26 @@ final class ConversationViewModel {
                         await window.cancel()
                         return
                     }
+                    let currentTarget: String?
+                    if self?.conversationWindow != nil {
+                        if case .history(let anchor) = self?.viewportIntent { currentTarget = anchor }
+                        else { currentTarget = nil }
+                    } else {
+                        currentTarget = self?.openingMessageId
+                    }
+                    let currentForceLatest = self?.forceLatestOnNextOpen == true
+                    if targetUnavailable {
+                        if let currentTarget, currentTarget != target {
+                            finishOpen(.cancelled)
+                            await window.cancel()
+                            continue
+                        }
+                    } else if currentTarget != target || (!forceLatest && currentForceLatest) {
+                        finishOpen(.cancelled)
+                        await window.cancel()
+                        continue
+                    }
+                    self?.forceLatestOnNextOpen = false
                     self?.windowSubscription = window
                     self?.pageAdmission = ConversationPageAdmission()
                     if targetUnavailable {
@@ -2144,6 +2172,14 @@ final class ConversationViewModel {
                     }
                     do {
                         let initialSnapshot = await Task.detached(priority: .utility, operation: { window.snapshot() }).value
+                        if !Task.isCancelled, self?.windowLifetime == lifetime,
+                           appState.activeAccountRef == accountRef,
+                           self?.forceLatestOnNextOpen == true {
+                            finishOpen(.cancelled)
+                            self?.windowSubscription = nil
+                            await window.cancel()
+                            continue
+                        }
                         finishOpen(Task.isCancelled ? .cancelled : initialSnapshot == nil ? .unavailable : .success)
                         if let initial = initialSnapshot {
                             guard !Task.isCancelled, self?.windowLifetime == lifetime,
@@ -2153,6 +2189,7 @@ final class ConversationViewModel {
                             }
                             self?.windowCursor = ProjectionSequenceCursor(generation: initial.revision.generation, sequence: initial.revision.sequence)
                             self?.installConversationWindow(initial)
+                            self?.hasInstalledActiveWindow = true
                             if appState.client === client { self?.windowRuntime = .ready(appState.runtimeGeneration) }
                         }
                         while !Task.isCancelled {
@@ -2224,6 +2261,7 @@ final class ConversationViewModel {
             }
         }
         installConversationWindow(snapshot, origin: origin)
+        hasInstalledActiveWindow = true
     }
 
     func installConversationWindow(
@@ -2388,6 +2426,9 @@ final class ConversationViewModel {
         // A redundant `returnToLatest` contends with the same window handle the
         // subscription delivers through, which delays the projection carrying a
         // row we may have just staged. See `ConversationLatestIntent`.
+        if !hasActiveWindowSubscription {
+            forceLatestOnNextOpen = true
+        }
         guard !isFollowingConversationLatest else { return }
         navigationFailure = nil
         viewportIntent = .followingLatest
@@ -2408,12 +2449,22 @@ final class ConversationViewModel {
     }
 
     func jumpToConversationMessage(_ messageId: String) async {
+        forceLatestOnNextOpen = false
         navigationFailure = nil
         viewportIntent = .history(messageId)
         navigationIntentRevision &+= 1
         latestAnchorIntent = nil
         enqueueConversationCommand(.jump(messageId))
         await windowCommandTask?.value
+    }
+
+    func prepareForInPlaceJump(to messageId: String) {
+        forceLatestOnNextOpen = false
+        navigationFailure = nil
+        viewportIntent = .history(messageId)
+        openingMessageId = messageId
+        navigationIntentRevision &+= 1
+        latestAnchorIntent = nil
     }
 
     private func enqueueConversationCommand(_ command: ConversationWindowCommand) {

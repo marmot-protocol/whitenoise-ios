@@ -6,6 +6,23 @@ struct AppProfileLink: Identifiable, Equatable {
     var id: String { npub }
 }
 
+struct ConversationNavigationKey: Equatable, Hashable {
+    let accountRef: String
+    let groupIdHex: String
+}
+
+struct InPlaceChatJump: Equatable {
+    let id = UUID()
+    let accountRef: String
+    let groupIdHex: String
+    let messageIdHex: String?
+    let performance: ConversationOpenPerformance?
+
+    static func == (lhs: InPlaceChatJump, rhs: InPlaceChatJump) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
 @Observable
 final class NavigationState {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
@@ -17,6 +34,10 @@ final class NavigationState {
     private(set) var pendingChatId: String?
     private(set) var pendingChatAccountRef: String?
     private(set) var pendingChatMessageIdHex: String?
+    private(set) var pendingInPlaceJump: InPlaceChatJump?
+    private(set) var mountedConversationTokens: [ConversationNavigationKey: Set<UUID>] = [:]
+    private(set) var conversationOverlayTokens: [ConversationNavigationKey: Set<UUID>] = [:]
+    private(set) var conversationComposerSheetTokens: [ConversationNavigationKey: Set<UUID>] = [:]
     private(set) var visibleChat: VisibleChatRoute?
     /// The route token returned by `beginViewingChat` before any in-place ReInit
     /// successor follow, so `endViewingChat(originalRoute)` still clears `visibleChat`.
@@ -87,6 +108,7 @@ final class NavigationState {
         messageIdHex: String? = nil,
         performance: ConversationOpenPerformance? = nil
     ) -> String? {
+        pendingInPlaceJump = nil
         pendingChatPerformance = performance
         let activatedAccountRef: String?
         if let accountRef, !accountRef.isEmpty {
@@ -109,6 +131,93 @@ final class NavigationState {
         pendingChatId = nil
         pendingChatAccountRef = nil
         pendingChatMessageIdHex = nil
+    }
+
+    @MainActor
+    func requestInPlaceJump(
+        accountRef: String,
+        groupIdHex: String,
+        messageIdHex: String?,
+        performance: ConversationOpenPerformance?
+    ) {
+        let trimmed = messageIdHex?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingInPlaceJump = InPlaceChatJump(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            messageIdHex: trimmed?.isEmpty == false ? trimmed : nil,
+            performance: performance
+        )
+    }
+
+    @MainActor
+    func clearInPlaceJump(id: UUID) {
+        if pendingInPlaceJump?.id == id {
+            pendingInPlaceJump = nil
+        }
+    }
+
+    @MainActor
+    func setMountedConversation(active: Bool, accountRef: String?, groupIdHex: String, token: UUID) {
+        updateTokenSet(&mountedConversationTokens, active: active, accountRef: accountRef, groupIdHex: groupIdHex, token: token)
+    }
+
+    func canConsumeInPlaceJump(accountRef: String?, groupIdHex: String?) -> Bool {
+        hasActiveToken(in: mountedConversationTokens, accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
+    @MainActor
+    func setConversationOverlay(active: Bool, accountRef: String?, groupIdHex: String, token: UUID) {
+        updateTokenSet(&conversationOverlayTokens, active: active, accountRef: accountRef, groupIdHex: groupIdHex, token: token)
+    }
+
+    @MainActor
+    func setConversationComposerSheet(active: Bool, accountRef: String?, groupIdHex: String, token: UUID) {
+        updateTokenSet(&conversationComposerSheetTokens, active: active, accountRef: accountRef, groupIdHex: groupIdHex, token: token)
+    }
+
+    @MainActor
+    func clearConversationNavigationState(accountRef: String?, groupIdHex: String) {
+        guard let accountRef, !accountRef.isEmpty else { return }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        mountedConversationTokens.removeValue(forKey: key)
+        conversationOverlayTokens.removeValue(forKey: key)
+        conversationComposerSheetTokens.removeValue(forKey: key)
+    }
+
+    func hasConversationOverlay(accountRef: String?, groupIdHex: String?) -> Bool {
+        hasActiveToken(in: conversationOverlayTokens, accountRef: accountRef, groupIdHex: groupIdHex)
+            || hasActiveToken(in: conversationComposerSheetTokens, accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
+    private func updateTokenSet(
+        _ storage: inout [ConversationNavigationKey: Set<UUID>],
+        active: Bool,
+        accountRef: String?,
+        groupIdHex: String,
+        token: UUID
+    ) {
+        guard let accountRef, !accountRef.isEmpty else { return }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        if active {
+            storage[key, default: []].insert(token)
+        } else if var tokens = storage[key] {
+            tokens.remove(token)
+            if tokens.isEmpty {
+                storage.removeValue(forKey: key)
+            } else {
+                storage[key] = tokens
+            }
+        }
+    }
+
+    private func hasActiveToken(
+        in storage: [ConversationNavigationKey: Set<UUID>],
+        accountRef: String?,
+        groupIdHex: String?
+    ) -> Bool {
+        guard let accountRef, !accountRef.isEmpty, let groupIdHex else { return false }
+        let key = ConversationNavigationKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        return !(storage[key]?.isEmpty ?? true)
     }
 
     @MainActor

@@ -234,4 +234,65 @@ struct AppStatePendingNavigationTests {
 
         #expect(appState.navigation.pendingChatId == "group-b")
     }
+
+    @Test func overlappingConversationInstancesKeepMountedAndOverlayTokensForIncomingView() {
+        let navigation = NavigationState()
+        let outgoingToken = UUID()
+        let incomingToken = UUID()
+
+        navigation.setMountedConversation(active: true, accountRef: "account-a", groupIdHex: "group-1", token: outgoingToken)
+        navigation.setConversationOverlay(active: true, accountRef: "account-a", groupIdHex: "group-1", token: outgoingToken)
+        navigation.setConversationComposerSheet(active: true, accountRef: "account-a", groupIdHex: "group-1", token: outgoingToken)
+
+        // Incoming instance mounts before outgoing onDisappear runs.
+        navigation.setMountedConversation(active: true, accountRef: "account-a", groupIdHex: "group-1", token: incomingToken)
+        navigation.setConversationOverlay(active: true, accountRef: "account-a", groupIdHex: "group-1", token: incomingToken)
+        navigation.setConversationComposerSheet(active: true, accountRef: "account-a", groupIdHex: "group-1", token: incomingToken)
+
+        // Outgoing onDisappear clears only its own token.
+        navigation.setMountedConversation(active: false, accountRef: "account-a", groupIdHex: "group-1", token: outgoingToken)
+        navigation.setConversationOverlay(active: false, accountRef: "account-a", groupIdHex: "group-1", token: outgoingToken)
+        navigation.setConversationComposerSheet(active: false, accountRef: "account-a", groupIdHex: "group-1", token: outgoingToken)
+
+        #expect(navigation.canConsumeInPlaceJump(accountRef: "account-a", groupIdHex: "group-1"))
+        #expect(navigation.hasConversationOverlay(accountRef: "account-a", groupIdHex: "group-1"))
+
+        // Incoming instance clearing its own tokens removes the registration.
+        navigation.setMountedConversation(active: false, accountRef: "account-a", groupIdHex: "group-1", token: incomingToken)
+        navigation.setConversationOverlay(active: false, accountRef: "account-a", groupIdHex: "group-1", token: incomingToken)
+        navigation.setConversationComposerSheet(active: false, accountRef: "account-a", groupIdHex: "group-1", token: incomingToken)
+
+        #expect(!navigation.canConsumeInPlaceJump(accountRef: "account-a", groupIdHex: "group-1"))
+        #expect(!navigation.hasConversationOverlay(accountRef: "account-a", groupIdHex: "group-1"))
+    }
+
+    @Test func conversationNavigationStateAndInPlaceJumpsAreScopedByAccountAndGroup() {
+        let navigation = NavigationState()
+        let token = UUID()
+
+        navigation.setMountedConversation(active: true, accountRef: "account-a", groupIdHex: "group-1", token: token)
+        navigation.setConversationOverlay(active: true, accountRef: "account-a", groupIdHex: "group-1", token: token)
+        navigation.setMountedConversation(active: true, accountRef: "account-b", groupIdHex: "group-1", token: token)
+
+        #expect(navigation.canConsumeInPlaceJump(accountRef: "account-a", groupIdHex: "group-1"))
+        #expect(navigation.canConsumeInPlaceJump(accountRef: "account-b", groupIdHex: "group-1"))
+        #expect(!navigation.canConsumeInPlaceJump(accountRef: "account-a", groupIdHex: "group-2"))
+        #expect(navigation.hasConversationOverlay(accountRef: "account-a", groupIdHex: "group-1"))
+        #expect(!navigation.hasConversationOverlay(accountRef: "account-b", groupIdHex: "group-1"))
+
+        navigation.requestInPlaceJump(accountRef: "account-a", groupIdHex: "group-1", messageIdHex: "  msg-1  ", performance: nil)
+        #expect(navigation.pendingInPlaceJump?.accountRef == "account-a")
+        #expect(navigation.pendingInPlaceJump?.groupIdHex == "group-1")
+        #expect(navigation.pendingInPlaceJump?.messageIdHex == "msg-1")
+
+        if let jumpId = navigation.pendingInPlaceJump?.id {
+            navigation.clearInPlaceJump(id: jumpId)
+        }
+        #expect(navigation.pendingInPlaceJump == nil)
+
+        navigation.clearConversationNavigationState(accountRef: "account-a", groupIdHex: "group-1")
+        #expect(!navigation.canConsumeInPlaceJump(accountRef: "account-a", groupIdHex: "group-1"))
+        #expect(!navigation.hasConversationOverlay(accountRef: "account-a", groupIdHex: "group-1"))
+        #expect(navigation.canConsumeInPlaceJump(accountRef: "account-b", groupIdHex: "group-1"))
+    }
 }
