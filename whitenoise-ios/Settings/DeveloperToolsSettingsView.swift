@@ -156,6 +156,18 @@ struct DeveloperToolsSettingsView: View {
                             }
                         }
                     }
+
+                    #if DEBUG
+                    NavigationLink {
+                        DebugScreensView()
+                    } label: {
+                        Label {
+                            Text(verbatim: "Debug Screens")
+                        } icon: {
+                            Image(systemName: "rectangle.stack")
+                        }
+                    }
+                    #endif
                 }
 
                 Section {
