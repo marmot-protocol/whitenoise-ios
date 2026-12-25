@@ -90,6 +90,54 @@ struct AccountAttachmentLibraryTests {
         #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .media, searchText: "invoice").isEmpty)
     }
 
+    @Test func receivedRestrictedImageFormatsClassifyAsFilesRatherThanVisualMedia() {
+        let jpeg = makeEntry(
+            groupID: "group-a",
+            messageID: "m-jpeg",
+            slot: 0,
+            fileName: "ok.jpg",
+            mediaType: "image/jpeg",
+            category: .image,
+            timestamp: 400
+        )
+        let heic = makeEntry(
+            groupID: "group-a",
+            messageID: "m-heic",
+            slot: 0,
+            fileName: "IMG_0001.HEIC",
+            mediaType: "image/heic",
+            category: .image,
+            timestamp: 300
+        )
+        let heif = makeEntry(
+            groupID: "group-a",
+            messageID: "m-heif",
+            slot: 0,
+            fileName: "photo.heif",
+            mediaType: "image/heif",
+            category: .image,
+            timestamp: 200
+        )
+        let avif = makeEntry(
+            groupID: "group-a",
+            messageID: "m-avif",
+            slot: 0,
+            fileName: "photo.avif",
+            mediaType: "image/avif",
+            category: .image,
+            timestamp: 100
+        )
+        let items = AccountAttachmentLibraryPresentation.items(from: [jpeg, heic, heif, avif])
+        for item in items where item.messageIdHex != "m-jpeg" {
+            #expect(!item.isVisual)
+            #expect(item.isFile)
+            #expect(item.category == .files)
+            #expect(!item.groupSharedMediaItem.isVisual)
+        }
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .media, searchText: "").map(\.messageIdHex) == ["m-jpeg"])
+        #expect(AccountAttachmentLibraryPresentation.filteredItems(items, category: .files, searchText: "").map(\.messageIdHex) == ["m-heic", "m-heif", "m-avif"])
+    }
+
     @Test func paginatesAcrossMultiplePagesAndRespectsBoundedFilteredHops() async {
         let page0 = [makeEntry(groupID: "g1", messageID: "m1", slot: 0, fileName: "a.jpg", mediaType: "image/jpeg", category: .image, timestamp: 300)]
         let page1 = [makeEntry(groupID: "g1", messageID: "m2", slot: 0, fileName: "b.jpg", mediaType: "image/jpeg", category: .image, timestamp: 200)]

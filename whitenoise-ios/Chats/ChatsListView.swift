@@ -23,7 +23,7 @@ struct ChatsListView: View {
 
     private var canPresentDiagnostics: Bool {
         appState.diagnosticsConsent.canPresent(
-            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showMediaLibrary,
+            chatsVisible: chatsVisible && path.isEmpty && !showSettings && !showRelays && !showMediaLibrary,
             anotherSheetVisible: showNewChat || secondarySheetVisible || showBulkLeaveConfirmation
                 || appState.erasureState.shouldPresentRecovery(
                     runtimeReady: appState.canUseRuntimeForLocalForegroundWork
@@ -49,6 +49,7 @@ struct ChatsListView: View {
     @State private var showNewChat = false
     @State private var showSettings = false
     @State private var showDevices = false
+    @State private var showRelays = false
     @State private var showMediaLibrary = false
     @State private var mediaLibrarySelectedTarget: ChatNavigationTarget?
     /// Regular width: Settings' Share and Connect, shown in the detail column.
@@ -88,6 +89,7 @@ struct ChatsListView: View {
     /// An admin's step-down before leaving is a group change MDK can refuse.
     @State private var leaveAdvisoryPrompter = GroupChangeAdvisoryPrompter()
     @State private var bulkDeleteInProgress = false
+    @State private var bulkArchiveInProgress = false
     @State private var bulkLeave = ChatListBulkLeaveState()
     @State private var showBulkLeaveConfirmation = false
     @State private var bulkLeaveRequest: BulkLeaveRequest?
@@ -252,6 +254,9 @@ struct ChatsListView: View {
                         .navigationDestination(isPresented: $showDevices) {
                             LinkedDevicesView()
                         }
+                        .navigationDestination(isPresented: $showRelays) {
+                            RelaysView()
+                        }
                         .navigationDestination(isPresented: $showMediaLibrary) {
                             AccountMediaLibraryView(
                                 chatsViewModel: viewModel,
@@ -273,6 +278,7 @@ struct ChatsListView: View {
             endSelectionMode()
             // A conversation from the previous account must not stay in the detail column.
             path = ChatSplitSelection.pathAfterAccountChange(path, from: oldAccount, to: newAccount)
+            showRelays = false
             mediaLibrarySelectedTarget = nil
             readerPlaceBox.current = nil
         }
@@ -290,11 +296,17 @@ struct ChatsListView: View {
             // Closing Settings returns the selected chat to the detail column.
             if !isOpen {
                 showDevices = false
+                showRelays = false
                 showShareInDetail = false
                 reconcilePendingChatNavigation(unwindCommitted: true)
             }
         }
         .onChange(of: showDevices) { _, isOpen in
+            if !isOpen {
+                reconcilePendingChatNavigation(unwindCommitted: true)
+            }
+        }
+        .onChange(of: showRelays) { _, isOpen in
             if !isOpen {
                 reconcilePendingChatNavigation(unwindCommitted: true)
             }
@@ -484,7 +496,15 @@ struct ChatsListView: View {
                     hasVisibleChats: !visibleRows.isEmpty,
                     onOpenDevices: {
                         showMediaLibrary = false
+                        showRelays = false
                         showDevices = true
+                    },
+                    onOpenRelays: {
+                        showMediaLibrary = false
+                        showDevices = false
+                        showShareInDetail = false
+                        settingsDetailResetGeneration += 1
+                        showRelays = true
                     },
                     onShowChatSyncInfo: { showChatSyncInfo = true }
                 )
@@ -492,6 +512,7 @@ struct ChatsListView: View {
             .task(id: "\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntime)") {
                 await appState.historyNotices.refresh(using: appState)
                 await appState.peerPqKeyAlerts.refresh(using: appState)
+                await appState.relayHealth.refresh(using: appState)
             }
             .animation(.smooth(duration: 0.2), value: appState.isConnectivityCatchUpInProgress)
             .background { keyboardShortcutButtons(rows: visibleRows) }
@@ -686,7 +707,7 @@ struct ChatsListView: View {
             accountRef: path.last?.accountRef,
             groupIdHex: path.last?.groupIdHex
         )
-        let hasNonConversationNavigation = showSettings || showDevices || showMediaLibrary
+        let hasNonConversationNavigation = showSettings || showDevices || showRelays || showMediaLibrary
         let hadNonEmptyStack = !path.isEmpty || hasNonConversationNavigation || hasConversationOverlay
         let hasOnlyConversationsInStack = !path.isEmpty
             && pathMatchesActiveAccount
@@ -707,6 +728,7 @@ struct ChatsListView: View {
         showAddProfile = false
         showSettings = false
         showDevices = false
+        showRelays = false
         showMediaLibrary = false
         showChatSyncInfo = false
         exitSearch()
@@ -719,7 +741,7 @@ struct ChatsListView: View {
                 || secondarySheetVisible
                 || appState.navigation.incomingFileShare != nil,
             hasDiagnosticsPrompt: showDiagnosticsPrompt,
-            hasUnwindingNavigation: showSettings || showDevices || showMediaLibrary
+            hasUnwindingNavigation: showSettings || showDevices || showRelays || showMediaLibrary
         )
 
         let action = pendingChatCoordinator.begin(
@@ -757,7 +779,7 @@ struct ChatsListView: View {
                 || secondarySheetVisible
                 || appState.navigation.incomingFileShare != nil,
             hasDiagnosticsPrompt: showDiagnosticsPrompt,
-            hasUnwindingNavigation: !path.isEmpty || showSettings || showDevices || showMediaLibrary
+            hasUnwindingNavigation: !path.isEmpty || showSettings || showDevices || showRelays || showMediaLibrary
         )
     }
 
@@ -988,6 +1010,7 @@ struct ChatsListView: View {
             Divider()
             Button {
                 showDevices = false
+                showRelays = false
                 showShareInDetail = false
                 mediaLibrarySelectedTarget = nil
                 showMediaLibrary = true
@@ -1211,7 +1234,8 @@ struct ChatsListView: View {
             if let target = pendingSingleDelete {
                 Button("Delete Chat", role: .destructive) {
                     pendingSingleDelete = nil
-                    Task { _ = await deleteLocal(groupIdHex: target.id) }
+                    guard let context = chatActionContext else { return }
+                    Task { _ = await deleteLocal(groupIdHex: target.id, context: context) }
                 }
             }
             Button("Cancel", role: .cancel) { pendingSingleDelete = nil }
@@ -1330,7 +1354,7 @@ struct ChatsListView: View {
     private var selectionMode: Bool { chatListEditMode.isEditing }
 
     private var selectionMutationInProgress: Bool {
-        bulkDeleteInProgress || bulkLeave.isBusy
+        bulkDeleteInProgress || bulkArchiveInProgress || bulkLeave.isBusy
     }
 
     private var selectionAnimation: Animation? {
@@ -1391,17 +1415,20 @@ struct ChatsListView: View {
         let archiveAction = ChatListSelection.bulkArchiveAction(archivedFlags: items.map(\.isArchived))
         let departureActions = items.map(\.departureAction)
         let canDeleteLocally = ChatListSelection.canDeleteLocally(departureActions)
+        let context = chatActionContext
 
         return ChatListSelectionBar(count: items.count) {
             selectionAction(
                 archiveAction == .unarchive ? "Unarchive" : "Archive",
                 systemImage: archiveAction == .unarchive ? "tray.and.arrow.up" : "archivebox"
             ) {
-                let archived = archiveAction == .archive
-                for id in items.map(\.id) {
-                    await setArchived(groupIdHex: id, archived: archived)
+                guard let context else { return }
+                bulkArchiveInProgress = true
+                defer { bulkArchiveInProgress = false }
+                await runBulkAction(items, in: context, failureTitle: L10n.string("Some chats couldn’t be updated")) {
+                    await setArchived(groupIdHex: $0, archived: archiveAction == .archive, context: context,
+                                      presentsFailure: false)
                 }
-                endSelectionMode()
             }
             .disabled(selectionMutationInProgress || items.contains {
                 guard let actions = $0.actions else { return false }
@@ -1427,7 +1454,7 @@ struct ChatsListView: View {
                         titleVisibility: .visible
                     ) {
                         Button("Delete Chats", role: .destructive) {
-                            startBulkDelete(items)
+                            if let context { startBulkDelete(items, in: context) }
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
@@ -1584,6 +1611,7 @@ struct ChatsListView: View {
         exitSearch()
         // Replace rather than append: one selected chat, and the split detail shows it.
         showDevices = false
+        showRelays = false
         showMediaLibrary = false
         showShareInDetail = false
         path = [
@@ -1659,6 +1687,7 @@ struct ChatsListView: View {
     /// Regular width: Settings' Devices and Share and Connect open in the detail column.
     private func showSettingsInDetail(_ destination: SettingsDetailDestination) {
         showMediaLibrary = false
+        showRelays = false
         settingsDetailResetGeneration += 1
         switch destination {
         case .shareAndConnect:
@@ -1679,6 +1708,7 @@ struct ChatsListView: View {
     private var splitDetailIdentity: ChatSplitDetailIdentity {
         ChatSplitSelection.detailIdentity(
             showDevices: showDevices,
+            showRelays: showRelays,
             showMediaLibrary: showMediaLibrary,
             showSettings: showSettings,
             showShareInDetail: showShareInDetail,
@@ -1694,6 +1724,8 @@ struct ChatsListView: View {
     @ViewBuilder private var splitDetail: some View {
         if showDevices {
             LinkedDevicesView()
+        } else if showRelays {
+            RelaysView()
         } else if showMediaLibrary {
             AccountMediaLibraryView(
                 chatsViewModel: viewModel,
@@ -1842,10 +1874,9 @@ struct ChatsListView: View {
             if let target = muteTarget(groupIds: [item.id], fromSelection: false) {
                 updateMute(.unmute, target: target)
             }
-        case .archive:
-            Task { await setArchived(groupIdHex: item.id, archived: true) }
-        case .unarchive:
-            Task { await setArchived(groupIdHex: item.id, archived: false) }
+        case .archive, .unarchive:
+            guard let context = chatActionContext else { return }
+            Task { await setArchived(groupIdHex: item.id, archived: action == .archive, context: context) }
         case .leave:
             let target = ChatListLeavePresentation.Target(
                 groupIdHex: item.id,
@@ -1865,6 +1896,7 @@ struct ChatsListView: View {
             viewModel = ChatsListViewModel(appState: appState)
         }
         showMediaLibrary = false
+        showRelays = false
         showSettings = true
     }
 
@@ -2040,45 +2072,74 @@ struct ChatsListView: View {
         ))
     }
 
+    /// The profile and runtime a chat action starts in. The action keeps this
+    /// profile even if another one becomes active while it runs.
+    private var chatActionContext: ChatLeaveOperation.Context? {
+        appState.activeAccountRef.map {
+            ChatLeaveOperation.Context(accountRef: $0, runtimeGeneration: appState.runtimeGeneration)
+        }
+    }
+
+    /// Whether the list on screen is still the one an action started from. It
+    /// binds to a new profile a moment after that profile becomes active.
+    private func showsList(of context: ChatLeaveOperation.Context) -> Bool {
+        appState.activeAccountRef == context.accountRef && viewModel?.currentAccount == context.accountRef
+    }
+
     @MainActor
-    private func startBulkDelete(_ items: [ChatsListViewModel.Item]) {
+    private func startBulkDelete(_ items: [ChatsListViewModel.Item], in context: ChatLeaveOperation.Context) {
         guard !bulkDeleteInProgress else { return }
-        let targets = items.map { LocalDeleteTarget(id: $0.id, title: $0.title) }
         bulkDeleteInProgress = true
         Task { @MainActor in
             defer { bulkDeleteInProgress = false }
-            var failedIds = Set<String>()
-            for target in targets {
-                let deleted = await deleteLocal(groupIdHex: target.id, presentsFailure: false)
-                if !deleted { failedIds.insert(target.id) }
+            await runBulkAction(items, in: context, failureTitle: L10n.string("Some chats couldn’t be deleted")) {
+                await deleteLocal(groupIdHex: $0, context: context, presentsFailure: false)
             }
-            guard !failedIds.isEmpty else {
-                endSelectionMode()
-                return
-            }
-            selectedChatIds = failedIds
-            Haptics.error()
-            appState.present(.error(
-                L10n.string("Some chats couldn’t be deleted"),
-                message: L10n.plural("%lld chats remain. Try again.", Int64(failedIds.count))
-            ))
         }
+    }
+
+    /// Runs `action` on each selected chat while the profile they were selected
+    /// in is active. The rest are reported, and stay selected in that profile.
+    private func runBulkAction(
+        _ items: [ChatsListViewModel.Item],
+        in context: ChatLeaveOperation.Context,
+        failureTitle: String,
+        action: (_ groupIdHex: String) async -> Bool
+    ) async {
+        let unfinished = await ChatListSelection.runInTurn(
+            items.map(\.id), isCurrent: { leaveContextIsCurrent(context) }, action: action
+        )
+        let isSameProfile = appState.activeAccountRef == context.accountRef
+        guard !unfinished.isEmpty else {
+            if isSameProfile { endSelectionMode() }
+            return
+        }
+        if isSameProfile { selectedChatIds = Set(unfinished) }
+        Haptics.error()
+        appState.present(.error(
+            failureTitle,
+            message: L10n.plural("%lld chats remain. Try again.", Int64(unfinished.count))
+        ))
     }
 
     @MainActor
     @discardableResult
-    private func deleteLocal(groupIdHex: String, presentsFailure: Bool = true) async -> Bool {
+    private func deleteLocal(
+        groupIdHex: String,
+        context: ChatLeaveOperation.Context,
+        presentsFailure: Bool = true
+    ) async -> Bool {
         guard !deletingChatIds.contains(groupIdHex) else { return false }
-        guard let ref = appState.activeAccountRef else { return false }
         deletingChatIds.insert(groupIdHex)
         defer { deletingChatIds.remove(groupIdHex) }
         do {
             let client = try appState.currentMarmotClient()
             _ = try await client.deleteGroupLocal(
-                accountRef: ref,
+                accountRef: context.accountRef,
                 groupIdHex: groupIdHex
             )
             appState.attachmentPolicyBridge.refreshContactsIfChanged()
+            guard showsList(of: context) else { return true }
             viewModel?.removeChatListRow(groupIdHex: groupIdHex)
             path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
             Haptics.warning()
@@ -2179,8 +2240,7 @@ struct ChatsListView: View {
             requiresSelfDemotion: GroupManagementPresentation.shouldSelfDemoteBeforeLeave(state: state),
             blockedMessage: GroupManagementPresentation.leaveHelpMessage(
                 state: state,
-                fallbackIsLastAdmin: false,
-                isArchived: row.archived
+                fallbackIsLastAdmin: false
             )
         )
     }
@@ -2345,22 +2405,32 @@ struct ChatsListView: View {
     }
 
     @MainActor
-    private func setArchived(groupIdHex: String, archived: Bool) async {
-        guard let ref = appState.activeAccountRef else { return }
+    @discardableResult
+    private func setArchived(
+        groupIdHex: String,
+        archived: Bool,
+        context: ChatLeaveOperation.Context,
+        presentsFailure: Bool = true
+    ) async -> Bool {
         do {
             let client = try appState.currentMarmotClient()
             let updated = try await client.setGroupArchived(
-                accountRef: ref,
+                accountRef: context.accountRef,
                 groupIdHex: groupIdHex,
                 archived: archived
             )
+            guard showsList(of: context) else { return true }
             // The chats subscription only fires on transport events, not local
             // projection writes, so reflect the archive change immediately.
             viewModel?.applyLocalGroupChange(updated)
             Haptics.success()
+            return true
         } catch {
-            Haptics.error()
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't archive chat"), error: error))
+            if presentsFailure {
+                Haptics.error()
+                appState.present(UserFacingError.toast(title: L10n.string("Couldn't archive chat"), error: error))
+            }
+            return false
         }
     }
 }
@@ -2635,6 +2705,7 @@ private struct ChatsListTopBannersView: View {
     let isConnectivityCatchUpInProgress: Bool
     let hasVisibleChats: Bool
     let onOpenDevices: () -> Void
+    let onOpenRelays: () -> Void
     let onShowChatSyncInfo: () -> Void
 
     var body: some View {
@@ -2643,6 +2714,7 @@ private struct ChatsListTopBannersView: View {
             using: appState,
             hasVisibleChats: hasVisibleChats
         )
+        let relayCriticalBanner = appState.relayHealth.criticalBanner
         VStack(spacing: 0) {
             if isConnectivityCatchUpInProgress {
                 HStack(spacing: 8) {
@@ -2655,6 +2727,15 @@ private struct ChatsListTopBannersView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if let relayCriticalBanner {
+                RelayHealthCriticalBannerView(
+                    banner: relayCriticalBanner,
+                    onOpenRelays: onOpenRelays
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
             }
 
             // Account-wide notices; group-scoped ones show in their conversation.
@@ -2679,7 +2760,7 @@ private struct ChatsListTopBannersView: View {
                 .padding(.top, 6)
             }
 
-            if !notices.isEmpty || deviceBanner != nil {
+            if relayCriticalBanner != nil || !notices.isEmpty || deviceBanner != nil {
                 Color.clear
                     .frame(height: 6)
             }

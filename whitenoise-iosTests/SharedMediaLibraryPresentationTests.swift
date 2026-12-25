@@ -44,6 +44,8 @@ struct SharedMediaLibraryPresentationTests {
         #expect(SharedMediaLibraryPresentation.normalizedLink("(https://example.com/a).") == "https://example.com/a")
         #expect(SharedMediaLibraryPresentation.normalizedLink("\"https://example.com\"") == "https://example.com")
         #expect(SharedMediaLibraryPresentation.normalizedLink("ftp://example.com") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("ws://relay.example.com") == nil)
+        #expect(SharedMediaLibraryPresentation.normalizedLink("wss://relay.example.com/inbox") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("https://") == nil)
         #expect(SharedMediaLibraryPresentation.normalizedLink("example.com") == nil)
         let oversized = "https://example.com/" + String(repeating: "x", count: 2100)

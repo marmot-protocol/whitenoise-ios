@@ -3729,6 +3729,26 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func accountRelayLiveness(accountRef: String) async throws  -> [RelayLivenessFfi]
 
     /**
+     * Whether the account's setup and public records stay off the
+     * deployment's public indexers. No network I/O.
+     */
+    func accountSelectedRelaysOnly(accountRef: String) throws  -> Bool
+
+    /**
+     * Every relay account setup may contact for these choices, without any
+     * network I/O, so a host can show them before the first request. Pass the
+     * `default_relays` and `inbox_relays` setup will use as `declared_relays`,
+     * and its bootstrap or onboarding discovery relays as `selected_relays`.
+     *
+     * For an account that already exists, pass `account_ref`: a resumed setup
+     * uses the relays and restriction its earlier call saved, so they are
+     * added. Relays the safety policy refuses are left out. An imported
+     * account's own published relay lists can add relays once setup has found
+     * them.
+     */
+    func accountSetupDestinations(accountRef: String?, declaredRelays: [String], selectedRelays: [String], selectedRelaysOnly: Bool) throws  -> [AccountSetupDestinationFfi]
+
+    /**
      * Read setup readiness without performing network I/O.
      */
     func accountSetupReadiness(accountRef: String) throws  -> AccountSetupReadinessFfi
@@ -3803,6 +3823,16 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * account, group, message, relay, URL, pubkey, payload, or key material.
      */
     func appPerformanceSnapshot()  -> AppPerformanceSnapshotFfi
+
+    /**
+     * Revalidate, sign, publish, and commit a user-confirmed
+     * `RelayRepairProposalFfi`. Rejects stale proposals with
+     * `MarmotKitError::StaleRelayRepairProposal` before signing or publishing
+     * if cached lists, dial policy, or relay health changed. Survives caller
+     * cancellation once started so confirmed publications, directory cache,
+     * routing refresh, and `RelayHealthChanged` stay coherent.
+     */
+    func applyRelayRepair(accountRef: String, proposal: RelayRepairProposalFfi) async throws  -> RelayRepairApplyOutcomeFfi
 
     func approveOnboardingRepair(accountRef: String, revision: UInt64) async throws  -> OnboardingSnapshotFfi
 
@@ -4041,6 +4071,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func catchUpAccounts() async throws
 
     /**
+     * Catch up running accounts and return the ID tracked by the opt-in
+     * notification subscription.
+     */
+    func catchUpAccountsWithId() async throws  -> UInt64
+
+    /**
      * The held chats whose history from another of this account's devices
      * is arriving or has arrived: `Receiving` while a delivery waits to be
      * imported, with `retrying` once an attempt to get its bundle failed,
@@ -4087,7 +4123,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func chatListRow(accountRef: String, groupIdHex: String) throws  -> ChatListRowFfi?
 
     /**
-     * Read the current MDK timed/indefinite mute state for one chat.
+     * Read the current MDK timed/indefinite mute state and notification mode
+     * for one chat.
      */
     func chatNotificationSettings(accountRef: String, groupIdHex: String) throws  -> ChatNotificationSettingsFfi
 
@@ -4111,17 +4148,19 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func chatsClosedToLinkedDevices(accountRef: String) async throws  -> [ChatClosedToLinkedDevicesFfi]
 
     /**
-     * Check whether the account's inbox relays serve its inbox, and return
-     * the account's relay health after it. The account's worker runs it: one
-     * bounded read per allowed inbox relay (at most 16, 15 seconds each) on
-     * a connection of its own, answered with the signer the worker holds; a
-     * remote or host signer may be asked to sign a relay's authentication
-     * challenge. A relay the policy refuses is never dialed. Refused at once
-     * with `RelayCheckRunning` while a check of the account runs; without a
-     * running account worker it fails as the account not being active and
-     * dials nothing. A check no relay answered changes nothing. The returned
-     * health is the answer; `RelayHealthChanged` follows a changed answer
-     * from the worker.
+     * Check whether the account's allowed inbox and NIP-65 relays are
+     * reachable and serving, and return the account's relay health after it.
+     * The account's worker runs it: one bounded authenticated read per allowed
+     * inbox relay (at most 16, 15 seconds each) and one bounded
+     * unauthenticated reachability read per allowed NIP-65-only relay (at most
+     * 16, 15 seconds each) on isolated connections. A remote or host signer
+     * may be asked to sign an inbox relay's authentication challenge, never a
+     * NIP-65 probe. A relay the policy refuses is never dialed. Refused at
+     * once with `RelayCheckRunning` while a check of the account runs; without
+     * a running account worker it fails as the account not being active and
+     * dials nothing. A check no relay answered changes nothing. Observations
+     * persist across restarts. The returned health is the answer;
+     * `RelayHealthChanged` follows a changed answer from the worker.
      */
     func checkAccountRelays(accountRef: String) async throws  -> AccountRelayHealthFfi
 
@@ -4145,6 +4184,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Clear either a finite or indefinite MDK chat mute.
      */
     func clearChatMuted(accountRef: String, groupIdHex: String) throws  -> ChatNotificationSettingsFfi
+
+    /**
+     * Clear all dismissed (snoozed) relay warnings for this account, returning
+     * the updated relay health. Survives caller cancellation once started so
+     * persisted state and `RelayHealthChanged` never diverge.
+     */
+    func clearDismissedRelayWarnings(accountRef: String) async throws  -> AccountRelayHealthFfi
 
     /**
      * Clear the group's encrypted Blossom avatar by committing the absent
@@ -4275,8 +4321,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-    func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Create a generated identity whose first public kind-0 is `profile`,
@@ -4287,8 +4338,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-    func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> IdentityCreationResultFfi
+    func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> IdentityCreationResultFfi
 
     /**
      * Create a generated identity and return at durable local readiness with
@@ -4299,8 +4355,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-    func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> IdentityCreationResultFfi
+    func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> IdentityCreationResultFfi
 
     /**
      * Create an encrypted NIP-88 poll in a direct or group conversation. Option ids use
@@ -4472,6 +4533,18 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * refused; nothing is published.
      */
     func dismissReinitSuccessorNotice(accountRef: String, groupIdHex: String) async throws
+
+    /**
+     * Dismiss (snooze) the active relay warning matching `(kind,
+     * affected_relays_fingerprint)` for this account, returning the updated
+     * relay health. Rejects `Critical` warnings with
+     * `MarmotKitError::RelayWarningNotDismissible`. Persists in the account's
+     * cache with MDK's 14-day snooze window and auto-clears if severity
+     * escalates or the affected relay set changes. Survives caller
+     * cancellation once started so persisted state and `RelayHealthChanged`
+     * never diverge.
+     */
+    func dismissRelayWarning(accountRef: String, kind: RelayWarningKindFfi, affectedRelaysFingerprint: String) async throws  -> AccountRelayHealthFfi
 
     func dismissReports(accountRef: String, groupIdHex: String, reportIds: [String], explanation: String) async throws  -> SendSummaryFfi
 
@@ -5013,8 +5086,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-    func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Log in with an external account signer such as Amber/NIP-55.
@@ -5031,8 +5111,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back. It can then still ask the signer to sign;
      * declining rolls the setup back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-    func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Consent-gated one-call recovery for installations stranded before MDK
@@ -5045,8 +5132,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-    func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Mark a kind-9 timeline message visible/read. Own kind-9 messages can
@@ -5128,8 +5222,11 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Await successful connect first. Other states are rejected without connecting,
      * discovering relays, or creating an account. Admitted adoption is runtime-owned;
      * dropping this wait does not cancel it.
+     *
+     * `selected_relays_only` (default `false`) works as in
+     * [`login_external_signer`](Marmot::login_external_signer).
      */
-    func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String]) async throws  -> AccountSummaryFfi
+    func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool) async throws  -> AccountSummaryFfi
 
     /**
      * Create an offline session; review and approve permissions before pairing.
@@ -5147,6 +5244,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * stops using the removed signer.
      */
     func nip46Remove(accountRef: String) async throws
+
+    /**
+     * Replace the current session from nip46_resume with a Ready pairing for
+     * the same user. Cancelling the wait does not cancel admitted adoption.
+     */
+    func nip46Replace(current: Nip46SessionFfi, replacement: Nip46SessionFfi) async throws
 
     /**
      * Restore an account's MDK-owned session without a host descriptor or signer callback.
@@ -5253,6 +5356,14 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func parseMarkdown(text: String)  -> MarkdownDocumentFfi
 
+    /**
+     * Pause background maintenance for an account (periodic maintenance,
+     * quiet history-recovery sweeps and rechecks, content-report backfill,
+     * legacy message-row promotion, and periodic compaction). Live delivery,
+     * held-frame fence unblocking, and explicit foreground repair passes stay
+     * active. Hosts should pause only while backgrounded and call
+     * `resume_maintenance` upon returning to the foreground.
+     */
     func pauseMaintenance(accountRef: String) async throws
 
     /**
@@ -5352,6 +5463,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func proposeOnboardingRelayRepair(accountRef: String, step: OnboardingStepFfi) async throws  -> OnboardingSnapshotFfi
 
     func proposeOnboardingRelays(accountRef: String, step: OnboardingStepFfi, readRelays: [String], writeRelays: [String]) async throws  -> OnboardingSnapshotFfi
+
+    /**
+     * Compute a pure local, consent-gated relay repair proposal over cached
+     * kind `10050` / `10002` events, dial policy, persisted health checks, and
+     * deployment defaults. Performs zero network I/O and never signs or
+     * publishes events. Display the returned diff for explicit user
+     * confirmation before calling `apply_relay_repair`.
+     */
+    func proposeRelayRepair(accountRef: String, scope: RelayRepairScopeFfi) async throws  -> RelayRepairProposalFfi
 
     /**
      * Publish a new fresh KeyPackage for `account_ref`.
@@ -5636,7 +5756,10 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     /**
      * Replace the group's encrypted-media default blob endpoints as a full
      * `marmot.group.encrypted-media.v1` component update. Requires the caller
-     * to be an admin.
+     * to be an admin. Sets primary upload targets only: default uploads
+     * without an explicit `blossom_server` still best-effort mirror ciphertext
+     * to the sender's receiver-fetchable deployment media endpoints when the
+     * primary host is not in that subset.
      */
     func replaceEncryptedMediaBlobEndpoints(accountRef: String, groupIdHex: String, endpoints: [AppBlobEndpointFfi]) async throws  -> SendSummaryFfi
 
@@ -5707,6 +5830,9 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func resolvePublicEventPreview(accountRef: String, reference: String) async throws  -> PublicEventPreviewFfi
 
+    /**
+     * Resume background maintenance paused by `pause_maintenance`.
+     */
     func resumeMaintenance(accountRef: String) async throws
 
     /**
@@ -5912,13 +6038,16 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func sendMediaReference(accountRef: String, groupIdHex: String, reference: MediaAttachmentReferenceFfi, caption: String?) async throws  -> SendSummaryFfi
 
     /**
-     * Submit exactly the selected draft revision. Prepared media must match its descriptors.
+     * Submit exactly the selected draft revision. Prepared media must match its attachments in order, including `plaintext_sha256` (save transcoded upload bytes as a new draft revision before uploading).
      * Clears only on durable acceptance; do not clear again in the host after delivery.
      */
     func sendMessageDraft(accountRef: String, revision: MessageDraftRevisionFfi, attachments: [MediaAttachmentReferenceFfi]) async throws  -> SendSummaryFfi
 
     /**
      * Atomically consume this draft revision and admit its token-bound message.
+     * Prepared attachments must match the selected draft in order, including
+     * `plaintext_sha256`; save transcoded upload bytes as a new draft revision
+     * before uploading.
      */
     func sendMessageDraftWithClientToken(accountRef: String, revision: MessageDraftRevisionFfi, attachments: [MediaAttachmentReferenceFfi], clientToken: String) async throws  -> LocalSendAcceptanceFfi
 
@@ -5986,14 +6115,25 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func sendThreadMessage(accountRef: String, groupIdHex: String, parentMessageId: String, text: String, attachments: [MediaAttachmentReferenceFfi], tags: [[String]]) async throws  -> SendSummaryFfi
 
     /**
-     * Publish the new inbox list to the account relays and public indexers.
+     * Publish the new inbox list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
     func setAccountInboxRelays(accountRef: String, relays: [String], bootstrapRelays: [String]) async throws  -> AccountRelayListsFfi
 
     /**
-     * Publish the new NIP-65 list to the account relays and public indexers.
+     * Publish the new NIP-65 list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
     func setAccountNip65Relays(accountRef: String, relays: [String], bootstrapRelays: [String]) async throws  -> AccountRelayListsFfi
+
+    /**
+     * Restrict the account to its selected and declared relays, or let it use
+     * public indexers again. Saved with the account on this device; it covers
+     * later setup retries, relay-list and profile edits, and relay repair. It
+     * contacts nothing and withdraws nothing already published. A lookup, copy
+     * or one-shot setup call already under way may still finish.
+     */
+    func setAccountSelectedRelaysOnly(accountRef: String, selectedRelaysOnly: Bool) throws
 
     /**
      * Apply a single-use generation; false means stale, foreign, or already used.
@@ -6068,9 +6208,17 @@ public protocol MarmotProtocol: AnyObject, Sendable {
 
     /**
      * Mute one chat until an absolute Unix epoch millisecond timestamp, or
-     * indefinitely when `muted_until_ms` is `None`.
+     * indefinitely when `muted_until_ms` is `None`. A mute silences direct mentions too.
      */
     func setChatMuted(accountRef: String, groupIdHex: String, mutedUntilMs: Int64?) throws  -> ChatNotificationSettingsFfi
+
+    /**
+     * Set which messages in one chat should notify. An explicit `All` is kept,
+     * so a later ReInit cannot bring back an earlier chat's mode. The mute is
+     * left unchanged. MDK applies the mode when it builds notification
+     * updates, so an unmuted `DirectMentionsOnly` chat yields only direct mentions.
+     */
+    func setChatNotificationMode(accountRef: String, groupIdHex: String, mode: ChatNotificationModeFfi) throws  -> ChatNotificationSettingsFfi
 
     /**
      * Pin or unpin one local chat. Newly pinned chats enter at the top of the
@@ -6433,6 +6581,14 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func subscribeMessages(accountRef: String, groupIdHex: String?, limit: UInt32?, kinds: [UInt64]?) async throws  -> MessagesSubscription
 
+    /**
+     * Subscribe to notification candidates and catch-up drain markers in order.
+     */
+    func subscribeNotificationEvents() async throws  -> NotificationsSubscription
+
+    /**
+     * Subscribe to notification candidates.
+     */
     func subscribeNotifications() async throws  -> NotificationsSubscription
 
     func subscribeOnboarding(accountRef: String) throws  -> OnboardingSubscription
@@ -6697,8 +6853,11 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * (1..=64, in that order), read from the copies the draft holds. Upload
      * only: send the returned references, in order, with
      * `send_message_draft` and the same revision. `revision` must be
-     * current when the bodies are read. `blossom_server` overrides the
-     * group's endpoints. `control` reports progress and cancels.
+     * current when the bodies are read. `blossom_server` pins the upload to
+     * that single server without failover or deployment mirroring (omitting it
+     * uses the same group-order primary and bounded best-effort deployment
+     * mirroring strategy as `upload_media_files`). `control` reports progress
+     * and cancels.
      */
     func uploadMessageDraftAttachments(accountRef: String, revision: MessageDraftRevisionFfi, attachmentIds: [String], blossomServer: String?, control: MediaFileTransferControlFfi) async throws  -> MediaUploadResultFfi
 
@@ -7279,6 +7438,41 @@ open func accountRelayLiveness(accountRef: String)async throws  -> [RelayLivenes
 }
 
     /**
+     * Whether the account's setup and public records stay off the
+     * deployment's public indexers. No network I/O.
+     */
+open func accountSelectedRelaysOnly(accountRef: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_account_selected_relays_only(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),$0
+    )
+})
+}
+
+    /**
+     * Every relay account setup may contact for these choices, without any
+     * network I/O, so a host can show them before the first request. Pass the
+     * `default_relays` and `inbox_relays` setup will use as `declared_relays`,
+     * and its bootstrap or onboarding discovery relays as `selected_relays`.
+     *
+     * For an account that already exists, pass `account_ref`: a resumed setup
+     * uses the relays and restriction its earlier call saved, so they are
+     * added. Relays the safety policy refuses are left out. An imported
+     * account's own published relay lists can add relays once setup has found
+     * them.
+     */
+open func accountSetupDestinations(accountRef: String?, declaredRelays: [String], selectedRelays: [String], selectedRelaysOnly: Bool)throws  -> [AccountSetupDestinationFfi]  {
+    return try  FfiConverterSequenceTypeAccountSetupDestinationFfi.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_account_setup_destinations(self.uniffiClonePointer(),
+        FfiConverterOptionString.lower(accountRef),
+        FfiConverterSequenceString.lower(declaredRelays),
+        FfiConverterSequenceString.lower(selectedRelays),
+        FfiConverterBool.lower(selectedRelaysOnly),$0
+    )
+})
+}
+
+    /**
      * Read setup readiness without performing network I/O.
      */
 open func accountSetupReadiness(accountRef: String)throws  -> AccountSetupReadinessFfi  {
@@ -7480,6 +7674,31 @@ open func appPerformanceSnapshot() -> AppPerformanceSnapshotFfi  {
     uniffi_marmot_uniffi_fn_method_marmot_app_performance_snapshot(self.uniffiClonePointer(),$0
     )
 })
+}
+
+    /**
+     * Revalidate, sign, publish, and commit a user-confirmed
+     * `RelayRepairProposalFfi`. Rejects stale proposals with
+     * `MarmotKitError::StaleRelayRepairProposal` before signing or publishing
+     * if cached lists, dial policy, or relay health changed. Survives caller
+     * cancellation once started so confirmed publications, directory cache,
+     * routing refresh, and `RelayHealthChanged` stay coherent.
+     */
+open func applyRelayRepair(accountRef: String, proposal: RelayRepairProposalFfi)async throws  -> RelayRepairApplyOutcomeFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_apply_relay_repair(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterTypeRelayRepairProposalFfi_lower(proposal)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeRelayRepairApplyOutcomeFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
 }
 
 open func approveOnboardingRepair(accountRef: String, revision: UInt64)async throws  -> OnboardingSnapshotFfi  {
@@ -8271,6 +8490,28 @@ open func catchUpAccounts()async throws   {
 }
 
     /**
+     * Catch up running accounts and return the ID tracked by the opt-in
+     * notification subscription.
+     */
+open func catchUpAccountsWithId()async throws  -> UInt64  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_catch_up_accounts_with_id(
+                    self.uniffiClonePointer()
+
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_u64,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_u64,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_u64,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_u64,
+            liftFunc: FfiConverterUInt64.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * The held chats whose history from another of this account's devices
      * is arriving or has arrived: `Receiving` while a delivery waits to be
      * imported, with `retrying` once an attempt to get its bundle failed,
@@ -8379,7 +8620,8 @@ open func chatListRow(accountRef: String, groupIdHex: String)throws  -> ChatList
 }
 
     /**
-     * Read the current MDK timed/indefinite mute state for one chat.
+     * Read the current MDK timed/indefinite mute state and notification mode
+     * for one chat.
      */
 open func chatNotificationSettings(accountRef: String, groupIdHex: String)throws  -> ChatNotificationSettingsFfi  {
     return try  FfiConverterTypeChatNotificationSettingsFfi_lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
@@ -8426,17 +8668,19 @@ open func chatsClosedToLinkedDevices(accountRef: String)async throws  -> [ChatCl
 }
 
     /**
-     * Check whether the account's inbox relays serve its inbox, and return
-     * the account's relay health after it. The account's worker runs it: one
-     * bounded read per allowed inbox relay (at most 16, 15 seconds each) on
-     * a connection of its own, answered with the signer the worker holds; a
-     * remote or host signer may be asked to sign a relay's authentication
-     * challenge. A relay the policy refuses is never dialed. Refused at once
-     * with `RelayCheckRunning` while a check of the account runs; without a
-     * running account worker it fails as the account not being active and
-     * dials nothing. A check no relay answered changes nothing. The returned
-     * health is the answer; `RelayHealthChanged` follows a changed answer
-     * from the worker.
+     * Check whether the account's allowed inbox and NIP-65 relays are
+     * reachable and serving, and return the account's relay health after it.
+     * The account's worker runs it: one bounded authenticated read per allowed
+     * inbox relay (at most 16, 15 seconds each) and one bounded
+     * unauthenticated reachability read per allowed NIP-65-only relay (at most
+     * 16, 15 seconds each) on isolated connections. A remote or host signer
+     * may be asked to sign an inbox relay's authentication challenge, never a
+     * NIP-65 probe. A relay the policy refuses is never dialed. Refused at
+     * once with `RelayCheckRunning` while a check of the account runs; without
+     * a running account worker it fails as the account not being active and
+     * dials nothing. A check no relay answered changes nothing. Observations
+     * persist across restarts. The returned health is the answer;
+     * `RelayHealthChanged` follows a changed answer from the worker.
      */
 open func checkAccountRelays(accountRef: String)async throws  -> AccountRelayHealthFfi  {
     return
@@ -8520,6 +8764,28 @@ open func clearChatMuted(accountRef: String, groupIdHex: String)throws  -> ChatN
         FfiConverterString.lower(groupIdHex),$0
     )
 })
+}
+
+    /**
+     * Clear all dismissed (snoozed) relay warnings for this account, returning
+     * the updated relay health. Survives caller cancellation once started so
+     * persisted state and `RelayHealthChanged` never diverge.
+     */
+open func clearDismissedRelayWarnings(accountRef: String)async throws  -> AccountRelayHealthFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_clear_dismissed_relay_warnings(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeAccountRelayHealthFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
 }
 
     /**
@@ -8961,14 +9227,19 @@ open func createGroupWithPreparedInitialImage(accountRef: String, name: String, 
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-open func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_create_identity(
                     self.uniffiClonePointer(),
-                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -8989,14 +9260,19 @@ open func createIdentity(defaultRelays: [String], bootstrapRelays: [String], inb
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-open func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> IdentityCreationResultFfi  {
+open func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> IdentityCreationResultFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_create_identity_with_initial_profile(
                     self.uniffiClonePointer(),
-                    FfiConverterTypeUserProfileMetadataFfi_lower(profile),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterTypeUserProfileMetadataFfi_lower(profile),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -9017,14 +9293,19 @@ open func createIdentityWithInitialProfile(profile: UserProfileMetadataFfi, defa
      *
      * `inbox_relays` (default empty) sets the kind-10050 inbox list
      * separately; empty declares `default_relays` in both lists.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
      */
-open func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> IdentityCreationResultFfi  {
+open func createIdentityWithProfile(defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> IdentityCreationResultFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_create_identity_with_profile(
                     self.uniffiClonePointer(),
-                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -9583,6 +9864,33 @@ open func dismissReinitSuccessorNotice(accountRef: String, groupIdHex: String)as
             freeFunc: ffi_marmot_uniffi_rust_future_free_void,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Dismiss (snooze) the active relay warning matching `(kind,
+     * affected_relays_fingerprint)` for this account, returning the updated
+     * relay health. Rejects `Critical` warnings with
+     * `MarmotKitError::RelayWarningNotDismissible`. Persists in the account's
+     * cache with MDK's 14-day snooze window and auto-clears if severity
+     * escalates or the affected relay set changes. Survives caller
+     * cancellation once started so persisted state and `RelayHealthChanged`
+     * never diverge.
+     */
+open func dismissRelayWarning(accountRef: String, kind: RelayWarningKindFfi, affectedRelaysFingerprint: String)async throws  -> AccountRelayHealthFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_dismiss_relay_warning(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterTypeRelayWarningKindFfi_lower(kind),FfiConverterString.lower(affectedRelaysFingerprint)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeAccountRelayHealthFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -11089,14 +11397,21 @@ open func localSendStatus(accountRef: String, groupIdHex: String, clientToken: S
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-open func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func login(identity: String, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_login(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(identity),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterString.lower(identity),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11122,14 +11437,21 @@ open func login(identity: String, defaultRelays: [String], bootstrapRelays: [Str
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back. It can then still ask the signer to sign;
      * declining rolls the setup back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-open func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_login_external_signer(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(publicKey),FfiConverterTypeExternalAccountSignerFfi_lower(signer),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterString.lower(publicKey),FfiConverterTypeExternalAccountSignerFfi_lower(signer),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11151,14 +11473,21 @@ open func loginExternalSigner(publicKey: String, signer: ExternalAccountSignerFf
      *
      * It keeps running when the call is cancelled, so an interrupted setup
      * still completes or rolls back.
+     *
+     * `selected_relays_only` (default `false`) keeps the account off the
+     * deployment's public indexers during setup and until
+     * [`set_account_selected_relays_only`](Self::set_account_selected_relays_only)
+     * changes it. `false` does not lift a saved restriction.
+     * Setup that must publish relay lists then fails when the named relays do
+     * not serve them, instead of publishing the defaults.
      */
-open func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String] = [])async throws  -> AccountSummaryFfi  {
+open func loginRecoveringIncompleteSetup(nsec: String, defaultRelays: [String], bootstrapRelays: [String], acknowledgePossibleKeyPackageOrphan: Bool, inboxRelays: [String] = [], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_login_recovering_incomplete_setup(
                     self.uniffiClonePointer(),
-                    FfiConverterString.lower(nsec),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterBool.lower(acknowledgePossibleKeyPackageOrphan),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterString.lower(nsec),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterBool.lower(acknowledgePossibleKeyPackageOrphan),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11327,14 +11656,17 @@ open func nextRetentionSweepDue(accountRef: String, nowMs: UInt64)async throws  
      * Await successful connect first. Other states are rejected without connecting,
      * discovering relays, or creating an account. Admitted adoption is runtime-owned;
      * dropping this wait does not cancel it.
+     *
+     * `selected_relays_only` (default `false`) works as in
+     * [`login_external_signer`](Marmot::login_external_signer).
      */
-open func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String])async throws  -> AccountSummaryFfi  {
+open func nip46Login(session: Nip46SessionFfi, defaultRelays: [String], bootstrapRelays: [String], inboxRelays: [String], selectedRelaysOnly: Bool = false)async throws  -> AccountSummaryFfi  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_marmot_uniffi_fn_method_marmot_nip46_login(
                     self.uniffiClonePointer(),
-                    FfiConverterTypeNip46SessionFfi_lower(session),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays)
+                    FfiConverterTypeNip46SessionFfi_lower(session),FfiConverterSequenceString.lower(defaultRelays),FfiConverterSequenceString.lower(bootstrapRelays),FfiConverterSequenceString.lower(inboxRelays),FfiConverterBool.lower(selectedRelaysOnly)
                 )
             },
             pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
@@ -11395,6 +11727,28 @@ open func nip46Remove(accountRef: String)async throws   {
             pollFunc: ffi_marmot_uniffi_rust_future_poll_void,
             completeFunc: ffi_marmot_uniffi_rust_future_complete_void,
             freeFunc: ffi_marmot_uniffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Replace the current session from nip46_resume with a Ready pairing for
+     * the same user. Cancelling the wait does not cancel admitted adoption.
+     */
+open func nip46Replace(current: Nip46SessionFfi, replacement: Nip46SessionFfi)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_nip46_replace(
+                    self.uniffiClonePointer(),
+                    FfiConverterTypeNip46SessionFfi_lower(current),FfiConverterTypeNip46SessionFfi_lower(replacement)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_void,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_void,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_void,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
@@ -11669,6 +12023,14 @@ open func parseMarkdown(text: String) -> MarkdownDocumentFfi  {
 })
 }
 
+    /**
+     * Pause background maintenance for an account (periodic maintenance,
+     * quiet history-recovery sweeps and rechecks, content-report backfill,
+     * legacy message-row promotion, and periodic compaction). Live delivery,
+     * held-frame fence unblocking, and explicit foreground repair passes stay
+     * active. Hosts should pause only while backgrounded and call
+     * `resume_maintenance` upon returning to the foreground.
+     */
 open func pauseMaintenance(accountRef: String)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -12064,6 +12426,31 @@ open func proposeOnboardingRelays(accountRef: String, step: OnboardingStepFfi, r
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeOnboardingSnapshotFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Compute a pure local, consent-gated relay repair proposal over cached
+     * kind `10050` / `10002` events, dial policy, persisted health checks, and
+     * deployment defaults. Performs zero network I/O and never signs or
+     * publishes events. Display the returned diff for explicit user
+     * confirmation before calling `apply_relay_repair`.
+     */
+open func proposeRelayRepair(accountRef: String, scope: RelayRepairScopeFfi)async throws  -> RelayRepairProposalFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_propose_relay_repair(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterTypeRelayRepairScopeFfi_lower(scope)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeRelayRepairProposalFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -12873,7 +13260,10 @@ open func renameLinkedDevice(accountRef: String, slotIdHex: String, label: Strin
     /**
      * Replace the group's encrypted-media default blob endpoints as a full
      * `marmot.group.encrypted-media.v1` component update. Requires the caller
-     * to be an admin.
+     * to be an admin. Sets primary upload targets only: default uploads
+     * without an explicit `blossom_server` still best-effort mirror ciphertext
+     * to the sender's receiver-fetchable deployment media endpoints when the
+     * primary host is not in that subset.
      */
 open func replaceEncryptedMediaBlobEndpoints(accountRef: String, groupIdHex: String, endpoints: [AppBlobEndpointFfi])async throws  -> SendSummaryFfi  {
     return
@@ -13138,6 +13528,9 @@ open func resolvePublicEventPreview(accountRef: String, reference: String)async 
         )
 }
 
+    /**
+     * Resume background maintenance paused by `pause_maintenance`.
+     */
 open func resumeMaintenance(accountRef: String)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -13719,7 +14112,7 @@ open func sendMediaReference(accountRef: String, groupIdHex: String, reference: 
 }
 
     /**
-     * Submit exactly the selected draft revision. Prepared media must match its descriptors.
+     * Submit exactly the selected draft revision. Prepared media must match its attachments in order, including `plaintext_sha256` (save transcoded upload bytes as a new draft revision before uploading).
      * Clears only on durable acceptance; do not clear again in the host after delivery.
      */
 open func sendMessageDraft(accountRef: String, revision: MessageDraftRevisionFfi, attachments: [MediaAttachmentReferenceFfi])async throws  -> SendSummaryFfi  {
@@ -13742,6 +14135,9 @@ open func sendMessageDraft(accountRef: String, revision: MessageDraftRevisionFfi
 
     /**
      * Atomically consume this draft revision and admit its token-bound message.
+     * Prepared attachments must match the selected draft in order, including
+     * `plaintext_sha256`; save transcoded upload bytes as a new draft revision
+     * before uploading.
      */
 open func sendMessageDraftWithClientToken(accountRef: String, revision: MessageDraftRevisionFfi, attachments: [MediaAttachmentReferenceFfi], clientToken: String)async throws  -> LocalSendAcceptanceFfi  {
     return
@@ -13969,7 +14365,8 @@ open func sendThreadMessage(accountRef: String, groupIdHex: String, parentMessag
 }
 
     /**
-     * Publish the new inbox list to the account relays and public indexers.
+     * Publish the new inbox list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
 open func setAccountInboxRelays(accountRef: String, relays: [String], bootstrapRelays: [String])async throws  -> AccountRelayListsFfi  {
     return
@@ -13990,7 +14387,8 @@ open func setAccountInboxRelays(accountRef: String, relays: [String], bootstrapR
 }
 
     /**
-     * Publish the new NIP-65 list to the account relays and public indexers.
+     * Publish the new NIP-65 list to the account relays, and to public
+     * indexers unless the account is restricted to its selected relays.
      */
 open func setAccountNip65Relays(accountRef: String, relays: [String], bootstrapRelays: [String])async throws  -> AccountRelayListsFfi  {
     return
@@ -14008,6 +14406,21 @@ open func setAccountNip65Relays(accountRef: String, relays: [String], bootstrapR
             liftFunc: FfiConverterTypeAccountRelayListsFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
+}
+
+    /**
+     * Restrict the account to its selected and declared relays, or let it use
+     * public indexers again. Saved with the account on this device; it covers
+     * later setup retries, relay-list and profile edits, and relay repair. It
+     * contacts nothing and withdraws nothing already published. A lookup, copy
+     * or one-shot setup call already under way may still finish.
+     */
+open func setAccountSelectedRelaysOnly(accountRef: String, selectedRelaysOnly: Bool)throws   {try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_set_account_selected_relays_only(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),
+        FfiConverterBool.lower(selectedRelaysOnly),$0
+    )
+}
 }
 
     /**
@@ -14204,7 +14617,7 @@ open func setChatManuallyUnread(accountRef: String, groupIdHex: String, manually
 
     /**
      * Mute one chat until an absolute Unix epoch millisecond timestamp, or
-     * indefinitely when `muted_until_ms` is `None`.
+     * indefinitely when `muted_until_ms` is `None`. A mute silences direct mentions too.
      */
 open func setChatMuted(accountRef: String, groupIdHex: String, mutedUntilMs: Int64?)throws  -> ChatNotificationSettingsFfi  {
     return try  FfiConverterTypeChatNotificationSettingsFfi_lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
@@ -14212,6 +14625,22 @@ open func setChatMuted(accountRef: String, groupIdHex: String, mutedUntilMs: Int
         FfiConverterString.lower(accountRef),
         FfiConverterString.lower(groupIdHex),
         FfiConverterOptionInt64.lower(mutedUntilMs),$0
+    )
+})
+}
+
+    /**
+     * Set which messages in one chat should notify. An explicit `All` is kept,
+     * so a later ReInit cannot bring back an earlier chat's mode. The mute is
+     * left unchanged. MDK applies the mode when it builds notification
+     * updates, so an unmuted `DirectMentionsOnly` chat yields only direct mentions.
+     */
+open func setChatNotificationMode(accountRef: String, groupIdHex: String, mode: ChatNotificationModeFfi)throws  -> ChatNotificationSettingsFfi  {
+    return try  FfiConverterTypeChatNotificationSettingsFfi_lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_set_chat_notification_mode(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),
+        FfiConverterString.lower(groupIdHex),
+        FfiConverterTypeChatNotificationModeFfi_lower(mode),$0
     )
 })
 }
@@ -15229,6 +15658,30 @@ open func subscribeMessages(accountRef: String, groupIdHex: String?, limit: UInt
         )
 }
 
+    /**
+     * Subscribe to notification candidates and catch-up drain markers in order.
+     */
+open func subscribeNotificationEvents()async throws  -> NotificationsSubscription  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_subscribe_notification_events(
+                    self.uniffiClonePointer()
+
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_pointer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_pointer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_pointer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_pointer,
+            liftFunc: FfiConverterTypeNotificationsSubscription_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Subscribe to notification candidates.
+     */
 open func subscribeNotifications()async throws  -> NotificationsSubscription  {
     return
         try  await uniffiRustCallAsync(
@@ -15911,8 +16364,11 @@ open func uploadMediaWithClientToken(accountRef: String, groupIdHex: String, req
      * (1..=64, in that order), read from the copies the draft holds. Upload
      * only: send the returned references, in order, with
      * `send_message_draft` and the same revision. `revision` must be
-     * current when the bodies are read. `blossom_server` overrides the
-     * group's endpoints. `control` reports progress and cancels.
+     * current when the bodies are read. `blossom_server` pins the upload to
+     * that single server without failover or deployment mirroring (omitting it
+     * uses the same group-order primary and bounded best-effort deployment
+     * mirroring strategy as `upload_media_files`). `control` reports progress
+     * and cancels.
      */
 open func uploadMessageDraftAttachments(accountRef: String, revision: MessageDraftRevisionFfi, attachmentIds: [String], blossomServer: String?, control: MediaFileTransferControlFfi)async throws  -> MediaUploadResultFfi  {
     return
@@ -17045,7 +17501,26 @@ public func FfiConverterTypeNip46SessionFfi_lower(_ value: Nip46SessionFfi) -> U
 
 public protocol NotificationsSubscriptionProtocol: AnyObject, Sendable {
 
+    /**
+     * Await the next local-notification candidate, skipping catch-up drain
+     * markers.
+     *
+     * `next` and `next_event` consume the same underlying stream and must not
+     * be mixed for the lifetime of one subscription.
+     */
     func next() async  -> NotificationUpdateFfi?
+
+    /**
+     * Await the next notification candidate or catch-up drain marker. Match
+     * the exact ID from `catch_up_accounts_with_id` on the same runtime.
+     * Markers are withheld when a pass used a worker drain that the subscription
+     * could not fully observe or when projection failed. Keep a bounded wake
+     * timer for cases where the matching marker does not arrive.
+     *
+     * Open with `Marmot::subscribe_notification_events` and read exclusively
+     * with `next_event` (or Swift's `nextEventCancellable()`) to receive markers.
+     */
+    func nextEvent() async  -> NotificationSubscriptionEventFfi?
 
 }
 open class NotificationsSubscription: NotificationsSubscriptionProtocol, @unchecked Sendable {
@@ -17100,6 +17575,13 @@ open class NotificationsSubscription: NotificationsSubscriptionProtocol, @unchec
 
 
 
+    /**
+     * Await the next local-notification candidate, skipping catch-up drain
+     * markers.
+     *
+     * `next` and `next_event` consume the same underlying stream and must not
+     * be mixed for the lifetime of one subscription.
+     */
 open func next()async  -> NotificationUpdateFfi?  {
     return
         try!  await uniffiRustCallAsync(
@@ -17113,6 +17595,34 @@ open func next()async  -> NotificationUpdateFfi?  {
             completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterOptionTypeNotificationUpdateFfi.lift,
+            errorHandler: nil
+
+        )
+}
+
+    /**
+     * Await the next notification candidate or catch-up drain marker. Match
+     * the exact ID from `catch_up_accounts_with_id` on the same runtime.
+     * Markers are withheld when a pass used a worker drain that the subscription
+     * could not fully observe or when projection failed. Keep a bounded wake
+     * timer for cases where the matching marker does not arrive.
+     *
+     * Open with `Marmot::subscribe_notification_events` and read exclusively
+     * with `next_event` (or Swift's `nextEventCancellable()`) to receive markers.
+     */
+open func nextEvent()async  -> NotificationSubscriptionEventFfi?  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_notificationssubscription_next_event(
+                    self.uniffiClonePointer()
+
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeNotificationSubscriptionEventFfi.lift,
             errorHandler: nil
 
         )
@@ -19667,8 +20177,8 @@ public func FfiConverterTypeAccountRecoveryStatusFfi_lower(_ value: AccountRecov
 
 
 /**
- * The account's relay health from its held lists, the relay policy and this
- * process's inbox checks.
+ * The account's relay health from its held lists, the relay policy, persisted
+ * reachability observations and warning dismissals.
  */
 public struct AccountRelayHealthFfi {
     /**
@@ -19684,6 +20194,7 @@ public struct AccountRelayHealthFfi {
      */
     public var warnings: [AccountRelayWarningFfi]
     /**
+     * Highest severity across all warnings (including dismissed ones),
      * `None` without warnings.
      */
     public var highestSeverity: RelayWarningSeverityFfi?
@@ -19694,6 +20205,11 @@ public struct AccountRelayHealthFfi {
      * invitations; the warnings do.
      */
     public var fallsBackToDefaults: Bool
+    /**
+     * Highest severity among active (non-dismissed) warnings, `None` when
+     * there are no active warnings.
+     */
+    public var activeHighestSeverity: RelayWarningSeverityFfi?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -19708,6 +20224,7 @@ public struct AccountRelayHealthFfi {
          * Ordered from the most severe.
          */warnings: [AccountRelayWarningFfi],
         /**
+         * Highest severity across all warnings (including dismissed ones),
          * `None` without warnings.
          */highestSeverity: RelayWarningSeverityFfi?,
         /**
@@ -19715,12 +20232,17 @@ public struct AccountRelayHealthFfi {
          * defaults, because no inbox relay it holds is allowed. Also true while
          * `inbox_list` is `Unknown`, so on its own it says nothing about
          * invitations; the warnings do.
-         */fallsBackToDefaults: Bool) {
+         */fallsBackToDefaults: Bool,
+        /**
+         * Highest severity among active (non-dismissed) warnings, `None` when
+         * there are no active warnings.
+         */activeHighestSeverity: RelayWarningSeverityFfi?) {
         self.inboxList = inboxList
         self.rows = rows
         self.warnings = warnings
         self.highestSeverity = highestSeverity
         self.fallsBackToDefaults = fallsBackToDefaults
+        self.activeHighestSeverity = activeHighestSeverity
     }
 }
 
@@ -19746,6 +20268,9 @@ extension AccountRelayHealthFfi: Equatable, Hashable {
         if lhs.fallsBackToDefaults != rhs.fallsBackToDefaults {
             return false
         }
+        if lhs.activeHighestSeverity != rhs.activeHighestSeverity {
+            return false
+        }
         return true
     }
 
@@ -19755,6 +20280,7 @@ extension AccountRelayHealthFfi: Equatable, Hashable {
         hasher.combine(warnings)
         hasher.combine(highestSeverity)
         hasher.combine(fallsBackToDefaults)
+        hasher.combine(activeHighestSeverity)
     }
 }
 
@@ -19771,7 +20297,8 @@ public struct FfiConverterTypeAccountRelayHealthFfi: FfiConverterRustBuffer {
                 rows: FfiConverterSequenceTypeRelayHealthRowFfi.read(from: &buf),
                 warnings: FfiConverterSequenceTypeAccountRelayWarningFfi.read(from: &buf),
                 highestSeverity: FfiConverterOptionTypeRelayWarningSeverityFfi.read(from: &buf),
-                fallsBackToDefaults: FfiConverterBool.read(from: &buf)
+                fallsBackToDefaults: FfiConverterBool.read(from: &buf),
+                activeHighestSeverity: FfiConverterOptionTypeRelayWarningSeverityFfi.read(from: &buf)
         )
     }
 
@@ -19781,6 +20308,7 @@ public struct FfiConverterTypeAccountRelayHealthFfi: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAccountRelayWarningFfi.write(value.warnings, into: &buf)
         FfiConverterOptionTypeRelayWarningSeverityFfi.write(value.highestSeverity, into: &buf)
         FfiConverterBool.write(value.fallsBackToDefaults, into: &buf)
+        FfiConverterOptionTypeRelayWarningSeverityFfi.write(value.activeHighestSeverity, into: &buf)
     }
 }
 
@@ -19916,6 +20444,31 @@ public struct AccountRelayWarningFfi {
      * What would fix it, in order.
      */
     public var actions: [RelayRepairActionFfi]
+    /**
+     * MDK-observed metric for this warning, in the same unit as
+     * `recommended_value` (relay count or unreachability duration in seconds).
+     */
+    public var observedValue: UInt64?
+    /**
+     * MDK-recommended threshold for this warning, in the same unit as
+     * `observed_value`.
+     */
+    public var recommendedValue: UInt64?
+    /**
+     * Whether the user has dismissed (snoozed) this exact warning within its
+     * snooze window without severity escalation or a change to `relays`.
+     */
+    public var dismissed: Bool
+    /**
+     * Deterministic SHA-256 hex digest of sorted, deduplicated canonical URLs
+     * in `relays`. Pass alongside `kind` to `dismiss_relay_warning` so a
+     * concurrent relay-set change cannot snooze a warning the user never saw.
+     */
+    public var affectedRelaysFingerprint: String
+    /**
+     * Unix timestamp when an active snooze expires (`Some` iff `dismissed`).
+     */
+    public var dismissedUntilUnix: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -19925,11 +20478,36 @@ public struct AccountRelayWarningFfi {
          */relays: [String],
         /**
          * What would fix it, in order.
-         */actions: [RelayRepairActionFfi]) {
+         */actions: [RelayRepairActionFfi],
+        /**
+         * MDK-observed metric for this warning, in the same unit as
+         * `recommended_value` (relay count or unreachability duration in seconds).
+         */observedValue: UInt64?,
+        /**
+         * MDK-recommended threshold for this warning, in the same unit as
+         * `observed_value`.
+         */recommendedValue: UInt64?,
+        /**
+         * Whether the user has dismissed (snoozed) this exact warning within its
+         * snooze window without severity escalation or a change to `relays`.
+         */dismissed: Bool,
+        /**
+         * Deterministic SHA-256 hex digest of sorted, deduplicated canonical URLs
+         * in `relays`. Pass alongside `kind` to `dismiss_relay_warning` so a
+         * concurrent relay-set change cannot snooze a warning the user never saw.
+         */affectedRelaysFingerprint: String,
+        /**
+         * Unix timestamp when an active snooze expires (`Some` iff `dismissed`).
+         */dismissedUntilUnix: UInt64?) {
         self.kind = kind
         self.severity = severity
         self.relays = relays
         self.actions = actions
+        self.observedValue = observedValue
+        self.recommendedValue = recommendedValue
+        self.dismissed = dismissed
+        self.affectedRelaysFingerprint = affectedRelaysFingerprint
+        self.dismissedUntilUnix = dismissedUntilUnix
     }
 }
 
@@ -19952,6 +20530,21 @@ extension AccountRelayWarningFfi: Equatable, Hashable {
         if lhs.actions != rhs.actions {
             return false
         }
+        if lhs.observedValue != rhs.observedValue {
+            return false
+        }
+        if lhs.recommendedValue != rhs.recommendedValue {
+            return false
+        }
+        if lhs.dismissed != rhs.dismissed {
+            return false
+        }
+        if lhs.affectedRelaysFingerprint != rhs.affectedRelaysFingerprint {
+            return false
+        }
+        if lhs.dismissedUntilUnix != rhs.dismissedUntilUnix {
+            return false
+        }
         return true
     }
 
@@ -19960,6 +20553,11 @@ extension AccountRelayWarningFfi: Equatable, Hashable {
         hasher.combine(severity)
         hasher.combine(relays)
         hasher.combine(actions)
+        hasher.combine(observedValue)
+        hasher.combine(recommendedValue)
+        hasher.combine(dismissed)
+        hasher.combine(affectedRelaysFingerprint)
+        hasher.combine(dismissedUntilUnix)
     }
 }
 
@@ -19975,7 +20573,12 @@ public struct FfiConverterTypeAccountRelayWarningFfi: FfiConverterRustBuffer {
                 kind: FfiConverterTypeRelayWarningKindFfi.read(from: &buf),
                 severity: FfiConverterTypeRelayWarningSeverityFfi.read(from: &buf),
                 relays: FfiConverterSequenceString.read(from: &buf),
-                actions: FfiConverterSequenceTypeRelayRepairActionFfi.read(from: &buf)
+                actions: FfiConverterSequenceTypeRelayRepairActionFfi.read(from: &buf),
+                observedValue: FfiConverterOptionUInt64.read(from: &buf),
+                recommendedValue: FfiConverterOptionUInt64.read(from: &buf),
+                dismissed: FfiConverterBool.read(from: &buf),
+                affectedRelaysFingerprint: FfiConverterString.read(from: &buf),
+                dismissedUntilUnix: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -19984,6 +20587,11 @@ public struct FfiConverterTypeAccountRelayWarningFfi: FfiConverterRustBuffer {
         FfiConverterTypeRelayWarningSeverityFfi.write(value.severity, into: &buf)
         FfiConverterSequenceString.write(value.relays, into: &buf)
         FfiConverterSequenceTypeRelayRepairActionFfi.write(value.actions, into: &buf)
+        FfiConverterOptionUInt64.write(value.observedValue, into: &buf)
+        FfiConverterOptionUInt64.write(value.recommendedValue, into: &buf)
+        FfiConverterBool.write(value.dismissed, into: &buf)
+        FfiConverterString.write(value.affectedRelaysFingerprint, into: &buf)
+        FfiConverterOptionUInt64.write(value.dismissedUntilUnix, into: &buf)
     }
 }
 
@@ -20000,6 +20608,117 @@ public func FfiConverterTypeAccountRelayWarningFfi_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypeAccountRelayWarningFfi_lower(_ value: AccountRelayWarningFfi) -> RustBuffer {
     return FfiConverterTypeAccountRelayWarningFfi.lower(value)
+}
+
+
+/**
+ * One relay account setup may contact, with every reason it may do so.
+ */
+public struct AccountSetupDestinationFfi {
+    public var endpoint: String
+    /**
+     * The account's published relay lists will name this relay.
+     */
+    public var declared: Bool
+    /**
+     * The host chose this relay for lookup or for the first publication.
+     */
+    public var selected: Bool
+    /**
+     * The deployment lists this relay as a public indexer, or did when an
+     * unfinished setup saved its relays. Without
+     * `declared` or `selected`, setup contacts it only for that reason.
+     */
+    public var publicIndexer: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(endpoint: String,
+        /**
+         * The account's published relay lists will name this relay.
+         */declared: Bool,
+        /**
+         * The host chose this relay for lookup or for the first publication.
+         */selected: Bool,
+        /**
+         * The deployment lists this relay as a public indexer, or did when an
+         * unfinished setup saved its relays. Without
+         * `declared` or `selected`, setup contacts it only for that reason.
+         */publicIndexer: Bool) {
+        self.endpoint = endpoint
+        self.declared = declared
+        self.selected = selected
+        self.publicIndexer = publicIndexer
+    }
+}
+
+#if compiler(>=6)
+extension AccountSetupDestinationFfi: Sendable {}
+#endif
+
+
+extension AccountSetupDestinationFfi: Equatable, Hashable {
+    public static func ==(lhs: AccountSetupDestinationFfi, rhs: AccountSetupDestinationFfi) -> Bool {
+        if lhs.endpoint != rhs.endpoint {
+            return false
+        }
+        if lhs.declared != rhs.declared {
+            return false
+        }
+        if lhs.selected != rhs.selected {
+            return false
+        }
+        if lhs.publicIndexer != rhs.publicIndexer {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(endpoint)
+        hasher.combine(declared)
+        hasher.combine(selected)
+        hasher.combine(publicIndexer)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccountSetupDestinationFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountSetupDestinationFfi {
+        return
+            try AccountSetupDestinationFfi(
+                endpoint: FfiConverterString.read(from: &buf),
+                declared: FfiConverterBool.read(from: &buf),
+                selected: FfiConverterBool.read(from: &buf),
+                publicIndexer: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AccountSetupDestinationFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.endpoint, into: &buf)
+        FfiConverterBool.write(value.declared, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.publicIndexer, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountSetupDestinationFfi_lift(_ buf: RustBuffer) throws -> AccountSetupDestinationFfi {
+    return try FfiConverterTypeAccountSetupDestinationFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountSetupDestinationFfi_lower(_ value: AccountSetupDestinationFfi) -> RustBuffer {
+    return FfiConverterTypeAccountSetupDestinationFfi.lower(value)
 }
 
 
@@ -21023,6 +21742,12 @@ public struct AppGroupMlsStateFfi {
      * queued meanwhile.
      */
     public var convergenceParked: Bool
+    /**
+     * Derived encryption classification for the group's active MLS
+     * ciphersuite. `Unavailable` for terminal records (removed, disbanded, or
+     * reinitialized) or when no live, recognized MLS ciphersuite is present.
+     */
+    public var encryptionStatus: GroupEncryptionStatusFfi
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -21046,7 +21771,12 @@ public struct AppGroupMlsStateFfi {
          * Convergence stopped retrying a batch that kept failing. New input from
          * another member or `retry_group_convergence` resumes it; sends stay
          * queued meanwhile.
-         */convergenceParked: Bool = false) {
+         */convergenceParked: Bool = false,
+        /**
+         * Derived encryption classification for the group's active MLS
+         * ciphersuite. `Unavailable` for terminal records (removed, disbanded, or
+         * reinitialized) or when no live, recognized MLS ciphersuite is present.
+         */encryptionStatus: GroupEncryptionStatusFfi) {
         self.groupIdHex = groupIdHex
         self.protocolProfile = protocolProfile
         self.lifecycleState = lifecycleState
@@ -21061,6 +21791,7 @@ public struct AppGroupMlsStateFfi {
         self.disbandingBlockers = disbandingBlockers
         self.disbandRequest = disbandRequest
         self.convergenceParked = convergenceParked
+        self.encryptionStatus = encryptionStatus
     }
 }
 
@@ -21113,6 +21844,9 @@ extension AppGroupMlsStateFfi: Equatable, Hashable {
         if lhs.convergenceParked != rhs.convergenceParked {
             return false
         }
+        if lhs.encryptionStatus != rhs.encryptionStatus {
+            return false
+        }
         return true
     }
 
@@ -21131,6 +21865,7 @@ extension AppGroupMlsStateFfi: Equatable, Hashable {
         hasher.combine(disbandingBlockers)
         hasher.combine(disbandRequest)
         hasher.combine(convergenceParked)
+        hasher.combine(encryptionStatus)
     }
 }
 
@@ -21156,7 +21891,8 @@ public struct FfiConverterTypeAppGroupMlsStateFfi: FfiConverterRustBuffer {
                 ownAccountBlocksDisbanding: FfiConverterBool.read(from: &buf),
                 disbandingBlockers: FfiConverterSequenceString.read(from: &buf),
                 disbandRequest: FfiConverterOptionTypeDisbandRequestFfi.read(from: &buf),
-                convergenceParked: FfiConverterBool.read(from: &buf)
+                convergenceParked: FfiConverterBool.read(from: &buf),
+                encryptionStatus: FfiConverterTypeGroupEncryptionStatusFfi.read(from: &buf)
         )
     }
 
@@ -21175,6 +21911,7 @@ public struct FfiConverterTypeAppGroupMlsStateFfi: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.disbandingBlockers, into: &buf)
         FfiConverterOptionTypeDisbandRequestFfi.write(value.disbandRequest, into: &buf)
         FfiConverterBool.write(value.convergenceParked, into: &buf)
+        FfiConverterTypeGroupEncryptionStatusFfi.write(value.encryptionStatus, into: &buf)
     }
 }
 
@@ -28122,17 +28859,25 @@ public struct ChatNotificationSettingsFfi {
     public var groupIdHex: String
     public var muted: Bool
     public var mutedUntilMs: Int64?
+    /**
+     * When the mute last changed. Changing `mode` does not move it.
+     */
     public var updatedAtMs: Int64
+    public var mode: ChatNotificationModeFfi
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(accountRef: String, accountIdHex: String, groupIdHex: String, muted: Bool, mutedUntilMs: Int64?, updatedAtMs: Int64) {
+    public init(accountRef: String, accountIdHex: String, groupIdHex: String, muted: Bool, mutedUntilMs: Int64?,
+        /**
+         * When the mute last changed. Changing `mode` does not move it.
+         */updatedAtMs: Int64, mode: ChatNotificationModeFfi) {
         self.accountRef = accountRef
         self.accountIdHex = accountIdHex
         self.groupIdHex = groupIdHex
         self.muted = muted
         self.mutedUntilMs = mutedUntilMs
         self.updatedAtMs = updatedAtMs
+        self.mode = mode
     }
 }
 
@@ -28161,6 +28906,9 @@ extension ChatNotificationSettingsFfi: Equatable, Hashable {
         if lhs.updatedAtMs != rhs.updatedAtMs {
             return false
         }
+        if lhs.mode != rhs.mode {
+            return false
+        }
         return true
     }
 
@@ -28171,6 +28919,7 @@ extension ChatNotificationSettingsFfi: Equatable, Hashable {
         hasher.combine(muted)
         hasher.combine(mutedUntilMs)
         hasher.combine(updatedAtMs)
+        hasher.combine(mode)
     }
 }
 
@@ -28188,7 +28937,8 @@ public struct FfiConverterTypeChatNotificationSettingsFfi: FfiConverterRustBuffe
                 groupIdHex: FfiConverterString.read(from: &buf),
                 muted: FfiConverterBool.read(from: &buf),
                 mutedUntilMs: FfiConverterOptionInt64.read(from: &buf),
-                updatedAtMs: FfiConverterInt64.read(from: &buf)
+                updatedAtMs: FfiConverterInt64.read(from: &buf),
+                mode: FfiConverterTypeChatNotificationModeFfi.read(from: &buf)
         )
     }
 
@@ -28199,6 +28949,7 @@ public struct FfiConverterTypeChatNotificationSettingsFfi: FfiConverterRustBuffe
         FfiConverterBool.write(value.muted, into: &buf)
         FfiConverterOptionInt64.write(value.mutedUntilMs, into: &buf)
         FfiConverterInt64.write(value.updatedAtMs, into: &buf)
+        FfiConverterTypeChatNotificationModeFfi.write(value.mode, into: &buf)
     }
 }
 
@@ -38440,7 +39191,10 @@ public struct MarmotDeploymentFfi {
     public var discoveryIndexerRelays: [String]
     /**
      * Blossom servers signed into a new group's encrypted-media component.
-     * Each must accept opaque `application/octet-stream` blobs.
+     * Each must accept opaque `application/octet-stream` blobs. Also trusted
+     * for automatic `TrustedServersOnly` attachment fetches, pre-acceptance
+     * invite ratchet trees, and bounded best-effort mirroring/fallback on
+     * default uploads (`blossom_server: None`).
      */
     public var newGroupMediaEndpoints: [String]
     /**
@@ -38502,7 +39256,10 @@ public struct MarmotDeploymentFfi {
          */discoveryIndexerRelays: [String],
         /**
          * Blossom servers signed into a new group's encrypted-media component.
-         * Each must accept opaque `application/octet-stream` blobs.
+         * Each must accept opaque `application/octet-stream` blobs. Also trusted
+         * for automatic `TrustedServersOnly` attachment fetches, pre-acceptance
+         * invite ratchet trees, and bounded best-effort mirroring/fallback on
+         * default uploads (`blossom_server: None`).
          */newGroupMediaEndpoints: [String],
         /**
          * Blossom server for encrypted group images. Group state records no
@@ -42070,6 +42827,14 @@ public struct OnboardingOptionsFfi {
      * `NoneFound`, while keeping `single_device_notice` in the snapshot.
      */
     public var passDeviceNoticeWhenNoneFound: Bool
+    /**
+     * Keep the account off the deployment's public indexers, now and until
+     * `set_account_selected_relays_only` changes it. Onboarding then asks
+     * only `discovery_relays` and relays the account declares, and never
+     * creates an inbox list without approval. `false` does not lift a saved
+     * restriction.
+     */
+    public var selectedRelaysOnly: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -42084,12 +42849,20 @@ public struct OnboardingOptionsFfi {
         /**
          * Pass `SingleDevice` automatically when complete discovery finds
          * `NoneFound`, while keeping `single_device_notice` in the snapshot.
-         */passDeviceNoticeWhenNoneFound: Bool = false) {
+         */passDeviceNoticeWhenNoneFound: Bool = false,
+        /**
+         * Keep the account off the deployment's public indexers, now and until
+         * `set_account_selected_relays_only` changes it. Onboarding then asks
+         * only `discovery_relays` and relays the account declares, and never
+         * creates an inbox list without approval. `false` does not lift a saved
+         * restriction.
+         */selectedRelaysOnly: Bool = false) {
         self.defaultRelays = defaultRelays
         self.discoveryRelays = discoveryRelays
         self.inboxRelays = inboxRelays
         self.createMissingInboxList = createMissingInboxList
         self.passDeviceNoticeWhenNoneFound = passDeviceNoticeWhenNoneFound
+        self.selectedRelaysOnly = selectedRelaysOnly
     }
 }
 
@@ -42115,6 +42888,9 @@ extension OnboardingOptionsFfi: Equatable, Hashable {
         if lhs.passDeviceNoticeWhenNoneFound != rhs.passDeviceNoticeWhenNoneFound {
             return false
         }
+        if lhs.selectedRelaysOnly != rhs.selectedRelaysOnly {
+            return false
+        }
         return true
     }
 
@@ -42124,6 +42900,7 @@ extension OnboardingOptionsFfi: Equatable, Hashable {
         hasher.combine(inboxRelays)
         hasher.combine(createMissingInboxList)
         hasher.combine(passDeviceNoticeWhenNoneFound)
+        hasher.combine(selectedRelaysOnly)
     }
 }
 
@@ -42140,7 +42917,8 @@ public struct FfiConverterTypeOnboardingOptionsFfi: FfiConverterRustBuffer {
                 discoveryRelays: FfiConverterSequenceString.read(from: &buf),
                 inboxRelays: FfiConverterSequenceString.read(from: &buf),
                 createMissingInboxList: FfiConverterBool.read(from: &buf),
-                passDeviceNoticeWhenNoneFound: FfiConverterBool.read(from: &buf)
+                passDeviceNoticeWhenNoneFound: FfiConverterBool.read(from: &buf),
+                selectedRelaysOnly: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -42150,6 +42928,7 @@ public struct FfiConverterTypeOnboardingOptionsFfi: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.inboxRelays, into: &buf)
         FfiConverterBool.write(value.createMissingInboxList, into: &buf)
         FfiConverterBool.write(value.passDeviceNoticeWhenNoneFound, into: &buf)
+        FfiConverterBool.write(value.selectedRelaysOnly, into: &buf)
     }
 }
 
@@ -45444,6 +46223,228 @@ public func FfiConverterTypeRecoveryWordsFfi_lower(_ value: RecoveryWordsFfi) ->
 
 
 /**
+ * Cached NIP-11 capability summary and effective limits for one relay.
+ *
+ * `name`, `software`, and `version` are untrusted operator-supplied metadata
+ * sanitized by MDK to bounded plain text; render them as static plain text
+ * only (never Markdown, HTML, auto-linked URLs, or terminal escapes) and keep
+ * the canonical relay URL as the primary row title.
+ */
+public struct RelayCapabilitiesSummaryFfi {
+    /**
+     * Outcome of the latest NIP-11 fetch.
+     */
+    public var nip11Status: RelayNip11StatusFfi
+    /**
+     * Effective overall event limit in bytes (minimum of deployment override,
+     * `max_message_length - 10`, `max_content_length`, and fresh learned
+     * `TooLarge` refusal). `None` when unknown.
+     */
+    public var effectiveMaxEventBytes: UInt64?
+    /**
+     * Raw NIP-11 `limitation.max_content_length`, when advertised.
+     */
+    public var maxContentLength: UInt64?
+    /**
+     * Effective NIP-13 PoW difficulty (maximum of NIP-11 `min_pow_difficulty`
+     * and fresh learned `pow:` refusal). `None` when 0 or absent.
+     */
+    public var minPowDifficulty: UInt8?
+    /**
+     * `true` when NIP-11 `limitation.auth_required` is true.
+     */
+    public var authRequired: Bool
+    /**
+     * `true` when NIP-11 `limitation.payment_required` is true.
+     */
+    public var paymentRequired: Bool
+    /**
+     * `true` when NIP-11 `limitation.restricted_writes` is true.
+     */
+    public var restrictedWrites: Bool
+    /**
+     * `true` when NIP-11 `supported_nips` includes NIP-77 (`77`).
+     */
+    public var supportsNegentropy: Bool
+    /**
+     * Sanitized NIP-11 `name`, bounded to <= 128 UTF-8 bytes.
+     */
+    public var name: String?
+    /**
+     * Sanitized NIP-11 `software`, bounded to <= 256 UTF-8 bytes.
+     */
+    public var software: String?
+    /**
+     * Sanitized NIP-11 `version`, bounded to <= 64 UTF-8 bytes.
+     */
+    public var version: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Outcome of the latest NIP-11 fetch.
+         */nip11Status: RelayNip11StatusFfi,
+        /**
+         * Effective overall event limit in bytes (minimum of deployment override,
+         * `max_message_length - 10`, `max_content_length`, and fresh learned
+         * `TooLarge` refusal). `None` when unknown.
+         */effectiveMaxEventBytes: UInt64?,
+        /**
+         * Raw NIP-11 `limitation.max_content_length`, when advertised.
+         */maxContentLength: UInt64?,
+        /**
+         * Effective NIP-13 PoW difficulty (maximum of NIP-11 `min_pow_difficulty`
+         * and fresh learned `pow:` refusal). `None` when 0 or absent.
+         */minPowDifficulty: UInt8?,
+        /**
+         * `true` when NIP-11 `limitation.auth_required` is true.
+         */authRequired: Bool,
+        /**
+         * `true` when NIP-11 `limitation.payment_required` is true.
+         */paymentRequired: Bool,
+        /**
+         * `true` when NIP-11 `limitation.restricted_writes` is true.
+         */restrictedWrites: Bool,
+        /**
+         * `true` when NIP-11 `supported_nips` includes NIP-77 (`77`).
+         */supportsNegentropy: Bool,
+        /**
+         * Sanitized NIP-11 `name`, bounded to <= 128 UTF-8 bytes.
+         */name: String?,
+        /**
+         * Sanitized NIP-11 `software`, bounded to <= 256 UTF-8 bytes.
+         */software: String?,
+        /**
+         * Sanitized NIP-11 `version`, bounded to <= 64 UTF-8 bytes.
+         */version: String?) {
+        self.nip11Status = nip11Status
+        self.effectiveMaxEventBytes = effectiveMaxEventBytes
+        self.maxContentLength = maxContentLength
+        self.minPowDifficulty = minPowDifficulty
+        self.authRequired = authRequired
+        self.paymentRequired = paymentRequired
+        self.restrictedWrites = restrictedWrites
+        self.supportsNegentropy = supportsNegentropy
+        self.name = name
+        self.software = software
+        self.version = version
+    }
+}
+
+#if compiler(>=6)
+extension RelayCapabilitiesSummaryFfi: Sendable {}
+#endif
+
+
+extension RelayCapabilitiesSummaryFfi: Equatable, Hashable {
+    public static func ==(lhs: RelayCapabilitiesSummaryFfi, rhs: RelayCapabilitiesSummaryFfi) -> Bool {
+        if lhs.nip11Status != rhs.nip11Status {
+            return false
+        }
+        if lhs.effectiveMaxEventBytes != rhs.effectiveMaxEventBytes {
+            return false
+        }
+        if lhs.maxContentLength != rhs.maxContentLength {
+            return false
+        }
+        if lhs.minPowDifficulty != rhs.minPowDifficulty {
+            return false
+        }
+        if lhs.authRequired != rhs.authRequired {
+            return false
+        }
+        if lhs.paymentRequired != rhs.paymentRequired {
+            return false
+        }
+        if lhs.restrictedWrites != rhs.restrictedWrites {
+            return false
+        }
+        if lhs.supportsNegentropy != rhs.supportsNegentropy {
+            return false
+        }
+        if lhs.name != rhs.name {
+            return false
+        }
+        if lhs.software != rhs.software {
+            return false
+        }
+        if lhs.version != rhs.version {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(nip11Status)
+        hasher.combine(effectiveMaxEventBytes)
+        hasher.combine(maxContentLength)
+        hasher.combine(minPowDifficulty)
+        hasher.combine(authRequired)
+        hasher.combine(paymentRequired)
+        hasher.combine(restrictedWrites)
+        hasher.combine(supportsNegentropy)
+        hasher.combine(name)
+        hasher.combine(software)
+        hasher.combine(version)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayCapabilitiesSummaryFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayCapabilitiesSummaryFfi {
+        return
+            try RelayCapabilitiesSummaryFfi(
+                nip11Status: FfiConverterTypeRelayNip11StatusFfi.read(from: &buf),
+                effectiveMaxEventBytes: FfiConverterOptionUInt64.read(from: &buf),
+                maxContentLength: FfiConverterOptionUInt64.read(from: &buf),
+                minPowDifficulty: FfiConverterOptionUInt8.read(from: &buf),
+                authRequired: FfiConverterBool.read(from: &buf),
+                paymentRequired: FfiConverterBool.read(from: &buf),
+                restrictedWrites: FfiConverterBool.read(from: &buf),
+                supportsNegentropy: FfiConverterBool.read(from: &buf),
+                name: FfiConverterOptionString.read(from: &buf),
+                software: FfiConverterOptionString.read(from: &buf),
+                version: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RelayCapabilitiesSummaryFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeRelayNip11StatusFfi.write(value.nip11Status, into: &buf)
+        FfiConverterOptionUInt64.write(value.effectiveMaxEventBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.maxContentLength, into: &buf)
+        FfiConverterOptionUInt8.write(value.minPowDifficulty, into: &buf)
+        FfiConverterBool.write(value.authRequired, into: &buf)
+        FfiConverterBool.write(value.paymentRequired, into: &buf)
+        FfiConverterBool.write(value.restrictedWrites, into: &buf)
+        FfiConverterBool.write(value.supportsNegentropy, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.software, into: &buf)
+        FfiConverterOptionString.write(value.version, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayCapabilitiesSummaryFfi_lift(_ buf: RustBuffer) throws -> RelayCapabilitiesSummaryFfi {
+    return try FfiConverterTypeRelayCapabilitiesSummaryFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayCapabilitiesSummaryFfi_lower(_ value: RelayCapabilitiesSummaryFfi) -> RustBuffer {
+    return FfiConverterTypeRelayCapabilitiesSummaryFfi.lower(value)
+}
+
+
+/**
  * Policy classification for one caller-supplied relay endpoint.
  */
 public struct RelayEndpointClassificationFfi {
@@ -45891,14 +46892,33 @@ public struct RelayHealthRowFfi {
      */
     public var liveness: RelayStatusFfi
     /**
-     * When the inbox check that decided `state` asked the relay, in Unix
+     * When the check that decided `state` asked the relay, in Unix
      * seconds; `None` while no check has established anything about it.
      */
     public var checkedAtUnix: UInt64?
     /**
-     * An inbox check of this relay is running.
+     * A check of this relay is running.
      */
     public var checking: Bool
+    /**
+     * When this relay last answered a check cleanly (`Healthy`), in Unix
+     * seconds, persisted across restarts.
+     */
+    public var lastHealthyUnix: UInt64?
+    /**
+     * When the current continuous non-healthy streak started, in Unix
+     * seconds, persisted across restarts; `None` when healthy or unchecked.
+     */
+    public var unhealthySinceUnix: UInt64?
+    /**
+     * Number of consecutive failed checks in the current non-healthy streak,
+     * persisted across restarts; `0` when healthy or unchecked.
+     */
+    public var consecutiveFailures: UInt32
+    /**
+     * Cached NIP-11 capabilities and effective event/PoW limits for this relay.
+     */
+    public var capabilities: RelayCapabilitiesSummaryFfi
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -45917,12 +46937,27 @@ public struct RelayHealthRowFfi {
          * The connection state `account_relay_liveness` reports.
          */liveness: RelayStatusFfi,
         /**
-         * When the inbox check that decided `state` asked the relay, in Unix
+         * When the check that decided `state` asked the relay, in Unix
          * seconds; `None` while no check has established anything about it.
          */checkedAtUnix: UInt64?,
         /**
-         * An inbox check of this relay is running.
-         */checking: Bool) {
+         * A check of this relay is running.
+         */checking: Bool,
+        /**
+         * When this relay last answered a check cleanly (`Healthy`), in Unix
+         * seconds, persisted across restarts.
+         */lastHealthyUnix: UInt64?,
+        /**
+         * When the current continuous non-healthy streak started, in Unix
+         * seconds, persisted across restarts; `None` when healthy or unchecked.
+         */unhealthySinceUnix: UInt64?,
+        /**
+         * Number of consecutive failed checks in the current non-healthy streak,
+         * persisted across restarts; `0` when healthy or unchecked.
+         */consecutiveFailures: UInt32,
+        /**
+         * Cached NIP-11 capabilities and effective event/PoW limits for this relay.
+         */capabilities: RelayCapabilitiesSummaryFfi) {
         self.url = url
         self.roles = roles
         self.state = state
@@ -45930,6 +46965,10 @@ public struct RelayHealthRowFfi {
         self.liveness = liveness
         self.checkedAtUnix = checkedAtUnix
         self.checking = checking
+        self.lastHealthyUnix = lastHealthyUnix
+        self.unhealthySinceUnix = unhealthySinceUnix
+        self.consecutiveFailures = consecutiveFailures
+        self.capabilities = capabilities
     }
 }
 
@@ -45961,6 +47000,18 @@ extension RelayHealthRowFfi: Equatable, Hashable {
         if lhs.checking != rhs.checking {
             return false
         }
+        if lhs.lastHealthyUnix != rhs.lastHealthyUnix {
+            return false
+        }
+        if lhs.unhealthySinceUnix != rhs.unhealthySinceUnix {
+            return false
+        }
+        if lhs.consecutiveFailures != rhs.consecutiveFailures {
+            return false
+        }
+        if lhs.capabilities != rhs.capabilities {
+            return false
+        }
         return true
     }
 
@@ -45972,6 +47023,10 @@ extension RelayHealthRowFfi: Equatable, Hashable {
         hasher.combine(liveness)
         hasher.combine(checkedAtUnix)
         hasher.combine(checking)
+        hasher.combine(lastHealthyUnix)
+        hasher.combine(unhealthySinceUnix)
+        hasher.combine(consecutiveFailures)
+        hasher.combine(capabilities)
     }
 }
 
@@ -45990,7 +47045,11 @@ public struct FfiConverterTypeRelayHealthRowFfi: FfiConverterRustBuffer {
                 fault: FfiConverterOptionTypeRelayHealthFaultFfi.read(from: &buf),
                 liveness: FfiConverterTypeRelayStatusFfi.read(from: &buf),
                 checkedAtUnix: FfiConverterOptionUInt64.read(from: &buf),
-                checking: FfiConverterBool.read(from: &buf)
+                checking: FfiConverterBool.read(from: &buf),
+                lastHealthyUnix: FfiConverterOptionUInt64.read(from: &buf),
+                unhealthySinceUnix: FfiConverterOptionUInt64.read(from: &buf),
+                consecutiveFailures: FfiConverterUInt32.read(from: &buf),
+                capabilities: FfiConverterTypeRelayCapabilitiesSummaryFfi.read(from: &buf)
         )
     }
 
@@ -46002,6 +47061,10 @@ public struct FfiConverterTypeRelayHealthRowFfi: FfiConverterRustBuffer {
         FfiConverterTypeRelayStatusFfi.write(value.liveness, into: &buf)
         FfiConverterOptionUInt64.write(value.checkedAtUnix, into: &buf)
         FfiConverterBool.write(value.checking, into: &buf)
+        FfiConverterOptionUInt64.write(value.lastHealthyUnix, into: &buf)
+        FfiConverterOptionUInt64.write(value.unhealthySinceUnix, into: &buf)
+        FfiConverterUInt32.write(value.consecutiveFailures, into: &buf)
+        FfiConverterTypeRelayCapabilitiesSummaryFfi.write(value.capabilities, into: &buf)
     }
 }
 
@@ -46177,6 +47240,508 @@ public func FfiConverterTypeRelayLivenessFfi_lift(_ buf: RustBuffer) throws -> R
 #endif
 public func FfiConverterTypeRelayLivenessFfi_lower(_ value: RelayLivenessFfi) -> RustBuffer {
     return FfiConverterTypeRelayLivenessFfi.lower(value)
+}
+
+
+/**
+ * Outcome of `apply_relay_repair`, reporting per-list publication truth and
+ * updated account relay health.
+ */
+public struct RelayRepairApplyOutcomeFfi {
+    public var inboxPublished: Bool
+    public var nip65Published: Bool
+    public var inboxEventId: String?
+    public var nip65EventId: String?
+    public var inboxError: String?
+    public var nip65Error: String?
+    public var health: AccountRelayHealthFfi
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(inboxPublished: Bool, nip65Published: Bool, inboxEventId: String?, nip65EventId: String?, inboxError: String?, nip65Error: String?, health: AccountRelayHealthFfi) {
+        self.inboxPublished = inboxPublished
+        self.nip65Published = nip65Published
+        self.inboxEventId = inboxEventId
+        self.nip65EventId = nip65EventId
+        self.inboxError = inboxError
+        self.nip65Error = nip65Error
+        self.health = health
+    }
+}
+
+#if compiler(>=6)
+extension RelayRepairApplyOutcomeFfi: Sendable {}
+#endif
+
+
+extension RelayRepairApplyOutcomeFfi: Equatable, Hashable {
+    public static func ==(lhs: RelayRepairApplyOutcomeFfi, rhs: RelayRepairApplyOutcomeFfi) -> Bool {
+        if lhs.inboxPublished != rhs.inboxPublished {
+            return false
+        }
+        if lhs.nip65Published != rhs.nip65Published {
+            return false
+        }
+        if lhs.inboxEventId != rhs.inboxEventId {
+            return false
+        }
+        if lhs.nip65EventId != rhs.nip65EventId {
+            return false
+        }
+        if lhs.inboxError != rhs.inboxError {
+            return false
+        }
+        if lhs.nip65Error != rhs.nip65Error {
+            return false
+        }
+        if lhs.health != rhs.health {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(inboxPublished)
+        hasher.combine(nip65Published)
+        hasher.combine(inboxEventId)
+        hasher.combine(nip65EventId)
+        hasher.combine(inboxError)
+        hasher.combine(nip65Error)
+        hasher.combine(health)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairApplyOutcomeFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairApplyOutcomeFfi {
+        return
+            try RelayRepairApplyOutcomeFfi(
+                inboxPublished: FfiConverterBool.read(from: &buf),
+                nip65Published: FfiConverterBool.read(from: &buf),
+                inboxEventId: FfiConverterOptionString.read(from: &buf),
+                nip65EventId: FfiConverterOptionString.read(from: &buf),
+                inboxError: FfiConverterOptionString.read(from: &buf),
+                nip65Error: FfiConverterOptionString.read(from: &buf),
+                health: FfiConverterTypeAccountRelayHealthFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RelayRepairApplyOutcomeFfi, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.inboxPublished, into: &buf)
+        FfiConverterBool.write(value.nip65Published, into: &buf)
+        FfiConverterOptionString.write(value.inboxEventId, into: &buf)
+        FfiConverterOptionString.write(value.nip65EventId, into: &buf)
+        FfiConverterOptionString.write(value.inboxError, into: &buf)
+        FfiConverterOptionString.write(value.nip65Error, into: &buf)
+        FfiConverterTypeAccountRelayHealthFfi.write(value.health, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairApplyOutcomeFfi_lift(_ buf: RustBuffer) throws -> RelayRepairApplyOutcomeFfi {
+    return try FfiConverterTypeRelayRepairApplyOutcomeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairApplyOutcomeFfi_lower(_ value: RelayRepairApplyOutcomeFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairApplyOutcomeFfi.lower(value)
+}
+
+
+/**
+ * One deduplicated relay entry in a repair proposal's summary lists
+ * (`adding`, `removing`, `retaining`).
+ */
+public struct RelayRepairEntryFfi {
+    /**
+     * Canonical relay URL (or trimmed raw endpoint if unparseable).
+     */
+    public var url: String
+    /**
+     * Relay roles affected by this entry (ordered Inbox, Write, Read).
+     */
+    public var roles: [RelayRoleFfi]
+    /**
+     * Why this relay is removed or added; `None` for retained entries.
+     */
+    public var reason: RelayRepairReasonFfi?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Canonical relay URL (or trimmed raw endpoint if unparseable).
+         */url: String,
+        /**
+         * Relay roles affected by this entry (ordered Inbox, Write, Read).
+         */roles: [RelayRoleFfi],
+        /**
+         * Why this relay is removed or added; `None` for retained entries.
+         */reason: RelayRepairReasonFfi?) {
+        self.url = url
+        self.roles = roles
+        self.reason = reason
+    }
+}
+
+#if compiler(>=6)
+extension RelayRepairEntryFfi: Sendable {}
+#endif
+
+
+extension RelayRepairEntryFfi: Equatable, Hashable {
+    public static func ==(lhs: RelayRepairEntryFfi, rhs: RelayRepairEntryFfi) -> Bool {
+        if lhs.url != rhs.url {
+            return false
+        }
+        if lhs.roles != rhs.roles {
+            return false
+        }
+        if lhs.reason != rhs.reason {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(url)
+        hasher.combine(roles)
+        hasher.combine(reason)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairEntryFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairEntryFfi {
+        return
+            try RelayRepairEntryFfi(
+                url: FfiConverterString.read(from: &buf),
+                roles: FfiConverterSequenceTypeRelayRoleFfi.read(from: &buf),
+                reason: FfiConverterOptionTypeRelayRepairReasonFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RelayRepairEntryFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterSequenceTypeRelayRoleFfi.write(value.roles, into: &buf)
+        FfiConverterOptionTypeRelayRepairReasonFfi.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairEntryFfi_lift(_ buf: RustBuffer) throws -> RelayRepairEntryFfi {
+    return try FfiConverterTypeRelayRepairEntryFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairEntryFfi_lower(_ value: RelayRepairEntryFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairEntryFfi.lower(value)
+}
+
+
+/**
+ * Consent-gated relay-list repair proposal returned by `propose_relay_repair`
+ * and passed back unchanged to `apply_relay_repair` after explicit user
+ * confirmation.
+ */
+public struct RelayRepairProposalFfi {
+    public var scope: RelayRepairScopeFfi
+    public var mode: RelayRepairModeFfi
+    /**
+     * Deterministic SHA-256 hex digest over scope, mode, staleness guards, and
+     * exact resulting tag lists and content.
+     */
+    public var proposalId: String
+    public var baseInboxEventId: String?
+    public var baseNip65EventId: String?
+    public var baseInboxCreatedAt: UInt64?
+    public var baseNip65CreatedAt: UInt64?
+    public var inboxChanges: [RelayRepairTagChangeFfi]
+    public var nip65Changes: [RelayRepairTagChangeFfi]
+    public var adding: [RelayRepairEntryFfi]
+    public var removing: [RelayRepairEntryFfi]
+    public var retaining: [RelayRepairEntryFfi]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(scope: RelayRepairScopeFfi, mode: RelayRepairModeFfi,
+        /**
+         * Deterministic SHA-256 hex digest over scope, mode, staleness guards, and
+         * exact resulting tag lists and content.
+         */proposalId: String, baseInboxEventId: String?, baseNip65EventId: String?, baseInboxCreatedAt: UInt64?, baseNip65CreatedAt: UInt64?, inboxChanges: [RelayRepairTagChangeFfi], nip65Changes: [RelayRepairTagChangeFfi], adding: [RelayRepairEntryFfi], removing: [RelayRepairEntryFfi], retaining: [RelayRepairEntryFfi]) {
+        self.scope = scope
+        self.mode = mode
+        self.proposalId = proposalId
+        self.baseInboxEventId = baseInboxEventId
+        self.baseNip65EventId = baseNip65EventId
+        self.baseInboxCreatedAt = baseInboxCreatedAt
+        self.baseNip65CreatedAt = baseNip65CreatedAt
+        self.inboxChanges = inboxChanges
+        self.nip65Changes = nip65Changes
+        self.adding = adding
+        self.removing = removing
+        self.retaining = retaining
+    }
+}
+
+#if compiler(>=6)
+extension RelayRepairProposalFfi: Sendable {}
+#endif
+
+
+extension RelayRepairProposalFfi: Equatable, Hashable {
+    public static func ==(lhs: RelayRepairProposalFfi, rhs: RelayRepairProposalFfi) -> Bool {
+        if lhs.scope != rhs.scope {
+            return false
+        }
+        if lhs.mode != rhs.mode {
+            return false
+        }
+        if lhs.proposalId != rhs.proposalId {
+            return false
+        }
+        if lhs.baseInboxEventId != rhs.baseInboxEventId {
+            return false
+        }
+        if lhs.baseNip65EventId != rhs.baseNip65EventId {
+            return false
+        }
+        if lhs.baseInboxCreatedAt != rhs.baseInboxCreatedAt {
+            return false
+        }
+        if lhs.baseNip65CreatedAt != rhs.baseNip65CreatedAt {
+            return false
+        }
+        if lhs.inboxChanges != rhs.inboxChanges {
+            return false
+        }
+        if lhs.nip65Changes != rhs.nip65Changes {
+            return false
+        }
+        if lhs.adding != rhs.adding {
+            return false
+        }
+        if lhs.removing != rhs.removing {
+            return false
+        }
+        if lhs.retaining != rhs.retaining {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(scope)
+        hasher.combine(mode)
+        hasher.combine(proposalId)
+        hasher.combine(baseInboxEventId)
+        hasher.combine(baseNip65EventId)
+        hasher.combine(baseInboxCreatedAt)
+        hasher.combine(baseNip65CreatedAt)
+        hasher.combine(inboxChanges)
+        hasher.combine(nip65Changes)
+        hasher.combine(adding)
+        hasher.combine(removing)
+        hasher.combine(retaining)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairProposalFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairProposalFfi {
+        return
+            try RelayRepairProposalFfi(
+                scope: FfiConverterTypeRelayRepairScopeFfi.read(from: &buf),
+                mode: FfiConverterTypeRelayRepairModeFfi.read(from: &buf),
+                proposalId: FfiConverterString.read(from: &buf),
+                baseInboxEventId: FfiConverterOptionString.read(from: &buf),
+                baseNip65EventId: FfiConverterOptionString.read(from: &buf),
+                baseInboxCreatedAt: FfiConverterOptionUInt64.read(from: &buf),
+                baseNip65CreatedAt: FfiConverterOptionUInt64.read(from: &buf),
+                inboxChanges: FfiConverterSequenceTypeRelayRepairTagChangeFfi.read(from: &buf),
+                nip65Changes: FfiConverterSequenceTypeRelayRepairTagChangeFfi.read(from: &buf),
+                adding: FfiConverterSequenceTypeRelayRepairEntryFfi.read(from: &buf),
+                removing: FfiConverterSequenceTypeRelayRepairEntryFfi.read(from: &buf),
+                retaining: FfiConverterSequenceTypeRelayRepairEntryFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RelayRepairProposalFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeRelayRepairScopeFfi.write(value.scope, into: &buf)
+        FfiConverterTypeRelayRepairModeFfi.write(value.mode, into: &buf)
+        FfiConverterString.write(value.proposalId, into: &buf)
+        FfiConverterOptionString.write(value.baseInboxEventId, into: &buf)
+        FfiConverterOptionString.write(value.baseNip65EventId, into: &buf)
+        FfiConverterOptionUInt64.write(value.baseInboxCreatedAt, into: &buf)
+        FfiConverterOptionUInt64.write(value.baseNip65CreatedAt, into: &buf)
+        FfiConverterSequenceTypeRelayRepairTagChangeFfi.write(value.inboxChanges, into: &buf)
+        FfiConverterSequenceTypeRelayRepairTagChangeFfi.write(value.nip65Changes, into: &buf)
+        FfiConverterSequenceTypeRelayRepairEntryFfi.write(value.adding, into: &buf)
+        FfiConverterSequenceTypeRelayRepairEntryFfi.write(value.removing, into: &buf)
+        FfiConverterSequenceTypeRelayRepairEntryFfi.write(value.retaining, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairProposalFfi_lift(_ buf: RustBuffer) throws -> RelayRepairProposalFfi {
+    return try FfiConverterTypeRelayRepairProposalFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairProposalFfi_lower(_ value: RelayRepairProposalFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairProposalFfi.lower(value)
+}
+
+
+/**
+ * One exact tag entry in a per-list lossless repair diff.
+ */
+public struct RelayRepairTagChangeFfi {
+    public var disposition: RelayRepairTagDispositionFfi
+    /**
+     * Canonical relay URL when this tag declares a relay route; `None` for
+     * preserved unknown / non-relay tags.
+     */
+    public var url: String?
+    /**
+     * Raw Nostr tag fields in exact event order, preserved losslessly.
+     */
+    public var rawFields: [String]
+    /**
+     * Relay roles declared by this tag (ordered Inbox, Write, Read; empty for
+     * preserved unknown tags).
+     */
+    public var roles: [RelayRoleFfi]
+    /**
+     * Why this tag is removed or added; `None` for retained tags.
+     */
+    public var reason: RelayRepairReasonFfi?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(disposition: RelayRepairTagDispositionFfi,
+        /**
+         * Canonical relay URL when this tag declares a relay route; `None` for
+         * preserved unknown / non-relay tags.
+         */url: String?,
+        /**
+         * Raw Nostr tag fields in exact event order, preserved losslessly.
+         */rawFields: [String],
+        /**
+         * Relay roles declared by this tag (ordered Inbox, Write, Read; empty for
+         * preserved unknown tags).
+         */roles: [RelayRoleFfi],
+        /**
+         * Why this tag is removed or added; `None` for retained tags.
+         */reason: RelayRepairReasonFfi?) {
+        self.disposition = disposition
+        self.url = url
+        self.rawFields = rawFields
+        self.roles = roles
+        self.reason = reason
+    }
+}
+
+#if compiler(>=6)
+extension RelayRepairTagChangeFfi: Sendable {}
+#endif
+
+
+extension RelayRepairTagChangeFfi: Equatable, Hashable {
+    public static func ==(lhs: RelayRepairTagChangeFfi, rhs: RelayRepairTagChangeFfi) -> Bool {
+        if lhs.disposition != rhs.disposition {
+            return false
+        }
+        if lhs.url != rhs.url {
+            return false
+        }
+        if lhs.rawFields != rhs.rawFields {
+            return false
+        }
+        if lhs.roles != rhs.roles {
+            return false
+        }
+        if lhs.reason != rhs.reason {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(disposition)
+        hasher.combine(url)
+        hasher.combine(rawFields)
+        hasher.combine(roles)
+        hasher.combine(reason)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairTagChangeFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairTagChangeFfi {
+        return
+            try RelayRepairTagChangeFfi(
+                disposition: FfiConverterTypeRelayRepairTagDispositionFfi.read(from: &buf),
+                url: FfiConverterOptionString.read(from: &buf),
+                rawFields: FfiConverterSequenceString.read(from: &buf),
+                roles: FfiConverterSequenceTypeRelayRoleFfi.read(from: &buf),
+                reason: FfiConverterOptionTypeRelayRepairReasonFfi.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RelayRepairTagChangeFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeRelayRepairTagDispositionFfi.write(value.disposition, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterSequenceString.write(value.rawFields, into: &buf)
+        FfiConverterSequenceTypeRelayRoleFfi.write(value.roles, into: &buf)
+        FfiConverterOptionTypeRelayRepairReasonFfi.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairTagChangeFfi_lift(_ buf: RustBuffer) throws -> RelayRepairTagChangeFfi {
+    return try FfiConverterTypeRelayRepairTagChangeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairTagChangeFfi_lower(_ value: RelayRepairTagChangeFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairTagChangeFfi.lower(value)
 }
 
 
@@ -56503,6 +58068,86 @@ extension ChatListViewFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Which messages in a chat should notify (mdk#4318). Independent of the
+ * mute. MDK applies it when it builds notification updates.
+ */
+
+public enum ChatNotificationModeFfi {
+
+    /**
+     * Every message may notify. The default.
+     */
+    case all
+    /**
+     * Only messages that mention this account directly should notify.
+     */
+    case directMentionsOnly
+}
+
+
+#if compiler(>=6)
+extension ChatNotificationModeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatNotificationModeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = ChatNotificationModeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatNotificationModeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .all
+
+        case 2: return .directMentionsOnly
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ChatNotificationModeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .all:
+            writeInt(&buf, Int32(1))
+
+
+        case .directMentionsOnly:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatNotificationModeFfi_lift(_ buf: RustBuffer) throws -> ChatNotificationModeFfi {
+    return try FfiConverterTypeChatNotificationModeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatNotificationModeFfi_lower(_ value: ChatNotificationModeFfi) -> RustBuffer {
+    return FfiConverterTypeChatNotificationModeFfi.lower(value)
+}
+
+
+extension ChatNotificationModeFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Why something is in the compromise warning. Later releases add reasons;
  * show one the app does not know as a generic one.
  */
@@ -58750,6 +60395,96 @@ public func FfiConverterTypeGroupCommitRefusalCauseFfi_lower(_ value: GroupCommi
 
 
 extension GroupCommitRefusalCauseFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Derived encryption classification for a group's active MLS ciphersuite.
+ */
+
+public enum GroupEncryptionStatusFfi {
+
+    /**
+     * Terminal record (removed, disbanded, or reinitialized) or no live,
+     * recognized MLS ciphersuite is present.
+     */
+    case unavailable
+    /**
+     * Active group operating on a classical MLS ciphersuite.
+     */
+    case classical
+    /**
+     * Active group operating on a post-quantum MLS ciphersuite.
+     */
+    case postQuantum
+}
+
+
+#if compiler(>=6)
+extension GroupEncryptionStatusFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGroupEncryptionStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = GroupEncryptionStatusFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GroupEncryptionStatusFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .unavailable
+
+        case 2: return .classical
+
+        case 3: return .postQuantum
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GroupEncryptionStatusFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .unavailable:
+            writeInt(&buf, Int32(1))
+
+
+        case .classical:
+            writeInt(&buf, Int32(2))
+
+
+        case .postQuantum:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGroupEncryptionStatusFfi_lift(_ buf: RustBuffer) throws -> GroupEncryptionStatusFfi {
+    return try FfiConverterTypeGroupEncryptionStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGroupEncryptionStatusFfi_lower(_ value: GroupEncryptionStatusFfi) -> RustBuffer {
+    return FfiConverterTypeGroupEncryptionStatusFfi.lower(value)
+}
+
+
+extension GroupEncryptionStatusFfi: Equatable, Hashable {}
 
 
 
@@ -63146,10 +64881,11 @@ public enum MarmotKitError: Swift.Error {
      */
     case IncompatibleKeyPackage
     /**
-     * A relay check of the account is running; nothing more was checked.
-     * Ask again once its rows stop saying `checking`.
+     * A relay check of the account is already running.
      */
     case RelayCheckRunning
+    case RelayWarningNotDismissible
+    case StaleRelayRepairProposal
 }
 
 
@@ -63452,6 +65188,8 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
         case 129: return .ReactionNotFound
         case 130: return .IncompatibleKeyPackage
         case 131: return .RelayCheckRunning
+        case 132: return .RelayWarningNotDismissible
+        case 133: return .StaleRelayRepairProposal
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -64068,6 +65806,14 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
 
         case .RelayCheckRunning:
             writeInt(&buf, Int32(131))
+
+
+        case .RelayWarningNotDismissible:
+            writeInt(&buf, Int32(132))
+
+
+        case .StaleRelayRepairProposal:
+            writeInt(&buf, Int32(133))
 
         }
     }
@@ -65431,6 +67177,8 @@ public enum Nip46ErrorFfi: Swift.Error {
     case Busy
     case Disconnected
     case RequestNotFound
+    case AccountBound
+    case ClientKeyInUse
 }
 
 
@@ -65462,6 +67210,8 @@ public struct FfiConverterTypeNip46ErrorFfi: FfiConverterRustBuffer {
         case 13: return .Busy
         case 14: return .Disconnected
         case 15: return .RequestNotFound
+        case 16: return .AccountBound
+        case 17: return .ClientKeyInUse
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -65532,6 +67282,14 @@ public struct FfiConverterTypeNip46ErrorFfi: FfiConverterRustBuffer {
 
         case .RequestNotFound:
             writeInt(&buf, Int32(15))
+
+
+        case .AccountBound:
+            writeInt(&buf, Int32(16))
+
+
+        case .ClientKeyInUse:
+            writeInt(&buf, Int32(17))
 
         }
     }
@@ -65764,6 +67522,82 @@ public func FfiConverterTypeNotificationCollectionStatusFfi_lower(_ value: Notif
 
 
 extension NotificationCollectionStatusFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum NotificationSubscriptionEventFfi {
+
+    case notification(update: NotificationUpdateFfi
+    )
+    case drainedThrough(catchUpId: UInt64
+    )
+}
+
+
+#if compiler(>=6)
+extension NotificationSubscriptionEventFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNotificationSubscriptionEventFfi: FfiConverterRustBuffer {
+    typealias SwiftType = NotificationSubscriptionEventFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NotificationSubscriptionEventFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .notification(update: try FfiConverterTypeNotificationUpdateFfi.read(from: &buf)
+        )
+
+        case 2: return .drainedThrough(catchUpId: try FfiConverterUInt64.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NotificationSubscriptionEventFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .notification(update):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeNotificationUpdateFfi.write(update, into: &buf)
+
+
+        case let .drainedThrough(catchUpId):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt64.write(catchUpId, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNotificationSubscriptionEventFfi_lift(_ buf: RustBuffer) throws -> NotificationSubscriptionEventFfi {
+    return try FfiConverterTypeNotificationSubscriptionEventFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNotificationSubscriptionEventFfi_lower(_ value: NotificationSubscriptionEventFfi) -> RustBuffer {
+    return FfiConverterTypeNotificationSubscriptionEventFfi.lower(value)
+}
+
+
+extension NotificationSubscriptionEventFfi: Equatable, Hashable {}
 
 
 
@@ -69356,23 +71190,26 @@ extension RelayHealthFaultFfi: Equatable, Hashable {}
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
  * What MDK knows of a relay. `Healthy`, `Suspected` and `Failing` come from
- * an inbox check (`check_account_relays`, or the account worker's own check
- * at its start) and describe one read of the account's inbox at the row's
- * `checked_at_unix`; they apply to inbox rows only and last while the
- * account's worker runs its current client. Later versions may add states: keep a default branch.
+ * a relay check (`check_account_relays`, or the account worker's own check
+ * at its start) and describe the latest established probe at the row's
+ * `checked_at_unix` (an authenticated kind-1059 inbox read for inbox rows, or
+ * a bounded unauthenticated kind-10002 reachability probe for NIP-65-only
+ * rows); observations persist in the account's cache across restarts. Later
+ * versions may add states: keep a default branch.
  */
 
 public enum RelayHealthStateFfi {
 
     /**
-     * Allowed, and no check has established anything about it.
+     * Allowed, and no check matching the relay's current role has established
+     * anything about it.
      */
     case unchecked
     /**
-     * The relay answered the inbox check: it ended a query for this
-     * account's gift wraps with EOSE, retried after authenticating when it
-     * asked for that. An EOSE saying the relay may withhold events until
-     * authentication still counts.
+     * The relay answered the check cleanly with EOSE (retrying after
+     * authenticating when an inbox relay asked for that) without withholding
+     * events behind authentication; an EOSE carrying NIP-67 `auth` projects
+     * as `Suspected`.
      */
     case healthy
     /**
@@ -69554,6 +71391,106 @@ extension RelayListPresenceFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Outcome of the latest NIP-11 relay information document fetch.
+ * Later versions may add statuses: keep a default branch.
+ */
+
+public enum RelayNip11StatusFfi {
+
+    /**
+     * No fresh NIP-11 fetch outcome is cached (never fetched, expired, or refused).
+     */
+    case unknown
+    /**
+     * A valid NIP-11 document was fetched and parsed.
+     */
+    case available
+    /**
+     * The relay was unreachable, timed out, or returned a non-2xx reply.
+     */
+    case unavailable
+    /**
+     * The relay returned an oversized, non-UTF-8, or invalid JSON reply.
+     */
+    case malformed
+}
+
+
+#if compiler(>=6)
+extension RelayNip11StatusFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayNip11StatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = RelayNip11StatusFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayNip11StatusFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .unknown
+
+        case 2: return .available
+
+        case 3: return .unavailable
+
+        case 4: return .malformed
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RelayNip11StatusFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .unknown:
+            writeInt(&buf, Int32(1))
+
+
+        case .available:
+            writeInt(&buf, Int32(2))
+
+
+        case .unavailable:
+            writeInt(&buf, Int32(3))
+
+
+        case .malformed:
+            writeInt(&buf, Int32(4))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayNip11StatusFfi_lift(_ buf: RustBuffer) throws -> RelayNip11StatusFfi {
+    return try FfiConverterTypeRelayNip11StatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayNip11StatusFfi_lower(_ value: RelayNip11StatusFfi) -> RustBuffer {
+    return FfiConverterTypeRelayNip11StatusFfi.lower(value)
+}
+
+
+extension RelayNip11StatusFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Relay endpoint policy. Loopback is an explicit local-test opt-in;
  * private, link-local, and public plaintext endpoints remain rejected.
  */
@@ -69655,6 +71592,18 @@ public enum RelayRepairActionFfi {
      * Remove the warning's relays from the inbox list.
      */
     case removeInboxRelay
+    /**
+     * Remove the warning's relays from the NIP-65 general relay list.
+     */
+    case removeNip65Relay
+    /**
+     * Trim excess relays from the inbox list down toward the recommended count.
+     */
+    case trimInboxRelays
+    /**
+     * Trim excess relays across the account's configured relay lists.
+     */
+    case trimRelays
 }
 
 
@@ -69676,6 +71625,12 @@ public struct FfiConverterTypeRelayRepairActionFfi: FfiConverterRustBuffer {
 
         case 2: return .removeInboxRelay
 
+        case 3: return .removeNip65Relay
+
+        case 4: return .trimInboxRelays
+
+        case 5: return .trimRelays
+
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -69690,6 +71645,18 @@ public struct FfiConverterTypeRelayRepairActionFfi: FfiConverterRustBuffer {
 
         case .removeInboxRelay:
             writeInt(&buf, Int32(2))
+
+
+        case .removeNip65Relay:
+            writeInt(&buf, Int32(3))
+
+
+        case .trimInboxRelays:
+            writeInt(&buf, Int32(4))
+
+
+        case .trimRelays:
+            writeInt(&buf, Int32(5))
 
         }
     }
@@ -69712,6 +71679,395 @@ public func FfiConverterTypeRelayRepairActionFfi_lower(_ value: RelayRepairActio
 
 
 extension RelayRepairActionFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Whether a computed relay repair proposal can be applied automatically.
+ */
+
+public enum RelayRepairModeFfi {
+
+    /**
+     * Safe concrete edits are ready for explicit user confirmation.
+     */
+    case applicable
+    /**
+     * Evaluated lists in scope need no automatic changes.
+     */
+    case noChanges
+    /**
+     * Malformed/truncated tags or insufficient repair-eligible defaults
+     * prevent safe automatic repair; direct the user to edit relays manually.
+     */
+    case manualReview
+}
+
+
+#if compiler(>=6)
+extension RelayRepairModeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairModeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = RelayRepairModeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairModeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .applicable
+
+        case 2: return .noChanges
+
+        case 3: return .manualReview
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RelayRepairModeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .applicable:
+            writeInt(&buf, Int32(1))
+
+
+        case .noChanges:
+            writeInt(&buf, Int32(2))
+
+
+        case .manualReview:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairModeFfi_lift(_ buf: RustBuffer) throws -> RelayRepairModeFfi {
+    return try FfiConverterTypeRelayRepairModeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairModeFfi_lower(_ value: RelayRepairModeFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairModeFfi.lower(value)
+}
+
+
+extension RelayRepairModeFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Per-relay diagnosis or repair reason. Later versions may add reasons: keep
+ * a default branch.
+ */
+
+public enum RelayRepairReasonFfi {
+
+    case retired
+    case invalid
+    case unsafe
+    case failing
+    case persistentlyUnreachable
+    case eventLimitTooSmall
+    case restrictsSenders
+    case requiresHighPow
+    case excessCount
+    case restoresMinimumRedundancy
+}
+
+
+#if compiler(>=6)
+extension RelayRepairReasonFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = RelayRepairReasonFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairReasonFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .retired
+
+        case 2: return .invalid
+
+        case 3: return .unsafe
+
+        case 4: return .failing
+
+        case 5: return .persistentlyUnreachable
+
+        case 6: return .eventLimitTooSmall
+
+        case 7: return .restrictsSenders
+
+        case 8: return .requiresHighPow
+
+        case 9: return .excessCount
+
+        case 10: return .restoresMinimumRedundancy
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RelayRepairReasonFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .retired:
+            writeInt(&buf, Int32(1))
+
+
+        case .invalid:
+            writeInt(&buf, Int32(2))
+
+
+        case .unsafe:
+            writeInt(&buf, Int32(3))
+
+
+        case .failing:
+            writeInt(&buf, Int32(4))
+
+
+        case .persistentlyUnreachable:
+            writeInt(&buf, Int32(5))
+
+
+        case .eventLimitTooSmall:
+            writeInt(&buf, Int32(6))
+
+
+        case .restrictsSenders:
+            writeInt(&buf, Int32(7))
+
+
+        case .requiresHighPow:
+            writeInt(&buf, Int32(8))
+
+
+        case .excessCount:
+            writeInt(&buf, Int32(9))
+
+
+        case .restoresMinimumRedundancy:
+            writeInt(&buf, Int32(10))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairReasonFfi_lift(_ buf: RustBuffer) throws -> RelayRepairReasonFfi {
+    return try FfiConverterTypeRelayRepairReasonFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairReasonFfi_lower(_ value: RelayRepairReasonFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairReasonFfi.lower(value)
+}
+
+
+extension RelayRepairReasonFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Which account-owned relay list(s) a repair proposal evaluates and modifies.
+ */
+
+public enum RelayRepairScopeFfi {
+
+    /**
+     * Propose repairs for both Inbox (kind 10050) and NIP-65 (kind 10002) lists.
+     */
+    case all
+    /**
+     * Propose repairs for the Inbox (kind 10050) list only.
+     */
+    case inboxOnly
+    /**
+     * Propose repairs for the NIP-65 (kind 10002) general relay list only.
+     */
+    case nip65Only
+}
+
+
+#if compiler(>=6)
+extension RelayRepairScopeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairScopeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = RelayRepairScopeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairScopeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .all
+
+        case 2: return .inboxOnly
+
+        case 3: return .nip65Only
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RelayRepairScopeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .all:
+            writeInt(&buf, Int32(1))
+
+
+        case .inboxOnly:
+            writeInt(&buf, Int32(2))
+
+
+        case .nip65Only:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairScopeFfi_lift(_ buf: RustBuffer) throws -> RelayRepairScopeFfi {
+    return try FfiConverterTypeRelayRepairScopeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairScopeFfi_lower(_ value: RelayRepairScopeFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairScopeFfi.lower(value)
+}
+
+
+extension RelayRepairScopeFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Whether a lossless tag diff entry retains, removes, or adds a tag.
+ */
+
+public enum RelayRepairTagDispositionFfi {
+
+    case retained
+    case removed
+    case added
+}
+
+
+#if compiler(>=6)
+extension RelayRepairTagDispositionFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRelayRepairTagDispositionFfi: FfiConverterRustBuffer {
+    typealias SwiftType = RelayRepairTagDispositionFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RelayRepairTagDispositionFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .retained
+
+        case 2: return .removed
+
+        case 3: return .added
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RelayRepairTagDispositionFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .retained:
+            writeInt(&buf, Int32(1))
+
+
+        case .removed:
+            writeInt(&buf, Int32(2))
+
+
+        case .added:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairTagDispositionFfi_lift(_ buf: RustBuffer) throws -> RelayRepairTagDispositionFfi {
+    return try FfiConverterTypeRelayRepairTagDispositionFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRelayRepairTagDispositionFfi_lower(_ value: RelayRepairTagDispositionFfi) -> RustBuffer {
+    return FfiConverterTypeRelayRepairTagDispositionFfi.lower(value)
+}
+
+
+extension RelayRepairTagDispositionFfi: Equatable, Hashable {}
 
 
 
@@ -69898,8 +72254,9 @@ extension RelayStatusFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
- * The problem a relay warning reports. Each needs a published inbox list.
- * Later versions may add kinds: keep a default branch.
+ * The problem a relay warning reports. Inbox-specific kinds need a published
+ * inbox list; NIP-65, total-count, and NIP-11 capability kinds apply whenever
+ * matching rows exist. Later versions may add kinds: keep a default branch.
  */
 
 public enum RelayWarningKindFfi {
@@ -69942,6 +72299,72 @@ public enum RelayWarningKindFfi {
      * failing entries.
      */
     case inboxRelayFailing
+    /**
+     * Notice (> 4) or Warning (> 10): the published inbox list names more
+     * relays than recommended. `observed_value` is the inbox relay count;
+     * `recommended_value` is 4.
+     */
+    case tooManyInboxRelays
+    /**
+     * Notice (> 8) or Warning (> 16): the account's combined inbox and NIP-65
+     * lists name more distinct relays than recommended. `observed_value` is
+     * the total distinct relay count; `recommended_value` is 8.
+     */
+    case tooManyRelays
+    /**
+     * Warning: one or more inbox relays have been persistently unreachable or
+     * timing out for at least 12 hours across at least 2 failed checks (under
+     * the offline-device rule), beside at least one other usable inbox relay.
+     * `observed_value` is the longest observed unreachability span in seconds;
+     * `recommended_value` is 43200 (12 hours).
+     */
+    case inboxRelayUnreachable
+    /**
+     * Critical: zero usable inbox relays remain and at least one allowed,
+     * non-failing inbox relay has been persistently unreachable or timing out
+     * for at least 12 hours across at least 2 corroborated failed checks
+     * (covers both all-unreachable lists and mixed broken lists).
+     * `observed_value` is the shortest observed unreachability span in seconds
+     * among `relays`; `recommended_value` is 43200 (12 hours).
+     */
+    case allInboxRelaysUnreachable
+    /**
+     * Warning: one or more NIP-65-only relays (not also in the inbox list)
+     * have been persistently unreachable or timing out for at least 12 hours
+     * across at least 2 corroborated failed checks. `observed_value` is the
+     * longest observed unreachability span in seconds; `recommended_value` is
+     * 43200 (12 hours).
+     */
+    case nip65RelayUnreachable
+    /**
+     * Warning: the NIP-65 list names relays refused by policy.
+     * `observed_value` and `recommended_value` are `None`.
+     */
+    case nip65RelaysNotAllowed
+    /**
+     * Warning (< 128 KiB) or Notice (128 KiB .. 512 KiB): one or more allowed
+     * account relays advertise or enforce an effective max event size below
+     * recommended limits. `observed_value` is the smallest limit among `relays`
+     * in bytes; `recommended_value` is `131_072` (`Warning`) or `524_288`
+     * (`Notice`). Emitted separately per severity tier when relays fall into
+     * both buckets. Never emitted when the limit is unknown.
+     */
+    case relayEventLimitTooSmall
+    /**
+     * Warning: one or more allowed inbox relays advertise NIP-11
+     * `auth_required`, `payment_required`, or `restricted_writes`, which can
+     * block third-party Welcome senders even when the owner's own read passes.
+     * `observed_value` and `recommended_value` are `None`.
+     */
+    case inboxRelayRestrictsSenders
+    /**
+     * Warning (> 22 bits) or Notice (16..=22 bits): one or more allowed
+     * account relays require high NIP-13 proof-of-work difficulty.
+     * `observed_value` is the highest required difficulty in bits among
+     * `relays`; `recommended_value` is `22` (`Warning`) or `15` (`Notice`).
+     * Emitted separately per severity tier when relays fall into both buckets.
+     */
+    case relayRequiresHighPow
 }
 
 
@@ -69969,6 +72392,24 @@ public struct FfiConverterTypeRelayWarningKindFfi: FfiConverterRustBuffer {
 
         case 5: return .inboxRelayFailing
 
+        case 6: return .tooManyInboxRelays
+
+        case 7: return .tooManyRelays
+
+        case 8: return .inboxRelayUnreachable
+
+        case 9: return .allInboxRelaysUnreachable
+
+        case 10: return .nip65RelayUnreachable
+
+        case 11: return .nip65RelaysNotAllowed
+
+        case 12: return .relayEventLimitTooSmall
+
+        case 13: return .inboxRelayRestrictsSenders
+
+        case 14: return .relayRequiresHighPow
+
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -69995,6 +72436,42 @@ public struct FfiConverterTypeRelayWarningKindFfi: FfiConverterRustBuffer {
 
         case .inboxRelayFailing:
             writeInt(&buf, Int32(5))
+
+
+        case .tooManyInboxRelays:
+            writeInt(&buf, Int32(6))
+
+
+        case .tooManyRelays:
+            writeInt(&buf, Int32(7))
+
+
+        case .inboxRelayUnreachable:
+            writeInt(&buf, Int32(8))
+
+
+        case .allInboxRelaysUnreachable:
+            writeInt(&buf, Int32(9))
+
+
+        case .nip65RelayUnreachable:
+            writeInt(&buf, Int32(10))
+
+
+        case .nip65RelaysNotAllowed:
+            writeInt(&buf, Int32(11))
+
+
+        case .relayEventLimitTooSmall:
+            writeInt(&buf, Int32(12))
+
+
+        case .inboxRelayRestrictsSenders:
+            writeInt(&buf, Int32(13))
+
+
+        case .relayRequiresHighPow:
+            writeInt(&buf, Int32(14))
 
         }
     }
@@ -71626,6 +74103,30 @@ extension UsageDiagnosticsDecisionFfi: Equatable, Hashable {}
 
 
 
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt8: FfiConverterRustBuffer {
+    typealias SwiftType = UInt8?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt8.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt8.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -73886,6 +76387,30 @@ fileprivate struct FfiConverterOptionTypeNip46ErrorFfi: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeNotificationSubscriptionEventFfi: FfiConverterRustBuffer {
+    typealias SwiftType = NotificationSubscriptionEventFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNotificationSubscriptionEventFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNotificationSubscriptionEventFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeOversizedArtifactFfi: FfiConverterRustBuffer {
     typealias SwiftType = OversizedArtifactFfi?
 
@@ -73998,6 +76523,30 @@ fileprivate struct FfiConverterOptionTypeRelayPolicyFfi: FfiConverterRustBuffer 
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeRelayPolicyFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRelayRepairReasonFfi: FfiConverterRustBuffer {
+    typealias SwiftType = RelayRepairReasonFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRelayRepairReasonFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRelayRepairReasonFfi.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -74442,6 +76991,31 @@ fileprivate struct FfiConverterSequenceTypeAccountRelayWarningFfi: FfiConverterR
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAccountRelayWarningFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAccountSetupDestinationFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [AccountSetupDestinationFfi]
+
+    public static func write(_ value: [AccountSetupDestinationFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAccountSetupDestinationFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AccountSetupDestinationFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AccountSetupDestinationFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAccountSetupDestinationFfi.read(from: &buf))
         }
         return seq
     }
@@ -76900,6 +79474,56 @@ fileprivate struct FfiConverterSequenceTypeRelayLivenessFfi: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRelayRepairEntryFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [RelayRepairEntryFfi]
+
+    public static func write(_ value: [RelayRepairEntryFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRelayRepairEntryFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RelayRepairEntryFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RelayRepairEntryFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRelayRepairEntryFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRelayRepairTagChangeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = [RelayRepairTagChangeFfi]
+
+    public static func write(_ value: [RelayRepairTagChangeFfi], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRelayRepairTagChangeFfi.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RelayRepairTagChangeFfi] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RelayRepairTagChangeFfi]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRelayRepairTagChangeFfi.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeReportDismissalFfi: FfiConverterRustBuffer {
     typealias SwiftType = [ReportDismissalFfi]
 
@@ -77982,6 +80606,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_account_relay_liveness() != 13574) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_account_selected_relays_only() != 23056) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_account_setup_destinations() != 55651) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_account_setup_readiness() != 47822) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -78010,6 +80640,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_app_performance_snapshot() != 52055) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_apply_relay_repair() != 64019) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_approve_onboarding_repair() != 56312) {
@@ -78129,6 +80762,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_catch_up_accounts() != 28824) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_catch_up_accounts_with_id() != 10403) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_chat_history_imports() != 48101) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -78144,13 +80780,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_chat_list_row() != 33183) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_chat_notification_settings() != 6301) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_chat_notification_settings() != 39885) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_chats_closed_to_linked_devices() != 50790) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_check_account_relays() != 11162) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_check_account_relays() != 44300) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_check_sign_ins() != 11396) {
@@ -78163,6 +80799,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_clear_chat_muted() != 45980) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_clear_dismissed_relay_warnings() != 32338) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_clear_group_image() != 5081) {
@@ -78228,13 +80867,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_create_group_with_prepared_initial_image() != 59171) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity() != 12514) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity() != 64663) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_initial_profile() != 22601) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_initial_profile() != 19550) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_profile() != 65394) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_create_identity_with_profile() != 53861) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_create_poll() != 31740) {
@@ -78310,6 +80949,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_dismiss_reinit_successor_notice() != 19912) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_dismiss_relay_warning() != 45413) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_dismiss_reports() != 42943) {
@@ -78519,13 +81161,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_local_send_status() != 62132) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_login() != 50281) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_login() != 24537) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_login_external_signer() != 48873) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_login_external_signer() != 54250) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_login_recovering_incomplete_setup() != 30731) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_login_recovering_incomplete_setup() != 949) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_mark_timeline_message_read() != 32522) {
@@ -78555,7 +81197,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_next_retention_sweep_due() != 10877) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_login() != 6198) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_login() != 50444) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_new() != 40422) {
@@ -78565,6 +81207,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_remove() != 50651) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_replace() != 12379) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_nip46_resume() != 57920) {
@@ -78609,7 +81254,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_parse_markdown() != 44161) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_pause_maintenance() != 32058) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_pause_maintenance() != 52660) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 32158) {
@@ -78664,6 +81309,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_propose_onboarding_relays() != 8305) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_propose_relay_repair() != 40580) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_publish_new_key_package() != 11266) {
@@ -78777,7 +81425,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_rename_linked_device() != 1837) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_replace_encrypted_media_blob_endpoints() != 42018) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_replace_encrypted_media_blob_endpoints() != 51075) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_reply_to_message() != 49057) {
@@ -78816,7 +81464,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_resolve_public_event_preview() != 17479) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_resume_maintenance() != 1654) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_resume_maintenance() != 20632) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_retired_relay_hosts() != 13548) {
@@ -78897,10 +81545,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_media_reference() != 40798) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_send_message_draft() != 11181) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_send_message_draft() != 47216) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_send_message_draft_with_client_token() != 11648) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_send_message_draft_with_client_token() != 34769) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_prepared_media_reply_with_client_token() != 40180) {
@@ -78930,10 +81578,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_send_thread_message() != 1696) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_inbox_relays() != 59864) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_inbox_relays() != 8756) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_nip65_relays() != 29827) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_nip65_relays() != 15242) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_selected_relays_only() != 5545) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_attachment_automatic_permission() != 64043) {
@@ -78966,7 +81617,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_manually_unread() != 46440) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_muted() != 63462) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_muted() != 2907) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_notification_mode() != 59352) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_pinned() != 60031) {
@@ -79116,7 +81770,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_subscribe_messages() != 44127) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_subscribe_notifications() != 41715) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_subscribe_notification_events() != 59128) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_subscribe_notifications() != 41956) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_subscribe_onboarding() != 14617) {
@@ -79200,7 +81857,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_upload_media_with_client_token() != 53498) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_upload_message_draft_attachments() != 50212) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_upload_message_draft_attachments() != 38868) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_upload_prepared_group_image() != 22830) {
@@ -79302,7 +81959,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_nip46sessionffi_uri() != 11307) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_notificationssubscription_next() != 46153) {
+    if (uniffi_marmot_uniffi_checksum_method_notificationssubscription_next() != 59434) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_notificationssubscription_next_event() != 36475) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_onboardingsubscription_next() != 35489) {
@@ -79483,6 +82143,15 @@ extension NotificationsSubscription {
     try await cancellableReceive(
       { uniffi_marmot_uniffi_fn_method_notificationssubscription_next(self.uniffiClonePointer()) },
       FfiConverterOptionTypeNotificationUpdateFfi.lift)
+  }
+
+  public func nextEventCancellable() async throws -> NotificationSubscriptionEventFfi? {
+    try await cancellableReceive(
+      {
+        uniffi_marmot_uniffi_fn_method_notificationssubscription_next_event(
+          self.uniffiClonePointer())
+      },
+      FfiConverterOptionTypeNotificationSubscriptionEventFfi.lift)
   }
 }
 

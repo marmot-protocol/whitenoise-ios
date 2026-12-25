@@ -24,7 +24,7 @@ nonisolated struct AccountAttachmentItem: Identifiable, Equatable, Sendable {
     let attachment: MessageMediaAttachment
 
     var isVisual: Bool {
-        attachment.isImage || attachment.isVideo
+        attachment.isVisualGalleryMedia
     }
 
     var isAudio: Bool {

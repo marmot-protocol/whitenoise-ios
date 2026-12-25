@@ -66,7 +66,7 @@ final class TimelineStore {
     @ObservationIgnored let visibilityPerformance = MessageVisibilityPerformance()
 
     struct DurableRowRetryState {
-        let status: MessageStatus
+        fileprivate let status: MessageStatus
         fileprivate let projectionRevision: UInt64
     }
 
@@ -2556,16 +2556,19 @@ final class TimelineStore {
     }
 
     /// Rolls back only the retry's temporary status. A newer authoritative
-    /// projection (including delivery) keeps precedence.
+    /// projection (including delivery) keeps precedence. Returns the status the
+    /// row is left with.
+    @discardableResult
     func restoreDurableRowStatusAfterRetry(
         _ retryState: DurableRowRetryState,
         messageIdHex: String
-    ) {
-        guard undeliveredOwnMessageIds.contains(messageIdHex),
-              durableRowProjectionRevisionById[messageIdHex] == retryState.projectionRevision,
-              messageStatusById[messageIdHex] == .sending
-        else { return }
-        setDurableRowStatus(retryState.status, messageIdHex: messageIdHex)
+    ) -> MessageStatus? {
+        if undeliveredOwnMessageIds.contains(messageIdHex),
+           durableRowProjectionRevisionById[messageIdHex] == retryState.projectionRevision,
+           messageStatusById[messageIdHex] == .sending {
+            setDurableRowStatus(retryState.status, messageIdHex: messageIdHex)
+        }
+        return messageStatusById[messageIdHex]
     }
 
     /// Temporary UI status for a durable row during a user-driven retry —
@@ -2746,21 +2749,38 @@ final class TimelineStore {
 
     // MARK: - Optimistic reset
 
-    func resetOptimisticState() {
-        outgoingLifetime = UUID()
+    /// Drops optimistic edits, deletes and reactions, and unless `keepingSends`
+    /// every local send. Reconnecting the same chat keeps them: a send still on
+    /// its way needs its row, and a failed one is the only copy of the message.
+    func resetOptimisticState(keepingSends: Bool = false) {
         visibilityPerformance.reset()
-        let backingChanged = deletedProjections.hasOptimistic ||
+        var backingChanged = deletedProjections.hasOptimistic ||
             reactionProjections.hasOptimistic ||
             editProjections.hasOptimistic ||
-            !systemTimelineItems.isEmpty ||
-            mediaProjections.hasPending ||
-            !transientTimelineItems.isEmpty ||
-            !confirmedPendingTimelineRecordIds.isEmpty ||
-            !publishedOutgoingMessageIdsAwaitingProjection.isEmpty
+            !systemTimelineItems.isEmpty
         deletedProjections.removeAllOptimistic()
         reactionProjections.removeAllOptimistic()
         editProjections.removeAllOptimistic()
         systemTimelineItems.removeAll()
+        if !keepingSends { backingChanged = retireLocalSends() || backingChanged }
+        let deletedChanged = deletedProjections.rebuild()
+        let agentChanged = rebuildAgentProjections()
+        let reactionsChanged = preparedOrder == nil ? recomputeReactions() : false
+        let timelineChanged = backingChanged ? rebuildTimeline() : false
+        let changed = backingChanged || deletedChanged || agentChanged || reactionsChanged || timelineChanged
+        if changed {
+            noteProjectionChanged()
+        }
+    }
+
+    /// Removes every local send. One still in flight finds its lifetime over
+    /// and stops before it reaches MDK.
+    private func retireLocalSends() -> Bool {
+        outgoingLifetime = UUID()
+        let changed = mediaProjections.hasPending ||
+            !transientTimelineItems.isEmpty ||
+            !confirmedPendingTimelineRecordIds.isEmpty ||
+            !publishedOutgoingMessageIdsAwaitingProjection.isEmpty
         transientTimelineItems.removeAll()
         for rowID in Array(localSendCorrelations.keys) { releaseLocalSendCorrelation(rowID: rowID) }
         localSendPhases.removeAll()
@@ -2771,13 +2791,6 @@ final class TimelineStore {
         }
         publishedOutgoingMessageIdsAwaitingProjection.removeAll()
         mediaProjections.removeAllPending()
-        let deletedChanged = deletedProjections.rebuild()
-        let agentChanged = rebuildAgentProjections()
-        let reactionsChanged = preparedOrder == nil ? recomputeReactions() : false
-        let timelineChanged = backingChanged ? rebuildTimeline() : false
-        let changed = backingChanged || deletedChanged || agentChanged || reactionsChanged || timelineChanged
-        if changed {
-            noteProjectionChanged()
-        }
+        return changed
     }
 }

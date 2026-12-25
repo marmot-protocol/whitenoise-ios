@@ -76,34 +76,52 @@ struct VideoPreviewPlayOverlay: View {
 
 struct MediaDraftStrip: View {
     let attachments: [MediaDraftAttachment]
+    /// Another attachment is on its way, such as a photo downloading from iCloud.
+    var showsLoadingTile = false
     let onRemove: (MediaDraftAttachment.ID) -> Void
     let onPreviewVisual: (MediaDraftAttachment.ID) -> Void
+
+    private static let loadingTileID = "loading"
 
     private var containsVisualMedia: Bool {
         attachments.contains { $0.kind == .image || $0.kind == .video }
     }
 
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: ComposerMediaDraftLayout.itemSpacing) {
-                ForEach(attachments) { attachment in
-                    ZStack(alignment: .topTrailing) {
-                        preview(for: attachment)
+    /// Alone, the loading tile holds the place of a photo, the likely slow one.
+    private var tileHeight: CGFloat {
+        containsVisualMedia || attachments.isEmpty
+            ? ComposerMediaDraftLayout.previewSize.height
+            : ComposerMediaDraftLayout.utilityPreviewHeight
+    }
 
-                        ComposerAttachmentRemoveButton(
-                            accessibilityLabel: "Remove \(attachment.fileName)",
-                            overlaysMedia: attachment.kind == .image || attachment.kind == .video
-                        ) {
-                            onRemove(attachment.id)
+    var body: some View {
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: ComposerMediaDraftLayout.itemSpacing) {
+                    ForEach(attachments) { attachment in
+                        ZStack(alignment: .topTrailing) {
+                            preview(for: attachment)
+
+                            ComposerAttachmentRemoveButton(
+                                accessibilityLabel: "Remove \(attachment.fileName)",
+                                overlaysMedia: attachment.kind == .image || attachment.kind == .video
+                            ) {
+                                onRemove(attachment.id)
+                            }
                         }
                     }
+                    if showsLoadingTile {
+                        loadingTile.id(Self.loadingTileID)
+                    }
                 }
+                .padding(ComposerMediaDraftLayout.shelfPadding)
             }
-            .padding(ComposerMediaDraftLayout.shelfPadding)
+            .onChange(of: showsLoadingTile) {
+                // It goes last, which can be past the edge.
+                if showsLoadingTile { scroller.scrollTo(Self.loadingTileID, anchor: .trailing) }
+            }
         }
-        .frame(height: containsVisualMedia
-            ? ComposerMediaDraftLayout.previewSize.height + (ComposerMediaDraftLayout.shelfPadding * 2)
-            : ComposerMediaDraftLayout.utilityPreviewHeight + (ComposerMediaDraftLayout.shelfPadding * 2))
+        .frame(height: tileHeight + (ComposerMediaDraftLayout.shelfPadding * 2))
         .clipShape(.rect(topLeadingRadius: 22, topTrailingRadius: 22))
         .overlay(alignment: .bottom) {
             if containsVisualMedia {
@@ -111,6 +129,17 @@ struct MediaDraftStrip: View {
                     .padding(.horizontal, 12)
             }
         }
+    }
+
+    private var loadingTile: some View {
+        ProgressView()
+            .frame(width: ComposerMediaDraftLayout.previewSize.width, height: tileHeight)
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: ComposerMediaDraftLayout.cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: ComposerMediaDraftLayout.cornerRadius)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            }
+            .accessibilityLabel(Text("Loading…"))
     }
 
     @ViewBuilder
@@ -664,6 +693,7 @@ struct MediaApprovalView: View {
             PhotoLibraryPickerView(
                 selectionLimit: remainingSelectionLimit,
                 budget: PhotoLibrarySelection.remainingBudget(alongside: attachments),
+                onLoading: { {} },
                 onSelection: onAddSelections,
                 onError: onSelectionError,
                 onDismiss: { showPhotoLibraryPicker = false }
@@ -1523,13 +1553,17 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
     let selectionLimit: Int
     var budget = PhotoLibrarySelection.maxTotalSelectionBytes
     var filter: PHPickerFilter = .any(of: [.images, .videos])
+    /// The picker closes before its items load, and one in iCloud has to
+    /// download first. Called as loading starts; returns what to call once the
+    /// items were handed over or failed.
+    let onLoading: () -> () -> Void
     let onSelection: ([PhotoLibrarySelection]) -> Void
     let onError: (Error) -> Void
     let onDismiss: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(budget: budget, onSelection: onSelection, onError: onError, onDismiss: onDismiss,
-                    analytics: appState.productAnalytics)
+        Coordinator(budget: budget, onLoading: onLoading, onSelection: onSelection, onError: onError,
+                    onDismiss: onDismiss, analytics: appState.productAnalytics)
     }
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
@@ -1550,12 +1584,14 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
         private let analyticsTicket: ProductAnalyticsRecorder.Ticket?
         private var didFinish = false
         private let budget: Int
+        private let onLoading: () -> () -> Void
         private let onSelection: ([PhotoLibrarySelection]) -> Void
         private let onError: (Error) -> Void
         private let onDismiss: () -> Void
 
         init(
             budget: Int,
+            onLoading: @escaping () -> () -> Void,
             onSelection: @escaping ([PhotoLibrarySelection]) -> Void,
             onError: @escaping (Error) -> Void,
             onDismiss: @escaping () -> Void,
@@ -1564,6 +1600,7 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
             self.analytics = analytics
             self.analyticsTicket = analytics.ticket()
             self.budget = budget
+            self.onLoading = onLoading
             self.onSelection = onSelection
             self.onError = onError
             self.onDismiss = onDismiss
@@ -1577,17 +1614,20 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
                 analytics.record(.attachment(.picker, .cancelled), ticket: analyticsTicket)
                 return
             }
+            load(results.map(\.itemProvider))
+        }
 
+        func load(_ providers: [NSItemProvider]) {
+            let finishLoading = onLoading()
             // Assets load one at a time through a file representation with a
             // size gate, and accepted bytes draw down a session budget — peak
             // memory is bounded by that budget, not by count × per-item cap.
             Task {
-                var selectionsByPickerIndex = [PhotoLibrarySelection?](repeating: nil, count: results.count)
+                var selectionsByPickerIndex = [PhotoLibrarySelection?](repeating: nil, count: providers.count)
                 var firstError: Error?
                 var remainingBudget = budget
 
-                for (index, result) in results.enumerated() {
-                    let provider = result.itemProvider
+                for (index, provider) in providers.enumerated() {
                     guard let typeIdentifier = Self.mediaTypeIdentifier(from: provider) else { continue }
                     let fileName = Self.fileName(
                         suggestedName: provider.suggestedName,
@@ -1624,6 +1664,7 @@ struct PhotoLibraryPickerView: UIViewControllerRepresentable {
                     } else {
                         self.onSelection(selections)
                     }
+                    finishLoading()
                 }
             }
         }

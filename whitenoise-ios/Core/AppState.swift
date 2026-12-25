@@ -313,6 +313,7 @@ final class AppState {
             if previous != newValue {
                 productAccountChanged()
                 releaseIncomingFiles(outside: newValue)
+                relayHealth.clear()
             }
         }
     }
@@ -526,14 +527,14 @@ final class AppState {
     func observeRuntimeEvents() async {
         guard let generation = runtimeEventsGeneration, let client else { return }
         let events = SubscriptionDriver.events(client.subscribeEvents())
-        // A rewind restore can fail while accounts open, before this subscription
+        // A chat can fail to load while accounts open, before this subscription
         // exists, and events don't replay; MDK's quarantine list still has it.
         // Read it in this task (the stream buffers meanwhile), so the reads stop
         // with the runtime instead of overlapping its storage closure.
         for account in accounts where !account.signedOut {
             guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
             guard let groups = try? await client.quarantinedGroups(accountRef: account.accountIdHex) else { continue }
-            for event in GroupChangeNotice.rewindRestoreEvents(account: account, quarantined: groups) {
+            for event in GroupChangeNotice.setAsideEvents(account: account, quarantined: groups) {
                 handleRuntimeEvent(event, generation: generation)
             }
         }
@@ -545,6 +546,16 @@ final class AppState {
             guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
             handleRuntimeEvent(event, generation: generation)
         }
+    }
+
+    /// Points the user to a chat that needs a repair. MDK also sets aside chats
+    /// the user deleted, which leave nothing to open.
+    func announceChatToRepair(accountID: String, groupID: String, generation: Int) async {
+        guard let client = try? currentMarmotClient(),
+              let row = try? await client.chatListRow(accountRef: accountID, groupIdHex: groupID),
+              runtimeEventsGeneration == generation else { return }
+        toastState.enqueue(GroupChangeNotice.repairToast(chatName: ContentSanitizer.groupName(row.groupName)),
+                           accountID: accountID)
     }
 
     /// A change MDK gave up while no subscription was listening (before
@@ -588,6 +599,8 @@ final class AppState {
     let historyNotices = HistoryNoticeStore()
     /// Open peer post-quantum key-change alerts for the active account.
     let peerPqKeyAlerts = PeerPqKeyAlertStore()
+    /// Active account relay health projection (warnings, NIP-11, critical Chats banner).
+    let relayHealth = RelayHealthStore()
     /// Linked devices and device linking for the active account.
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
@@ -671,11 +684,19 @@ final class AppState {
                 groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
         }
+        // The open chat offers the repair in its recovery area.
+        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined) = event,
+           activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
+            groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
+        }
         if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await historyNotices.refresh(using: self) }
         }
         if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
             Task { await peerPqKeyAlerts.refresh(using: self) }
+        }
+        if case .relayHealthChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await relayHealth.handleRelayHealthChangedEvent(using: self) }
         }
         if case .deviceUnlinked(let accountID, let accountLabel) = event {
             markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)
@@ -687,7 +708,7 @@ final class AppState {
             noticeAccountID = accountID
         case .groupEvent(let accountID, _, _, .queuedIntentRefused),
              .groupEvent(let accountID, _, _, .groupChangeNotDelivered),
-             .groupEvent(let accountID, _, _, .groupHydrationQuarantined(.rewindRestoreFailed)):
+             .groupEvent(let accountID, _, _, .groupHydrationQuarantined):
             noticeAccountID = accountID
         default:
             return
@@ -696,6 +717,11 @@ final class AppState {
               accounts.contains(where: { $0.accountIdHex == noticeAccountID && !$0.signedOut }),
               let notice = GroupChangeNotice.toast(for: event),
               refusedIntentAnnouncements.admit(event) else { return }
+        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined(let reason)) = event,
+           QuarantinedGroupPresentation.reason(reason).allowsRetry {
+            Task { await announceChatToRepair(accountID: accountID, groupID: groupID, generation: generation) }
+            return
+        }
         // MDK keeps a given-up change until the user has seen it.
         guard case .groupEvent(let accountID, _, let groupID, .groupChangeNotDelivered(let commitID, _, _)) = event
         else {
@@ -1638,6 +1664,7 @@ final class AppState {
         unlinkedNotificationAccountRefsById.removeAll()
         historyNotices.clear()
         peerPqKeyAlerts.clear()
+        relayHealth.clear()
         recentDirectChatPeers = RecentDirectChatPeerStore()
         recentCreatedChatRows = RecentCreatedChatRowStore()
         pendingAccountSetupReadiness.removeAll()

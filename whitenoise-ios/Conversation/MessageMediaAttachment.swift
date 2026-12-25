@@ -139,6 +139,19 @@ nonisolated enum MediaAttachmentPolicy {
         return canonical != "image/svg+xml"
     }
 
+    /// Raster image MIME types eligible for automatic zero-click ImageIO
+    /// decoding on receive (JPEG, PNG, GIF, WebP). HEIC/HEIF, AVIF, and SVG
+    /// stay off the automatic decode path so received files require an explicit
+    /// user tap.
+    static func isAutomaticImageMediaType(_ mediaType: String) -> Bool {
+        switch canonicalMediaType(mediaType) {
+        case "image/jpeg", "image/png", "image/gif", "image/webp":
+            return true
+        default:
+            return false
+        }
+    }
+
     static func isSupported(mediaType: String, fileName: String? = nil) -> Bool {
         let canonical = canonicalMediaType(mediaType)
         if isDecodableImageMediaType(canonical) { return true }
@@ -221,6 +234,8 @@ nonisolated enum MediaAttachmentPolicy {
         case "image/png": return "png"
         case "image/gif": return "gif"
         case "image/heic": return "heic"
+        case "image/heif": return "heif"
+        case "image/avif": return "avif"
         case "image/webp": return "webp"
         case "video/mp4": return "mp4"
         case "video/quicktime": return "mov"
@@ -359,10 +374,12 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     /// MDK's byte-verified attachment kind when the decrypted bytes have been inspected.
     var verifiedKind: AttachmentKindFfi? = nil
 
-    /// Non-`.unknown` verified kind; `.unknown` falls back to `mediaType` so
-    /// formats outside MDK's signature table (e.g. `.mov`, `.webm`, FLAC) still render.
+    /// The verified kind, where it says more than `mediaType`. `.unknown` covers
+    /// formats outside MDK's signature table (e.g. `.mov`, `.webm`, FLAC).
+    /// `.mp4` is only the container, which can hold audio alone.
     private var actionableVerifiedKind: AttachmentKindFfi? {
         guard let verifiedKind, verifiedKind != .unknown else { return nil }
+        if verifiedKind == .mp4, MediaAttachmentPolicy.canonicalMediaType(mediaType).hasPrefix("audio/") { return nil }
         return verifiedKind
     }
 
@@ -375,6 +392,16 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
             return verified.isImage
         }
         return MediaAttachmentPolicy.isDecodableImageMediaType(mediaType)
+    }
+
+    /// True only when this image attachment is eligible for automatic ImageIO
+    /// decoding (JPEG, PNG, GIF, WebP). Received HEIC/HEIF and AVIF images stay
+    /// off the automatic thumbnail path and render as explicit tap-to-open rows.
+    var allowsAutomaticImageDecoding: Bool {
+        if let verified = actionableVerifiedKind {
+            return verified.allowedAutomaticImageType != nil
+        }
+        return MediaAttachmentPolicy.isAutomaticImageMediaType(mediaType)
     }
 
     var isGIF: Bool {
@@ -395,9 +422,19 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         isGIF || isWebP
     }
 
-    /// GIFs play inline. Rejected slots retain their original unavailable row.
+    /// True when this attachment renders as visual gallery media (an
+    /// automatically decodable image or a video). Non-automatic raster images
+    /// (such as HEIC/HEIF or AVIF) stay off visual grids and galleries so they
+    /// remain accessible via explicit tap-to-open file rows.
+    var isVisualGalleryMedia: Bool {
+        (isImage && allowsAutomaticImageDecoding) || isVideo
+    }
+
+    /// GIFs play inline. Non-automatic image formats (HEIC/HEIF, AVIF) render as
+    /// explicit tap-to-open rows rather than auto-decoded gallery tiles.
+    /// Rejected slots retain their original unavailable row.
     var isTranscriptGalleryMedia: Bool {
-        rejectionKind == nil && !isGIF && (isImage || isVideo)
+        rejectionKind == nil && !isGIF && isVisualGalleryMedia
     }
 
     var isVideo: Bool {
@@ -430,7 +467,10 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     static func inlineRows(_ items: [Self], outgoing: Bool) -> [InlineRow] {
         items.enumerated().compactMap { index, item in
             guard !item.isTranscriptGalleryMedia else { return nil }
-            let document = item.rejectionKind == nil && (item.kind == .document || item.kind == .unsupported)
+            let document = item.rejectionKind == nil && (
+                item.kind == .document || item.kind == .unsupported
+                    || (item.isImage && !item.allowsAutomaticImageDecoding)
+            )
             let slot = item.originalSlot(at: index)
             return InlineRow(id: outgoing && document ? .outgoingDocument(slot) : .attachment(item.id), item: item)
         }
@@ -597,6 +637,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
             && lhs.durationSeconds == rhs.durationSeconds
             && lhs.waveformSamples == rhs.waveformSamples
             && lhs.rejectionKind == rhs.rejectionKind
+            && lhs.verifiedKind == rhs.verifiedKind
     }
 
     func hash(into hasher: inout Hasher) {
@@ -609,6 +650,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         hasher.combine(durationSeconds)
         hasher.combine(waveformSamples)
         hasher.combine(rejectionKind)
+        hasher.combine(verifiedKind)
     }
 }
 

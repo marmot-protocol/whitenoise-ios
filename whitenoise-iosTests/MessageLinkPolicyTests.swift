@@ -194,4 +194,91 @@ struct MessageLinkPolicyTests {
         )
         #expect(MessageLinkPolicy.action(for: cleanURL, verdict: .inert) == .blocked)
     }
+
+    @Test func webSocketSchemesRouteToCopyOnlyWithoutExternalOpen() throws {
+        for raw in [
+            "wss://relay.example.com",
+            "wss://relay.example.com:8443/inbox?v=1",
+            "wss://relay.example.com/inbox%23path",
+            "ws://localhost:8080/ws",
+            "ws://127.0.0.1:7777",
+            "ws://[::1]:8080",
+            "wss://[2001:db8::1]/ws",
+            "WSS://RELAY.EXAMPLE.COM/Path",
+            "wss://xn--bcher-kva.example/relay",
+        ] {
+            let url = try #require(URL(string: raw))
+            #expect(MessageLinkPolicy.action(for: url) == .copyOnly(url), "url: \(raw)")
+            let host = MarkdownLinkDisplayHostFfi(ascii: "relay.example.com", unicode: "relay.example.com")
+            #expect(
+                MessageLinkPolicy.action(
+                    for: url,
+                    verdict: .external(url: raw, displayHost: host, confirmationReasons: [])
+                ) == .copyOnly(url, displayHost: host, reasons: []),
+                "external verdict must never auto-open \(raw)"
+            )
+            #expect(
+                MessageLinkPolicy.action(for: url, verdict: .inApp(url: raw)) == .blocked,
+                "inApp verdict must stay blocked for \(raw)"
+            )
+            #expect(
+                MessageLinkPolicy.action(for: url, verdict: .inert) == .blocked,
+                "inert verdict stays blocked for \(raw)"
+            )
+        }
+    }
+
+    @Test func malformedWebSocketURLsStayBlocked() {
+        for raw in [
+            "ws://",
+            "wss://",
+            "wss:///path",
+            "wss:relay.example.com",
+            "wss://:443",
+            "wss://.",
+            "wss://.example.com",
+            "wss://relay..example.com",
+            "wss://[:::]",
+            "wss://[::1]junk",
+            "wss://[::1]:9999999999999999999999999999999/ws",
+            "wss://relay%2Fexample.com",
+            "wss://relay%20example.com",
+            "wss://relay.example:9999999999999999999999999999999",
+            "wss://relay.example:/path",
+            "wss://relay.example.com:0",
+            "wss://relay.example.com:65536",
+            "wss://user:password@relay.example.com",
+            "wss://user@relay.example.com",
+            "wss://relay.example.com/inbox#fragment",
+            "wss://relay.example.com/inbox#",
+            "wss://relay.example.com/" + String(repeating: "x", count: ContentSanitizer.maxImageURLLength),
+        ] {
+            if let url = URL(string: raw) {
+                #expect(MessageLinkPolicy.action(for: url) == .blocked, "url: \(raw)")
+                #expect(
+                    MessageLinkPolicy.action(
+                        for: url,
+                        verdict: .external(url: raw, displayHost: nil, confirmationReasons: [])
+                    ) == .blocked,
+                    "external: \(raw)"
+                )
+            }
+        }
+    }
+
+    @Test func copyOnlyLinkDisplayTextBoundsSanitizesAndFlagsPunycode() throws {
+        try withAppLanguage(.english) {
+            let relay = try #require(URL(string: "wss://relay.example.com/inbox"))
+            #expect(
+                MessageExternalLinkConfirmation.displayText(for: relay, allowsExternalOpen: false)
+                    == "This link points to relay.example.com:\nwss://relay.example.com/inbox"
+            )
+
+            let punycode = try #require(URL(string: "wss://xn--bcher-kva.example/relay"))
+            let text = MessageExternalLinkConfirmation.displayText(for: punycode, allowsExternalOpen: false)
+            #expect(text.contains("b\u{00FC}cher.example (IDN/punycode: xn--bcher-kva.example)"))
+            #expect(text.contains("wss://xn--bcher-kva.example/relay"))
+            #expect(!text.contains("opens"))
+        }
+    }
 }

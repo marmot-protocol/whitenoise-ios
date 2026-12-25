@@ -126,7 +126,7 @@ nonisolated enum ContentSanitizer {
         return scalar.properties.generalCategory == .format || isInvisibleBlank(scalar)
     }
 
-    private static func isInvisibleBlank(_ scalar: UnicodeScalar) -> Bool {
+    static func isInvisibleBlank(_ scalar: UnicodeScalar) -> Bool {
         switch scalar.value {
         case 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800:
             return true

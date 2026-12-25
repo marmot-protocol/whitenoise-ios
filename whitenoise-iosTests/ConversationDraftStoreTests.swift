@@ -950,14 +950,12 @@ struct ConversationDraftStoreBindingTests {
                 return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("aa"))
             }
 
-            var lastError: String?
             let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
             let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
             composer.canSendMessages = { true }
             composer.canSendMediaAttachments = { true }
             composer.isOnline = { true }
             composer.currentGroupEpoch = { 0 }
-            composer.onError = { lastError = $0 }
 
             let album = ConversationDraftSnapshot(canonicalText: "two photos", replyToMessageIdHex: nil, mediaAttachments: [photoA, photoB])
             let revision = try await store.prepareSend(album, accountRef: account.label, groupIdHex: groupIdHex)
@@ -981,9 +979,8 @@ struct ConversationDraftStoreBindingTests {
 
             // After MediaReferenceStaleEpoch, the next retry must re-upload fresh references instead of reusing stale ones.
             draftSendError = nil
-            lastError = nil
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
-            #expect(lastError == nil)
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(staged.tempId)") == nil)
             #expect(uploadCalls == 2)
             #expect(draftTokens == [staged.clientToken, staged.clientToken, staged.clientToken])
         }
