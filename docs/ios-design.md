@@ -14,13 +14,15 @@ reused.
 | Codes | Section |
 | --- | --- |
 | A01–A05 | [Start with the existing app](#start-with-the-existing-app) |
-| N01–N05 | [Choose the native pattern](#choose-the-native-pattern) |
-| C01–C12 | [Shared control styling](#shared-control-styling) |
+| N01–N09 | [Choose the native pattern](#choose-the-native-pattern) |
+| C01–C15 | [Shared control styling](#shared-control-styling) |
 | K01–K04 | [Keyboard and focus](#keyboard-and-focus) |
 | L01–L09 | [iPad and regular width](#ipad-and-regular-width) |
-| S01 | [Settings](#settings) |
-| W01–W06 | [Write for the person using the app](#write-for-the-person-using-the-app) |
-| E01–E07 | [Feedback and errors](#feedback-and-errors) |
+| T01–T43 | [Chats and messages](#chats-and-messages) |
+| P01–P11 | [People and groups](#people-and-groups) |
+| S01–S12 | [Settings](#settings) |
+| W01–W08 | [Write for the person using the app](#write-for-the-person-using-the-app) |
+| E01–E11 | [Feedback and errors](#feedback-and-errors) |
 | R01–R08 | [Review the running experience](#review-the-running-experience) |
 
 **Design decisions.** Where the designer has decided something, that decision is
@@ -103,6 +105,22 @@ behavior there; a separate screen specification is unnecessary.
   manipulation, remain interruptible, and respect Reduce Motion. Use haptics
   sparingly with visible feedback. See
   [Motion](https://developer.apple.com/design/human-interface-guidelines/motion).
+- **N06 Alert, menu or sheet.** Use an alert for a blocking decision or a
+  serious loss, a confirmation dialog for a short choice, and a sheet when the
+  person has to read details or type something to confirm. *Decisions: I-7
+  (provisional).*
+- **N07 Sides of a sheet's bar.** On a sheet with a task, **Cancel** or a close
+  X is on the leading side, or Back on a later step. The button that finishes
+  the task (**Save**, **Add**, **Create**) is on the trailing side. *Decisions:
+  I-8 (provisional).*
+- **N08 One symbol per action.** An action keeps its symbol across the app:
+  `doc.on.doc` for copy, `square.and.arrow.up` for share, `arrow.clockwise` for
+  retry, `trash` for delete, `eye` and `eye.slash` for showing and hiding a key,
+  `bell.slash` for mute. Swipe actions use the filled version. *Decisions: I-9
+  (provisional).*
+- **N09 Hide or turn off.** Hide a control that has nothing to do, such as Reset
+  while nothing has changed. Keep it visible but off when the person should see
+  why it can't be used. *Decisions: I-10 (provisional).*
 
 ## Shared control styling
 
@@ -165,6 +183,17 @@ behavior there; a separate screen specification is unnecessary.
   and neutral gray in dark mode, never green or another color. Dark mode uses
   gray because a white switch would hide its white knob. That gray must still
   look clearly different from a switch that is off. *Decisions: I-6 (approved).*
+- **C13 How strong a delete button looks.** In a card, a secondary destructive
+  button is gray with red text (C05). A main one, such as **Leave** or the last
+  **Delete**, is solid red. In a list it is a row with red text. Erase App Data
+  is pale red. Settings rows that lead to these pages stay neutral. *Decisions:
+  I-11 (provisional).*
+- **C14 Typed confirmation.** When the person types something to confirm, the
+  button is right below that field and scrolls with it. *Decisions: I-12
+  (provisional).*
+- **C15 Badges.** A count that needs attention is a solid black or white badge
+  and stops at 99+. A plain state such as “Read-only” is a gray badge.
+  *Decisions: I-13 (provisional).*
 
 ## Keyboard and focus
 
@@ -221,6 +250,205 @@ behavior there; a separate screen specification is unnecessary.
   one selection. Enabling multiple windows would require each scene to handle
   those three events itself.
 
+## Chats and messages
+
+### Chat list and starting a chat
+
+- **T01 Chat row text.** A chat that is being left or has ended says so first.
+  Otherwise the row shows an unanswered invitation, then what the person is
+  writing or sending, then the last message. A newer draft shows instead of a
+  message still being sent. “You:” marks your own messages; other senders' names
+  show only in groups. *Decisions: I-14 (provisional).*
+- **T02 Row badges.** The pin sits on the avatar, the crossed bell beside the
+  name, and the unread count at the end of the preview. A muted chat keeps the
+  same strong count. A chat marked unread with nothing new shows a dot, and an
+  unanswered invitation a plus. *Decisions: I-15 (provisional).*
+- **T03 Filter.** The filter button is a plain icon in the normal list. For
+  Unread, Archived or Left it fills and shows the icon and the name together; no
+  extra row appears above the list. An empty result says what is empty.
+  *Decisions: I-16 (provisional).*
+- **T04 Leave or delete.** Never offer both. While leaving is under way, show
+  that and offer neither. Deleting the chat from this device comes only after
+  the person is out of the chat, or when nobody else is left in it and they
+  can't leave. *Decisions: I-17 (provisional).*
+- **T05 Selecting chats.** Holding a row starts selection; there is no Edit
+  button. The circle leads the row and the actions float at the bottom. Select
+  All takes the chats the search or filter shows, and a chat that drops out of
+  the list is no longer selected. *Decisions: I-18 (provisional).*
+- **T06 Actions on a mixed selection.** Archive archives all and Mute mutes all.
+  Leave says how many of the chats it covers. Deleting from this device is
+  offered only when every selected chat allows it. *Decisions: I-19
+  (provisional).*
+- **T07 Swipe actions.** From the leading edge: read or unread, then pin. From
+  the trailing edge: mute, leave or delete, and archive. Only the symbols show,
+  without words. *Decisions: I-20 (provisional).*
+- **T08 Search.** In the chat list, New Chat and New Group the search field is
+  at the bottom with a close X. Inside a chat it is under the header, and the
+  number of matches with previous and next arrows replaces the message field.
+  *Decisions: I-21 (provisional).*
+- **T09 Pinned order.** Pinned chats can be moved only while selecting, in the
+  normal list with no search. *Decisions: I-22 (provisional).*
+- **T10 Mute lengths.** Where muting asks how long, offer 1 Hour, 8 Hours, 1
+  Day, 1 Week and Always, with no date picker. Unmuting happens at once.
+  *Decisions: I-23 (provisional).*
+- **T11 Notices above the list.** Notices about the whole profile stay fixed
+  above the chat list and don't scroll away. Notices about one chat stay in that
+  chat. *Decisions: I-24 (provisional).*
+- **T12 New Chat.** People come first, with only New Group and Scan QR Code
+  above them. Tapping a person opens their profile; no chat starts until
+  **Message**. *Decisions: I-25 (provisional).*
+- **T13 Message.** When there are already chats with just that person, archived
+  and named ones too, ask which one to open or whether to start a new one.
+  Someone who isn't set up on White Noise gets an invitation to share, not an
+  error. *Decisions: I-26 (provisional).*
+- **T14 New Group.** Two steps: choose people, then set up the group. Going back
+  keeps the people already chosen, shown in a row of avatars with a small remove
+  button each. People can go on without choosing anyone; only then is a group
+  name required. *Decisions: I-27 (provisional).*
+- **T15 Pasted or scanned people.** A pasted npub or address leads straight to
+  that person: the search in Chats opens their profile, New Chat shows them as
+  the one result, and New Group and Add Members choose them. *Decisions: I-28
+  (provisional).*
+
+### Messages
+
+- **T16 Bubbles.** Your messages are black in light mode and white in dark mode;
+  everyone else's are gray. All corners are equally round, with no tail. Less
+  important text inside a bubble is a fainter version of the bubble's own text
+  color. *Decisions: I-29 (provisional).*
+- **T17 Messages in a row.** Messages from one person up to five minutes apart
+  sit close together, until a new day or the unread line. In groups, the name
+  shows above the first and the avatar beside the last. One-to-one chats show
+  neither. *Decisions: I-30 (provisional).*
+- **T18 Time and delivery.** They sit under the bubble, never inside it, and
+  only under the last message in a row. A message that is sending, failed,
+  edited, deleted or reported always shows its own line. A failed one says “Not
+  delivered” in red. *Decisions: I-31 (provisional).*
+- **T19 Days and events.** Day names and events such as “Ana joined” are plain
+  centered gray text without a box. Only the date that stays at the top while
+  scrolling has glass. *Decisions: I-32 (provisional).*
+- **T20 Unread line.** An unread chat opens at the first unread message with an
+  “Unread” line above it. Leave the line out when that message is already on
+  screen. *Decisions: I-33 (provisional).*
+- **T21 Deleted messages.** A deleted message stays in its place as a quiet
+  bubble with a trash symbol and its time, without a delivery mark. *Decisions:
+  I-34 (provisional).*
+- **T22 Reactions.** They overlap the bubble's lower edge: up to four, then
+  “+N”. Your own has a different gray, not a color. *Decisions: I-35
+  (provisional).*
+- **T23 Taps and swipes on a message.** Tapping a reaction shows who reacted;
+  holding it opens the emoji picker. Double-tapping a message adds or removes
+  the person's chosen reaction. Swiping a message toward the trailing side until
+  a small buzz, then letting go, starts a reply. A swipe from the edge of the
+  screen stays Back. *Decisions: I-36 (provisional).*
+- **T24 Holding a message.** The message lifts, with reactions above it and
+  actions below. Reply leads, or sending again when the message failed. Report,
+  Block and Delete come last, with Block and Delete in red. *Decisions: I-37
+  (provisional).*
+- **T25 Mentions.** A mention is semibold on a soft pill in the bubble's own
+  text color, with no blue and no underline. *Decisions: I-38 (provisional).*
+- **T26 Links.** An ordinary web link opens right away. When the text hides
+  where it goes or the address looks unusual, show the address first, shortened
+  when long, with **Open Link** and **Copy Link**. A relay address can only be
+  copied. *Decisions: I-39 (provisional).*
+- **T27 Cards inside bubbles.** Quotes, link previews and files have the same
+  small gap and corners that follow the bubble, with no outline. A poll sits
+  directly in the bubble with the same gap. *Decisions: I-40 (provisional).*
+- **T28 Emoji and stickers alone.** A message that is only one emoji or one
+  sticker shows large, without a bubble. *Decisions: I-41 (provisional).*
+- **T29 Photos.** One photo keeps its shape, within limits for very wide or tall
+  ones. An album fills up to five tiles, with “+N” on the last. *Decisions: I-42
+  (provisional).*
+- **T30 Files.** A file shows a symbol for its kind, its name and, when known,
+  its size. *Decisions: I-43 (provisional).*
+- **T31 Voice messages.** A plain play symbol without a circle, the waveform,
+  the time left and the speed. When one ends, the next one in a row plays, if it
+  is already here or may download by itself. *Decisions: I-44 (provisional).*
+- **T32 Down arrow.** It goes one step at a time: back to where the person
+  tapped a quote, then to the first unread message, then to the latest. Steps
+  already passed are skipped. *Decisions: I-45 (provisional).*
+- **T33 Selecting messages.** The circle leads each message, a close X at the
+  top right replaces Back, and Delete, Copy and Forward replace the message
+  field. Delete works only when every selected message can be deleted for
+  everyone; never delete just some of them without saying so. *Decisions: I-46
+  (provisional).*
+- **T34 Long messages.** Long messages are cut with **Read more**. Medium ones
+  open in place; very long ones open in their own sheet. Copy always copies all
+  of it. *Decisions: I-47 (provisional).*
+- **T35 Disappearing messages.** The chat's timer shows once, under its name at
+  the top, not on every bubble. *Decisions: I-48 (provisional).*
+
+### Message field
+
+- **T36 Message field.** The plus button is on the leading side. One spot at the
+  trailing end changes: voice while the field is empty, Send once there is
+  something to send. *Decisions: I-49 (provisional).*
+- **T37 Hold to record.** Hold to record, let go to send, slide left to cancel,
+  slide up to lock. Once locked, Stop keeps the recording to listen to first,
+  and the arrow sends it. While recording, the microphone, the dot, the time and
+  the cancel X are red; everything else stays black, white or gray. *Decisions:
+  I-50 (provisional).*
+- **T38 Dictation.** On iOS 26 and later, when dictation is on, holding the
+  message field while the keyboard is hidden works like recording. If the text
+  was changed meanwhile, it waits to be checked instead of being sent.
+  *Decisions: I-51 (provisional).*
+- **T39 Replying.** The message being answered shows in a strip inside the top
+  of the message field, with an X to drop it. *Decisions: I-52 (provisional).*
+- **T40 Long drafts.** A long draft gets a button inside the field that opens it
+  full screen. *Decisions: I-53 (provisional).*
+- **T41 Editing a message.** Editing puts the unsent draft aside and brings back
+  all of it, with its reply and attachments, after Cancel or Save. *Decisions:
+  I-54 (provisional).*
+- **T42 When you can't write.** One bar replaces the message field and says why,
+  with the action that helps: Accept and Decline for an invitation, View Profile
+  and Unblock for someone you blocked, the reason for a group you left. The
+  secondary button is on the leading side and the filled one on the trailing
+  side. The field stays when only sending is blocked. *Decisions: I-55
+  (provisional).*
+- **T43 A message that can't be sent.** If it is too long, the text goes back
+  into the field with what to do. If the person has already started something
+  new, that stays and the message waits in its failed bubble. People never lose
+  what they wrote. *Decisions: I-56 (provisional).*
+
+## People and groups
+
+- **P01 Without a photo.** A person or group without a photo shows one white
+  letter on a color. The color stays the same for that person everywhere; their
+  name in groups has a readable shade of it. While editing a photo, the large
+  preview is black or white. *Decisions: I-57 (provisional).*
+- **P02 Photos that wait.** A photo held back for privacy keeps the letter. A
+  small hand badge shows where one tap can load it. Someone you blocked has no
+  hand badge. *Decisions: I-58 (provisional).*
+- **P03 Names.** Your nickname for a person replaces their own name, and their
+  profile shows “Name from profile” under it. *Decisions: I-59 (provisional).*
+- **P04 Chat Info and Group Info.** A chat without a name and with exactly two
+  people opens **Chat Info**, about the other person, with no member list. Any
+  other chat opens **Group Info** and keeps its own name. *Decisions: I-60
+  (provisional).*
+- **P05 Opening people and pages.** The name at the top of a chat opens Chat
+  Info or Group Info. In a group, a sender's avatar opens their profile. A photo
+  on a profile or an info page opens large. *Decisions: I-61 (provisional).*
+- **P06 Members.** You come first, then admins, then everyone else, each by
+  name. Six show until the person asks for all; a search shows every match.
+  Tapping a member opens their normal profile; your own row does nothing.
+  *Decisions: I-62 (provisional).*
+- **P07 Adding people to a group.** Adding someone to an existing group ends on
+  Review Invite, where each person starts as a Member and can be made an Admin
+  before the invitation goes out. *Decisions: I-63 (provisional).*
+- **P08 Timer only admins can change.** In Group Info, everyone sees the
+  disappearing messages timer, and the page says only admins can change it.
+  Don't hide it or show a dead button. *Decisions: I-64 (provisional).*
+- **P09 Blocked people.** Message is hidden and following or adding them to a
+  group is off. Their nickname and the groups you share stay. *Decisions: I-65
+  (provisional).*
+- **P10 Shared media in Group Info.** Photos and videos show as small pictures.
+  Without any, name and count the one kind there is, such as “3 voice messages”.
+  Leave the section out when nothing was shared. *Decisions: I-66
+  (provisional).*
+- **P11 Public and private photos.** Before a profile photo is uploaded, say
+  that it is public. Group photos are private, so they don't need the warning.
+  *Decisions: I-67 (provisional).*
+
 ## Settings
 
 - **S01 Profiles at the top.** The top of Settings has two rows: the active
@@ -228,6 +456,43 @@ behavior there; a separate screen specification is unnecessary.
   **Switch Profile** instead, with the standard disclosure chevron rather than a
   swap or dots icon, and Add Profile is in the sheet it opens. Do not add a
   permanent Add Profile row. *Decisions: I-4 (approved).*
+- **S02 Your profile row.** Tapping your profile at the top of Settings opens
+  Share & Connect. Editing the profile has its own row below. *Decisions: I-68
+  (provisional).*
+- **S03 Order.** Settings goes from the person to the app: profile and keys
+  first, then how the app behaves, then help and extras. Delete Profile and Sign
+  Out come last, in normal text. *Decisions: I-69 (provisional).*
+- **S04 Switching profiles.** The sheet opens at half height for up to three
+  signed-in profiles and full height for more. The active profile is first with
+  a checkmark, and Add Profile stays at the bottom. *Decisions: I-70
+  (provisional).*
+- **S05 Leaving.** Sign Out keeps local data unless the person turns on wiping
+  it and types the profile's name. Delete Profile has its own page and asks for
+  the name. Erase App Data asks for three generated words. *Decisions: I-71
+  (provisional).*
+- **S06 Explanations.** A switch's explanation sits under its own label and
+  doesn't change when the switch flips. The footer is for the whole section.
+  *Decisions: I-72 (provisional).*
+- **S07 Choices.** A few choices that need no explaining show in the list.
+  Lengths of time use a menu. Choices that need explaining get their own page,
+  save on tap, and stay open so the checkmark shows. *Decisions: I-73
+  (provisional).*
+- **S08 This profile or this device.** Where both appear on a page, don't mix
+  them in one section, and say which one a section is about. *Decisions: I-74
+  (provisional).*
+- **S09 Viewing and editing a profile.** The photo and fields keep their order
+  and size when Edit is tapped. Editing only adds the photo button, the note
+  that the profile is public, and errors. *Decisions: I-75 (provisional).*
+- **S10 Profile keys.** The private key starts hidden. Showing, copying or
+  saving it without a password asks first and explains the risk. Backing up with
+  a password comes first. *Decisions: I-76 (provisional).*
+- **S11 App Lock.** Turning it on or off, or making it lock later, asks for Face
+  ID, Touch ID or the passcode. Making it lock sooner doesn't. Someone who
+  removed their passcode can still turn it off. *Decisions: I-77 (provisional).*
+- **S12 Density.** Compact, Standard and Comfortable change the space in the
+  chat list and chats and the size of the chat list's avatars, never the text
+  size or other screens. Compact shows one line of preview, the others two.
+  *Decisions: I-78 (provisional).*
 
 ## Write for the person using the app
 
@@ -256,6 +521,11 @@ Keep copy calm, direct, and useful, following Apple's
   helpers. Allow longer translations and right-to-left layouts; keep visible and
   spoken action names consistent. Use non-sensitive sample content in review
   captures.
+- **W07 Quantum-safe.** Say “quantum-safe”, never “post-quantum”. *Decisions:
+  I-79 (provisional).*
+- **W08 Deleting older things now.** A change that deletes older messages, media
+  or logs right away says so and asks first. Keeping them longer, or turning a
+  timer off, just saves. *Decisions: I-80 (provisional).*
 
 ## Feedback and errors
 
@@ -288,6 +558,18 @@ guidance. Feedback is a design principle, not a native toast component.
 - **E07 Existing errors.** Apply these patterns per flow; do not globally
   suppress existing errors or remove feedback without providing an appropriate
   replacement.
+- **E08 Sheets while saving.** A sheet can't be swiped away while it is saving
+  or sending. *Decisions: I-81 (provisional).*
+- **E09 Loading, failed and empty.** They look different from each other. A page
+  that is still loading never says it is empty. What is on screen stays while it
+  refreshes, as long as it still belongs there. *Decisions: I-82 (provisional).*
+- **E10 Messages at the top.** Short messages appear at the top, above any
+  sheet, and leave by themselves; errors stay longer. Technical details show on
+  a tap, and the message waits while they are open. *Decisions: I-83
+  (provisional).*
+- **E11 Scanning a wrong code.** In Share & Connect the camera keeps scanning,
+  with one steady message and one buzz. No alert. *Decisions: I-84
+  (provisional).*
 
 ## Review the running experience
 
