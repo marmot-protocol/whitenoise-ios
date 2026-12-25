@@ -88,6 +88,8 @@ final class ConversationViewModel {
         let catchUp: @MainActor (MarmotClient) async throws -> Void
         let converge: @MainActor (MarmotClient, String, String) async throws -> SendSummaryFfi
         let sleep: @MainActor (UInt64) async throws -> Void
+        /// MDK's own row for a message this device sent.
+        let readRow: @MainActor (MarmotClient, String, AppMessageRecordFfi) async throws -> TimelineMessageRecordFfi?
 
         static let live = DurableRetryOperations(
             isOnline: { MediaAutoDownloadStore.shared.isOnline },
@@ -98,7 +100,14 @@ final class ConversationViewModel {
                     groupIdHex: groupIdHex
                 )
             },
-            sleep: { try await Task.sleep(nanoseconds: $0) }
+            sleep: { try await Task.sleep(nanoseconds: $0) },
+            readRow: { client, accountRef, record in
+                try await client.timelineMessages(accountRef: accountRef, query: TimelineMessageQueryFfi(
+                    groupIdHex: record.groupIdHex, search: nil, sender: record.sender,
+                    since: record.recordedAt, until: record.recordedAt + 1, cursorGroupId: nil,
+                    before: nil, beforeMessageId: nil, after: nil, afterMessageId: nil, limit: 200
+                )).messages.first { $0.messageIdHex == record.messageIdHex }
+            }
         )
     }
 
@@ -1720,11 +1729,14 @@ final class ConversationViewModel {
         }
     }
 
-    /// Committed-but-undelivered rows retry via group convergence (any
-    /// content). A failed transient row (nothing committed) retries its text,
-    /// or its media while the row still holds the staged bytes.
+    /// A pending message can be pushed again, whatever its content. MDK has no
+    /// way to send one it reports as failed again, so that one offers only
+    /// Delete. A failed transient row (nothing committed) retries its text, or
+    /// its media while the row still holds the staged bytes.
     func canRetryFailedSend(rowId: String) -> Bool {
-        if timelineStore.undeliveredDurableMessageId(rowId: rowId) != nil { return true }
+        if let messageIdHex = timelineStore.undeliveredDurableMessageId(rowId: rowId) {
+            return timelineStore.durableStatus(messageIdHex: messageIdHex) == .sending
+        }
         guard let record = timelineStore.failedTransientRecord(rowId: rowId) else { return false }
         return FailedSendRetry.payload(
             record: record,
@@ -1740,100 +1752,85 @@ final class ConversationViewModel {
     }
 
     func retryFailedSend(rowId: String) async {
-        if let messageIdHex = timelineStore.undeliveredDurableMessageId(rowId: rowId) {
-            guard durableRetryOperations.isOnline() else {
-                appState?.present(.warning(L10n.string("You're offline. Try again once you're connected.")))
-                return
-            }
-            guard let appState, let accountRef = appState.activeAccountRef else { return }
-            guard let client = try? appState.currentMarmotClient() else {
-                appState.present(.error(L10n.string("Send failed")))
-                return
-            }
-            guard let retryState = timelineStore.durableRowStatusBeforeRetry(
-                messageIdHex: messageIdHex
-            ) else { return }
-            // Immediate feedback: the retry can legitimately take several
-            // seconds while relays finish reconnecting after the network
-            // change that stranded the message in the first place.
-            timelineStore.setDurableRowStatus(.sending, messageIdHex: messageIdHex)
-            defer {
-                timelineStore.restoreDurableRowStatusAfterRetry(
-                    retryState,
-                    messageIdHex: messageIdHex
-                )
-            }
-            // Relay recovery is otherwise tied to app-foreground activation,
-            // and a retry after a network change is exactly when the pool is
-            // still down — pump the account workers first, like foregrounding
-            // does.
-            try? await durableRetryOperations.catchUp(client)
-            guard !Task.isCancelled else { return }
-            // Re-drives the already-committed message to the relays —
-            // re-sending the text would mint a duplicate bubble. A publish
-            // into a still-reconnecting relay pool THROWS, so each attempt
-            // catches and the window keeps retrying past those errors.
-            var delivered = false
-            var lastFailure: Toast?
-            retryLoop: for attempt in 0..<6 {
-                if attempt > 0 {
-                    do {
-                        try await durableRetryOperations.sleep(2_500_000_000)
-                    } catch {
-                        return
-                    }
-                }
-                do {
-                    let summary = try await durableRetryOperations.converge(
-                        client,
-                        accountRef,
-                        group.groupIdHex
-                    )
-                    if summary.published > 0 {
-                        delivered = true
-                        break
-                    }
-                    lastFailure = nil
-                } catch is CancellationError {
-                    return
-                } catch {
-                    lastFailure = UserFacingError.toast(title: L10n.string("Send failed"), error: error)
-                    switch DurableConvergenceRetryPolicy.action(for: error) {
-                    case .retry:
-                        continue
-                    case .checkBeforeRetry:
-                        // The worker may have completed, so this isn't a failure
-                        // to report, and the window may show the row as delivered.
-                        lastFailure = nil
-                        if timelineStore.undeliveredDurableMessageId(rowId: rowId) == nil {
-                            delivered = true
-                            break retryLoop
-                        }
-                    case .stop:
-                        // Repair-required groups need another member to
-                        // re-admit this device; retries cannot make progress.
-                        break retryLoop
-                    }
-                }
-            }
-            guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
-            if timelineStore.undeliveredDurableMessageId(rowId: rowId) != nil {
-                if delivered {
-                    // The engine acked the publish, but the window hasn't
-                    // shown it yet: trust the ack.
-                    timelineStore.markDurableRowDelivered(messageIdHex: messageIdHex)
-                } else {
-                    let status = timelineStore.restoreDurableRowStatusAfterRetry(retryState, messageIdHex: messageIdHex)
-                    if lastFailure == nil, status == .sending {
-                        appState.present(.warning(L10n.string("This message is still sending. Try again in a moment.")))
-                    } else {
-                        appState.present(lastFailure ?? .error(L10n.string("Send failed")))
-                    }
-                }
-            }
+        guard let messageIdHex = timelineStore.undeliveredDurableMessageId(rowId: rowId) else {
+            await composer.retryFailedTransientSend(rowId: rowId)
             return
         }
-        await composer.retryFailedTransientSend(rowId: rowId)
+        guard durableRetryOperations.isOnline() else {
+            appState?.present(.warning(L10n.string("You're offline. Try again once you're connected.")))
+            return
+        }
+        guard let appState, let accountRef = appState.activeAccountRef else { return }
+        guard let client = try? appState.currentMarmotClient() else {
+            appState.present(.error(L10n.string("Send failed")))
+            return
+        }
+        // Relay recovery is otherwise tied to app-foreground activation,
+        // and a retry after a network change is exactly when the pool is
+        // still down — pump the account workers first, like foregrounding
+        // does.
+        try? await durableRetryOperations.catchUp(client)
+        guard !Task.isCancelled else { return }
+        // MDK publishes whatever the group still has waiting, and reports only
+        // relay ids for it, so nothing but the message's own row tells whether
+        // it went out. A publish into a still-reconnecting relay pool THROWS, so
+        // each attempt catches and the window keeps retrying past those errors.
+        var failure: Toast?
+        for attempt in 0..<6 {
+            if attempt > 0 {
+                do {
+                    try await durableRetryOperations.sleep(2_500_000_000)
+                } catch {
+                    return
+                }
+            }
+            var canRetry = true
+            do {
+                _ = try await durableRetryOperations.converge(client, accountRef, group.groupIdHex)
+                failure = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                switch DurableConvergenceRetryPolicy.action(for: error) {
+                case .retry:
+                    failure = UserFacingError.toast(title: L10n.string("Send failed"), error: error)
+                case .checkBeforeRetry:
+                    // The worker may have completed, so this isn't a failure to report.
+                    failure = nil
+                case .stop:
+                    // Repair-required groups need another member to
+                    // re-admit this device; retries cannot make progress.
+                    failure = UserFacingError.toast(title: L10n.string("Send failed"), error: error)
+                    canRetry = false
+                }
+            }
+            await refreshOwnMessage(messageIdHex, using: client, accountRef: accountRef)
+            guard !Task.isCancelled, appState.activeAccountRef == accountRef else { return }
+            let status = timelineStore.durableStatus(messageIdHex: messageIdHex)
+            if !canRetry || status == .sent || status == .failed { break }
+        }
+        // In line with what the bubble shows.
+        switch timelineStore.durableStatus(messageIdHex: messageIdHex) {
+        case .sending:
+            appState.present(failure ?? .warning(L10n.string("This message is still sending. Try again in a moment.")))
+        case .failed:
+            appState.present(failure ?? .error(L10n.string("Send failed")))
+        case .sent, .received, nil:
+            break
+        }
+    }
+
+    /// Reads one own message from MDK. The chat's window follows it too, but can
+    /// lag behind a retry or have moved away from the message.
+    private func refreshOwnMessage(_ messageIdHex: String, using client: MarmotClient, accountRef: String) async {
+        guard let record = timelineStore.durableRecord(messageIdHex: messageIdHex) else { return }
+        let revision = timelineStore.durableRowRevision(messageIdHex: messageIdHex)
+        guard let row = try? await durableRetryOperations.readRow(client, accountRef, record),
+              appState?.activeAccountRef == accountRef,
+              // If the window updated the message meanwhile, this read may be older.
+              timelineStore.durableRowRevision(messageIdHex: messageIdHex) == revision
+        else { return }
+        timelineStore.applyDeliveryState(of: row)
     }
 
     func discardFailedSend(rowId: String) {

@@ -18,7 +18,7 @@ struct ConversationTimelineProjectionTests {
         catchUp: @escaping @MainActor (MarmotClient) async throws -> Void = { _ in },
         converge: @escaping @MainActor (MarmotClient, String, String) async throws -> SendSummaryFfi,
         sleep: @escaping @MainActor (UInt64) async throws -> Void = { _ in },
-        whileConverging: @escaping @MainActor (ConversationViewModel) -> Void = { _ in }
+        readRow: @escaping @MainActor (ConversationViewModel) -> TimelineMessageRecordFfi? = { _ in nil }
     ) throws -> (
         appState: AppState,
         viewModel: ConversationViewModel,
@@ -35,26 +35,29 @@ struct ConversationTimelineProjectionTests {
             durableRetryOperations: ConversationViewModel.DurableRetryOperations(
                 isOnline: isOnline,
                 catchUp: catchUp,
-                converge: { client, accountRef, groupIdHex in
-                    if let chat { whileConverging(chat) }
-                    return try await converge(client, accountRef, groupIdHex)
-                },
-                sleep: sleep
+                converge: converge,
+                sleep: sleep,
+                readRow: { _, _, _ in chat.flatMap(readRow) }
             )
         )
         chat = viewModel
-        let record = timelineRecord(
+        let record = durableRetryRow(invalidationStatus: invalidationStatus)
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: true, hasMoreAfter: false))
+        return (appState, viewModel, record, "msg:\(record.messageIdHex)")
+    }
+
+    /// MDK's row for the message `durableRetryFixture` puts on screen.
+    private func durableRetryRow(delivered: Bool = false, invalidationStatus: String? = nil) -> TimelineMessageRecordFfi {
+        timelineRecord(
             messageIdHex: hex("d1"),
-            sourceMessageIdHex: .some(nil),
+            sourceMessageIdHex: delivered ? .some(hex("5c")) : .some(nil),
             direction: "sent",
-            groupIdHex: groupIdHex,
+            groupIdHex: hex("aa"),
             sender: hex("11"),
             plaintext: "durable retry",
             timelineAt: 20,
             invalidationStatus: invalidationStatus
         )
-        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: true, hasMoreAfter: false))
-        return (appState, viewModel, record, "msg:\(record.messageIdHex)")
     }
 
     private func status(
@@ -1605,15 +1608,17 @@ struct ConversationTimelineProjectionTests {
         }.first
         #expect(status == .failed)
         #expect(MessageFooterPresentation.value(for: try #require(status), isFromMe: true).isFailure)
+        // MDK has no way to send it again.
+        #expect(!viewModel.canRetryFailedSend(rowId: "msg:\(invalidated.messageIdHex)"))
+        #expect(viewModel.canDiscardFailedSend(rowId: "msg:\(invalidated.messageIdHex)"))
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func unsuccessfulDurableRetryRestoresInvalidatedFailure() async throws {
+    func aRetryThatCannotSucceedSaysWhyAndStops() async throws {
         var attempts = 0
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
                 client: client,
-                invalidationStatus: "local_publish_failed",
                 converge: { _, _, groupIdHex in
                     attempts += 1
                     throw MarmotKitError.GroupUnrecoverableRepairRequired(groupIdHex: groupIdHex)
@@ -1623,7 +1628,7 @@ struct ConversationTimelineProjectionTests {
             await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
 
             #expect(attempts == 1)
-            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
             let toast = fixture.appState.activeToast
             #expect(toast?.title == L10n.string("Send failed"))
             #expect(toast?.message == L10n.string("This conversation needs to be rejoined before you can send messages."))
@@ -1634,13 +1639,12 @@ struct ConversationTimelineProjectionTests {
     @Test func durableRetryReportsUnavailableRuntime() async throws {
         let fixture = try durableRetryFixture(
             client: nil,
-            invalidationStatus: "local_publish_failed",
             converge: { _, _, _ in unpublishedRetrySummary() }
         )
 
         await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
 
-        #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
+        #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
         #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
     }
 
@@ -1650,7 +1654,6 @@ struct ConversationTimelineProjectionTests {
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
                 client: client,
-                invalidationStatus: "local_publish_failed",
                 isOnline: { false },
                 catchUp: { _ in retryCalls += 1 },
                 converge: { _, _, _ in
@@ -1662,16 +1665,20 @@ struct ConversationTimelineProjectionTests {
             await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
 
             #expect(retryCalls == 0)
-            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
             #expect(fixture.appState.activeToast?.title == L10n.string("You're offline. Try again once you're connected."))
             // The chat itself loaded; its error replaces an empty timeline.
             #expect(fixture.viewModel.error == nil)
         }
     }
 
-    /// An attempt that times out may have gone through, so it isn't a failure either.
-    @Test(.marmotRuntimeConcurrencyLimit, arguments: [false, true])
-    func exhaustedDurableRetryKeepsNonInvalidatedRowSending(timesOut: Bool) async throws {
+    enum FruitlessAttempt: CaseIterable { case publishesNothing, publishesAnotherMessage, timesOut }
+
+    /// A retry publishes whatever the group still has waiting, so only the
+    /// message's own row counts. An attempt that times out may have gone
+    /// through, so it isn't a failure either.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: FruitlessAttempt.allCases)
+    func aRetryThatDoesNotDeliverThisMessageLeavesItSending(attempt: FruitlessAttempt) async throws {
         var attempts = 0
         var sleeps = 0
         try await withTestClient { client in
@@ -1679,10 +1686,18 @@ struct ConversationTimelineProjectionTests {
                 client: client,
                 converge: { _, _, _ in
                     attempts += 1
-                    if timesOut { throw MarmotKitError.AccountWorkerResponseTimedOut }
-                    return unpublishedRetrySummary()
+                    switch attempt {
+                    case .publishesNothing:
+                        return unpublishedRetrySummary()
+                    case .publishesAnotherMessage:
+                        return SendSummaryFfi(published: 1, messageIds: [hex("e5")], acceptDisposition: .published,
+                                              maintenanceDisposition: .ready)
+                    case .timesOut:
+                        throw MarmotKitError.AccountWorkerResponseTimedOut
+                    }
                 },
-                sleep: { _ in sleeps += 1 }
+                sleep: { _ in sleeps += 1 },
+                readRow: { _ in durableRetryRow() }
             )
 
             await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
@@ -1694,35 +1709,109 @@ struct ConversationTimelineProjectionTests {
         }
     }
 
-    /// MDK can fail a pending message, or take one it failed back, while the
-    /// retry runs. The toast has to agree with the bubble.
+    /// MDK's row settles it as soon as it says so, even after an error. The
+    /// toast has to agree with the bubble.
     @Test(.marmotRuntimeConcurrencyLimit, arguments: [true, false])
-    func aRetryReportsTheStatusTheMessageEndsUpWith(endsUpFailed: Bool) async throws {
-        let settled = timelineRecord(
-            messageIdHex: hex("d1"),
-            sourceMessageIdHex: .some(nil),
-            direction: "sent",
-            groupIdHex: hex("aa"),
-            sender: hex("11"),
-            plaintext: "durable retry",
-            timelineAt: 20,
-            invalidationStatus: endsUpFailed ? "local_publish_failed" : nil
-        )
+    func aRetryEndsWithWhatTheMessagesOwnRowSays(delivered: Bool) async throws {
+        var attempts = 0
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
                 client: client,
-                invalidationStatus: endsUpFailed ? nil : "local_publish_failed",
-                converge: { _, _, _ in unpublishedRetrySummary() },
-                whileConverging: { $0.show(TimelinePageFfi(messages: [settled], hasMoreBefore: true, hasMoreAfter: false)) }
+                converge: { _, _, _ in
+                    attempts += 1
+                    if delivered { throw MarmotKitError.StorageBusy(details: "busy") }
+                    return unpublishedRetrySummary()
+                },
+                readRow: { _ in
+                    durableRetryRow(delivered: delivered, invalidationStatus: delivered ? nil : "local_publish_failed")
+                }
             )
 
             await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
 
-            #expect(status(of: fixture.rowId, in: fixture.viewModel) == (endsUpFailed ? .failed : .sending))
-            let toast = fixture.appState.activeToast
-            #expect(toast?.title == L10n.string(endsUpFailed
-                ? "Send failed" : "This message is still sending. Try again in a moment."))
-            #expect(toast?.style == (endsUpFailed ? .error : .warning))
+            #expect(attempts == 1)
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == (delivered ? .sent : .failed))
+            #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
+            #expect(fixture.appState.activeToast?.title == (delivered ? nil : L10n.string("Send failed")))
+        }
+    }
+
+    /// The window can bring the delivery while a retry is still reading the message.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aReadThatTheWindowOvertookChangesNothing() async throws {
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                converge: { _, _, _ in unpublishedRetrySummary() },
+                readRow: { chat in
+                    chat.show(TimelinePageFfi(
+                        messages: [durableRetryRow(delivered: true)], hasMoreBefore: true, hasMoreAfter: false))
+                    return durableRetryRow()
+                }
+            )
+
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+
+            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sent)
+            #expect(fixture.appState.activeToast == nil)
+        }
+    }
+
+    /// Scrolling away takes the message out of the window, but not out of the retry.
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aRetryGoesOnWhenItsMessageLeavesTheWindow() async throws {
+        var attempts = 0
+        try await withTestClient { client in
+            let fixture = try durableRetryFixture(
+                client: client,
+                converge: { _, _, _ in
+                    attempts += 1
+                    return unpublishedRetrySummary()
+                },
+                readRow: { chat in
+                    chat.show(TimelinePageFfi(messages: [], hasMoreBefore: true, hasMoreAfter: true))
+                    return durableRetryRow()
+                }
+            )
+
+            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
+
+            #expect(attempts == 6)
+            #expect(fixture.appState.activeToast == nil)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aRetryFindsTheMessagesOwnRowInMDK() async throws {
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            appState.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Reading an own message did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label, name: "Retry", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            var sent: [String] = []
+            for text in ["one", "two"] {
+                sent.append(try await ComposerMarmotCalls.live.sendText(
+                    appState, account.label, groupIdHex, text, text).messageIdHex)
+            }
+            let store = TimelineStore(appState: nil, groupIdHex: groupIdHex)
+            store.applyConversationWindowPage(try await client.timelineMessages(
+                accountRef: account.label, query: TimelineMessageQueryFfi(
+                    groupIdHex: groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
+                    before: nil, beforeMessageId: nil, after: nil, afterMessageId: nil, limit: 50)))
+
+            for messageIdHex in sent {
+                let record = try #require(store.durableRecord(messageIdHex: messageIdHex))
+                let row = try await ConversationViewModel.DurableRetryOperations.live.readRow(client, account.label, record)
+                #expect(row?.messageIdHex == messageIdHex)
+            }
         }
     }
 
@@ -1732,7 +1821,6 @@ struct ConversationTimelineProjectionTests {
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
                 client: client,
-                invalidationStatus: "local_publish_failed",
                 converge: { _, _, _ in unpublishedRetrySummary() },
                 sleep: { _ in switchProfile() }
             )
@@ -1745,40 +1833,12 @@ struct ConversationTimelineProjectionTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func publishedDurableRetryMarksRowSentBeforeTheWindowDoes() async throws {
-        let messageIdHex = hex("d1")
-        try await withTestClient { client in
-            let fixture = try durableRetryFixture(
-                client: client,
-                invalidationStatus: "local_publish_failed",
-                converge: { _, _, _ in
-                    SendSummaryFfi(
-                        published: 1,
-                        messageIds: [messageIdHex],
-                        acceptDisposition: .published,
-                        maintenanceDisposition: .ready
-                    )
-                }
-            )
-
-            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
-
-            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sent)
-            #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.appState.activeToast == nil)
-        }
-    }
-
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func cancelledDurableRetryRestoresPriorFailure() async throws {
+    func aCancelledRetrySaysNothing() async throws {
         var enteredRetrySleep = false
         try await withTestClient { client in
             let fixture = try durableRetryFixture(
                 client: client,
-                invalidationStatus: "local_publish_failed",
-                converge: { _, _, _ in
-                    return unpublishedRetrySummary()
-                },
+                converge: { _, _, _ in unpublishedRetrySummary() },
                 sleep: { _ in
                     enteredRetrySleep = true
                     try await parkUntilCancelled()
@@ -1794,96 +1854,8 @@ struct ConversationTimelineProjectionTests {
             retryTask.cancel()
             await retryTask.value
 
-            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.appState.activeToast == nil)
-        }
-    }
-
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func cancelledDuringTheLastAttemptRestoresPriorFailureWithoutError() async throws {
-        var attempts = 0
-        try await withTestClient { client in
-            let fixture = try durableRetryFixture(
-                client: client,
-                invalidationStatus: "local_publish_failed",
-                converge: { _, _, _ in
-                    attempts += 1
-                    if attempts == 6 { withUnsafeCurrentTask { $0?.cancel() } }
-                    return unpublishedRetrySummary()
-                }
-            )
-            let retryTask = Task { @MainActor in
-                await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
-            }
-
-            await retryTask.value
-
-            #expect(attempts == 6)
-            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .failed)
-            #expect(fixture.appState.activeToast == nil)
-        }
-    }
-
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func authoritativeDeliveryDuringRetryIsNotOverwrittenByCleanup() async throws {
-        let groupIdHex = hex("aa")
-        let messageIdHex = hex("d1")
-        let delivered = timelineRecord(
-            messageIdHex: messageIdHex,
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: hex("11"),
-            plaintext: "durable retry",
-            timelineAt: 20
-        )
-        try await withTestClient { client in
-            let fixture = try durableRetryFixture(
-                client: client,
-                invalidationStatus: "local_publish_failed",
-                converge: { _, _, groupIdHex in
-                    throw MarmotKitError.GroupUnrecoverableRepairRequired(groupIdHex: groupIdHex)
-                },
-                whileConverging: { $0.show(TimelinePageFfi(messages: [delivered], hasMoreBefore: true, hasMoreAfter: false)) }
-            )
-
-            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
-
-            #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sent)
-            #expect(!fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.appState.activeToast == nil)
-        }
-    }
-
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func aWindowThatMakesTheRowPendingAgainIsNotOverwrittenByCleanup() async throws {
-        let groupIdHex = hex("aa")
-        let messageIdHex = hex("d1")
-        let revalidatedPending = timelineRecord(
-            messageIdHex: messageIdHex,
-            sourceMessageIdHex: .some(nil),
-            direction: "sent",
-            groupIdHex: groupIdHex,
-            sender: hex("11"),
-            plaintext: "durable retry",
-            timelineAt: 20
-        )
-        try await withTestClient { client in
-            let fixture = try durableRetryFixture(
-                client: client,
-                invalidationStatus: "local_publish_failed",
-                converge: { _, _, groupIdHex in
-                    throw MarmotKitError.GroupUnrecoverableRepairRequired(groupIdHex: groupIdHex)
-                },
-                whileConverging: {
-                    $0.show(TimelinePageFfi(messages: [revalidatedPending], hasMoreBefore: true, hasMoreAfter: false))
-                }
-            )
-
-            await fixture.viewModel.retryFailedSend(rowId: fixture.rowId)
-
             #expect(status(of: fixture.rowId, in: fixture.viewModel) == .sending)
-            #expect(fixture.viewModel.canRetryFailedSend(rowId: fixture.rowId))
-            #expect(fixture.appState.activeToast?.title == L10n.string("Send failed"))
+            #expect(fixture.appState.activeToast == nil)
         }
     }
 

@@ -898,7 +898,8 @@ struct ConversationDraftStoreBindingTests {
                     converge: { client, accountRef, groupIdHex in
                         try await client.retryGroupConvergence(accountRef: accountRef, groupIdHex: groupIdHex)
                     },
-                    sleep: { _ in }
+                    sleep: { _ in },
+                    readRow: ConversationViewModel.DurableRetryOperations.live.readRow
                 ),
                 composerMarmotCalls: calls
             )

@@ -65,11 +65,6 @@ nonisolated struct ConversationReplyPreview: Equatable {
 final class TimelineStore {
     @ObservationIgnored let visibilityPerformance = MessageVisibilityPerformance()
 
-    struct DurableRowRetryState {
-        fileprivate let status: MessageStatus
-        fileprivate let projectionRevision: UInt64
-    }
-
     private static let performanceSignposter = OSSignposter(
         subsystem: "dev.ipf.whitenoise.ios",
         category: "Performance"
@@ -2013,44 +2008,26 @@ final class TimelineStore {
         messageById[messageIdHex]
     }
 
-    /// Marks a durable row delivered on the engine's publish ack when the
-    /// healed row sits outside the refreshed window; the next mirrored
-    /// record remains authoritative either way.
-    func markDurableRowDelivered(messageIdHex: String) {
-        undeliveredOwnMessageIds.remove(messageIdHex)
-        setDurableRowStatus(.sent, messageIdHex: messageIdHex)
-    }
-
-    /// Captures the current presentation state before a durable retry applies
-    /// its temporary sending status.
-    func durableRowStatusBeforeRetry(messageIdHex: String) -> DurableRowRetryState? {
-        guard undeliveredOwnMessageIds.contains(messageIdHex),
-              let status = messageStatusById[messageIdHex]
-        else { return nil }
-        return DurableRowRetryState(
-            status: status,
-            projectionRevision: durableRowProjectionRevisionById[messageIdHex] ?? 0
-        )
-    }
-
-    /// Rolls back only the retry's temporary status. A newer authoritative
-    /// projection (including delivery) keeps precedence. Returns the status the
-    /// row is left with.
-    @discardableResult
-    func restoreDurableRowStatusAfterRetry(
-        _ retryState: DurableRowRetryState,
-        messageIdHex: String
-    ) -> MessageStatus? {
-        if undeliveredOwnMessageIds.contains(messageIdHex),
-           durableRowProjectionRevisionById[messageIdHex] == retryState.projectionRevision,
-           messageStatusById[messageIdHex] == .sending {
-            setDurableRowStatus(retryState.status, messageIdHex: messageIdHex)
+    /// Takes the delivery state from MDK's row for an own message, read outside
+    /// the window's updates.
+    func applyDeliveryState(of record: TimelineMessageRecordFfi) {
+        guard var appRecord = messageById[record.messageIdHex] else { return }
+        appRecord.invalidated = record.invalidationStatus != nil
+        messageById[record.messageIdHex] = appRecord
+        if Self.ownSendAwaitsDelivery(record) {
+            undeliveredOwnMessageIds.insert(record.messageIdHex)
+        } else {
+            undeliveredOwnMessageIds.remove(record.messageIdHex)
         }
-        return messageStatusById[messageIdHex]
+        setDurableRowStatus(
+            durableRowStatus(for: appRecord, invalidated: appRecord.invalidated), messageIdHex: record.messageIdHex)
     }
 
-    /// Temporary UI status for a durable row during a user-driven retry —
-    /// delivery truth still comes from the next mirrored timeline record.
+    func durableStatus(messageIdHex: String) -> MessageStatus? { messageStatusById[messageIdHex] }
+
+    /// Changes each time the window applies the own message again.
+    func durableRowRevision(messageIdHex: String) -> UInt64? { durableRowProjectionRevisionById[messageIdHex] }
+
     func setDurableRowStatus(_ status: MessageStatus, messageIdHex: String) {
         guard messageById[messageIdHex] != nil, messageStatusById[messageIdHex] != status else { return }
         messageStatusById[messageIdHex] = status
