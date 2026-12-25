@@ -441,7 +441,8 @@ whole chat or app state. Code moves without changing what it does.
 | Members and roles | `ConversationViewModel` | open |
 | Forwarding, deletion and moderation | `ConversationViewModel` | `ConversationForwarding`, `ConversationModeration` |
 | Window session | `ConversationViewModel` | open, last |
-| Header, scrolling, sheets, message actions, composer, speech and voice | `ConversationView` | open |
+| The composer's attachments | `ConversationView` | `ComposerAttachments` |
+| Header, scrolling, sheets, message actions, the rest of the composer, speech and voice | `ConversationView` | open |
 | Profile removal, event routing, push defaults, sign-up and recovery | `AppState` | open |
 
 ---

@@ -4,7 +4,6 @@ import UIKit
 import MarmotKit
 import Contacts
 import CoreLocation
-import UniformTypeIdentifiers
 
 enum TimelineBottom {
     static let pinnedThreshold: CGFloat = 44
@@ -585,6 +584,19 @@ final class ConversationComposerState {
     /// The saved draft couldn't be read. Writes then stop keeping files the
     /// composer never showed, so the chat can still send and clear its draft.
     var draftHydrationFailed = false
+    /// Whether the composer has the saved draft (or it couldn't be read). Until
+    /// then it may be typed in, but sends nothing and takes no attachments: a
+    /// send would claim or clear a draft whose files it doesn't show, and an
+    /// attachment added now would have to be merged with the saved ones.
+    var hasSavedDraft: Bool { !keepsSavedFiles }
+    /// Until the composer has the saved draft, a write it makes keeps the
+    /// draft's files: leaving one out would have MDK delete it.
+    var keepsSavedFiles: Bool {
+        ConversationDraftHydrationGate.keepsSavedFiles(
+            isHydrated: didRestorePersistedDraft,
+            hydrationFailed: draftHydrationFailed
+        )
+    }
     var mediaDrafts: [MediaDraftAttachment] = []
     /// Accepted attachments still being prepared. Send waits for them so its
     /// snapshot includes every file the composer accepted.
@@ -667,7 +679,6 @@ private struct ConversationComposerInputView: View {
     let makeDisabledAction: (ConversationViewModel) -> ComposerDisabledAction?
     let makeDictationBinding: () -> ComposerDictationBinding?
     let isEditSubmissionEnabled: () -> Bool
-    let hasSavedDraft: () -> Bool
     let isDraftConflicted: Bool
     let onReviewDraftConflict: () -> Void
     let onCancelEdit: () -> Void
@@ -809,7 +820,7 @@ private struct ConversationComposerInputView: View {
                     }
                 },
                 topAccessory: resolvedTopAccessory,
-                submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || hasSavedDraft()),
+                submissionEnabled: isEditSubmissionEnabled() && (composer.editSession != nil || composer.hasSavedDraft),
                 // An edit saves without the preparing attachments, so it isn't held back by them.
                 attachmentsPreparing: composer.preparingAttachmentCount > 0 && composer.editSession == nil,
                 showsLoadingAttachment: composer.loadingInStripCount > 0 && composer.editSession == nil,
@@ -1437,7 +1448,7 @@ struct ConversationView: View {
                     // selection cover the composer, so they must not accept files.
                     .dropDestination(for: URL.self) { urls, _ in
                         guard !searching, !isSelectingMessages else { return false }
-                        return receiveDroppedFiles(urls)
+                        return attachments.receiveDroppedFiles(urls)
                     }
                     .onGeometryChange(for: Bool?.self) { geometry in
                         ConversationOpenPerformance.composerOutcome(
@@ -1805,17 +1816,17 @@ struct ConversationView: View {
                 viewModel: viewModel,
                 draftAccountRef: draftAccountRef,
                 groupIdHex: chat.groupIdHex,
-                remainingMediaDraftSlots: { remainingMediaDraftSlots },
-                onCameraCapture: addCameraCapture,
-                onPhotoLibrarySelection: addPhotoLibrarySelections,
-                onApplyMediaSelection: applyComposerMediaSelection,
+                remainingMediaDraftSlots: { attachments.remainingSlots },
+                onCameraCapture: attachments.addCameraCapture,
+                onPhotoLibrarySelection: attachments.addPhotoLibrarySelections,
+                onApplyMediaSelection: attachments.apply,
                 onAdmitSendOrWarn: admitSendOrWarn,
                 onSendSharedLocation: sendSharedLocation,
                 onSendSharedUser: sendSharedUser,
-                onAddContactCard: addContactCard,
+                onAddContactCard: attachments.addContactCard,
                 onSendGiphyResult: sendGiphyResult,
                 onRequestComposerFocus: requestComposerFocus,
-                onFileImporterResult: addFileImporterResult,
+                onFileImporterResult: attachments.addFileImporterResult,
                 onResolveDraftConflict: resolveDraftConflict
             ))
     }
@@ -2007,8 +2018,8 @@ struct ConversationView: View {
                 visibleChatRoute = appState.beginViewingChat(groupIdHex: chat.groupIdHex)
                 isConversationOnScreen = true
             }
-            .onChange(of: acceptsIncomingFiles, initial: true) { _, accepts in
-                if accepts { attachIncomingFiles() }
+            .onChange(of: attachments.acceptsIncomingFiles, initial: true) { _, accepts in
+                if accepts { attachments.attachIncomingFiles() }
             }
             .onDisappear {
                 isConversationOnScreen = false
@@ -2157,7 +2168,6 @@ struct ConversationView: View {
                 makeDisabledAction: blockedLeaveComposerAction(viewModel:),
                 makeDictationBinding: { composerDictationBinding },
                 isEditSubmissionEnabled: { editSubmissionEnabled },
-                hasSavedDraft: { composerHasSavedDraft },
                 isDraftConflicted: draftAccountRef.map {
                     appState.conversationDraftStore.conflictedKeys.contains(
                         ConversationDraftKey(accountRef: $0, groupIdHex: chat.groupIdHex)
@@ -2168,17 +2178,17 @@ struct ConversationView: View {
                 onCreatePoll: openPollComposer,
                 onCustomEmoji: openComposerCustomEmojiPicker,
                 onStickers: { composer.showStickerPicker = true },
-                onTakePhoto: takePhoto,
-                onPhotoLibrary: openPhotoLibrary,
-                onAttachFile: openFileImporter,
+                onTakePhoto: attachments.takePhoto,
+                onPhotoLibrary: attachments.openPhotoLibrary,
+                onAttachFile: attachments.openFileImporter,
                 onShareLocation: openLocationPicker,
-                onShareContact: openContactPicker,
+                onShareContact: attachments.openContactPicker,
                 onShareUser: openUserPicker,
                 onSearchGIFs: openGiphySearch,
-                onPasteImage: pasteImage,
-                onPasteFiles: pasteFiles,
-                onRemoveMediaDraft: removeMediaDraft,
-                onPreviewPreparedMedia: previewPreparedMedia,
+                onPasteImage: attachments.pasteImage,
+                onPasteFiles: attachments.pasteFiles,
+                onRemoveMediaDraft: attachments.remove,
+                onPreviewPreparedMedia: attachments.preview,
                 onCancelVoiceRecording: cancelVoiceRecording,
                 onReviewVoiceRecording: reviewLockedVoiceRecording,
                 onStopVoiceRecording: stopLockedVoiceRecording,
@@ -4247,7 +4257,7 @@ struct ConversationView: View {
 
     private func send() {
         guard viewModel?.canSendMessages == true else { return }
-        guard composer.editSession != nil || composerHasSavedDraft else { return }
+        guard composer.editSession != nil || composer.hasSavedDraft else { return }
         // Attachments still preparing would be missing from the snapshot.
         guard composer.editSession != nil || composer.preparingAttachmentCount == 0 else { return }
         // Reject over-limit text before any snapshot, staging, edit or send so
@@ -4645,53 +4655,25 @@ struct ConversationView: View {
             ),
             accountRef: draftAccountRef,
             groupIdHex: chat.groupIdHex,
-            keepsSavedFiles: keepsSavedDraftFiles
+            keepsSavedFiles: composer.keepsSavedFiles
         )
     }
 
-    /// Whether the composer has the saved draft (or it couldn't be read). Until
-    /// then it may be typed in, but sends nothing and takes no attachments: a
-    /// send would claim or clear a draft whose files it doesn't show, and an
-    /// attachment added now would have to be merged with the saved ones.
-    private var composerHasSavedDraft: Bool { !keepsSavedDraftFiles }
-
-    /// Until the composer has the saved draft, a write it makes keeps the
-    /// draft's files: leaving one out would have MDK delete it.
-    private var keepsSavedDraftFiles: Bool {
-        ConversationDraftHydrationGate.keepsSavedFiles(
-            isHydrated: composer.didRestorePersistedDraft,
-            hydrationFailed: composer.draftHydrationFailed
+    /// Only refers to the composer, so it's made on each use.
+    private var attachments: ComposerAttachments {
+        ComposerAttachments(
+            composer: composer,
+            appState: appState,
+            chat: .init(
+                accountRef: draftAccountRef,
+                groupIdHex: chat.groupIdHex,
+                takesMedia: { viewModel?.canAddMediaAttachments == true },
+                admitsAttachments: { viewModel?.composerAdmitsNewAttachments == true },
+                isOnScreen: { isConversationOnScreen }
+            ),
+            requestFocus: requestComposerFocus,
+            dismissKeyboard: dismissKeyboard
         )
-    }
-
-    private func takePhoto() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            appState.present(.warning(L10n.string("Camera is not available on this device")))
-            return
-        }
-        composer.showCameraCapture = true
-    }
-
-    private func openPhotoLibrary() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        composer.showPhotoLibraryPicker = true
-    }
-
-    private func receiveDroppedFiles(_ urls: [URL]) -> Bool {
-        let fileURLs = ChatSplitSelection.droppedFileURLs(urls)
-        guard !fileURLs.isEmpty, composer.editSession == nil, canBeginMediaSelection() else { return false }
-        addFileAttachments(fileURLs)
-        return true
-    }
-
-    private func openFileImporter() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        composer.fileProductTicket = appState.productAnalytics.ticket()
-        composer.showFileImporter = true
     }
 
     private func openLocationPicker() {
@@ -4707,12 +4689,6 @@ struct ConversationView: View {
               let accountRef = appState.activeAccountRef
         else { return }
         composer.pollComposerSession = PollComposerSession(accountRef: accountRef)
-    }
-
-    private func openContactPicker() {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        composer.showContactPicker = true
     }
 
     private func openUserPicker() {
@@ -4736,61 +4712,6 @@ struct ConversationView: View {
         Task { await viewModel.sendPreparedComposerText(result.media.wireText) }
     }
 
-    private func pasteImage(_ image: UIImage) {
-        guard composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        addCameraImage(image)
-    }
-
-    private func pasteFiles(_ items: [ComposerPastedFileItem]) {
-        guard !items.isEmpty, composer.editSession == nil else { return }
-        guard canBeginMediaSelection() else { return }
-        let maxSlots = remainingMediaDraftSlots
-        let taskID = UUID()
-        let finishPreparing = composer.beginAttachmentPreparation()
-        let task = Task { @MainActor in
-            defer {
-                finishPreparing()
-                composer.pasteFileTasks.removeValue(forKey: taskID)
-            }
-            let staging = await ComposerPasteFileImporter.stageFiles(items, maxFiles: maxSlots)
-            defer {
-                if let stagingDirectory = staging.stagingDirectory {
-                    ComposerPasteFileImporter.removeStagingDirectory(stagingDirectory)
-                }
-            }
-            guard !Task.isCancelled, composerTakesIncomingFiles else { return }
-            if let firstFailure = staging.firstFailure {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: firstFailure))
-            }
-            if staging.hadOverflow, remainingMediaDraftSlots >= staging.stagedURLs.count {
-                presentMaxAttachmentWarning()
-            }
-            guard !staging.stagedURLs.isEmpty else { return }
-            var addedCount = 0
-            let adding = addFileAttachments(
-                staging.stagedURLs,
-                onlyWhileTakingIncomingFiles: true,
-                onCommitted: { addedCount += 1 }
-            )
-            if let adding {
-                _ = await withTaskCancellationHandler {
-                    await adding.value
-                } onCancel: {
-                    adding.cancel()
-                }
-            }
-            guard !Task.isCancelled else { return }
-            if addedCount > 0 {
-                UIAccessibility.post(
-                    notification: .announcement,
-                    argument: L10n.plural("%lld attachments added", Int64(addedCount))
-                )
-            }
-        }
-        composer.pasteFileTasks[taskID] = task
-    }
-
     private func sendSharedLocation(latitude: Double, longitude: Double) {
         guard let viewModel, viewModel.canSendMessages else { return }
         let text = SharedLocationText.value(latitude: latitude, longitude: longitude)
@@ -4801,254 +4722,6 @@ struct ConversationView: View {
         guard let viewModel, viewModel.canSendMessages,
               let text = SharedUserText.value(name: name, npub: npub) else { return }
         Task { await viewModel.sendPreparedComposerText(text) }
-    }
-
-    private func addContactCard(_ contact: CNContact) {
-        let finishPreparing = composer.beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            do {
-                let data = try ContactCardExport.data(for: contact)
-                let attachment = try await MediaDraftProcessor.preparedAttachment(
-                    from: data,
-                    fileName: ContactCardExport.fileName(for: contact),
-                    typeIdentifier: "public.vcard"
-                )
-                try appendMediaDraft(attachment)
-            } catch is CancellationError {
-                return
-            } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add contact"), error: error))
-            }
-        }
-    }
-
-    private func addCameraImage(_ image: UIImage) {
-        let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = composer.beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
-            do {
-                let attachment = try await MediaDraftProcessor.preparedAttachment(from: image, fileName: nil)
-                if try appendMediaDraft(attachment) { outcome = .success }
-            } catch is CancellationError {
-                return
-            } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-            }
-        }
-    }
-
-    private func addCameraCapture(_ capture: CameraCapture) {
-        let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = composer.beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.cameraPrepare, since: timing, outcome: outcome) }
-            do {
-                let attachment: MediaDraftAttachment
-                switch capture.content {
-                case .photo(let data):
-                    attachment = try await MediaDraftProcessor.preparedAttachment(
-                        from: data,
-                        fileName: "camera.jpg",
-                        typeIdentifier: UTType.jpeg.identifier
-                    )
-                case .video(let url):
-                    defer { try? FileManager.default.removeItem(at: url) }
-                    attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
-                }
-                if try appendMediaDraft(attachment) { outcome = .success }
-            } catch is CancellationError {
-                return
-            } catch {
-                appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-            }
-        }
-    }
-
-    private func addPhotoLibrarySelections(_ selections: [PhotoLibrarySelection]) {
-        guard let viewModel, viewModel.canAddMediaAttachments else {
-            appState.present(.warning(L10n.string("Media is not available in this group")))
-            return
-        }
-        guard remainingMediaDraftSlots > 0 else {
-            presentMaxAttachmentWarning()
-            return
-        }
-
-        let selected = Array(selections.prefix(remainingMediaDraftSlots))
-        guard !selected.isEmpty else { return }
-        if selected.count < selections.count {
-            presentMaxAttachmentWarning()
-        }
-
-        let timing = appState.productAnalytics.beginTiming()
-        let finishPreparing = composer.beginAttachmentPreparation()
-        Task { @MainActor in
-            defer { finishPreparing() }
-            var outcome = HostPerformanceOutcomeFfi.failure
-            defer { appState.productAnalytics.recordTiming(.libraryPrepare, since: timing, outcome: outcome) }
-            var prepared: [MediaDraftAttachment] = []
-            for selection in selected {
-                do {
-                    let attachment = try await MediaDraftProcessor.preparedAttachment(
-                        from: selection.data,
-                        fileName: selection.fileName,
-                        typeIdentifier: selection.typeIdentifier
-                    )
-                    prepared.append(attachment)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-                }
-            }
-            guard !prepared.isEmpty else { return }
-            if appendPreparedVisualDrafts(prepared), prepared.count == selected.count { outcome = .success }
-        }
-    }
-
-    private func appendPreparedVisualDrafts(_ attachments: [MediaDraftAttachment]) -> Bool {
-        guard admitsPreparedAttachments() else { return false }
-        let availableSlots = max(0, MediaDraftProcessor.maxAttachmentCount - composer.mediaDrafts.count)
-        let slotted = Array(attachments.prefix(availableSlots))
-        guard !slotted.isEmpty else {
-            presentMaxAttachmentWarning()
-            return false
-        }
-        let (accepted, refused) = MediaFileUploadLimit.admitting(slotted, alongside: composer.mediaDrafts)
-        composer.mediaDrafts.append(contentsOf: accepted)
-        if slotted.count < attachments.count {
-            presentMaxAttachmentWarning()
-        }
-        if refused > 0 {
-            presentBatchLimitWarning()
-        }
-        requestComposerFocus()
-        return accepted.count == attachments.count
-    }
-
-    private func addFileImporterResult(_ result: Result<[URL], Error>) {
-        let outcome: ProductOutcome
-        switch result {
-        case .success(let urls): outcome = urls.isEmpty ? .cancelled : .success
-        case .failure(let error): outcome = (error as NSError).code == NSUserCancelledError ? .cancelled : .failure
-        }
-        appState.productAnalytics.record(.attachment(.picker, outcome), ticket: composer.fileProductTicket)
-        composer.fileProductTicket = nil
-        switch result {
-        case .success(let urls):
-            addFileAttachments(urls)
-        case .failure(let error):
-            appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-        }
-    }
-
-    @discardableResult
-    private func addFileAttachments(
-        _ urls: [URL],
-        onlyWhileTakingIncomingFiles: Bool = false,
-        onCommitted: (@MainActor () -> Void)? = nil
-    ) -> Task<[URL], Never>? {
-        guard let viewModel, viewModel.canAddMediaAttachments else {
-            appState.present(.warning(L10n.string("Media is not available in this group")))
-            return nil
-        }
-        guard remainingMediaDraftSlots > 0 else {
-            presentMaxAttachmentWarning()
-            return nil
-        }
-        let selected = Array(urls.prefix(remainingMediaDraftSlots))
-        if selected.count < urls.count {
-            presentMaxAttachmentWarning()
-        }
-
-        // Keep-first audio policy for every file source (drop, importer, incoming files):
-        // a second audio file is skipped with the notice below, never replacing the first.
-        let finishPreparing = composer.beginAttachmentPreparation()
-        return Task { @MainActor in
-            defer { finishPreparing() }
-            var skippedAudio = false
-            defer {
-                if skippedAudio {
-                    appState.present(.warning(L10n.string("A message can carry one audio file, so only the first was added")))
-                }
-            }
-            for (index, url) in selected.enumerated() {
-                if Task.isCancelled { return Array(selected[index...]) }
-                let isSecurityScoped = url.startAccessingSecurityScopedResource()
-                defer {
-                    if isSecurityScoped {
-                        url.stopAccessingSecurityScopedResource()
-                    }
-                }
-                let source = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
-                let kind = MediaDraftProcessor.kind(
-                    for: source?.contentType?.identifier,
-                    fileName: source?.name ?? url.lastPathComponent
-                )
-                if kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
-                    skippedAudio = true
-                    continue
-                }
-                if let size = source?.fileSize,
-                   MediaDraftProcessor.sendsSourceBytes(kind),
-                   !MediaFileUploadLimit.fits(size, alongside: MediaDraftProcessor.draftsKept(
-                       composer.mediaDrafts, addingAudio: kind == .audio
-                   ).map(\.data.count)) {
-                    presentBatchLimitWarning()
-                    continue
-                }
-                do {
-                    let attachment = try await MediaDraftProcessor.preparedAttachment(fromFileURL: url)
-                    if Task.isCancelled { return Array(selected[index...]) }
-                    if onlyWhileTakingIncomingFiles, !composerTakesIncomingFiles { return Array(selected[index...]) }
-                    if attachment.kind == .audio, composer.mediaDrafts.contains(where: { $0.kind == .audio }) {
-                        skippedAudio = true
-                        continue
-                    }
-                    if try appendMediaDraft(attachment) {
-                        onCommitted?()
-                    }
-                } catch is CancellationError {
-                    return Array(selected[index...])
-                } catch {
-                    appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
-                }
-            }
-            return []
-        }
-    }
-
-    private var composerTakesIncomingFiles: Bool {
-        viewModel != nil && isConversationOnScreen && composer.editSession == nil && composerHasSavedDraft
-            && viewModel?.composerAdmitsNewAttachments != false
-    }
-
-    private var acceptsIncomingFiles: Bool {
-        composerTakesIncomingFiles && incomingFileRoute.map(appState.navigation.hasIncomingFiles(for:)) == true
-    }
-
-    private var incomingFileRoute: VisibleChatRoute? {
-        guard let draftAccountRef, draftAccountRef == appState.activeAccountRef else { return nil }
-        return VisibleChatRoute(accountRef: draftAccountRef, groupIdHex: chat.groupIdHex)
-    }
-
-    private func attachIncomingFiles() {
-        guard acceptsIncomingFiles, let route = incomingFileRoute else { return }
-        let urls = appState.navigation.takeIncomingFiles(for: route)
-        guard !urls.isEmpty else { return }
-        let adding = addFileAttachments(urls, onlyWhileTakingIncomingFiles: true)
-        Task {
-            let unreached = await adding?.value ?? []
-            appState.navigation.returnIncomingFiles(unreached, to: route)
-            let handled = urls.filter { !unreached.contains($0) }
-            await Task.detached(priority: .utility) { IncomingFileInbox.remove(handled) }.value
-        }
     }
 
     private var composerDictationBinding: ComposerDictationBinding? {
@@ -5159,7 +4832,7 @@ struct ConversationView: View {
 
     private func beginVoicePress() {
         guard !composer.dictation.isActive else { return }
-        guard canBeginMediaSelection() else { return }
+        guard attachments.canBeginSelection() else { return }
         voicePlayback.stop()
         composer.retireVoicePreparation()
         composer.voiceBaseline = composerHoldSnapshot
@@ -5250,9 +4923,9 @@ struct ConversationView: View {
                 case .discardStale:
                     return
                 case .stageForReview:
-                    _ = try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "")
+                    attachments.append(attachment, draftAtHoldStart: baseline?.draft ?? "")
                 case .stageAndSend:
-                    if try appendMediaDraft(attachment, draftAtHoldStart: baseline?.draft ?? "") {
+                    if attachments.append(attachment, draftAtHoldStart: baseline?.draft ?? "") {
                         send()
                     }
                 }
@@ -5265,96 +4938,6 @@ struct ConversationView: View {
                 appState.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
             }
         }
-    }
-
-    private var remainingMediaDraftSlots: Int {
-        max(0, MediaDraftProcessor.maxAttachmentCount - composer.mediaDrafts.count)
-    }
-
-    private func canBeginMediaSelection() -> Bool {
-        // A custom emoji send in flight owns the composer until it settles.
-        guard viewModel?.composerAdmitsNewAttachments != false, composerHasSavedDraft else { return false }
-        guard let viewModel, viewModel.canAddMediaAttachments else {
-            appState.present(.warning(L10n.string("Media is not available in this group")))
-            return false
-        }
-        guard remainingMediaDraftSlots > 0 else {
-            presentMaxAttachmentWarning()
-            return false
-        }
-        return true
-    }
-
-    /// An attachment that finished preparing during an edit is refused with a
-    /// notice: ending the edit restores the attachments from before it, and an
-    /// audio draft clears the composer text, which is then the message being edited.
-    private func admitsPreparedAttachments() -> Bool {
-        guard composer.editSession == nil else {
-            appState.present(.warning(L10n.string("Couldn't add attachment")))
-            return false
-        }
-        return viewModel?.composerAdmitsNewAttachments != false && composerHasSavedDraft
-    }
-
-    @discardableResult
-    private func appendMediaDraft(
-        _ attachment: MediaDraftAttachment,
-        draftAtHoldStart: String = ""
-    ) throws -> Bool {
-        guard admitsPreparedAttachments() else { return false }
-        let kept = MediaDraftProcessor.draftsKept(composer.mediaDrafts, addingAudio: attachment.kind == .audio)
-        guard kept.count < MediaDraftProcessor.maxAttachmentCount else {
-            presentMaxAttachmentWarning()
-            return false
-        }
-        guard MediaFileUploadLimit.admitting([attachment], alongside: kept).refused == 0 else {
-            presentBatchLimitWarning()
-            return false
-        }
-        composer.mediaDrafts = kept + [attachment]
-        if attachment.kind == .audio {
-            composer.draft = VoiceNoteDraftText.draftAfterAttaching(
-                current: composer.draft,
-                atHoldStart: draftAtHoldStart
-            )
-            dismissKeyboard()
-            return true
-        }
-        requestComposerFocus()
-        return true
-    }
-
-    private func removeMediaDraft(_ id: MediaDraftAttachment.ID) {
-        composer.retireVoicePreparation()
-        composer.mediaDrafts.removeAll { $0.id == id }
-    }
-
-    private func previewPreparedMedia(_ id: MediaDraftAttachment.ID) {
-        composer.mediaSelection = ComposerMediaSelection(
-            attachments: composer.mediaDrafts,
-            initialItemID: id
-        )
-    }
-
-    private func applyComposerMediaSelection(
-        _ selection: ComposerMediaSelection,
-        includedItemIDs: Set<MediaDraftAttachment.ID>
-    ) {
-        composer.mediaDrafts = selection.applying(
-            includedItemIDs: includedItemIDs,
-            to: composer.mediaDrafts
-        )
-    }
-
-    private func presentBatchLimitWarning() {
-        appState.present(UserFacingError.toast(
-            title: L10n.string("Couldn't add attachment"),
-            error: MediaFileUploadFailure.exceedsTransferLimit(attachmentCount: 2)
-        ))
-    }
-
-    private func presentMaxAttachmentWarning() {
-        appState.present(.warning(L10n.plural("You can send up to %lld attachments at once", Int64(MediaDraftProcessor.maxAttachmentCount))))
     }
 
     /// Opens a navigation epoch for the pop and dismisses input chrome once
