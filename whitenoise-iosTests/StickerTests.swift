@@ -174,9 +174,37 @@ struct StickerAssetStoreTests {
         #expect(await harness.store.image(for: wave) != nil)
         #expect(harness.fetches.count == 1)
 
-        harness.scope = nil
-        harness.store.accountDidChange()
-        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 2)
+        harness.store.clear()
+        #expect(!harness.store.isDownloaded(wave))
+    }
+
+    /// A sticker that waits for a tap must not reach its server without one.
+    @Test func aStickerThatMayNotBeDownloadedIsOnlyShownFromMemory() async {
+        let harness = Harness()
+        #expect(await harness.store.image(for: wave, mayDownload: false) == nil)
+        #expect(harness.fetches.isEmpty)
+        #expect(!harness.store.hasFailed(wave))
+
+        _ = await harness.store.image(for: wave)
+        harness.notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #expect(await harness.store.image(for: wave, mayDownload: false) != nil)
+        #expect(harness.fetches.count == 1)
+    }
+
+    @Test func allChatsOfAnAccountShareOneStoreUntilItSignsOut() async {
+        let harness = Harness()
+        let appState = AppState.test()
+        appState.activeAccountRef = "alice"
+        appState.stickerAssets = harness.store
+        for id in ["aa", "bb"] {
+            let chat = ConversationViewModel(appState: appState, group: group(name: id, id: hex(id)))
+            #expect(await chat.stickerAssets?.image(for: wave) != nil)
+        }
+        #expect(harness.fetches.count == 1)
+
+        // Signing out clears the selection in the account store itself.
+        appState.accountStore.requestProfileSelection()
+        appState.activeAccountRef = "alice"
         #expect(!harness.store.isDownloaded(wave))
     }
 
@@ -227,9 +255,13 @@ struct StickerAssetStoreTests {
         async let result = harness.store.image(for: wave)
         try await eventually { harness.gate != nil }
         harness.scope = StickerScope(accountRef: "bob", runtimeGeneration: 1)
+        harness.store.clear()
+        // Back before it arrives.
+        harness.scope = StickerScope(accountRef: "alice", runtimeGeneration: 1)
         harness.gate?.resume()
         #expect(await result == nil)
         #expect(harness.store.cached(wave) == nil)
+        #expect(!harness.store.isDownloaded(wave))
         #expect(!harness.store.hasFailed(wave))
     }
 

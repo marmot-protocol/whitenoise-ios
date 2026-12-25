@@ -236,6 +236,8 @@ final class StickerAssetStore {
     private var downloads: Bounded<StickerAssetFfi>
     private var failures: Set<StickerKey> = []
     private var inFlight: [StickerKey: Task<Loaded?, Never>] = [:]
+    /// Moves on when loads under way no longer count.
+    private var epoch = 0
     private var memoryObserver: AnyCancellable?
 
     init(
@@ -281,11 +283,12 @@ final class StickerAssetStore {
         syncedScope() != nil && failures.contains(sticker)
     }
 
-    /// The sticker's image, downloading it unless it already failed.
-    func image(for sticker: StickerKey) async -> Loaded? {
+    /// The sticker's image, downloading it unless it already failed. Without
+    /// `mayDownload` it never contacts the sticker's server.
+    func image(for sticker: StickerKey, mayDownload: Bool = true) async -> Loaded? {
         guard let scope = syncedScope() else { return nil }
         if let cached = images[sticker] { return cached }
-        guard !failures.contains(sticker) else { return nil }
+        guard mayDownload ? !failures.contains(sticker) : downloads[sticker] != nil else { return nil }
         return await load(sticker, in: scope)
     }
 
@@ -296,21 +299,36 @@ final class StickerAssetStore {
         return await image(for: sticker)
     }
 
-    /// Lets go of another account's stickers now rather than on the next lookup.
-    func accountDidChange() {
-        _ = syncedScope()
+    func clear() {
+        images.removeAll()
+        downloads.removeAll()
+        endLoads()
+    }
+
+    private func endLoads() {
+        failures.removeAll()
+        inFlight.values.forEach { $0.cancel() }
+        inFlight.removeAll()
+        epoch += 1
     }
 
     private func load(_ sticker: StickerKey, in scope: StickerScope) async -> Loaded? {
+        let epoch = epoch
+        // Taken now: another download may push it out before the task runs.
+        let downloaded = downloads[sticker]
         let task = inFlight[sticker] ?? Task {
-            guard let file = await file(for: sticker, in: scope),
-                  let image = await decode(file.bytes, Self.pixelSize) else { return nil }
+            var file = downloaded
+            if file == nil {
+                file = try? await fetch(scope.accountRef, sticker.ref)
+                if let file, epoch == self.epoch { downloads.insert(file, for: sticker, cost: file.bytes.count) }
+            }
+            guard let file, let image = await decode(file.bytes, Self.pixelSize) else { return nil }
             return Loaded(image: image, sticker: file.sticker)
         }
         inFlight[sticker] = task
         let loaded = await task.value
-        if inFlight[sticker] == task { inFlight[sticker] = nil }
-        guard scopeProvider() == scope else { return nil }
+        guard syncedScope() == scope, epoch == self.epoch else { return nil }
+        inFlight[sticker] = nil
         if let loaded {
             images.insert(loaded, for: sticker, cost: 1)
         } else {
@@ -319,24 +337,10 @@ final class StickerAssetStore {
         return loaded
     }
 
-    private func file(for sticker: StickerKey, in scope: StickerScope) async -> StickerAssetFfi? {
-        if let downloaded = downloads[sticker] { return downloaded }
-        guard let downloaded = try? await fetch(scope.accountRef, sticker.ref),
-              syncedScope()?.accountRef == scope.accountRef else { return nil }
-        downloads.insert(downloaded, for: sticker, cost: downloaded.bytes.count)
-        return downloaded
-    }
-
     private func syncedScope() -> StickerScope? {
         let current = scopeProvider()
         if current != scope {
-            if current?.accountRef != scope?.accountRef {
-                images.removeAll()
-                downloads.removeAll()
-            }
-            failures.removeAll()
-            inFlight.values.forEach { $0.cancel() }
-            inFlight.removeAll()
+            if current?.accountRef == scope?.accountRef { endLoads() } else { clear() }
             scope = current
         }
         return current
