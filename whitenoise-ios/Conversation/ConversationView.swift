@@ -1827,7 +1827,7 @@ struct ConversationView: View {
                 onSendGiphyResult: sendGiphyResult,
                 onRequestComposerFocus: requestComposerFocus,
                 onFileImporterResult: attachments.addFileImporterResult,
-                onResolveDraftConflict: resolveDraftConflict
+                onResolveDraftConflict: drafts.resolveConflict
             ))
     }
 
@@ -1843,9 +1843,9 @@ struct ConversationView: View {
                     isRuntimeReadyForDraftLoad: isRuntimeReadyForDraftLoad,
                     onDraftChange: { draft in
                         if composer.editSession == nil {
-                            persistComposerChange(text: draft)
+                            drafts.noteChange(text: draft)
                         }
-                        refreshComposerTextOverage()
+                        composer.refreshTextOverage(in: viewModel)
                         if draft.isEmpty {
                             viewModel?.dismissCustomEmojiSendError()
                         }
@@ -1853,7 +1853,7 @@ struct ConversationView: View {
                     onMediaDraftIDsChange: {
                         reconcileDraftMediaUploads()
                         if composer.editSession == nil {
-                            persistComposerChange()
+                            drafts.noteChange()
                         }
                     },
                     onFileBackedGenerationChange: {
@@ -1861,7 +1861,7 @@ struct ConversationView: View {
                         reconcileDraftMediaUploads()
                     },
                     onRestoreDraft: { isFinalAttempt in
-                        await restorePersistedDraft(surfacesTransientFailures: isFinalAttempt)
+                        await drafts.restore(surfacesTransientFailures: isFinalAttempt)
                     }
                 )
             }
@@ -1954,13 +1954,13 @@ struct ConversationView: View {
             }
             .onChange(of: appState.profileRefreshGeneration) { _, _ in
                 viewModel?.refreshProfileDependentTimelineProjections()
-                refreshComposerTextOverage()
+                composer.refreshTextOverage(in: viewModel)
             }
             .onChange(of: viewModel?.groupMlsRefreshGeneration) { _, _ in
-                refreshComposerTextOverage()
+                composer.refreshTextOverage(in: viewModel)
             }
             .onChange(of: viewModel?.mentionRosterResolution) { _, _ in
-                refreshComposerTextOverage()
+                composer.refreshTextOverage(in: viewModel)
             }
             .onChange(of: timestampRenderKey, initial: true) { _, key in
                 viewModel?.applyTimestampRenderGeneration(key.generation, formatGeneration: key.formatGeneration)
@@ -2011,7 +2011,7 @@ struct ConversationView: View {
             }
             .onChange(of: viewModel?.replyTargetMessageIdHex) { _, _ in
                 if composer.editSession == nil {
-                    persistComposerChange()
+                    drafts.noteChange()
                 }
             }
             .onAppear {
@@ -2041,15 +2041,7 @@ struct ConversationView: View {
                 actionsReturnGeometry = nil
                 composer.focusSuspendedForActions = false
                 dismissKeyboard()
-                if let editSession = composer.editSession {
-                    persistDraft(
-                        editSession.preservedMentionState,
-                        mediaAttachments: editSession.preservedMediaDrafts,
-                        replyToMessageIdHex: editSession.preservedReplyTargetMessageIdHex
-                    )
-                } else {
-                    persistCurrentDraft()
-                }
+                drafts.saveForClosing()
                 onDraftChanged?()
                 exitMessageSelection()
                 Task { await appState.conversationDraftStore.flush() }
@@ -2168,11 +2160,7 @@ struct ConversationView: View {
                 makeDisabledAction: blockedLeaveComposerAction(viewModel:),
                 makeDictationBinding: { voiceInput.dictationBinding },
                 isEditSubmissionEnabled: { editSubmissionEnabled },
-                isDraftConflicted: draftAccountRef.map {
-                    appState.conversationDraftStore.conflictedKeys.contains(
-                        ConversationDraftKey(accountRef: $0, groupIdHex: chat.groupIdHex)
-                    )
-                } ?? false,
+                isDraftConflicted: drafts.isConflicted,
                 onReviewDraftConflict: { composer.showDraftConflictAlert = true },
                 onCancelEdit: cancelEdit,
                 onCreatePoll: openPollComposer,
@@ -4181,28 +4169,6 @@ struct ConversationView: View {
         requestComposerFocus()
     }
 
-    private func refreshComposerTextOverage() {
-        let draft = composer.draft
-        let utf8Count = draft.utf8.count
-        if utf8Count <= ContentSanitizer.maxMessageLength {
-            var atCount = 0
-            for byte in draft.utf8 where byte == 0x40 {
-                atCount += 1
-            }
-            // Each @ may gain a 63-character npub when mentions are expanded.
-            if atCount <= (ContentSanitizer.maxMessageLength - utf8Count) / 63 {
-                if composer.textOverage != nil {
-                    composer.textOverage = nil
-                }
-                return
-            }
-        }
-        let nextOverage = OutgoingSendSizePolicy.textOverage(viewModel?.preparedComposerText(draft))
-        if composer.textOverage != nextOverage {
-            composer.textOverage = nextOverage
-        }
-    }
-
     private var editSubmissionEnabled: Bool {
         guard let editSession = composer.editSession, let viewModel,
               let outgoing = viewModel.preparedComposerText(composer.draft)
@@ -4215,14 +4181,19 @@ struct ConversationView: View {
     }
 
     private func cancelEdit() {
-        guard let editSession = composer.editSession else { return }
+        guard let editSession = composer.editSession, let viewModel else { return }
         composer.dictation.cancel()
+        endEdit(editSession, viewModel: viewModel)
+    }
+
+    /// Shows the message from before the edit again.
+    private func endEdit(_ editSession: ConversationComposerState.EditSession, viewModel: ConversationViewModel) {
         composer.editSession = nil
-        viewModel?.restoreComposerMentionDraftState(editSession.preservedMentionState)
-        viewModel?.restoreReplyTarget(messageIdHex: editSession.preservedReplyTargetMessageIdHex)
-        composer.draft = editSession.preservedDraft
-        refreshComposerTextOverage()
-        composer.mediaDrafts = editSession.preservedMediaDrafts
+        composer.show(
+            editSession.preservedDraft, mentions: editSession.preservedMentionState,
+            replyingTo: editSession.preservedReplyTargetMessageIdHex,
+            attachments: editSession.preservedMediaDrafts, in: viewModel
+        )
     }
 
     private func acceptInvite(viewModel: ConversationViewModel) {
@@ -4279,24 +4250,17 @@ struct ConversationView: View {
                 defer { composer.editSaveInFlight = false }
                 guard await viewModel.editMessage(editSession.message, content: editedContent) else { return }
                 guard composer.editSession?.id == editSession.id else { return }
-                composer.editSession = nil
-                viewModel.restoreComposerMentionDraftState(editSession.preservedMentionState)
-                viewModel.restoreReplyTarget(messageIdHex: editSession.preservedReplyTargetMessageIdHex)
-                composer.draft = editSession.preservedDraft
-                refreshComposerTextOverage()
-                composer.mediaDrafts = editSession.preservedMediaDrafts
+                endEdit(editSession, viewModel: viewModel)
             }
             return
         }
         guard let viewModel, let accountRef = draftAccountRef, viewModel.canSendMessages else { return }
-        if appState.conversationDraftStore.conflictedKeys.contains(
-            ConversationDraftKey(accountRef: accountRef, groupIdHex: chat.groupIdHex)
-        ) {
+        if drafts.isConflicted {
             composer.showDraftConflictAlert = true
             return
         }
         if let rejection = ConversationSendPreparation.removeOversizedAttachments(from: &composer.mediaDrafts) {
-            persistCurrentDraft()
+            drafts.save()
             presentComposerSizeRejection(rejection)
             return
         }
@@ -4338,7 +4302,7 @@ struct ConversationView: View {
             // still the tap's own runloop turn, so no newer edit can be lost.
             viewModel.restoreComposerMentionDraftState(mentionState)
             composer.draft = composerState.draft
-            refreshComposerTextOverage()
+            composer.refreshTextOverage(in: viewModel)
             composer.mediaDrafts = composerState.mediaDrafts
             return
         }
@@ -4399,7 +4363,7 @@ struct ConversationView: View {
             // overwritten by its submitted snapshot; re-persist what's in the
             // composer now.
             if composer.editSession == nil, !composer.draft.isEmpty || !composer.mediaDrafts.isEmpty {
-                persistCurrentDraft()
+                drafts.save()
             }
         }
     }
@@ -4489,11 +4453,10 @@ struct ConversationView: View {
             isEditing: composer.editSession != nil
         )
         if let restored {
-            viewModel.restoreComposerMentionDraftState(mentionState)
-            viewModel.restoreReplyTarget(messageIdHex: restored.replyTargetMessageIdHex)
-            composer.mediaDrafts = restored.mediaDrafts
-            composer.draft = restored.draft
-            refreshComposerTextOverage()
+            composer.show(
+                restored.draft, mentions: mentionState, replyingTo: restored.replyTargetMessageIdHex,
+                attachments: restored.mediaDrafts, in: viewModel
+            )
         }
         viewModel.settleSizeRejectedSend(staged, rejection: rejection, restoredToComposer: restored != nil)
     }
@@ -4527,139 +4490,23 @@ struct ConversationView: View {
         appState.canUseRuntimeForLocalForegroundWork && !appState.isRuntimeWarmingUp
     }
 
-    @discardableResult
-    private func restorePersistedDraft(surfacesTransientFailures: Bool = true) async -> ConversationDraftLoadResult? {
-        guard let draftAccountRef, let viewModel else { return nil }
-        let draftBeforeLoad = composer.draft
-        let mediaIDsBeforeLoad = composer.mediaDrafts.map(\.id)
-        let replyBeforeLoad = viewModel.replyTargetMessageIdHex
-        let result = await appState.conversationDraftStore.loadSnapshot(
-            accountRef: draftAccountRef,
-            groupIdHex: chat.groupIdHex,
-            surfacesTransientFailures: surfacesTransientFailures
-        )
-        // Transient and cancelled results are retried by the caller, and writes
-        // keep the draft's files meanwhile. After a failed read nothing could
-        // show or remove them, so writes stop keeping them.
-        guard result.hydratesComposer, !Task.isCancelled, composer.editSession == nil else {
-            if result == .failed { composer.draftHydrationFailed = true }
-            return result
-        }
-        composer.didRestorePersistedDraft = true
-        composer.draftHydrationFailed = false
-        guard case .loaded(let loaded) = result, let snapshot = loaded else {
-            guard composer.draft == draftBeforeLoad,
-                  composer.mediaDrafts.map(\.id) == mediaIDsBeforeLoad,
-                  viewModel.replyTargetMessageIdHex == replyBeforeLoad
-            else { return result }
-            composer.draft = ""
-            composer.mediaDrafts.removeAll()
-            viewModel.restoreReplyTarget(messageIdHex: nil)
-            return result
-        }
-        guard !Task.isCancelled else { return result }
-        guard composer.draft == draftBeforeLoad,
-              composer.mediaDrafts.map(\.id) == mediaIDsBeforeLoad,
-              viewModel.replyTargetMessageIdHex == replyBeforeLoad
-        else {
-            // Edited while loading: the edit wins, but the saved attachments
-            // stay. Leaving one out would have MDK delete its file.
-            // Attachments removed during the read stay removed.
-            let removed = Set(mediaIDsBeforeLoad).subtracting(composer.mediaDrafts.map(\.id))
-            let merged = ConversationDraftHydrationGate.attachments(
-                composer: composer.mediaDrafts, loaded: snapshot.mediaAttachments.filter { !removed.contains($0.id) })
-            if merged.map(\.id) != composer.mediaDrafts.map(\.id) {
-                composer.mediaDrafts = merged
-                persistCurrentDraft()
-            }
-            return result
-        }
-        let mentionState = ComposerMentionDraftState(
-            canonicalText: snapshot.canonicalText,
-            mentionDisplayName: { appState.mentionDisplayName(for: $0) }
-        )
-        viewModel.restoreComposerMentionDraftState(mentionState)
-        viewModel.restoreReplyTarget(messageIdHex: snapshot.replyToMessageIdHex)
-        composer.mediaDrafts = snapshot.mediaAttachments
-        composer.draft = mentionState.draft
-        refreshComposerTextOverage()
-        return result
-    }
-
-    private func resolveDraftConflict(keepLocal: Bool) {
-        guard let accountRef = draftAccountRef else { return }
-        let targetGroupIdHex = chat.groupIdHex
-        Task {
-            do {
-                try await appState.conversationDraftStore.resolveConflict(
-                    accountRef: accountRef,
-                    groupIdHex: targetGroupIdHex,
-                    keepLocal: keepLocal
-                )
-                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
-                if !keepLocal {
-                    await restorePersistedDraft()
-                } else if composer.editSession == nil,
-                          !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || !composer.mediaDrafts.isEmpty
-                            || viewModel?.replyTargetMessageIdHex != nil {
-                    persistCurrentDraft()
-                }
-            } catch {
-                guard draftAccountRef == accountRef, chat.groupIdHex == targetGroupIdHex else { return }
-                appState.present(UserFacingError.toast(title: L10n.string("Draft changed"), error: error))
-            }
-        }
-    }
-
     private func reconcileDraftMediaUploads() {
         viewModel?.reconcileDraftMediaUploads(composer.mediaDrafts + (composer.editSession?.preservedMediaDrafts ?? []))
     }
 
-    private func persistComposerChange(text: String? = nil) {
-        guard ConversationDraftHydrationGate.countsAsComposerChange(
-            isHydrated: composer.didRestorePersistedDraft,
-            alreadyChanged: composer.composerChangedBeforeDraftRestore,
-            composerIsEmpty: (text ?? composer.draft).isEmpty && composer.mediaDrafts.isEmpty
-                && viewModel?.replyTargetMessageIdHex == nil
-        ) else { return }
-        if !composer.didRestorePersistedDraft { composer.composerChangedBeforeDraftRestore = true }
-        persistCurrentDraft(text: text)
-    }
+    // These only refer to the composer, so they're made on each use.
 
-    private func persistCurrentDraft(text: String? = nil) {
-        let text = text ?? composer.draft
-        let mentionState = viewModel?.composerMentionDraftState(for: text)
-            ?? ComposerMentionDraftState(draft: text, selectedMentions: [])
-        persistDraft(
-            mentionState,
-            mediaAttachments: composer.mediaDrafts,
-            replyToMessageIdHex: viewModel?.replyTargetMessageIdHex
+    private var drafts: ComposerDrafts {
+        ComposerDrafts(
+            composer: composer,
+            store: appState.conversationDraftStore,
+            toasts: appState.toastState,
+            key: draftAccountRef.map { ConversationDraftKey(accountRef: $0, groupIdHex: chat.groupIdHex) },
+            chat: { viewModel },
+            mentionDisplayName: { appState.mentionDisplayName(for: $0) }
         )
     }
 
-    private func persistDraft(
-        _ mentionState: ComposerMentionDraftState,
-        mediaAttachments: [MediaDraftAttachment],
-        replyToMessageIdHex: String?
-    ) {
-        guard viewModel?.isLocallyReset != true, let draftAccountRef else { return }
-        // An untouched composer that never hydrated (runtime still resuming)
-        // must not overwrite or delete the saved draft.
-        guard composer.didRestorePersistedDraft || composer.composerChangedBeforeDraftRestore else { return }
-        appState.conversationDraftStore.setDraft(
-            ConversationDraftSnapshot(
-                canonicalText: mentionState.canonicalText,
-                replyToMessageIdHex: replyToMessageIdHex,
-                mediaAttachments: mediaAttachments
-            ),
-            accountRef: draftAccountRef,
-            groupIdHex: chat.groupIdHex,
-            keepsSavedFiles: composer.keepsSavedFiles
-        )
-    }
-
-    /// Only refers to the composer, so it's made on each use.
     private var attachments: ComposerAttachments {
         ComposerAttachments(
             composer: composer,
