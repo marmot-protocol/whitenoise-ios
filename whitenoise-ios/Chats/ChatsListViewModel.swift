@@ -861,8 +861,6 @@ final class ChatsListViewModel {
         if destinationItems != next { destinationItems = next }
     }
 
-    /// Forwarding should use the same live, enriched projection as the chat
-    /// list so newly-arrived rows and resolved direct-chat names are preserved.
     func incomingFileDestinations() async throws -> IncomingFileChatPicker.Destinations? {
         guard let currentAccount, let appState, appState.canUseLiveRuntimeWork else { return nil }
         let generation = appState.runtimeGeneration

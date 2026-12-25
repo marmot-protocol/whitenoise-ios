@@ -102,33 +102,49 @@ struct ConversationChoiceProjectionTests {
 
     /// An invitation's picture stays unloaded until the user accepts it, also
     /// when they had asked for held pictures.
-    @Test func onlyAnAcceptedChatOffersItsPicture() {
+    @Test func onlyAnAcceptedChatOffersItsPicture() throws {
         let groupImage = ChatListAvatarFfi(
             imageHashHex: hex("dd"), imageKeyHex: hex("11"), imageNonceHex: String(repeating: "22", count: 12),
             imageUploadKeyHex: hex("33"), mediaType: "image/jpeg")
-        func avatar(pending: Bool, _ picture: SelectedAvatarFfi) -> ChatAvatar? {
+        func choice(pending: Bool, _ picture: SelectedAvatarFfi) throws -> ConversationChoice {
             let row = chatListRow(
                 groupIdHex: "chat", pendingConfirmation: pending, title: "Alice", conversationKind: .direct)
-            return ConversationChoiceProjection.choices(
+            return try #require(ConversationChoiceProjection.choices(
                 in: [RecipientGroupSnapshot(
                     presentedRow(row, avatar: picture, avatarAsset: storedAvatarAsset("alice")),
                     memberIdsHex: [me, alice])],
                 targetAccountIdHex: alice,
                 myAccountIdHex: me
-            ).first?.avatar
+            ).first)
         }
 
         for picture in [
             SelectedAvatarFfi.remoteImage(url: "https://cdn.example/avatar.png", cacheKey: "key"),
             .encryptedGroupImage(image: groupImage, cacheKey: "key"),
         ] {
-            let accepted = avatar(pending: false, picture)
-            #expect(accepted?.asset == storedAvatarAsset("alice"))
-            #expect(accepted?.remoteURL != nil || accepted?.imageHashHex != nil)
+            let accepted = try choice(pending: false, picture).avatar
+            #expect(accepted.asset == storedAvatarAsset("alice"))
+            #expect(accepted.remoteURL != nil || accepted.imageHashHex != nil)
 
-            let pending = avatar(pending: true, picture)
-            #expect(pending?.asset == nil && pending?.remoteURL == nil && pending?.imageHashHex == nil)
+            let invitation = try choice(pending: true, picture)
+            #expect(invitation.pendingConfirmation)
+            #expect(invitation.avatar.asset == nil)
+            #expect(invitation.avatar.remoteURL == nil && invitation.avatar.imageHashHex == nil)
         }
+    }
+
+    /// MDK names the other person of a two-person group even when the picture is
+    /// the group's. Asking for that person's picture must not load the group's.
+    @Test func onlyAPersonsOwnPictureBelongsToThem() {
+        func owner(_ source: PresentationSourceFfi) -> String? {
+            let picture = SelectedAvatarFfi.remoteImage(url: "https://cdn.example/avatar.png", cacheKey: "key")
+            var prepared = presentedRow(chatListRow(groupIdHex: "chat", title: "Us two"), avatar: picture, peerId: alice)
+            prepared.presentation.avatarSource = source
+            return ChatAvatar(prepared).ownerAccountIdHex
+        }
+
+        #expect(owner(.peerProfile) == alice)
+        #expect(owner(.group) == nil)
     }
 
     @Test func startNewConversationCreatesEvenWhenExistingChoicesArePresent() async throws {

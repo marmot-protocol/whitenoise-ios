@@ -4558,12 +4558,20 @@ final class ConversationViewModel {
         timelineStore.markFailed(tempId: staged.tempId)
     }
 
-    func forwardDestinations() async throws -> [MessageForwardDestination] {
+    func forwardDestinations(
+        chats: (AppState, _ accountRef: String) async throws -> [PresentedChatRowFfi] = { appState, accountRef in
+            try await appState.currentMarmotClient().presentedChatList(accountRef: accountRef, includeArchived: true).rows
+        }
+    ) async throws -> [MessageForwardDestination] {
         guard let appState, let accountRef = appState.activeAccountRef else { return [] }
-        let snapshot = try await appState.currentMarmotClient().presentedChatList(
-            accountRef: accountRef, includeArchived: true)
+        let generation = appState.runtimeGeneration
+        let rows = try await chats(appState, accountRef)
+        // The names and pictures below are looked up for the active profile.
+        guard appState.activeAccountRef == accountRef, appState.runtimeGeneration == generation else {
+            throw CancellationError()
+        }
         return MessageForwardDestinationPresentation.destinations(
-            from: snapshot.rows,
+            from: rows,
             excludingGroupIdHex: group.groupIdHex,
             nickname: { appState.contactNickname(forAccountIdHex: $0) }
         )

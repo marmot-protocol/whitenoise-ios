@@ -89,7 +89,7 @@ enum SelectedChatPresentation {
 
     /// The person whose profile picture is the chat's avatar, if it is one.
     /// MDK holds that picture while they are blocked.
-    static func avatarPeer(for selected: ConversationPresentationFfi) -> String? {
+    nonisolated static func avatarPeer(for selected: ConversationPresentationFfi) -> String? {
         guard selected.avatarSource == .peerProfile || selected.avatarSource == .peerFallback else { return nil }
         return selected.peerId
     }
@@ -111,6 +111,7 @@ enum SelectedChatPresentation {
 nonisolated struct ChatAvatar: Hashable {
     let groupIdHex: String
     let seed: String
+    /// Whose profile picture it is. Nil for a group's own.
     var ownerAccountIdHex: String?
     var asset: AvatarAssetFfi?
     /// Loaded once the user asks for a picture MDK holds back.
@@ -124,7 +125,7 @@ nonisolated extension ChatAvatar {
         self.init(
             groupIdHex: prepared.row.groupIdHex,
             seed: SelectedChatPresentation.avatarSeed(for: selected),
-            ownerAccountIdHex: selected.peerId
+            ownerAccountIdHex: SelectedChatPresentation.avatarPeer(for: selected)
         )
         // An invitation shows no picture until the user accepts it.
         guard !prepared.row.pendingConfirmation else { return }
