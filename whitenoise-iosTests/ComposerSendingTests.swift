@@ -129,12 +129,83 @@ struct ComposerSendingTests {
             type("Next")
             try await savedDraft(becomes: "Next")
             #expect(composer.draft == "Next")
-            let sent = try await client.timelineMessages(accountRef: key.accountRef, query: TimelineMessageQueryFfi(
-                groupIdHex: key.groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
-                before: nil, beforeMessageId: nil, after: nil, afterMessageId: nil, limit: 50
-            )).messages.filter { $0.kind == MessageSemantics.kindChat }.map(\.plaintext)
-            #expect(Set(sent) == ["Hello", "Again"])
+            #expect(Set(try await client.sentMessages(key).map(\.plaintext)) == ["Hello", "Again"])
         }
+    }
+
+    /// An upload can take minutes, and the photo's send holds the chat's draft
+    /// for as long. MDK takes a text meanwhile, and the draft stays the photo's.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: [true, false])
+    func aTextGoesOutWhileAPhotoUploads(uploadWorks: Bool) async throws {
+        let isUploading = TestLatch()
+        let mayFinish = TestLatch()
+        defer { mayFinish.signal() }
+        let photo = MediaDraftAttachment(fileName: "a.jpg", mediaType: "image/jpeg", data: Data("photo".utf8), dim: "10x10")
+        let hash = await MediaPlaintextHash.digest(photo.data)
+        var calls = ComposerMarmotCalls.live
+        calls.uploadMedia = { _, _, _, _, _ in
+            isUploading.signal()
+            await mayFinish.hold()
+            guard uploadWorks else { throw MarmotKitError.Runtime(details: "relay disconnected") }
+            let reference = MediaAttachmentReferenceFfi(
+                locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://blossom.example/\(hash)")],
+                ciphertextSha256: hash, plaintextSha256: hash, nonceHex: String(repeating: "2", count: 24),
+                fileName: photo.fileName, mediaType: photo.mediaType, version: .v2, sourceEpoch: 0, dim: photo.dim, thumbhash: nil)
+            return MediaUploadSubmissionFfi(
+                upload: MediaUploadResultFfi(
+                    attachments: [MediaUploadAttachmentResultFfi(reference: reference, encryptedSizeBytes: 64)], sent: nil),
+                acceptance: nil)
+        }
+        var sentPhotos = 0
+        calls.sendDraft = { appState, accountRef, revision, _, token in
+            // MDK sends only what it uploaded itself. Like its send, this uses
+            // up the draft, and throws if the revision isn't the current one.
+            _ = try await appState.currentMarmotClient().clearMessageDraftIfRevision(accountRef: accountRef, revision: revision)
+            sentPhotos += 1
+            return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("ab"))
+        }
+        try await withOwnChat { [calls] client, appState, key in
+            let chat = ConversationViewModel(
+                appState: appState, group: group(name: "Chat", id: key.groupIdHex), composerMarmotCalls: calls)
+            await chat.start()
+            try await eventually { chat.canSendMessages }
+            let composer = ConversationComposerState()
+            let sending = ComposerSending.forTests(composer: composer, appState: appState, viewModel: chat, followLatest: {})
+            await sending.drafts.restore()
+            composer.mediaDrafts = [photo]
+            sending.drafts.noteChange()
+            sending.send()
+            try await isUploading.wait()
+
+            composer.draft = "Look"
+            sending.drafts.noteChange()
+            sending.send()
+            sending.drafts.noteChange()
+            try await eventually { try await client.sentMessages(key).map(\.plaintext) == ["Look"] }
+
+            mayFinish.signal()
+            let bubbles = {
+                chat.timeline.compactMap { if case .message(let record, let status) = $0.kind { (record.plaintext, status) } else { nil } }
+            }
+            if uploadWorks {
+                try await eventually { sentPhotos == 1 }
+                #expect(!bubbles().contains { $0.1 == .failed })
+            } else {
+                try await eventually { bubbles().contains { $0 == ("", .failed) } }
+            }
+            await appState.conversationDraftStore.flush()
+            let draft = try await client.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex).draft
+            #expect(draft?.mediaAttachments.map(\.id) == (uploadWorks ? nil : [photo.id]))
+        }
+    }
+}
+
+private extension MarmotClient {
+    func sentMessages(_ key: ConversationDraftKey) async throws -> [TimelineMessageRecordFfi] {
+        try await timelineMessages(accountRef: key.accountRef, query: TimelineMessageQueryFfi(
+            groupIdHex: key.groupIdHex, search: nil, sender: nil, since: nil, until: nil, cursorGroupId: nil,
+            before: nil, beforeMessageId: nil, after: nil, afterMessageId: nil, limit: 50
+        )).messages.filter { $0.kind == MessageSemantics.kindChat }
     }
 }
 

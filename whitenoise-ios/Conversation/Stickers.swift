@@ -171,6 +171,11 @@ nonisolated struct StickerDefaultPackLedger {
         let merged = offered(accountRef: accountRef).union(coordinates)
         defaults.set(merged.sorted(), forKey: Self.keyPrefix + accountRef)
     }
+
+    /// A removed profile that is added again starts as on a new device.
+    func clear(accountRef: String) {
+        defaults.removeObject(forKey: Self.keyPrefix + accountRef)
+    }
 }
 
 /// Loads sticker images for the active account and keeps them for all its chats.

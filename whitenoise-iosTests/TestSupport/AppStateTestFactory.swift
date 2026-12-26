@@ -1,5 +1,6 @@
 import Foundation
 import ObjectiveC
+import UserNotifications
 @testable import whitenoise_ios
 
 extension AppState {
@@ -7,13 +8,12 @@ extension AppState {
     /// - account and preference defaults share one uniquely named suite, and
     ///   erasure recovery gets a second one;
     /// - conversation and sign-up drafts live in temporary directories;
-    /// - notifications go through a fresh `AppNotifications` instead of
-    ///   `.shared`;
+    /// - notifications go through `AppNotifications.test()` instead of `.shared`;
     /// - attachment policy uses one fresh bridge across runtime rebuilds.
     /// The suites and directories are removed when the state is released.
     ///
     /// Not isolated:
-    /// - the fresh `AppNotifications` still talks to the system
+    /// - authorization, category and scheduling calls still go to the system
     ///   `UNUserNotificationCenter` unless a test injects handlers;
     /// - without a `client`, `bootstrap()` builds its runtime through
     ///   `runtimeClientFactory`, which defaults to
@@ -56,7 +56,7 @@ extension AppState {
         let isolatedDefaults = accountDefaults ?? resources.makeDefaults("AppStateTest")
         let state = AppState(
             client: client,
-            notifications: notifications ?? AppNotifications(),
+            notifications: notifications ?? AppNotifications.test(),
             attachmentPolicyBridge: attachmentPolicyBridge,
             conversationDraftStore: conversationDraftStore ?? ConversationDraftStore(
                 legacyFileURL: resources.makeDirectory("ConversationDraftTests")
@@ -86,6 +86,40 @@ extension AppState {
         )
         objc_setAssociatedObject(state, &AppStateTestResources.key, resources, .OBJC_ASSOCIATION_RETAIN)
         return state
+    }
+}
+
+extension AppNotifications {
+    /// Notifications that never wait for SpringBoard to set the app badge or
+    /// list notifications. `AppState` awaits those calls during suspension and
+    /// sign-out, and a freshly booted simulator can take minutes to answer.
+    @MainActor
+    static func test(
+        requestAuthorizationHandler: (() async throws -> Bool)? = nil,
+        authorizationStatusProvider: (() async -> UNAuthorizationStatus)? = nil,
+        remoteNotificationRegistrar: (() -> Void)? = nil,
+        applicationBadgeCountSetter: @escaping (Int) async throws -> Void = { _ in },
+        pendingNotificationDescriptorsProvider: @escaping () async -> [DeliveredNotificationDescriptor] = { [] },
+        deliveredNotificationDescriptorsProvider: @escaping () async -> [DeliveredNotificationDescriptor] = { [] },
+        pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
+        deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
+        notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
+        notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+    ) -> AppNotifications {
+        AppNotifications(
+            requestAuthorizationHandler: requestAuthorizationHandler,
+            authorizationStatusProvider: authorizationStatusProvider,
+            remoteNotificationRegistrar: remoteNotificationRegistrar,
+            applicationBadgeCountSetter: applicationBadgeCountSetter,
+            pendingNotificationDescriptorsProvider: pendingNotificationDescriptorsProvider,
+            deliveredNotificationDescriptorsProvider: deliveredNotificationDescriptorsProvider,
+            pendingNotificationRequestsRemover: pendingNotificationRequestsRemover,
+            deliveredNotificationIdentifiersRemover: deliveredNotificationIdentifiersRemover,
+            notificationRequestScheduler: notificationRequestScheduler,
+            notificationClock: notificationClock,
+            actionClock: actionClock
+        )
     }
 }
 

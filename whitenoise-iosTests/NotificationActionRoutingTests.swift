@@ -64,7 +64,7 @@ struct NotificationActionRoutingTests {
             userText: oversized,
             route: route
         )
-        #expect(operation == .rejectedReply(route))
+        #expect(operation == .rejectedReply(route, text: oversized))
     }
 
     @Test func replyAtProtocolMaxLengthIsSentWhole() {
@@ -83,14 +83,14 @@ struct NotificationActionRoutingTests {
         var scheduled: [UNNotificationRequest] = []
         let runtimeRequests = Mutex(0)
         let appState = AppState.test(
-            notifications: AppNotifications(notificationRequestScheduler: { scheduled.append($0) }),
+            notifications: AppNotifications.test(notificationRequestScheduler: { scheduled.append($0) }),
             runtimeClientFactory: { _, _, _, _ in
                 runtimeRequests.withLock { $0 += 1 }
                 throw NotificationActionError.runtimeUnavailable
             }
         )
 
-        await appState.performNotificationAction(.rejectedReply(route))
+        await appState.performNotificationAction(.rejectedReply(route, text: "too long"))
 
         let request = try #require(scheduled.first)
         #expect(scheduled.count == 1)
@@ -418,6 +418,218 @@ struct NotificationActionRoutingTests {
             #expect(scheduledFailures.count == 1)
             #expect(scheduledFailures.first?.content.title == L10n.string("Couldn't react"))
         }
+    }
+
+    @Test func keepReplyIgnoresReactAndMarkReadAndHonorsBlockedAccountWork() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draftFile = directory.appendingPathComponent("drafts.json")
+        let runtimeRequests = Mutex(0)
+        var scheduledFailures: [UNNotificationRequest] = []
+        let defaultsSuite = "NotificationKeepReplyTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+        let notifications = AppNotifications.test(notificationRequestScheduler: { scheduledFailures.append($0) })
+        let appState = AppState.test(
+            notifications: notifications,
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile),
+            accountDefaults: defaults,
+            erasureDefaults: defaults,
+            runtimeClientFactory: { _, _, _, _ in
+                runtimeRequests.withLock { $0 += 1 }
+                throw NotificationActionError.runtimeUnavailable
+            }
+        )
+
+        let reactOperation = NotificationActionOperation.react(
+            route,
+            accountIdHex: "1111111111111111111111111111111111111111111111111111111111111111",
+            messageIdHex: "message-a",
+            emoji: "🔥"
+        )
+        #expect(appState.keepReply(of: reactOperation) == nil)
+        #expect(appState.keepReply(of: .markRead(route, messageIdHex: "message-a")) == nil)
+        #expect(appState.keepReply(of: .openChat(route)) == nil)
+
+        let keptReply = try #require(appState.keepReply(of: .reply(route, text: "kept reply")))
+        #expect(keptReply.text == "kept reply")
+        await appState.conversationDraftStore.endReply(keptReply)
+
+        let oversized = String(repeating: "a", count: ContentSanitizer.maxMessageLength + 1)
+        let keptRejected = try #require(appState.keepReply(of: .rejectedReply(route, text: oversized)))
+        #expect(keptRejected.text == oversized)
+        await appState.conversationDraftStore.endReply(keptRejected)
+
+        // While account work is blocked (e.g. during erasure), neither reply preservation nor
+        // reaction execution runs or opens a runtime.
+        appState.erasureState.begin()
+        #expect(appState.keepReply(of: .reply(route, text: "blocked")) == nil)
+        #expect(appState.keepReply(of: .rejectedReply(route, text: oversized)) == nil)
+        await appState.performNotificationAction(
+            reactOperation,
+            notificationPreviewMode: { .senderAndMessage }
+        )
+        #expect(runtimeRequests.withLock { $0 } == 0)
+        #expect(scheduledFailures.isEmpty)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit, .closesTestRuntimes)
+    func reactReplyAndMarkReadCoexistWithReplyPreservation() async throws {
+        let seedClient = try TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = seedClient.rootPath
+        let relayUrls = seedClient.relayUrls
+        let seedState = AppState.test(
+            client: seedClient,
+            notifications: AppNotifications.test(
+                requestAuthorizationHandler: { false },
+                authorizationStatusProvider: { .denied },
+                remoteNotificationRegistrar: {}
+            ),
+            accountDefaults: IsolatedAccountDefaults.make()
+        )
+        seedState.setAppSceneActive(true)
+        await seedState.bootstrap()
+        let account = try await seedState.createIdentity()
+        let groupIdHex = try await seedClient.createGroupWithOptionsDetailed(
+            accountRef: account.label,
+            name: "Combined Actions",
+            memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        let liveMessageId = try #require(
+            try await seedClient.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Original message"
+            ).messageIds.first
+        )
+        let deletedMessageId = try #require(
+            try await seedClient.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Will be deleted"
+            ).messageIds.first
+        )
+        _ = try await seedClient.deleteMessage(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            targetMessageId: deletedMessageId
+        )
+        await seedState.startRuntimeSuspension().value
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draftFile = directory.appendingPathComponent("drafts.json")
+        var scheduledFailureTitles: [String] = []
+        let notifications = AppNotifications.test(
+            requestAuthorizationHandler: { false },
+            authorizationStatusProvider: { .authorized },
+            remoteNotificationRegistrar: {},
+            notificationRequestScheduler: { request in
+                scheduledFailureTitles.append(request.content.title)
+            }
+        )
+        let coldAppState = AppState.test(
+            client: nil,
+            notifications: notifications,
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile),
+            accountDefaults: IsolatedAccountDefaults.make(),
+            runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                try TestRuntimeScope.own(
+                    MarmotClient(
+                        rootPath: rootPath,
+                        relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence,
+                        telemetryConfig: telemetryConfig
+                    ),
+                    ownsRoot: false,
+                    retainingClient: false
+                )
+            }
+        )
+        notifications.configure(appState: coldAppState)
+        #expect(!coldAppState.sceneHasReportedPhase)
+
+        let liveRoute = LocalNotificationRoute(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            notificationKey: "notif-combined-live",
+            messageIdHex: liveMessageId
+        )
+        let deletedRoute = LocalNotificationRoute(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            notificationKey: "notif-combined-deleted",
+            messageIdHex: deletedMessageId
+        )
+
+        // 1. A normal reply succeeds on a cold launch and forgets its temporary reply file.
+        await notifications.dispatchActionResponse(.reply(liveRoute, text: "sent reply"))
+        #expect(scheduledFailureTitles.isEmpty)
+
+        // 2. An oversized reply and a timed-out reply are both preserved as unsent replies.
+        let oversized = String(repeating: "x", count: ContentSanitizer.maxMessageLength + 1)
+        let rejected = try #require(NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.replyActionIdentifier,
+            userText: oversized,
+            route: liveRoute
+        ))
+        #expect(rejected == .rejectedReply(liveRoute, text: oversized))
+        await notifications.dispatchActionResponse(rejected)
+        await coldAppState.performNotificationAction(
+            .reply(liveRoute, text: "no time left"),
+            backgroundBatchCutoff: .now - .seconds(1)
+        )
+        #expect(scheduledFailureTitles == [
+            ConversationSendRecovery.notice(for: .text, restored: true).title,
+            L10n.string("Reply not sent"),
+        ])
+
+        // 3. React and Mark as Read run independently without disturbing preserved reply text.
+        await coldAppState.performNotificationAction(
+            .react(liveRoute, accountIdHex: account.accountIdHex, messageIdHex: liveMessageId, emoji: "🔥"),
+            notificationPreviewMode: { .senderAndMessage }
+        )
+        await notifications.dispatchActionResponse(
+            .markRead(liveRoute, messageIdHex: liveMessageId)
+        )
+        #expect(scheduledFailureTitles.count == 2)
+
+        // 4. A rejected reaction target reports its own failure without clearing preserved replies.
+        await coldAppState.performNotificationAction(
+            .react(deletedRoute, accountIdHex: account.accountIdHex, messageIdHex: deletedMessageId, emoji: "🚀"),
+            notificationPreviewMode: { .senderAndMessage }
+        )
+        #expect(scheduledFailureTitles == [
+            ConversationSendRecovery.notice(for: .text, restored: true).title,
+            L10n.string("Reply not sent"),
+            L10n.string("Couldn't react"),
+        ])
+
+        // 5. Foreground bootstrap verifies the reaction persisted and both unsent replies recover intact.
+        coldAppState.setAppSceneActive(true)
+        await coldAppState.bootstrap()
+        let liveClient = try #require(coldAppState.client)
+        let reactions = try await liveClient.messageReactions(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            messageIdHex: liveMessageId
+        )
+        #expect(reactions.count == 1)
+        #expect(reactions.first?.emoji == "🔥")
+        let deletedReactions = try await liveClient.messageReactions(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            messageIdHex: deletedMessageId
+        )
+        #expect(!deletedReactions.contains { $0.emoji == "🚀" })
+        let recovered = await coldAppState.conversationDraftStore.snapshot(
+            accountRef: account.label,
+            groupIdHex: groupIdHex
+        )
+        #expect(recovered?.canonicalText == "\(oversized)\nno time left")
+
+        await coldAppState.startRuntimeSuspension().value
     }
 }
 

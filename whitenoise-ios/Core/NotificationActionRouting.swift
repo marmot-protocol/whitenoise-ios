@@ -9,7 +9,7 @@ enum NotificationActionOperation: Equatable {
     case reply(LocalNotificationRoute, text: String)
     /// A reply over the protocol's max length: nothing is sent (#1276) and the
     /// user sees the composer's "Message too long" notice (#1288).
-    case rejectedReply(LocalNotificationRoute)
+    case rejectedReply(LocalNotificationRoute, text: String)
     case react(LocalNotificationRoute, accountIdHex: String?, messageIdHex: String, emoji: String)
     case markRead(LocalNotificationRoute, messageIdHex: String)
 }
@@ -30,7 +30,7 @@ nonisolated enum NotificationActionRouting {
             return .openChat(route)
         case NotificationActionCategory.replyActionIdentifier:
             guard let text = outgoingReplyText(userText) else { return nil }
-            guard OutgoingSendSizePolicy.admitsText(text) else { return .rejectedReply(route) }
+            guard OutgoingSendSizePolicy.admitsText(text) else { return .rejectedReply(route, text: text) }
             return .reply(route, text: text)
         case NotificationActionCategory.reactActionIdentifier:
             guard let messageIdHex = route.messageIdHex, !messageIdHex.isEmpty,

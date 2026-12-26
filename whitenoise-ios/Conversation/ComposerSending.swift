@@ -77,11 +77,16 @@ struct ComposerSending {
         composer.mediaDrafts = []
         // Until MDK holds a large attachment as a file in the draft, there is
         // no draft revision to claim: clearing the composer deletes the saved
-        // draft, and a failed send stays in its bubble.
-        let sendsThroughDraft = drafts.store.sendsThroughDraft(
+        // draft, and a failed send stays in its bubble. A text doesn't wait for
+        // the send that holds the draft, such as a photo's, so it goes without.
+        let goesBesideDraft = originalAttachments.isEmpty && drafts.store.isHeldBySend(
+            accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+        let sendsThroughDraft = !goesBesideDraft && drafts.store.sendsThroughDraft(
             originalAttachments, accountRef: key.accountRef, groupIdHex: key.groupIdHex
         )
-        if sendsThroughDraft {
+        if goesBesideDraft {
+            drafts.store.discardTypedDuringSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+        } else if sendsThroughDraft {
             drafts.store.beginQueuedSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
         }
         // The bubble is already in the timeline above. Everything below is
@@ -91,7 +96,7 @@ struct ComposerSending {
         followLatest()
 
         guard sendsThroughDraft else {
-            viewModel.enqueueStagedSubmission {
+            viewModel.enqueueStagedSubmission(hasAttachments: !originalAttachments.isEmpty) {
                 if let rejection = await viewModel.submitStagedSend(staged) {
                     recover(staged, rejection: rejection, tapped: tappedContents, mentionState: mentionState)
                 }
@@ -101,7 +106,7 @@ struct ComposerSending {
 
         // `ConversationDraftStore` admits one revision-checked submission at a
         // time, so queued sends serialize here while their bubbles are already up.
-        viewModel.enqueueStagedSubmission {
+        viewModel.enqueueStagedSubmission(hasAttachments: !originalAttachments.isEmpty) {
             do {
                 let revision = try await drafts.store.prepareSend(saved, accountRef: key.accountRef, groupIdHex: key.groupIdHex)
                 analytics.recordTiming(.sendDraftReady, since: tapped)

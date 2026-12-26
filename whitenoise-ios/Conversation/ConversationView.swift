@@ -21,6 +21,8 @@ private struct ConversationDraftLoadToken: Equatable {
     let isRuntimeReady: Bool
     /// Restoration waits for a message edit to end so it never replaces edit text.
     let isEditingMessage: Bool
+    /// A draft that changes while it's being read is read once more.
+    let draftReloadCount: Int
 }
 
 enum ReplyPreviewLayout {
@@ -229,6 +231,22 @@ final class ConversationComposerState {
     var draftSelectionUTF16: NSRange? = nil
     var caretOverride: (id: Int, location: Int)? = nil
     private var nextCaretOverrideId = 0
+    private(set) var draftReloadCount = 0
+
+    /// The saved draft has changed. What the user has in the composer stays, or
+    /// comes back when a message edit ends, so only an empty one reads it again.
+    func readDraftAgainIfEmpty(replyTarget: String?) {
+        let isEmpty = if let editSession {
+            editSession.preservedDraft.isEmpty && editSession.preservedMediaDrafts.isEmpty
+                && editSession.preservedReplyTargetMessageIdHex == nil
+        } else {
+            draft.isEmpty && mediaDrafts.isEmpty && replyTarget == nil
+        }
+        guard isEmpty else { return }
+        didRestorePersistedDraft = false
+        composerChangedBeforeDraftRestore = false
+        draftReloadCount &+= 1
+    }
 
     func setCaretLocation(_ location: Int) {
         nextCaretOverrideId &+= 1
@@ -253,12 +271,16 @@ final class ConversationComposerState {
     // Imperative / non-body state: observed by `ConversationComposerInputView`
     // (for `voiceRecorder`) or read only in callbacks, never invalidating the
     // conversation timeline.
-    @ObservationIgnored let voiceRecorder = VoiceMessageRecorder()
+    @ObservationIgnored let voiceRecorder: VoiceMessageRecorder
     @ObservationIgnored var voiceBaseline: ComposerHoldSnapshot?
     @ObservationIgnored var voicePreparationGeneration: UInt64 = 0
     @ObservationIgnored var voicePreparationTask: Task<Void, Never>?
     @ObservationIgnored var dictationInstallWatch: Task<Void, Never>?
     @ObservationIgnored var pasteFileTasks: [UUID: Task<Void, Never>] = [:]
+
+    init(voiceRecorder: VoiceMessageRecorder? = nil) {
+        self.voiceRecorder = voiceRecorder ?? VoiceMessageRecorder()
+    }
 
     /// Counts an accepted attachment as preparing until the returned closure runs. Idempotent.
     func beginAttachmentPreparation(showsInStrip: Bool = true) -> () -> Void {
@@ -316,6 +338,7 @@ private struct ConversationComposerInputView: View {
     let onVoicePressBegan: () -> Void
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
+    let onVoicePressCancelled: () -> Void
     let onSend: () -> Void
     var agentFilesInCapability: AgentItemBody.FilesInCapability? = nil
     var topAccessory: AnyView? = nil
@@ -470,6 +493,7 @@ private struct ConversationComposerInputView: View {
                 onVoicePressBegan: onVoicePressBegan,
                 onVoiceDragChanged: onVoiceDragChanged,
                 onVoicePressEnded: onVoicePressEnded,
+                onVoicePressCancelled: onVoicePressCancelled,
                 onMentionSelect: { candidate in
                     viewModel?.applyMentionSelection(candidate, to: &composer.draft)
                 },
@@ -518,7 +542,7 @@ private struct ConversationComposerInputView: View {
     }
 }
 
-private struct ConversationComposerDraftObserver: View {
+struct ConversationComposerDraftObserver: View {
     let composer: ConversationComposerState
     let appState: AppState
     let draftAccountRef: String?
@@ -528,6 +552,7 @@ private struct ConversationComposerDraftObserver: View {
     let onDraftChange: (String) -> Void
     let onMediaDraftIDsChange: () -> Void
     let onFileBackedGenerationChange: () -> Void
+    let onUnsentReply: () -> Void
     let onRestoreDraft: (Bool) async -> ConversationDraftLoadResult?
 
     var body: some View {
@@ -542,13 +567,17 @@ private struct ConversationComposerDraftObserver: View {
             .onChange(of: appState.conversationDraftStore.fileBackedGeneration) { _, _ in
                 onFileBackedGenerationChange()
             }
+            .onChange(of: appState.conversationDraftStore.unsentReplyGeneration) { _, _ in
+                onUnsentReply()
+            }
             .task(id: ConversationDraftLoadToken(
                 accountRef: draftAccountRef,
                 groupIdHex: groupIdHex,
                 isViewModelReady: isViewModelReady,
                 runtimeGeneration: appState.runtimeGeneration,
                 isRuntimeReady: isRuntimeReadyForDraftLoad,
-                isEditingMessage: composer.editSession != nil
+                isEditingMessage: composer.editSession != nil,
+                draftReloadCount: composer.draftReloadCount
             )) {
                 _ = await ConversationDraftLoadRetry.run { isFinalAttempt in
                     guard !composer.didRestorePersistedDraft, isRuntimeReadyForDraftLoad, composer.editSession == nil else { return nil }
@@ -1474,6 +1503,9 @@ struct ConversationView: View {
                         // A large attachment MDK now holds can pre-upload.
                         reconcileDraftMediaUploads()
                     },
+                    onUnsentReply: {
+                        composer.readDraftAgainIfEmpty(replyTarget: viewModel?.replyTargetMessageIdHex)
+                    },
                     onRestoreDraft: { isFinalAttempt in
                         await drafts.restore(surfacesTransientFailures: isFinalAttempt)
                     }
@@ -1543,13 +1575,13 @@ struct ConversationView: View {
             )) {
                 viewModel?.applyBlockedAuthors(blockedUsers.blockedAccountIds(for: appState.activeAccountRef))
             }
-            .task(id: appState.groupRecoveryUpdate) {
-                guard let update = appState.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
+            .task(id: appState.runtimeEvents.groupRecoveryUpdate) {
+                guard let update = appState.runtimeEvents.groupRecoveryUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
                 await viewModel?.handleGroupStateUpdated(using: appState)
             }
-            .task(id: appState.groupMembershipUpdate) {
-                guard let update = appState.groupMembershipUpdate, update.groupID == chat.groupIdHex,
+            .task(id: appState.runtimeEvents.groupMembershipUpdate) {
+                guard let update = appState.runtimeEvents.groupMembershipUpdate, update.groupID == chat.groupIdHex,
                       update.accountID == appState.activeAccount?.accountIdHex else { return }
                 _ = await viewModel?.refreshGroupManagement()
                 await viewModel?.handleGroupStateUpdated(using: appState)
@@ -1609,11 +1641,13 @@ struct ConversationView: View {
             ))
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 composer.dictation.cancel()
+                voiceInput.keepInterruptedRecording()
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
                 // A call or another app took the microphone.
                 if DictationInterruptionPolicy.cancelsDictation(notification.userInfo) {
                     composer.dictation.cancel()
+                    voiceInput.keepInterruptedRecording()
                 }
             }
     }
@@ -1797,6 +1831,7 @@ struct ConversationView: View {
                 onVoicePressBegan: voiceInput.beginPress,
                 onVoiceDragChanged: voiceInput.updateDrag,
                 onVoicePressEnded: voiceInput.endPress,
+                onVoicePressCancelled: voiceInput.keepInterruptedRecording,
                 onSend: sending.send,
                 agentFilesInCapability: primaryAgentParticipant?.filesInCapability,
                 topAccessory: agentAccessory
@@ -3378,7 +3413,7 @@ struct ConversationView: View {
         // SwiftUI transaction (#44, #161).
         cancelPendingBottomScroll()
         Task {
-            await viewModel?.returnConversationToLatest()
+            guard await viewModel?.returnConversationToLatest() == true else { return }
             scheduleScrollToBottom(proxy: proxy, animated: true, reason: .buttonTap,
                 targetID: viewModel?.timeline.last?.id)
         }
@@ -3801,9 +3836,7 @@ struct ConversationView: View {
         guard composerHidden else { return }
         editing.cancel()
         composer.dictation.cancel()
-        if let recording = composer.voiceRecorder.finishIfActive() {
-            voiceInput.addRecording(recording)
-        }
+        voiceInput.keepInterruptedRecording()
         composer.showCameraCapture = false
         composer.showPhotoLibraryPicker = false
         composer.mediaSelection = nil
@@ -3978,6 +4011,7 @@ struct ConversationView: View {
         messageNavigationGeneration &+= 1
         messageNavigationTask?.cancel()
         messageNavigationTask = nil
+        viewModel?.supersedePendingConversationNavigation()
         cancelPendingBottomScroll()
         cancelPendingSearchMatchScroll()
         cancelActionFrameMeasurement()

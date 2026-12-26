@@ -71,7 +71,14 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
 
 ## UI and UX
 
-- Read [docs/ios-design.md](docs/ios-design.md) before UI or UX work.
+- For UI, UX, interaction, copy or component work, read
+  [.agents/skills/wn-ios-design/SKILL.md](.agents/skills/wn-ios-design/SKILL.md)
+  and the parts of [docs/ios-design.md](docs/ios-design.md) it points to. The
+  guide holds the rules and the designer's decisions.
+- For a requested design review, also read
+  [.agents/skills/wn-ios-design-review/SKILL.md](.agents/skills/wn-ios-design-review/SKILL.md).
+- These skills do not authorize builds, running the app, commits, pushes, or
+  posting to GitHub.
 - Prefer native SwiftUI/UIKit patterns and reuse the existing `WN` components.
 - Work on one selected screen or bounded flow at a time. Preserve production
   behavior; flag any required backend, persistence, or lifecycle change separately.
@@ -312,7 +319,8 @@ the copy lands, or if it fails, the attachment is left out of saves and its mess
 sends without a draft revision, as before: no recovery copy, and a failed send stays
 in its bubble. From a draft send's tap until it claims its revision, composer edits are only
 recorded (a save would move the revision it claims), and a claimed revision that doesn't hold exactly
-its attachments fails the send. A composer that hasn't received its
+its attachments fails the send. Texts may overtake attachments (`OutgoingSendQueue`): one tapped while
+another send holds the draft goes out without a revision and leaves that draft as it is. A composer that hasn't received its
 saved draft writes with `keepsSavedFiles`, so its saves remove nothing and MDK keeps every attachment the draft holds; its
 read holds the draft's write slot and returns an earlier edit with the saved
 attachments, and once a read fails its writes stop keeping them. Until it has the draft, the
@@ -555,7 +563,7 @@ egress disclosure on the picker and pack screens.
 Each account starts with White Noise's own packs (`StickerDefaultPacks`):
 opening the picker installs any it hasn't had on this device, after the first
 sync. `StickerDefaultPackLedger` records each one, so a removed default pack
-is never reinstalled.
+is never reinstalled while the profile stays on the device.
 
 ## Emoji Sets
 
@@ -572,10 +580,15 @@ user list is read-only: suggest its sets, never publish it.
 - `UserDefaults` stores app preferences such as active account, developer mode, and recent reactions.
 - The shared App Group container stores the Marmot root used by both app and extension. The MDK cutover root is `White Noise/Marmot`; do not migrate the legacy top-level `Marmot` root or old secure-storage entries into it. Users must re-import their nsec after this cutover.
 - Marmot stores account secrets in the Keychain.
+- What the app stores per profile outside Marmot is cleared in `AppState.clearLocalData(ofRemovedProfile:accountIdHex:)`, which every way of removing a profile calls. Add each new per-profile store there and to `RemovedProfileDataTests`.
 - Decrypted media cache files under `Caches/EncryptedMedia` must set complete file protection on both the directory and cached plaintext files. Large video playback streams original-slot reads directly into a `.complete`-protected staging file there and publishes it after SHA-256 verification. Large `Data` reads of retained attachments stream into an immediately-unlinked file under `tmp/WhiteNoisePickedMedia` (unlinked before plaintext flows) mapped read-only with `completeUntilFirstUserAuthentication` so device lock cannot fault an unreadable `.complete` mapping. The cached files are copies of what MDK retains: each `MessageRetentionSweeper` pass follows MDK's attachment-removal journal (`followMediaRemovals`) and clears them once MDK has let go of an attachment, which also covers deletions that arrived without the app. The journal cursor lies beside the files.
 - Temporary transcript export JSON files contain raw conversation event history; write them with complete file protection and remove them after the share sheet completes or dismisses.
 
 Do not add a second storage path for data Marmot already owns.
+A reply typed on a notification is the one exception, because MDK's store can be
+closed then: `ConversationDraftStore` keeps it in a file of its own until MDK has
+stored the send (`sendTextWithClientToken`). What MDK never stored becomes the
+chat's draft when the account's drafts load next, unless the chat has one.
 
 ## Code Style
 

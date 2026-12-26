@@ -203,6 +203,8 @@ final class AppState {
     let signInAttempts: SignInAttemptStore
     let nativePushRestoreIntents: NativePushRestoreIntents
     let pendingNotificationDefaults: PendingNotificationDefaults
+    @ObservationIgnored private let notificationDefaults: NotificationDefaults
+    @ObservationIgnored private let foregroundFollowups: ForegroundFollowups
     @ObservationIgnored private let nativePushRestoreOperations: NativePushRestoreOperations
     var productContextRevision = UUID()
     var productConsentMutationInProgress = false
@@ -480,6 +482,7 @@ final class AppState {
     /// #7/#111). MainActor-owned; mutated only on the MainActor.
     private var isSigningOut = false
     @ObservationIgnored private var accountExitWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored private var isCreatingIdentity = false
     /// Account refs with an activation already running. Set before signed-out
     /// reactivation awaits so rapid repeated taps cannot start duplicate sign-ins.
     /// MainActor-owned; mutated only by `activateAccount`.
@@ -542,78 +545,11 @@ final class AppState {
         return runtimeGeneration
     }
 
-    func observeRuntimeEvents() async {
-        guard let generation = runtimeEventsGeneration, let client else { return }
-        let events = SubscriptionDriver.events(client.subscribeEvents())
-        // A chat can fail to load while accounts open, before this subscription
-        // exists, and events don't replay; MDK's quarantine list still has it.
-        // Read it in this task (the stream buffers meanwhile), so the reads stop
-        // with the runtime instead of overlapping its storage closure.
-        for account in accounts where !account.signedOut {
-            guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-            guard let groups = try? await client.quarantinedGroups(accountRef: account.accountIdHex) else { continue }
-            for event in GroupChangeNotice.setAsideEvents(account: account, quarantined: groups) {
-                handleRuntimeEvent(event, generation: generation)
-            }
-        }
-        // One read per chat: run it beside live events so a launch burst can't
-        // overflow the stream's buffer while it reads.
-        let retainedScan = Task { await self.announceRetainedUndeliveredChange(client: client, generation: generation) }
-        defer { retainedScan.cancel() }
-        for await event in events {
-            guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-            handleRuntimeEvent(event, generation: generation)
-        }
+    /// MDK's runtime events, and what the screens follow of them.
+    let runtimeEvents = RuntimeEventRouter()
+    var attachmentProjectionUpdates: PassthroughSubject<RuntimeProjectionUpdateFfi, Never> {
+        runtimeEvents.attachmentProjectionUpdates
     }
-
-    /// Points the user to a chat that needs a repair. MDK also sets aside chats
-    /// the user deleted, which leave nothing to open.
-    func announceChatToRepair(accountID: String, groupID: String, generation: Int) async {
-        guard let client = try? currentMarmotClient(),
-              let row = try? await client.chatListRow(accountRef: accountID, groupIdHex: groupID),
-              runtimeEventsGeneration == generation else { return }
-        toastState.enqueue(GroupChangeNotice.repairToast(chatName: ContentSanitizer.groupName(row.groupName)),
-                           accountID: accountID)
-    }
-
-    /// A change MDK gave up while no subscription was listening (before
-    /// launch) only notifies once, so read MDK's retained records, once per
-    /// launch, and raise the newest; once its toast is seen it is acknowledged,
-    /// so the next launch raises the next one.
-    private func announceRetainedUndeliveredChange(client: MarmotClient, generation: Int) async {
-        guard !checkedRetainedUndeliveredChanges else { return }
-        var newest: (event: MarmotEventFfi, at: UInt64)?
-        var readEverything = true
-        for account in accounts where !account.signedOut {
-            guard let rows = try? await client.chatList(accountRef: account.accountIdHex, includeArchived: true) else {
-                readEverything = false
-                continue
-            }
-            for row in rows {
-                guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-                guard let records = try? await client.marmot.groupChangesNotDelivered(
-                    accountRef: account.accountIdHex, groupIdHex: row.groupIdHex
-                ) else {
-                    readEverything = false
-                    continue
-                }
-                guard let event = GroupChangeNotice.retainedNotDeliveredEvent(account: account, records: records),
-                      let at = records.map(\.at).max(), newest.map({ at > $0.at }) ?? true else { continue }
-                newest = (event, at)
-            }
-        }
-        // An interrupted scan, or one with a failed read, runs again with the
-        // next runtime; the newest is acknowledged once its toast has been seen.
-        guard !Task.isCancelled, runtimeEventsGeneration == generation else { return }
-        checkedRetainedUndeliveredChanges = readEverything
-        if let newest { handleRuntimeEvent(newest.event, generation: generation) }
-    }
-
-    @ObservationIgnored private var checkedRetainedUndeliveredChanges = false
-
-    var groupRecoveryUpdate: GroupRecoveryUpdate?
-    var groupMembershipUpdate: GroupRecoveryUpdate?
-    var groupProjectionUpdate: GroupRecoveryUpdate?
     let historyNotices = HistoryNoticeStore()
     /// Open peer post-quantum key-change alerts for the active account.
     let peerPqKeyAlerts = PeerPqKeyAlertStore()
@@ -623,10 +559,11 @@ final class AppState {
     let deviceLinks = DeviceLinkStore()
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
     let avatarManualReveals = AvatarManualRevealStore()
+    /// Profiles whose notifications must not appear any more: unlinked by
+    /// another device, or removed from this one.
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     /// The active account's NIP-51 emoji sets, shared by every chat so typed
     /// `:shortcode:` resolves without opening a picker.
     @ObservationIgnored lazy var emojiSetLibrary = EmojiSetLibrary(
@@ -650,120 +587,6 @@ final class AppState {
             return try await self.currentMarmotClient().fetchStickerAsset(accountRef: accountRef, stickerRef: ref)
         }
     )
-    /// Visible attachment collections subscribe independently to off-window changes.
-    let attachmentProjectionUpdates = PassthroughSubject<RuntimeProjectionUpdateFfi, Never>()
-    let pollVotesInvalidation = PollVotesInvalidation()
-    // Review is a separate destination; timeline visibility ends when it is pushed.
-    @ObservationIgnored var moderationProjectionRoute: GroupRecoveryUpdate?
-
-    struct GroupRecoveryUpdate: Equatable {
-        let accountID: String
-        let groupID: String
-        let id = UUID()
-    }
-
-    func handleRuntimeEvent(_ event: MarmotEventFfi, generation: Int) {
-        guard runtimeEventsGeneration == generation else { return }
-        if case .projectionUpdated(let update) = event {
-            attachmentProjectionUpdates.send(update)
-            if update.update.changes.contains(where: {
-                if case .upsert(.messageDeleted, _) = $0 { true } else { false }
-            }) {
-                retentionSweeper.reschedule()
-            }
-        }
-        pollVotesInvalidation.observe(event)
-        if case .projectionUpdated(let update) = event,
-           activeAccount?.accountIdHex == update.accountIdHex,
-           moderationProjectionRoute?.accountID == update.accountIdHex,
-           moderationProjectionRoute?.groupID == update.update.groupIdHex {
-            groupProjectionUpdate = GroupRecoveryUpdate(accountID: update.accountIdHex, groupID: update.update.groupIdHex)
-        }
-        if case .groupJoined = event {
-            attachmentPolicyBridge.refreshContactsIfChanged()
-        }
-        if case .groupStateUpdated(let accountID, let accountLabel, let groupID) = event {
-            attachmentPolicyBridge.refreshContactsIfChanged()
-            if activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
-                groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
-            }
-            retentionSweeper.reschedule()
-            if let client = try? currentMarmotClient() {
-                Task {
-                    await ChatMuteStore.followReplacement(
-                        accountIdHex: accountID, groupIdHex: groupID,
-                        listRow: { try await client.chatListRow(accountRef: accountLabel, groupIdHex: groupID) },
-                        group: { try await client.groupDetails(accountRef: accountLabel, groupIdHex: groupID).group }
-                    )
-                }
-            }
-        }
-        // MDK applies device-local membership changes before delivering these
-        // events and creates no system row. The group-record subscription can
-        // deduplicate them, so the open conversation re-reads its snapshot
-        // (membership) and recovery state directly.
-        if case .groupEvent(let accountID, _, let groupID, let kind) = event,
-           GroupEventPresentationPolicy.refreshesMembershipPresentation(kind) {
-            attachmentPolicyBridge.refreshContactsIfChanged()
-            if activeAccount?.accountIdHex == accountID,
-               visibleChat?.groupIdHex == groupID {
-                groupMembershipUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
-            }
-        }
-        // The open chat offers the repair in its recovery area.
-        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined) = event,
-           activeAccount?.accountIdHex == accountID, visibleChat?.groupIdHex == groupID {
-            groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
-        }
-        if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
-            Task { await historyNotices.refresh(using: self) }
-        }
-        if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
-            Task { await peerPqKeyAlerts.refresh(using: self) }
-        }
-        if case .relayHealthChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
-            Task { await relayHealth.handleRelayHealthChangedEvent(using: self) }
-        }
-        if case .deviceUnlinked(let accountID, let accountLabel) = event {
-            markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)
-        }
-        deviceLinks.observe(event, using: self)
-        let noticeAccountID: String
-        switch event {
-        case .groupChangeSuperseded(let accountID, _, _, _, _, _, _):
-            noticeAccountID = accountID
-        case .groupEvent(let accountID, _, _, .queuedIntentRefused),
-             .groupEvent(let accountID, _, _, .groupChangeNotDelivered),
-             .groupEvent(let accountID, _, _, .groupHydrationQuarantined):
-            noticeAccountID = accountID
-        default:
-            return
-        }
-        guard runtimeEventsGeneration == generation,
-              accounts.contains(where: { $0.accountIdHex == noticeAccountID && !$0.signedOut }),
-              let notice = GroupChangeNotice.toast(for: event),
-              refusedIntentAnnouncements.admit(event) else { return }
-        if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined(let reason)) = event,
-           QuarantinedGroupPresentation.reason(reason).allowsRetry {
-            Task { await announceChatToRepair(accountID: accountID, groupID: groupID, generation: generation) }
-            return
-        }
-        // MDK keeps a given-up change until the user has seen it.
-        guard case .groupEvent(let accountID, _, let groupID, .groupChangeNotDelivered(let commitID, _, _)) = event
-        else {
-            present(notice)
-            return
-        }
-        toastState.enqueue(notice, accountID: accountID, groupID: groupID, commitID: commitID) { [weak self] in
-            guard let client = try? self?.currentMarmotClient() else { return }
-            Task {
-                _ = try? await client.marmot.acknowledgeChangeNotDelivered(
-                    accountRef: accountID, groupIdHex: groupID, commitIdHex: commitID
-                )
-            }
-        }
-    }
-
     /// Whether the runtime is mid-suspension. AppState-internal only: the
     /// notification-presentation and settings-read gates that stay on AppState
     /// read it bare.
@@ -866,7 +689,15 @@ final class AppState {
             legacyDefaults: accountDefaults)
         self.signInAttempts = SignInAttemptStore(defaults: accountDefaults)
         self.nativePushRestoreIntents = NativePushRestoreIntents(defaults: accountDefaults)
-        self.pendingNotificationDefaults = PendingNotificationDefaults(defaults: accountDefaults)
+        let pendingNotificationDefaults = PendingNotificationDefaults(defaults: accountDefaults)
+        self.pendingNotificationDefaults = pendingNotificationDefaults
+        let foregroundFollowups = ForegroundFollowups { [runtimeLifecycle] in
+            guard let lease = try? runtimeLifecycle.beginForegroundRuntimeMutation() else { return nil }
+            return { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
+        }
+        self.foregroundFollowups = foregroundFollowups
+        self.notificationDefaults = NotificationDefaults(
+            pending: pendingNotificationDefaults, followups: foregroundFollowups)
         self.diagnosticsConsent = DeviceDiagnosticsConsent()
         let preferenceDefaults = preferenceDefaults ?? .standard
         self.preferenceDefaults = preferenceDefaults
@@ -1071,8 +902,7 @@ final class AppState {
         guard let accountRef = activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
-        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
-            await cancelDefaultNotificationFollowup(for: accountRef)
+        return try await notificationDefaults.whileUserChanges(accountRef) {
             guard activeAccountRef == accountRef else { throw CancellationError() }
             let settings = try await notificationCoordinator.setLocalNotificationsEnabled(
                 enabled,
@@ -1089,8 +919,7 @@ final class AppState {
         guard let accountRef = activeAccountRef else {
             throw NotificationSettingsActionError.noActiveAccount
         }
-        return try await withDefaultNotificationSchedulingSuspended(for: accountRef) {
-            await cancelDefaultNotificationFollowup(for: accountRef)
+        return try await notificationDefaults.whileUserChanges(accountRef) {
             guard activeAccountRef == accountRef else { throw CancellationError() }
             // A disable supersedes a pending restore/default before it writes; an enable clears it once it succeeds.
             if !enabled {
@@ -1110,7 +939,7 @@ final class AppState {
         }
     }
 
-    private func enableNotificationsByDefault(for accountRef: String) async -> Bool {
+    func enableNotificationsByDefault(for accountRef: String) async -> Bool {
         await notificationCoordinator.enableNotificationsByDefault(for: accountRef, host: self)
     }
 
@@ -1209,7 +1038,7 @@ final class AppState {
             (onError ?? present)(.error(L10n.string("Couldn't sign out")))
             return false
         }
-        await awaitCancelledForegroundMutationFollowups()
+        await foregroundFollowups.cancelAndWait()
         let nativePushWasEnabled = (
             try? await exitingClient
                 .notificationSettings(accountRef: signingOut)
@@ -1290,12 +1119,6 @@ final class AppState {
             avatarManualReveals.clear(account: removedAccountIdHex)
         }
         LockdownModeStore.shared.clearContacts(forAccount: removedRef, accountIdHex: removedAccountIdHex)
-        if destructive {
-            if let removedAccountIdHex {
-                MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedAccountIdHex)
-            }
-            MediaAutoDownloadStore.shared.clearLockdownBaseline(accountID: removedRef)
-        }
         // Hold the avatar-cache erasure gate across disk cleanup, account
         // refresh, and routing so a still-displayed departing profile cannot
         // repopulate the cleared avatar cache while `refreshAccounts()` awaits.
@@ -1310,20 +1133,13 @@ final class AppState {
         if destructive {
             // A pass still running could write to the media cache after it is cleared.
             await retentionSweeper.cancel()
-            conversationDraftStore.removeDrafts(accountRef: removedRef)
-            await conversationDraftStore.flush()
-            MessageHideStore.clearAll(accountRef: removedRef)
-
-            // Drop the wiped account's private contact nicknames so they don't
-            // outlive the identity on this device. Only on a destructive wipe —
-            // a normal sign-out retains the account (and its local state,
-            // including nicknames) for reactivation.
-            if let removedAccountIdHex {
-                profileStore.clearContactNicknames(ownerAccountIdHex: removedAccountIdHex)
-                // The wiped identity's per-chat mute and notify-mode entries
-                // live in the shared suite for the NSE; they must not outlive
-                // the account either.
-                ChatMuteStore.clearAll(accountIdHex: removedAccountIdHex)
+            // Only on a wipe: a normal sign-out keeps all this for signing back in.
+            if await !clearLocalData(ofRemovedProfile: removedRef, accountIdHex: removedAccountIdHex) {
+                localCleanupFailures.append(WipeFailureItem(
+                    subject: nil,
+                    reason: L10n.string("Some drafts may remain on this device."),
+                    kind: .drafts
+                ))
             }
             let clearedInteractions = await NotificationCommunicationDecorator.deleteAllDonatedInteractions()
             let clearedNotificationAvatars = await Task.detached(priority: .utility) {
@@ -1412,6 +1228,41 @@ final class AppState {
         return localCleanupFailures
     }
 
+    /// Clears what the app itself keeps on this device for one profile, after
+    /// MDK has removed that profile. Each way of removing one calls this, so a
+    /// new per-profile store is added here and nowhere else. The record of an
+    /// App Review demo stays; Developer Tools clears it. Returns false if some
+    /// drafts may be left.
+    @MainActor
+    @discardableResult
+    func clearLocalData(
+        ofRemovedProfile accountRef: String,
+        accountIdHex: String?,
+        sharedDefaults: UserDefaults? = AppContainerConfig.sharedUserDefaults
+    ) async -> Bool {
+        pendingAccountSetupReadiness.removeValue(forKey: accountRef)
+        pendingNotificationDefaults.clear(accountRef)
+        nativePushRestoreIntents.clear(accountRef)
+        let draftsRemoved = await conversationDraftStore.removeDrafts(accountRef: accountRef)
+        MessageHideStore.clearAll(accountRef: accountRef, defaults: sharedDefaults)
+        StickerDefaultPackLedger(defaults: preferenceDefaults).clear(accountRef: accountRef)
+        var notifiedAs: (ids: Set<String>, refs: Set<String>) = ([], accountRef.isEmpty ? [] : [accountRef])
+        if let accountIdHex, !accountIdHex.isEmpty {
+            ChatMuteStore.clearAll(accountIdHex: accountIdHex, defaults: sharedDefaults)
+            profileStore.clearContactNicknames(ownerAccountIdHex: accountIdHex)
+            PostLinkChatsNoticeDismissal.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
+            MediaAutoDownloadStore.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
+            // The mark also withdraws a notification that is just being
+            // scheduled. Adding the profile again lifts it and cancels a sweep
+            // still running for it, so this one doesn't rely on an earlier one.
+            notifiedAs = ([accountIdHex], recordUnlinkedNotificationSuppression(
+                accountIdHex: accountIdHex, accountRef: accountRef).refs)
+            unlinkedNotificationSweepTasks.removeValue(forKey: accountIdHex)?.cancel()
+        }
+        await notifications.removeNotifications(forAccountIdHexes: notifiedAs.ids, accountRefs: notifiedAs.refs)
+        return draftsRemoved
+    }
+
     /// Destructive "Sign Out & Wipe" of the active account. Drives the engine's
     /// `signOutAndWipe` (leave MLS groups, delete relay KeyPackages, wipe the
     /// local store, keys, and media) then runs the same post-sign-out cleanup
@@ -1467,7 +1318,7 @@ final class AppState {
         defer { finishAccountExit() }
         guard let exitingClient = client else { throw ForegroundRuntimeMutationError.runtimeUnavailable }
         if requiringUnlinked { _ = try await requireUnlinked(wipingRef, using: exitingClient) }
-        await awaitCancelledForegroundMutationFollowups()
+        await foregroundFollowups.cancelAndWait()
         try await wipeAccount(wipingRef, accountIdHex: wipingAccountIdHex, using: exitingClient, routesAway: true)
     }
 
@@ -1527,8 +1378,6 @@ final class AppState {
             throw ProfileDataRemainsError()
         }
 
-        nativePushRestoreIntents.clear(wipingRef)
-        pendingNotificationDefaults.clear(wipingRef)
         // MDK removed the account: the ref is invalid now. Do the same local
         // removal (and, for the active profile, routing) the normal sign-out
         // does — regardless of per-stage best-effort failures — then surface a
@@ -1604,15 +1453,13 @@ final class AppState {
             let stored = try await erasingClient.listAccounts()
             for account in stored {
                 _ = try? await erasingClient.marmot.clearPushRegistration(accountRef: account.label)
-                conversationDraftStore.removeDrafts(accountRef: account.label)
+                await conversationDraftStore.removeDrafts(accountRef: account.label)
             }
             await conversationDraftStore.flush(using: erasingClient)
             for account in stored {
                 // Local removal also handles retained signed-out and unfinished profiles.
                 try await erasingClient.marmot.removeAccount(accountRef: account.label)
-                ChatMuteStore.clearAll(accountIdHex: account.accountIdHex)
-                MessageHideStore.clearAll(accountRef: account.label)
-                profileStore.clearContactNicknames(ownerAccountIdHex: account.accountIdHex)
+                await clearLocalData(ofRemovedProfile: account.label, accountIdHex: account.accountIdHex)
             }
             guard try await erasingClient.listAccounts().isEmpty else {
                 throw ForegroundRuntimeMutationError.runtimeUnavailable
@@ -1703,7 +1550,7 @@ final class AppState {
         pendingAccountSetupReadiness.removeAll()
         latestAccountAttention = nil
         accountExitIntent = nil
-        checkedRetainedUndeliveredChanges = false
+        runtimeEvents.resetForErasure()
         toastState.discardAllQueued()
         pendingInviteAvatarReveals.clearAll()
         avatarManualReveals.clearAll()
@@ -1993,7 +1840,7 @@ final class AppState {
         let connectivityCatchUp = notificationCoordinator.cancelConnectivityCatchUpWithoutAwaiting()
         notificationCoordinator.cancelNativePushRegistrationTaskWithoutAwaiting()
         retentionSweeper.cancelWithoutAwaiting()
-        let mutationFollowups = cancelForegroundMutationFollowups()
+        let mutationFollowups = foregroundFollowups.cancel()
         return ForegroundMaintenanceTasks(
             notificationSubscription: notificationSubscription,
             connectivityCatchUp: connectivityCatchUp,
@@ -2042,7 +1889,7 @@ final class AppState {
         let unlinked = try await requireUnlinked(account?.label ?? accountRef, using: lease.client)
         // As for the active wipe: a sign-in's notification defaults must not
         // register push again after the wipe clears it.
-        await awaitCancelledForegroundMutationFollowups()
+        await foregroundFollowups.cancelAndWait()
         try await wipeAccount(unlinked.label, accountIdHex: unlinked.accountIdHex, using: lease.client, routesAway: false)
         deviceLinks.retireUnlinkedNotice(unlinked.accountIdHex)
     }
@@ -2090,6 +1937,7 @@ final class AppState {
         let attemptRevision = signInAttempts.revision
         let client = try runtimeClient()
         let localAccounts = try await accountRefreshReads.listAccounts(client)
+        conversationDraftStore.removeReplies(exceptOf: localAccounts.map(\.label))
         var readyAccounts: [AccountSummaryFfi] = []
         var unfinished: [OnboardingSnapshotFfi] = []
         var recoveryAccounts: [AccountSummaryFfi] = []
@@ -2381,6 +2229,11 @@ final class AppState {
     func createIdentityForProfileSetup(
         initialProfile: UserProfileMetadataFfi? = nil
     ) async throws -> IdentityCreationResultFfi {
+        // Two at once would both look for existing accounts before either adds
+        // its own, and MDK would give them the same one.
+        guard !isCreatingIdentity else { throw MarmotKitError.AccountSetupRetryRequired }
+        isCreatingIdentity = true
+        defer { isCreatingIdentity = false }
         let ticket = productAnalytics.ticket()
         productOnboardingTicket = ticket
         productAnalytics.record(.onboarding(.identitySelection, .create, .success), ticket: ticket)
@@ -2389,7 +2242,8 @@ final class AppState {
         let lease = try runtimeLifecycle.beginForegroundRuntimeMutation()
         defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
         let relays = lease.client.relayUrls
-        let existingAccountLabels = Set(accounts.map(\.label))
+        // `accounts` leaves out unfinished ones, which are the ones MDK returns again.
+        let existingAccounts = try await lease.client.listAccounts()
         let defaultRelays = AppContainerConfig.accountRelays(runtimeRelays: relays)
         let creation = if let initialProfile {
             try await lease.client.marmot.createIdentityWithInitialProfile(
@@ -2408,7 +2262,9 @@ final class AppState {
         // MDK deliberately coalesces generated-identity calls while an earlier
         // account is still publishing. Never let a second-account flow edit or
         // activate that already-existing identity as though it were new.
-        guard !existingAccountLabels.contains(creation.account.label) else {
+        guard !existingAccounts.contains(where: {
+            $0.label == creation.account.label || $0.accountIdHex == creation.account.accountIdHex
+        }) else {
             throw MarmotKitError.AccountSetupRetryRequired
         }
         created = true
@@ -2453,7 +2309,7 @@ final class AppState {
         await notificationCoordinator.cancelNativePushRegistrationTask()
         _ = try? await lease.client.marmot.clearPushRegistration(accountRef: account.label)
         try await lease.client.marmot.removeAccount(accountRef: account.label)
-        pendingAccountSetupReadiness.removeValue(forKey: account.label)
+        await clearLocalData(ofRemovedProfile: account.label, accountIdHex: account.accountIdHex)
     }
 
     func recoverOnboardingSetup(accountID: String) async throws {
@@ -2508,12 +2364,7 @@ final class AppState {
         if pendingAccountSetup?.accountID == account.accountIdHex { pendingAccountSetup = nil }
         onboardingRecoveryAccounts.removeAll { $0.accountIdHex == account.accountIdHex }
         accountSetupSnapshots.removeAll { $0.accountIdHex == account.accountIdHex }
-        pendingAccountSetupReadiness.removeValue(forKey: account.label)
-        conversationDraftStore.removeDrafts(accountRef: account.label)
-        await conversationDraftStore.flush()
-        MessageHideStore.clearAll(accountRef: account.label)
-        ChatMuteStore.clearAll(accountIdHex: account.accountIdHex)
-        profileStore.clearContactNicknames(ownerAccountIdHex: account.accountIdHex)
+        await clearLocalData(ofRemovedProfile: account.label, accountIdHex: account.accountIdHex)
         profileStore.clearForAccountRemoval(accountIdHex: account.accountIdHex)
         // Removal has committed; a later refresh failure must not report it as failed.
         try? await refreshAccounts(refreshUnreadSummaries: false)
@@ -2692,18 +2543,8 @@ final class AppState {
         accountRef: String?
     ) -> Task<Void, Never>? {
         guard !accountIdHex.isEmpty else { return nil }
-        var refs = unlinkedNotificationAccountRefsById[accountIdHex] ?? []
-        if let accountRef, !accountRef.isEmpty {
-            refs.insert(accountRef)
-        }
-        if let knownLabel = accountStore.accounts.first(where: { $0.accountIdHex == accountIdHex })?.label,
-           !knownLabel.isEmpty {
-            refs.insert(knownLabel)
-        }
-        if !refs.isEmpty {
-            unlinkedNotificationAccountRefsById[accountIdHex] = refs
-        }
-        guard unlinkedNotificationAccountIds.insert(accountIdHex).inserted else { return nil }
+        let (inserted, refs) = recordUnlinkedNotificationSuppression(accountIdHex: accountIdHex, accountRef: accountRef)
+        guard inserted else { return nil }
         unlinkedNotificationSweepTasks[accountIdHex]?.cancel()
         let sweepTask = Task { @MainActor [weak self, notifications] in
             await notifications.removeNotifications(
@@ -2716,6 +2557,25 @@ final class AppState {
         }
         unlinkedNotificationSweepTasks[accountIdHex] = sweepTask
         return sweepTask
+    }
+
+    /// Keeps a profile's notifications from appearing until it is activated
+    /// again. Returns whether that is new, and the labels it is known by.
+    private func recordUnlinkedNotificationSuppression(
+        accountIdHex: String, accountRef: String?
+    ) -> (inserted: Bool, refs: Set<String>) {
+        var refs = unlinkedNotificationAccountRefsById[accountIdHex] ?? []
+        if let accountRef, !accountRef.isEmpty {
+            refs.insert(accountRef)
+        }
+        if let knownLabel = accountStore.accounts.first(where: { $0.accountIdHex == accountIdHex })?.label,
+           !knownLabel.isEmpty {
+            refs.insert(knownLabel)
+        }
+        if !refs.isEmpty {
+            unlinkedNotificationAccountRefsById[accountIdHex] = refs
+        }
+        return (unlinkedNotificationAccountIds.insert(accountIdHex).inserted, refs)
     }
 
     private func sweepUnlinkedNotifications(in accounts: [AccountSummaryFfi]) {
@@ -2752,71 +2612,18 @@ final class AppState {
         scheduleNewIdentityMaintenance(summary)
     }
 
-    @ObservationIgnored private var foregroundMutationFollowupTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var defaultNotificationFollowupIDs: [String: UUID] = [:]
-    @ObservationIgnored private var explicitNotificationMutationCounts: [String: Int] = [:]
-
     private func scheduleNewIdentityMaintenance(_ summary: AccountSummaryFfi) {
-        scheduleForegroundMutationFollowup { [weak self] _ in
-            guard let self else { return }
+        foregroundFollowups.start { [weak self] in
+            guard !Task.isCancelled, let self else { return }
             try? await self.refreshAccounts(refreshUnreadSummaries: false)
             guard !Task.isCancelled else { return }
             self.scheduleAccountUnreadSummaryRefresh()
         }
-        pendingNotificationDefaults.mark(summary.label)
-        scheduleDefaultNotificationsIfNeeded(for: summary.label)
+        notificationDefaults.start(for: summary.label, host: self)
     }
 
     func resumePendingNotificationDefaultsIfNeeded() {
-        guard !blocksAccountWork, !isSigningOut, phase == .ready else { return }
-        for accountRef in pendingNotificationDefaults.accountRefs.sorted() {
-            guard let account = accounts.first(where: { $0.label == accountRef }) else { continue }
-            if account.signedOut {
-                pendingNotificationDefaults.clear(accountRef)
-                continue
-            }
-            scheduleDefaultNotificationsIfNeeded(for: accountRef)
-        }
-    }
-
-    private func scheduleDefaultNotificationsIfNeeded(for accountRef: String) {
-        guard explicitNotificationMutationCounts[accountRef, default: 0] == 0,
-              defaultNotificationFollowupIDs[accountRef] == nil
-        else { return }
-        guard let id = scheduleForegroundMutationFollowup(operation: { [weak self] _ in
-            guard let self else { return }
-            let completed = await self.enableNotificationsByDefault(for: accountRef)
-            if completed {
-                self.pendingNotificationDefaults.clear(accountRef)
-            }
-            guard !Task.isCancelled else { return }
-            self.scheduleNativePushRegistrationIfEnabled()
-        }) else { return }
-        defaultNotificationFollowupIDs[accountRef] = id
-    }
-
-    private func cancelDefaultNotificationFollowup(for accountRef: String) async {
-        guard let id = defaultNotificationFollowupIDs[accountRef],
-              let task = foregroundMutationFollowupTasks[id]
-        else { return }
-        task.cancel()
-        await task.value
-    }
-
-    private func withDefaultNotificationSchedulingSuspended<T>(
-        for accountRef: String,
-        operation: () async throws -> T
-    ) async rethrows -> T {
-        explicitNotificationMutationCounts[accountRef, default: 0] += 1
-        defer {
-            let remaining = (explicitNotificationMutationCounts[accountRef] ?? 1) - 1
-            if remaining > 0 {
-                explicitNotificationMutationCounts[accountRef] = remaining
-            } else {
-                explicitNotificationMutationCounts.removeValue(forKey: accountRef)
-            }
-        }
-        return try await operation()
+        notificationDefaults.resume(host: self)
     }
 
     func prewarmGroupMemberKeyPackages(
@@ -2831,47 +2638,6 @@ final class AppState {
             accountRef: accountRef,
             memberRefs: memberRefs
         )
-    }
-
-    @discardableResult
-    private func scheduleForegroundMutationFollowup(
-        operation: @escaping @MainActor (MarmotClient) async -> Void
-    ) -> UUID? {
-        guard let lease = try? runtimeLifecycle.beginForegroundRuntimeMutation() else { return nil }
-        let id = UUID()
-        let task = Task { @MainActor [self] in
-            if !Task.isCancelled {
-                await operation(lease.client)
-            }
-            finishForegroundMutationFollowup(id: id, lease: lease)
-        }
-        foregroundMutationFollowupTasks[id] = task
-        return id
-    }
-
-    private func finishForegroundMutationFollowup(
-        id: UUID,
-        lease: ForegroundRuntimeMutationLease
-    ) {
-        foregroundMutationFollowupTasks.removeValue(forKey: id)
-        for (accountRef, followupID) in defaultNotificationFollowupIDs where followupID == id {
-            defaultNotificationFollowupIDs.removeValue(forKey: accountRef)
-        }
-        runtimeLifecycle.endForegroundRuntimeMutation(lease)
-    }
-
-    private func cancelForegroundMutationFollowups() -> [Task<Void, Never>] {
-        let tasks = Array(foregroundMutationFollowupTasks.values)
-        tasks.forEach { $0.cancel() }
-        return tasks
-    }
-
-    /// Account exit must not race a new identity's notification defaults: an
-    /// enable that lands while MDK deactivates the account re-registers push.
-    private func awaitCancelledForegroundMutationFollowups() async {
-        for task in cancelForegroundMutationFollowups() {
-            await task.value
-        }
     }
 
     @MainActor
@@ -2931,16 +2697,35 @@ extension AppState: NotificationCoordinatorHost {
     }
 }
 
-nonisolated enum GroupEventPresentationPolicy {
-    /// Device-local membership changes (MDK 0.13): this copy was terminated or
-    /// restored, or member-leave records were removed.
-    static func refreshesMembershipPresentation(_ kind: GroupEventKindFfi) -> Bool {
-        switch kind {
-        case .localGroupCopyTerminated, .localGroupCopyRestored, .groupMemberLeavesRemoved:
-            return true
-        default:
-            return false
+extension AppState: NotificationDefaultsHost {
+    var canResumeNotificationDefaults: Bool {
+        !blocksAccountWork && !isSigningOut && phase == .ready
+    }
+}
+
+extension AppState: RuntimeEventHost {
+    func contactsMayHaveChanged() {
+        attachmentPolicyBridge.refreshContactsIfChanged()
+    }
+
+    func rescheduleRetentionSweep() {
+        retentionSweeper.reschedule()
+    }
+
+    func updateAccountStores(for event: MarmotEventFfi) {
+        if case .historyNoticesChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await historyNotices.refresh(using: self) }
         }
+        if case .peerPqKeyAlertsChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await peerPqKeyAlerts.refresh(using: self) }
+        }
+        if case .relayHealthChanged(let accountID, _) = event, activeAccount?.accountIdHex == accountID {
+            Task { await relayHealth.handleRelayHealthChangedEvent(using: self) }
+        }
+        if case .deviceUnlinked(let accountID, let accountLabel) = event {
+            markAccountUnlinkedAndSweepNotifications(accountIdHex: accountID, accountRef: accountLabel)
+        }
+        deviceLinks.observe(event, using: self)
     }
 }
 

@@ -26,10 +26,13 @@ before every release tag.
 - [ ] Verify the app opens a direct conversation with Johnny containing real
       messages from both profiles, a reply from each profile, and reactions from
       both profiles. Switch profiles and confirm both sides can read the thread.
-- [ ] Interrupt once after Johnny is created and once after the conversation is
-      created. Reopen Developer Tools and Resume Demo Setup; it must reuse the
-      same profile, conversation, messages, replies, and reactions rather than
-      duplicating them.
+- [ ] Interrupt once after setup moves on from creating Johnny and once after the
+      conversation is created. Reopen Developer Tools and Resume Demo Setup; it
+      must reuse the same profile, conversation, messages, replies, and reactions
+      rather than duplicating them.
+- [ ] Interrupt while Johnny is still being created, then add a profile of your
+      own and resume. Setup may create another Johnny, but must not rename your
+      profile or send messages from it.
 - [ ] After completion, Open Demo Conversation returns to the original profile
       and opens the same thread. Clear Saved Demo Setup removes only the resume
       record; it must not delete either profile or published conversation data.
@@ -297,6 +300,14 @@ microphone on a Mac without one.
       the voice message sends at once. Slide left past the prompt: nothing is
       recorded or sent. Slide up to lock: the field keeps the timer, ✕
       discards, and the send arrow sends at once.
+- [ ] Lock a voice recording, then receive a call. Repeat by going to the Home
+      Screen instead, and by locking the phone. Each time, the recording up to
+      then waits in the composer: it plays, and can be sent or removed. The same
+      happens while still holding the voice icon, and nothing is sent when the
+      finger lifts. Leave a locked recording running for longer than the phone's
+      Auto-Lock: the screen stays on.
+- [ ] Hold the voice icon and open Control Center with the other hand: the
+      recording ends and waits in the composer, and nothing is sent.
 - [ ] While editing a sent message, releasing (or ✓ when locked) only adds the
       text to the field; Save stays a separate tap.
 - [ ] With the keyboard up, holding the field still moves the cursor (loupe);
@@ -932,6 +943,8 @@ Sonar sticker pack link ready.
 - [ ] Open a pack (from Discover or Add by Link): its stickers load, with the
       IP-address disclosure under them. Add installs it; back in the picker it
       is the first tab.
+- [ ] Open that pack again and tap Remove: it asks first. Cancel keeps the pack,
+      and Remove takes it out of the picker.
 - [ ] Paste the pack link under Add by Link → Open Link: the pack opens. A
       malformed link shows an error and opens nothing.
 - [ ] Tap a sticker in the picker: the sheet closes and the sticker appears

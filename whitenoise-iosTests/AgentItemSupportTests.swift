@@ -10,12 +10,12 @@ private struct AgentChat {
     let store: TimelineStore
     let agents: ConversationAgents
 
-    init(groupIdHex: String = hex("bb"), appState: AppState? = nil, calls: AgentRequestCalls = .live) {
+    init(groupIdHex: String = hex("bb"), memberCount: Int = 3, appState: AppState? = nil, calls: AgentRequestCalls = .live) {
         store = TimelineStore(appState: appState, groupIdHex: groupIdHex)
         agents = ConversationAgents(
             appState: appState,
             timelineStore: store,
-            chat: .init(groupIdHex: { groupIdHex }, memberCount: { 3 }, displayName: { $0 }),
+            chat: .init(groupIdHex: { groupIdHex }, memberCount: { memberCount }, displayName: { $0 }),
             calls: calls
         )
     }
@@ -838,6 +838,194 @@ struct AgentItemSupportTests {
         #expect(chat.agents.interactions.pendingRequest(forKey: secondKey)?.requestEventIdHex == hex("99"))
     }
 
+    private func question(_ messageIdHex: String, from agent: String) -> AgentItemProjection {
+        AgentItemProjection.parse(
+            messageIdHex: messageIdHex,
+            sender: agent,
+            item: makeAgentItem(
+                itemType: "question",
+                state: .waiting,
+                title: "Password?",
+                fieldsJson: #"{"type":"question","body":{"answer_via":"request","questions":[]}}"#
+            ),
+            firstEventMissing: false,
+            thread: nil,
+            plaintext: "",
+            tags: []
+        )
+    }
+
+    /// The app looks for a two-person chat when the answer is sent. MDK looks at
+    /// the accounts again as it encrypts, so someone who joins between the two
+    /// receives nothing.
+    @MainActor
+    @Test func onlyASecretAnswerIsLimitedToTheTwoPeopleInTheChat() async {
+        let chat = AgentAnswerChat()
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        await chat.answer(question(hex("13"), from: chat.agent), containsSecret: false)
+        #expect(chat.sent.map(\.onlyToMembers) == [[chat.me, chat.agent], nil])
+    }
+
+    /// MDK checks the accounts after it has accepted the answer, so the refusal
+    /// can be there at once or later. No event is certain to announce it.
+    @MainActor
+    @Test(arguments: [
+        .success(.refusedNewMembers),
+        .success(.queued(messageIdHex: hex("99"))),
+        .failure(ForegroundRuntimeMutationError.runtimeUnavailable),
+        .failure(MarmotKitError.RuntimeStopping),
+        .failure(MarmotKitError.StorageClosed(details: "suspended")),
+    ] as [Result<LocalSendStatusFfi, any Error>])
+    func aRefusedSecretAnswerSaysWhyAndIsNotSentAgain(firstRead: Result<LocalSendStatusFfi, any Error>) async throws {
+        let chat = AgentAnswerChat(statusReads: [firstRead, .success(.refusedNewMembers)])
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        try await eventually { chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title }
+        #expect(chat.pending(question: hex("12"))?.sendFailed == true)
+        #expect(chat.sent.count == 1)
+    }
+
+    /// What MDK says of an answer it holds until the group settles.
+    private static let held = LocalSendStatusFfi.completed(summary: SendSummaryFfi(
+        published: 0, messageIds: [hex("99")], acceptDisposition: .acceptedPending, maintenanceDisposition: .ready))
+
+    /// MDK holds an answer while the group settles, and raises an event if it
+    /// then refuses it. That is lost if the app is suspended meanwhile.
+    @MainActor
+    @Test(arguments: [true, false])
+    func aRefusedHeldAnswerFailsItsCardAndSaysWhyOnce(eventArrives: Bool) async throws {
+        let chat = AgentAnswerChat(statusReads: [.success(Self.held), .success(.refusedNewMembers)])
+        let host = RuntimeEventHostDouble(account: chat.appState.accounts[0], toastState: chat.appState.toastState)
+        chat.beforeNextRead = {
+            guard eventArrives, chat.statusReads.count == 1 else { return }
+            chat.appState.runtimeEvents.handle(.groupEvent(
+                accountIdHex: chat.me, accountLabel: "acct-1", groupIdHex: hex("bb"),
+                event: .queuedIntentRefused(
+                    intentIdHex: hex("77"), intentKind: "app_message", reason: "app_message_new_members",
+                    artifact: nil, sizeClass: nil)), generation: 1, host: host)
+            #expect(chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title)
+            chat.appState.dismissToast()
+        }
+        defer { chat.beforeNextRead = {} }
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        try await eventually { chat.pending(question: hex("12"))?.sendFailed == true }
+        #expect(chat.appState.activeToast?.title == (eventArrives ? nil : GroupChangeNotice.secretAnswerNotSent.title))
+        #expect(chat.sent.count == 1)
+    }
+
+    @MainActor
+    @Test(arguments: [.queued(messageIdHex: hex("99")), held])
+    func aSecretAnswerRefusedAfterLeavingTheChatStillSaysSo(firstStatus: LocalSendStatusFfi) async throws {
+        let chat = AgentAnswerChat(statusReads: [.success(firstStatus), .success(.refusedNewMembers)])
+        let left = TestLatch()
+        chat.beforeNextRead = { try? await left.wait() }
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        weak var closed = chat.agents
+        chat.agents = nil
+        try await eventually { closed == nil }
+
+        left.signal()
+        try await eventually { chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title }
+    }
+
+    /// How long MDK held it while the chat was open doesn't count.
+    @MainActor
+    @Test func anAnswerHeldForLongIsStillFollowedOnceItsChatCloses() async {
+        var reads = 0
+        let calls = AgentRequestCalls(
+            sendCustomEvent: { _, _, _, _, token in LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99")) },
+            localSendStatus: { _, _, _, _ in
+                reads += 1
+                return reads < 110 ? Self.held : .refusedNewMembers
+            },
+            sleep: { _ in }
+        )
+        let outcome = await calls.finalStatus(
+            AppState.test(), accountRef: "acct-1", groupIdHex: hex("bb"), clientToken: "t", isPending: { reads < 100 })
+        #expect(outcome == .refusedNewMembers)
+    }
+
+    /// Asking MDK stops once it has decided, or can't say. Nothing says that an
+    /// answer it held has gone out, so that has to end by itself.
+    @MainActor
+    @Test func followingAnAnswerEndsWithoutADecisionWhenMDKCannotSay() async {
+        for (read, asksAgain) in [
+            (.success(nil), false), (.failure(MarmotKitError.UnknownAccount(accountRef: "acct-1")), false),
+            (.success(Self.held), true),
+        ] as [(Result<LocalSendStatusFfi?, any Error>, Bool)] {
+            var reads = 0
+            let calls = AgentRequestCalls(
+                sendCustomEvent: { _, _, _, _, token in LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99")) },
+                localSendStatus: { _, _, _, _ in
+                    reads += 1
+                    return try read.get()
+                },
+                sleep: { _ in }
+            )
+            let outcome = await calls.finalStatus(
+                AppState.test(), accountRef: "acct-1", groupIdHex: hex("bb"), clientToken: "t", isPending: { !asksAgain })
+            #expect(outcome == (try? read.get()))
+            #expect(asksAgain ? reads > 1 : reads == 1)
+        }
+    }
+
+    /// The limit is what keeps a secret from someone who just joined, so this
+    /// runs the app's own send and its wait for the outcome against MDK.
+    @MainActor
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func mdkRefusesAnAnswerLimitedToOthersThanTheMembers() async throws {
+        try await withTestClient { client in
+            try await client.startRuntime()
+            let relays = ["wss://relay.invalid.test"]
+            let me = try await client.marmot.createIdentityWithProfile(defaultRelays: relays, bootstrapRelays: relays).account
+            let group = try await client.createGroupWithOptionsDetailed(
+                accountRef: me.label, name: "Agent", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated()
+            let appState = AppState.test(client: client)
+            // The group holds only this account. Each answers another question,
+            // since MDK takes an identical event only once.
+            let cases: [(question: String, limit: [String]?, isRefused: Bool)] = [
+                (hex("12"), [hex("aa")], true), (hex("13"), [me.accountIdHex], false), (hex("14"), nil, false),
+            ]
+            for (question, limit, isRefused) in cases {
+                var payload = AgentRequestBuilder.questionAnswers(
+                    agentPubkeyHex: hex("aa"), targetEventIdHex: question, answers: [], containsSecret: true)
+                payload.onlyToMembers = limit
+                let calls = AgentRequestCalls.live
+                let sent = try await calls.sendCustomEvent(
+                    appState, me.label, group.groupIdHex, payload, UUID().uuidString)
+                let outcome = await calls.finalStatus(
+                    appState, accountRef: me.label, groupIdHex: group.groupIdHex, clientToken: sent.clientToken,
+                    isPending: { isRefused })
+                let wasSent = if case .completed(let summary) = outcome { summary.acceptDisposition != .acceptedPending } else { false }
+                #expect(outcome == .refusedNewMembers ? isRefused : wasSent && !isRefused,
+                        "limited to \(limit?.count ?? 0) accounts")
+            }
+        }
+    }
+
+    /// A send can fail with its outcome unclear. MDK is asked what became of it
+    /// right away, and again when the user retries. A rejected answer goes out
+    /// again, but not one refused for a new member.
+    @MainActor
+    @Test(arguments: [true, false])
+    func anUnclearSecretAnswerIsNotResentOnceRefused(refusedAtOnce: Bool) async {
+        let chat = AgentAnswerChat(statusReads: refusedAtOnce ? [.success(.refusedNewMembers)] : [])
+        chat.sendError = CancellationError()
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        if !refusedAtOnce {
+            #expect(chat.pending(question: hex("12"))?.statusUnknown == true)
+            chat.sendError = nil
+            chat.statusReads = [.success(.refusedNewMembers)]
+            await chat.agents?.recheckRequestStatus(
+                forKey: AgentInteractionStore.itemKey(targetEventIdHex: hex("12")))
+        }
+        #expect(chat.pending(question: hex("12"))?.sendFailed == true)
+        #expect(chat.pending(question: hex("12"))?.statusUnknown == false)
+        #expect(chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title)
+        #expect(chat.sent.count == 1)
+    }
+
     @MainActor
     @Test func deletingStructuredAgentItemsMasksProjectionsAndExcludesWaitingSummaries() throws {
         let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent Chat", id: hex("bb")))
@@ -1044,7 +1232,7 @@ struct AgentItemSupportTests {
         try await withTestClient { client in
             let appState = AppState.test(
                 client: client,
-                notifications: AppNotifications(
+                notifications: AppNotifications.test(
                     deliveredNotificationDescriptorsProvider: { [] },
                     pendingNotificationRequestsRemover: { _ in },
                     deliveredNotificationIdentifiersRemover: { _ in }
@@ -3486,5 +3674,53 @@ struct AgentItemSupportTests {
             requestEventIdHex: hex("99")
         )
         #expect(makeRow() != makeRow(pendingSubagentRequests: [childApprovalId: pending]))
+    }
+}
+
+/// A chat with just the user and an agent, and a stand-in for MDK's sends.
+@MainActor
+private final class AgentAnswerChat {
+    let me = hex("22")
+    let agent = hex("aa")
+    let appState = AppState.test()
+    /// What MDK says about the send, one read after another. Unknown after that.
+    var statusReads: [Result<LocalSendStatusFfi, any Error>]
+    var beforeNextRead: () async -> Void = {}
+    var sendError: Error?
+    private(set) var sent: [AgentRequestPayload] = []
+    var agents: ConversationAgents?
+
+    init(statusReads: [Result<LocalSendStatusFfi, any Error>] = []) {
+        self.statusReads = statusReads
+        appState.accountStore.accounts = [
+            AccountSummaryFfi(label: "acct-1", accountIdHex: me, localSigning: true, signedOut: false, running: true)
+        ]
+        appState.activeAccountRef = "acct-1"
+        agents = AgentChat(
+            memberCount: 2,
+            appState: appState,
+            calls: AgentRequestCalls(
+                sendCustomEvent: { [weak self] _, _, _, payload, token in
+                    self?.sent.append(payload)
+                    if let error = self?.sendError { throw error }
+                    return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99"))
+                },
+                localSendStatus: { [weak self] _, _, _, _ in
+                    await self?.beforeNextRead()
+                    guard let self, !self.statusReads.isEmpty else { return nil }
+                    return try self.statusReads.removeFirst().get()
+                },
+                sleep: { _ in }
+            )
+        ).agents
+    }
+
+    func answer(_ question: AgentItemProjection, containsSecret: Bool) async {
+        let reply = AgentQuestionReplyPayload(question: "q1", options: [], text: "typed answer")
+        await agents?.sendQuestionAnswers([reply], for: question, containsSecret: containsSecret, summary: "")
+    }
+
+    func pending(question id: String) -> AgentInteractionStore.PendingRequest? {
+        agents?.interactions.pendingRequest(forItemEventId: id)
     }
 }

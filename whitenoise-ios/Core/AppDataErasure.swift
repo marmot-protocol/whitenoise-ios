@@ -59,7 +59,7 @@ nonisolated enum AppDataErasure {
         }
     }
 
-    private static func isNotFoundError(_ error: NSError) -> Bool {
+    static func isNotFoundError(_ error: NSError) -> Bool {
         (error.domain == NSCocoaErrorDomain
             && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError))
             || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT))

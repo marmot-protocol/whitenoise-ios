@@ -61,7 +61,7 @@ struct AppStateGateTests {
             let heldRead = Mutex<(entered: TestLatch, release: TestLatch)?>(nil)
             let appState = AppState.test(
                 client: client,
-                notifications: AppNotifications(
+                notifications: AppNotifications.test(
                     requestAuthorizationHandler: { false },
                     authorizationStatusProvider: { .denied },
                     remoteNotificationRegistrar: {},
@@ -117,7 +117,7 @@ struct AppStateGateTests {
             let mentionReadCount = Mutex(0)
             let appState = AppState.test(
                 client: client,
-                notifications: AppNotifications(
+                notifications: AppNotifications.test(
                     requestAuthorizationHandler: { false },
                     authorizationStatusProvider: { .denied },
                     remoteNotificationRegistrar: {},
