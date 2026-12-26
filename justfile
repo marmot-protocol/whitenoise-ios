@@ -82,6 +82,11 @@ test-rerun +TARGETS:
 test:
     @./scripts/test.sh
 
+# Run the full unit test suite sharded across multiple local simulators.
+# Override shard count with WN_TEST_SHARDS=N (default 4) or --shards N.
+test-parallel *args:
+    @python3 scripts/test-sharded.py {{args}}
+
 # Remove local build output: build/ and this project's DerivedData
 clean:
     @rm -rf build
