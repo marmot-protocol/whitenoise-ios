@@ -98,6 +98,15 @@ nonisolated struct CustomEmojiSendable: Identifiable, Equatable {
     var id: String { shortcode.name }
     var token: String { shortcode.token }
 
+    var installedEmojiSetSource: EmojiSetImageStore.Source? {
+        guard case .installed(let emoji) = artwork else { return nil }
+        return .installed(
+            coordinate: emoji.setCoordinate,
+            shortcode: emoji.shortcode,
+            sha256: emoji.sha256
+        )
+    }
+
     var plaintextSha256: String {
         switch artwork {
         case .chat(let reference, _): reference.plaintextSha256.lowercased()
