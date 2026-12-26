@@ -1088,7 +1088,10 @@ final class AppState {
         routesAway: Bool = true
     ) async -> [WipeFailureItem] {
         var localCleanupFailures: [WipeFailureItem] = []
-        if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
+        if let removedAccountIdHex {
+            toastState.discardQueued(forAccount: removedAccountIdHex)
+            deviceLinks.clearAccountAlertState(accountIdHex: removedAccountIdHex, notifications: notifications)
+        }
         pendingInviteAvatarReveals.clear(account: removedRef)
         avatarManualReveals.clear(account: removedRef)
         if let removedAccountIdHex {
@@ -1227,6 +1230,7 @@ final class AppState {
             ChatMuteStore.clearAll(accountIdHex: accountIdHex, defaults: sharedDefaults)
             profileStore.clearContactNicknames(ownerAccountIdHex: accountIdHex)
             PostLinkChatsNoticeDismissal.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
+            DeviceSecurityAlertLedger.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
             MediaAutoDownloadStore.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
             // The mark also withdraws a notification that is just being
             // scheduled. Adding the profile again lifts it and cancels a sweep
@@ -1470,6 +1474,7 @@ final class AppState {
             pendingWipeReport = nil
             navigation.clearPendingProfile()
             navigation.clearPendingChat()
+            navigation.clearPendingDevicesRoute()
             accountUnreadStore.pruneToCurrentAccounts([])
             scheduleApplicationBadgeSynchronization()
             developerMode = false

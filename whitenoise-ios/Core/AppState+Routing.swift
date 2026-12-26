@@ -56,6 +56,37 @@ extension AppState {
     }
 
     @MainActor
+    func presentDevices(route: LocalDevicesNotificationRoute) {
+        guard !blocksAccountWork else { return }
+        guard let account = accounts.first(where: {
+            $0.accountIdHex == route.accountIdHex && !$0.signedOut && !$0.unlinked
+        }), !isAccountUnlinked(accountIdHex: account.accountIdHex, accountRef: account.label) else {
+            return
+        }
+        clearPendingChat()
+        deviceLinks.sheetDismissed()
+        if activeAccountRef != account.label {
+            activeAccountRef = account.label
+        }
+        navigation.presentDevices(accountIdHex: account.accountIdHex, accountRef: account.label)
+    }
+
+    @MainActor
+    func presentDevicesForActiveAccount() {
+        guard !blocksAccountWork,
+              let account = activeAccount,
+              !account.signedOut,
+              !account.unlinked else { return }
+        clearPendingChat()
+        navigation.presentDevices(accountIdHex: account.accountIdHex, accountRef: account.label)
+    }
+
+    @MainActor
+    func clearPendingDevicesRoute() {
+        navigation.clearPendingDevicesRoute()
+    }
+
+    @MainActor
     func clearPendingChat() {
         navigation.clearPendingChat()
     }

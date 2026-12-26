@@ -8,6 +8,28 @@ nonisolated struct LocalNotificationRoute: Equatable, Hashable {
     let messageIdHex: String?
 }
 
+nonisolated enum DeviceSecurityNotificationKind: String, Equatable, Hashable, Sendable {
+    case signIn = "sign_in"
+    case compromise = "compromise"
+}
+
+nonisolated struct LocalDevicesNotificationRoute: Equatable, Hashable, Sendable {
+    let accountIdHex: String
+    let accountRef: String
+    let kind: DeviceSecurityNotificationKind
+}
+
+nonisolated struct DeviceSecurityNotificationPresentation: Equatable, Sendable {
+    let identifier: String
+    let threadIdentifier: String
+    let title: String
+    let body: String
+    let categoryIdentifier: String
+    let quiet: Bool
+    let highPriority: Bool
+    let userInfo: [String: String]
+}
+
 nonisolated struct LocalNotificationPresentation: Equatable {
     let identifier: String
     let threadIdentifier: String
@@ -62,6 +84,8 @@ nonisolated enum LocalNotificationProjection {
     static let quietDisposition = "quiet"
     static let fallbackDisposition = "fallback"
     static let actionFailureDisposition = "action_failure"
+    static let deviceSecurityKindKey = "dm_device_security_kind"
+    static let deviceSecurityQuietKey = "dm_device_security_quiet"
 
     private static let maxPreviewLength = 240
 
@@ -209,6 +233,87 @@ nonisolated enum LocalNotificationProjection {
 
     static func isActionFailure(from userInfo: [AnyHashable: Any]) -> Bool {
         stringValue(userInfo[deliveryDispositionKey]) == actionFailureDisposition
+    }
+
+    static func deviceSecurityNotificationIdentifier(
+        accountIdHex: String,
+        kind: DeviceSecurityNotificationKind
+    ) -> String {
+        "device-security:\(kind.rawValue):\(accountIdHex)"
+    }
+
+    /// Builds a privacy-preserving local notification for an unknown sign-in
+    /// review or key-compromise warning. Never includes the account name,
+    /// public key, or untrusted self-reported client name.
+    static func makeDeviceSecurityPresentation(
+        accountIdHex: String,
+        accountRef: String,
+        kind: DeviceSecurityNotificationKind,
+        count: Int = 1,
+        previewMode: NotificationPreviewMode = .generic,
+        quiet: Bool = false
+    ) -> DeviceSecurityNotificationPresentation {
+        let boundedCount = max(count, 1)
+        let title: String
+        let body: String
+        let categoryIdentifier: String
+        switch kind {
+        case .signIn:
+            categoryIdentifier = NotificationActionCategory.deviceSecuritySignIn
+            if previewMode.revealsSenderIdentity {
+                title = boundedCount == 1
+                    ? L10n.string("New sign-in to review")
+                    : L10n.plural("%lld new sign-ins to review", Int64(boundedCount))
+                body = L10n.string("A device you haven’t linked signed in to your account. Open White Noise to check whether it’s yours.")
+            } else {
+                title = L10n.string("White Noise")
+                body = L10n.string("Sign-in to review")
+            }
+        case .compromise:
+            categoryIdentifier = NotificationActionCategory.deviceSecurityCompromise
+            if previewMode.revealsSenderIdentity {
+                title = L10n.string("Security check needed")
+                body = L10n.string("Open White Noise to see what happened and what to do.")
+            } else {
+                title = L10n.string("White Noise")
+                body = L10n.string("Security check needed")
+            }
+        }
+        var userInfo = [
+            accountIdHexKey: accountIdHex,
+            accountRefKey: accountRef,
+            deviceSecurityKindKey: kind.rawValue,
+        ]
+        if quiet {
+            userInfo[deviceSecurityQuietKey] = "1"
+        }
+        return DeviceSecurityNotificationPresentation(
+            identifier: deviceSecurityNotificationIdentifier(accountIdHex: accountIdHex, kind: kind),
+            threadIdentifier: "device-security:\(accountIdHex)",
+            title: title,
+            body: body,
+            categoryIdentifier: categoryIdentifier,
+            quiet: quiet,
+            highPriority: kind == .compromise && !quiet,
+            userInfo: userInfo
+        )
+    }
+
+    static func devicesRoute(from userInfo: [AnyHashable: Any]) -> LocalDevicesNotificationRoute? {
+        guard let rawKind = stringValue(userInfo[deviceSecurityKindKey]),
+              let kind = DeviceSecurityNotificationKind(rawValue: rawKind),
+              let accountIdHex = stringValue(userInfo[accountIdHexKey]), !accountIdHex.isEmpty,
+              let accountRef = stringValue(userInfo[accountRefKey]), !accountRef.isEmpty
+        else { return nil }
+        return LocalDevicesNotificationRoute(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef,
+            kind: kind
+        )
+    }
+
+    static func isQuietDeviceSecurityNotification(from userInfo: [AnyHashable: Any]) -> Bool {
+        stringValue(userInfo[deviceSecurityQuietKey]) == "1"
     }
 
     static func route(from userInfo: [AnyHashable: Any]) -> LocalNotificationRoute? {

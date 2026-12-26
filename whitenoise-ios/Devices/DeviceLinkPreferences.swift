@@ -39,3 +39,73 @@ nonisolated enum PostLinkChatsNoticeDismissal {
         defaults.set(stored.filter { !$0.hasPrefix("\(accountIdHex):") }, forKey: storageKey)
     }
 }
+
+/// Persists per-account delivery bookkeeping for unknown sign-in and
+/// key-compromise notifications/modals so foreground runtime restarts and
+/// relaunches never spam duplicate alerts for already-announced MDK items.
+/// Cleared on sign-out, unlink, wipe, and app-data erasure.
+nonisolated enum DeviceSecurityAlertLedger {
+    struct AccountRecord: Codable, Equatable, Sendable {
+        var announcedSignInSlots: Set<String> = []
+        var announcedWarningKeys: Set<String> = []
+        var presentedWarningKeys: Set<String> = []
+        var shownReviewCount: Int = 0
+    }
+
+    static let storageKey = "deviceLink.securityAlertLedger.v1"
+
+    static func record(
+        for accountIdHex: String,
+        defaults: UserDefaults = .standard
+    ) -> AccountRecord {
+        guard !accountIdHex.isEmpty else { return AccountRecord() }
+        return allRecords(defaults: defaults)[accountIdHex] ?? AccountRecord()
+    }
+
+    static func save(
+        _ record: AccountRecord,
+        for accountIdHex: String,
+        defaults: UserDefaults = .standard
+    ) {
+        guard !accountIdHex.isEmpty else { return }
+        var all = allRecords(defaults: defaults)
+        if record == AccountRecord() {
+            all.removeValue(forKey: accountIdHex)
+        } else {
+            all[accountIdHex] = record
+        }
+        persist(all, defaults: defaults)
+    }
+
+    static func clear(
+        accountIdHex: String,
+        defaults: UserDefaults = .standard
+    ) {
+        guard !accountIdHex.isEmpty else { return }
+        var all = allRecords(defaults: defaults)
+        guard all.removeValue(forKey: accountIdHex) != nil else { return }
+        persist(all, defaults: defaults)
+    }
+
+    static func clearAll(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: storageKey)
+    }
+
+    private static func allRecords(defaults: UserDefaults) -> [String: AccountRecord] {
+        guard let data = defaults.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode([String: AccountRecord].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    private static func persist(_ records: [String: AccountRecord], defaults: UserDefaults) {
+        if records.isEmpty {
+            defaults.removeObject(forKey: storageKey)
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(records) else { return }
+        defaults.set(data, forKey: storageKey)
+    }
+}

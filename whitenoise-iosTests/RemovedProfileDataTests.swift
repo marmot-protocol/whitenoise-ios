@@ -248,6 +248,16 @@ struct RemovedProfileDataTests {
             "Friend", ownerAccountIdHex: account.accountIdHex, contactAccountIdHex: hex("f6"), defaults: defaults)
         PostLinkChatsNoticeDismissal.dismiss(
             accountIdHex: account.accountIdHex, slotIdHex: hex("07"), defaults: defaults)
+        DeviceSecurityAlertLedger.save(
+            DeviceSecurityAlertLedger.AccountRecord(
+                announcedSignInSlots: [hex("08")],
+                announcedWarningKeys: ["warn-1"],
+                presentedWarningKeys: ["warn-1"],
+                shownReviewCount: 1
+            ),
+            for: account.accountIdHex,
+            defaults: defaults
+        )
         let lockdown = LockdownModeStore(defaults: defaults, detect: { true }, onChange: {})
         lockdown.setAvatarScope(.contacts)
         let media = MediaAutoDownloadStore(

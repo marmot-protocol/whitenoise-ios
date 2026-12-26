@@ -43,6 +43,9 @@ nonisolated struct DeviceLinkCalls {
     var answerSignIn: @MainActor (Marmot, String, String, SignInResponseFfi) async throws -> Void = {
         try await $0.answerSignIn(accountRef: $1, slotIdHex: $2, response: $3)
     }
+    var dismissCompromiseWarning: @MainActor (Marmot, String) async throws -> Void = {
+        try await $0.dismissCompromiseWarning(accountRef: $1)
+    }
     var rename: @MainActor (Marmot, String, String, String) async throws -> Void = {
         try await $0.renameLinkedDevice(accountRef: $1, slotIdHex: $2, label: $3)
     }

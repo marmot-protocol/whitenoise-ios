@@ -125,7 +125,17 @@ struct AppStateBootstrapTests {
         notifiedAccountIDs.withLock { $0 = [wipedAccount.accountIdHex, importedSnapshot.accountIdHex] }
         #expect(await appState.signOutAndWipeActiveAccount())
 
-        #expect(withdrawn.withLock { $0 } == [wipedAccount.accountIdHex])
+        #expect(Set(withdrawn.withLock { $0 }) == [
+            wipedAccount.accountIdHex,
+            LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: wipedAccount.accountIdHex,
+                kind: .signIn
+            ),
+            LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: wipedAccount.accountIdHex,
+                kind: .compromise
+            ),
+        ])
         // Drafts that were never moved into MDK may still be in this file.
         #expect(appState.pendingWipeReport?.stages.flatMap(\.failures).contains { $0.kind == .drafts } == true)
         // Profile B remains signed in, yet profile A's cached avatars are purged.

@@ -38,9 +38,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         label: "dev.ipf.whitenoise.ios.notification-center",
         qos: .userInitiated
     )
+    private enum PendingNotificationRoute {
+        case chat(LocalNotificationRoute)
+        case devices(LocalDevicesNotificationRoute)
+    }
+
     @ObservationIgnored private weak var appState: AppState?
     @ObservationIgnored private var foregroundBatches = ForegroundNotificationBatch()
-    @ObservationIgnored private var pendingRoutes: [LocalNotificationRoute] = []
+    @ObservationIgnored private var pendingRoutes: [PendingNotificationRoute] = []
     @ObservationIgnored private var pendingActionOperations: [NotificationActionOperation] = []
     @ObservationIgnored private var actionOperationTask: Task<Void, Never>?
     @ObservationIgnored private var queuedActionOperationsCount = 0
@@ -120,10 +125,34 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func registerNotificationCategories() {
         let centerReference = centerReference
-        let categories = Mutex<Set<UNNotificationCategory>>([Self.messageNotificationCategory()])
+        let categories = Mutex<Set<UNNotificationCategory>>([
+            Self.messageNotificationCategory(),
+            Self.deviceSecuritySignInCategory(),
+            Self.deviceSecurityCompromiseCategory(),
+        ])
         centerMutationQueue.async {
             categories.withLock { centerReference.value.setNotificationCategories($0) }
         }
+    }
+
+    static func deviceSecuritySignInCategory() -> UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: NotificationActionCategory.deviceSecuritySignIn,
+            actions: [],
+            intentIdentifiers: [],
+            hiddenPreviewsBodyPlaceholder: L10n.string("Sign-in to review"),
+            options: []
+        )
+    }
+
+    static func deviceSecurityCompromiseCategory() -> UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: NotificationActionCategory.deviceSecurityCompromise,
+            actions: [],
+            intentIdentifiers: [],
+            hiddenPreviewsBodyPlaceholder: L10n.string("Security check needed"),
+            options: []
+        )
     }
 
     static func messageNotificationCategory() -> UNNotificationCategory {
@@ -348,6 +377,127 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    func presentDeviceSecurityNotification(
+        accountIdHex: String,
+        accountRef: String,
+        kind: DeviceSecurityNotificationKind,
+        count: Int = 1,
+        alerting: Bool = true,
+        isCurrent: @MainActor () -> Bool = { true }
+    ) async -> Bool {
+        guard !accountIdHex.isEmpty, !accountRef.isEmpty, isCurrent() else { return false }
+        guard !(appState?.isAccountUnlinked(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef
+        ) ?? false) else { return false }
+
+        switch await authorizationStatus() {
+        case .authorized, .provisional, .ephemeral:
+            break
+        case .denied, .notDetermined:
+            return false
+        @unknown default:
+            return false
+        }
+        guard isCurrent() else { return false }
+
+        guard await localNotificationsEnabledForDeviceSecurity(accountRef: accountRef),
+              isCurrent() else { return false }
+        guard !(appState?.isAccountUnlinked(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef
+        ) ?? false) else { return false }
+
+        let previewMode = NotificationPreviewStore.mode()
+        let presentation = LocalNotificationProjection.makeDeviceSecurityPresentation(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef,
+            kind: kind,
+            count: count,
+            previewMode: previewMode,
+            quiet: !alerting
+        )
+        let content = UNMutableNotificationContent()
+        content.title = presentation.title
+        content.body = presentation.body
+        content.threadIdentifier = presentation.threadIdentifier
+        content.targetContentIdentifier = presentation.identifier
+        content.categoryIdentifier = presentation.categoryIdentifier
+        if presentation.quiet {
+            content.sound = nil
+            content.interruptionLevel = .passive
+            content.relevanceScore = 0.2
+        } else {
+            content.sound = .default
+            content.interruptionLevel = .active
+            content.relevanceScore = presentation.highPriority ? 1.0 : 0.8
+        }
+        var userInfo = content.userInfo
+        for (key, value) in presentation.userInfo {
+            userInfo[key] = value
+        }
+        content.userInfo = userInfo
+
+        let request = UNNotificationRequest(
+            identifier: presentation.identifier,
+            content: content,
+            trigger: nil
+        )
+        do {
+            try await addNotificationRequest(request)
+            let stillEnabled = await localNotificationsEnabledForDeviceSecurity(accountRef: accountRef)
+            if !stillEnabled || !isCurrent() || (appState?.isAccountUnlinked(
+                accountIdHex: accountIdHex,
+                accountRef: accountRef
+            ) ?? false) {
+                removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                await drainNotificationCenterMutations()
+                return false
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func localNotificationsEnabledForDeviceSecurity(accountRef: String) async -> Bool {
+        if let localNotificationsEnabledProvider {
+            return await localNotificationsEnabledProvider(accountRef)
+        }
+        return await appState?.client?
+            .localNotificationsEnabledForPresentation(accountRef: accountRef) ?? true
+    }
+
+    func withdrawDeviceSecurityNotification(
+        accountIdHex: String,
+        kind: DeviceSecurityNotificationKind
+    ) {
+        guard !accountIdHex.isEmpty else { return }
+        let identifier = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+            accountIdHex: accountIdHex,
+            kind: kind
+        )
+        removePendingNotificationRequests(withIdentifiers: [identifier])
+        removeDeliveredNotifications(withIdentifiers: [identifier])
+    }
+
+    func withdrawDeviceSecurityNotifications(accountIdHex: String) {
+        guard !accountIdHex.isEmpty else { return }
+        let identifiers = [
+            LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: accountIdHex,
+                kind: .signIn
+            ),
+            LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: accountIdHex,
+                kind: .compromise
+            ),
+        ]
+        removePendingNotificationRequests(withIdentifiers: identifiers)
+        removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
@@ -369,6 +519,22 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         if LocalNotificationProjection.isQuietOrFallback(from: userInfo) {
             return []
+        }
+        if let devicesRoute = LocalNotificationProjection.devicesRoute(from: userInfo) {
+            let localNotificationsEnabled = await localNotificationsEnabledForDeviceSecurity(
+                accountRef: devicesRoute.accountRef
+            )
+            if !localNotificationsEnabled
+                || (appState?.isAccountUnlinked(
+                    accountIdHex: devicesRoute.accountIdHex,
+                    accountRef: devicesRoute.accountRef
+                ) ?? false) {
+                return []
+            }
+            if LocalNotificationProjection.isQuietDeviceSecurityNotification(from: userInfo) {
+                return [.list]
+            }
+            return [.banner, .list, .sound]
         }
         if let route {
             let localNotificationsEnabled: Bool
@@ -432,8 +598,14 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
+        let userInfo = response.notification.request.content.userInfo
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let devicesRoute = LocalNotificationProjection.devicesRoute(from: userInfo) {
+            handle(devicesRoute: devicesRoute)
+            return
+        }
         guard let route = LocalNotificationProjection.route(
-            from: response.notification.request.content.userInfo
+            from: userInfo
         ) else { return }
         guard let operation = NotificationActionRouting.operation(
             actionIdentifier: response.actionIdentifier,
@@ -470,20 +642,40 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     private func handle(route: LocalNotificationRoute) {
         guard let appState, appState.phase == .ready else {
-            pendingRoutes = Self.appendingBounded(route, to: pendingRoutes, limit: Self.maxPendingRoutes)
+            pendingRoutes = Self.appendingBounded(.chat(route), to: pendingRoutes, limit: Self.maxPendingRoutes)
             return
         }
         appState.productActivation(.foregroundNotification)
         appState.presentNotification(route: route)
     }
 
-    private func flushPendingRoutes() {
-        guard let appState, appState.phase == .ready, !pendingRoutes.isEmpty else { return }
-        appState.productActivation(.foregroundNotification)
-        for route in pendingRoutes {
-            appState.presentNotification(route: route)
+    func handle(devicesRoute: LocalDevicesNotificationRoute) {
+        guard let appState, appState.phase == .ready else {
+            pendingRoutes = Self.appendingBounded(
+                .devices(devicesRoute),
+                to: pendingRoutes,
+                limit: Self.maxPendingRoutes
+            )
+            return
         }
+        appState.productActivation(.foregroundNotification)
+        appState.presentDevices(route: devicesRoute)
+    }
+
+    private func flushPendingRoutes() {
+        guard let appState, appState.phase == .ready else { return }
+        guard !pendingRoutes.isEmpty else { return }
+        appState.productActivation(.foregroundNotification)
+        let routes = pendingRoutes
         pendingRoutes.removeAll()
+        for route in routes {
+            switch route {
+            case .chat(let chatRoute):
+                appState.presentNotification(route: chatRoute)
+            case .devices(let devicesRoute):
+                appState.presentDevices(route: devicesRoute)
+            }
+        }
     }
 
     private func performOrBufferAction(_ operation: NotificationActionOperation) async {

@@ -301,6 +301,51 @@ struct ChatSplitSelectionTests {
         #expect(ChatSplitSelection.droppedFileURLs([file, link]) == [file])
         #expect(ChatSplitSelection.droppedFileURLs([link]).isEmpty)
     }
+
+    @Test func compactDevicesRouteUnwindsRelaysAndSiblingDestinationsBeforePresenting() {
+        #expect(!ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: false,
+            showSettings: false,
+            showRelays: false,
+            showMediaLibrary: false,
+            hasOpenChat: false
+        ))
+        #expect(ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: false,
+            showSettings: false,
+            showRelays: true,
+            showMediaLibrary: false,
+            hasOpenChat: false
+        ))
+        #expect(ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: false,
+            showSettings: true,
+            showRelays: false,
+            showMediaLibrary: false,
+            hasOpenChat: false
+        ))
+        #expect(ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: false,
+            showSettings: false,
+            showRelays: false,
+            showMediaLibrary: true,
+            hasOpenChat: false
+        ))
+        #expect(ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: false,
+            showSettings: false,
+            showRelays: false,
+            showMediaLibrary: false,
+            hasOpenChat: true
+        ))
+        #expect(ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: true,
+            showSettings: false,
+            showRelays: false,
+            showMediaLibrary: false,
+            hasOpenChat: false
+        ))
+    }
 }
 
 @MainActor

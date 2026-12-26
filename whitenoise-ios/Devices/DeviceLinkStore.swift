@@ -32,6 +32,20 @@ final class DeviceLinkStore {
         let accountIdHex: String
     }
 
+    struct CompromiseWarningModal: Identifiable, Equatable {
+        let accountIdHex: String
+        let runtimeGeneration: Int
+        let items: [CompromiseWarningItemFfi]
+        let itemKeys: [String]
+
+        var id: String { "\(accountIdHex):\(runtimeGeneration):\(itemKeys.joined(separator: "|"))" }
+    }
+
+    private struct SecurityNotificationKey: Hashable {
+        let accountIdHex: String
+        let kind: DeviceSecurityNotificationKind
+    }
+
     private struct Scope: Equatable {
         let accountRef: String
         let accountIdHex: String
@@ -108,9 +122,20 @@ final class DeviceLinkStore {
     private var scope: Scope?
     @ObservationIgnored private var tickets: [Part: UUID] = [:]
     private var postLinkNoticeDismissalRevision = 0
+    private var compromiseModalDismissalRevision = 0
     /// The latest read of each other profile's requests; an older read that
     /// finishes later is dropped.
     @ObservationIgnored private var otherProfileTickets: [String: UUID] = [:]
+    @ObservationIgnored private var otherProfileSignInTickets: [String: UUID] = [:]
+    @ObservationIgnored private var otherProfileCompromiseTickets: [String: UUID] = [:]
+    /// Monotonic revision per `(accountIdHex, kind)` bumped on every sync start,
+    /// account clear, runtime/scope clear, and app-data erasure so superseded
+    /// async notification operations can neither schedule stale alerts nor
+    /// rewrite `DeviceSecurityAlertLedger`.
+    @ObservationIgnored private var securityNotificationRevisions: [SecurityNotificationKey: UInt64] = [:]
+    /// Serializes security-notification delivery and ledger writes per
+    /// `(accountIdHex, kind)` so overlapping refreshes run in revision order.
+    @ObservationIgnored private var securityNotificationOperations: [SecurityNotificationKey: Task<Void, Never>] = [:]
     @ObservationIgnored private let calls: DeviceLinkCalls
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readDeviceLinkSnapshot: DeviceLinkSnapshotReader
@@ -132,6 +157,49 @@ final class DeviceLinkStore {
     var hasDeviceGroup: Bool { !devices.isEmpty }
     var otherDevices: [LinkedDeviceFfi] { devices.filter { !$0.isThisDevice } }
     var thisDevice: LinkedDeviceFfi? { devices.first { $0.isThisDevice } }
+    var reviewableSignIns: [UnrecognizedSignInFfi] { UnrecognizedSignInPresentation.reviewable(signIns) }
+    var signInAlertTier: SignInAlertTier {
+        isAvailable ? SignInAlertTier.classify(signIns: signIns, compromiseWarning: compromiseWarning) : .passive
+    }
+    /// Non-nil when the active account has at least one compromise warning
+    /// item not yet shown in the one-time guidance modal on this device.
+    var pendingCompromiseModal: CompromiseWarningModal? {
+        _ = compromiseModalDismissalRevision
+        guard isAvailable,
+              sheet == nil,
+              !compromiseWarning.isEmpty,
+              let scope else { return nil }
+        let presented = DeviceSecurityAlertLedger.record(for: scope.accountIdHex, defaults: defaults)
+            .presentedWarningKeys
+        let itemKeys = compromiseWarning.map(CompromiseWarningPresentation.itemKey).sorted()
+        let hasUnseen = itemKeys.contains { !presented.contains($0) }
+        guard hasUnseen else { return nil }
+        return CompromiseWarningModal(
+            accountIdHex: scope.accountIdHex,
+            runtimeGeneration: scope.runtimeGeneration,
+            items: compromiseWarning,
+            itemKeys: itemKeys
+        )
+    }
+
+    func pendingCompromiseModal(for appState: AppState) -> CompromiseWarningModal? {
+        guard !appState.blocksAccountWork,
+              !appState.isAccountExitInProgress,
+              let modal = pendingCompromiseModal,
+              modal.accountIdHex == appState.activeAccount?.accountIdHex,
+              modal.runtimeGeneration == appState.runtimeGeneration else {
+            return nil
+        }
+        return modal
+    }
+
+    func markCompromiseModalSeen(accountIdHex: String, itemKeys: [String]) {
+        guard !accountIdHex.isEmpty, !itemKeys.isEmpty else { return }
+        var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: defaults)
+        record.presentedWarningKeys.formUnion(itemKeys)
+        DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: defaults)
+        compromiseModalDismissalRevision &+= 1
+    }
     var newDeviceStep: NewDeviceLinkStep { NewDeviceLinkStep(snapshot?.newDevice) }
     var pendingPrompts: [DeviceLinkPromptFfi] {
         DeviceLinkPromptPolicy.pending(snapshot?.prompts ?? [])
@@ -196,6 +264,7 @@ final class DeviceLinkStore {
             newDeviceStep: newDeviceStep,
             newDeviceFlowVisible: sheet == .linkThisDevice,
             otherProfileRequest: otherProfileRequest(using: appState),
+            reviewableSignInCount: reviewableSignIns.count,
             chatSyncProgress: syncProgress,
             showsPostLinkChatsNotice: showsPostLinkNotice,
             postLinkClosedChats: newDeviceClosedChatsCount
@@ -340,6 +409,7 @@ final class DeviceLinkStore {
                 group.addTask { await self.refresh(part, using: appState) }
             }
             group.addTask { await self.refreshOtherProfiles(using: appState) }
+            group.addTask { await self.refreshOtherProfileSecurityAlerts(using: appState) }
         }
     }
 
@@ -385,9 +455,9 @@ final class DeviceLinkStore {
         case .keyPackageRefreshOverdueChanged(let id, _): (part, accountID) = (.keyPackage, id)
         case .chatHistoryImportsChanged(let id, _): (part, accountID) = (.historyImports, id)
         case .deviceUnlinked(let id, _):
+            clearAccountAlertState(accountIdHex: id, notifications: appState.notifications)
             remindedUnlinkedAccountIDs.insert(id)
             raiseUnlinkedNotice(id)
-            if id == scope?.accountIdHex { clear() }
             // The alert's Remove or Later routes away from it.
             Task { try? await appState.refreshAccounts() }
             return
@@ -395,8 +465,15 @@ final class DeviceLinkStore {
             return
         }
         guard appState.activeAccount?.accountIdHex == accountID else {
-            if part == .snapshot {
+            switch part {
+            case .snapshot:
                 Task { await self.refreshOtherProfiles(only: accountID, using: appState) }
+            case .signIns:
+                Task { await self.refreshOtherProfileSignIns(accountIdHex: accountID, using: appState) }
+            case .compromise:
+                Task { await self.refreshOtherProfileCompromise(accountIdHex: accountID, using: appState) }
+            default:
+                break
             }
             return
         }
@@ -466,10 +543,24 @@ final class DeviceLinkStore {
                 guard current() else { return }
                 if signIns != next { signIns = next }
                 if signInsLoadError != nil { signInsLoadError = nil }
+                await syncSignInNotifications(
+                    accountIdHex: scope.accountIdHex,
+                    accountRef: scope.accountRef,
+                    signIns: next,
+                    runtimeGeneration: scope.runtimeGeneration,
+                    using: appState
+                )
             case .compromise:
                 let next = try await calls.compromiseWarning(marmot, account)
                 guard current() else { return }
                 if compromiseWarning != next { compromiseWarning = next }
+                await syncCompromiseNotifications(
+                    accountIdHex: scope.accountIdHex,
+                    accountRef: scope.accountRef,
+                    compromiseWarning: next,
+                    runtimeGeneration: scope.runtimeGeneration,
+                    using: appState
+                )
             case .keyPackage:
                 let next = try await calls.keyPackageOverdue(marmot, account)
                 guard current() else { return }
@@ -551,7 +642,7 @@ final class DeviceLinkStore {
         updatePromptPresentation()
     }
 
-    func clear(keepingPresentation: Bool = false) {
+    func clear(keepingPresentation: Bool = false, invalidatingAllNotifications: Bool = true) {
         if !keepingPresentation {
             if sheet != nil { sheet = nil }
             pendingLinkStoppedAlert = false
@@ -577,13 +668,34 @@ final class DeviceLinkStore {
         if isAvailable { isAvailable = false }
         if scope != nil { scope = nil }
         tickets = [:]
-        otherProfileTickets = [:]
+        if invalidatingAllNotifications {
+            otherProfileTickets = [:]
+            otherProfileSignInTickets = [:]
+            otherProfileCompromiseTickets = [:]
+            invalidateAllSecurityNotifications()
+        }
+    }
+
+    func clearAccountAlertState(accountIdHex: String, notifications: AppNotifications) {
+        guard !accountIdHex.isEmpty else { return }
+        invalidateSecurityNotifications(for: accountIdHex)
+        DeviceSecurityAlertLedger.clear(accountIdHex: accountIdHex, defaults: defaults)
+        notifications.withdrawDeviceSecurityNotifications(accountIdHex: accountIdHex)
+        otherProfileSignInTickets.removeValue(forKey: accountIdHex)
+        otherProfileCompromiseTickets.removeValue(forKey: accountIdHex)
+        if accountIdHex == scope?.accountIdHex {
+            clear(invalidatingAllNotifications: false)
+        }
+        compromiseModalDismissalRevision &+= 1
     }
 
     /// Full reset for app-data erasure, clearing cross-profile prompts, unlinked
     /// reminders, and setup-launch offers in addition to active-account state.
     func resetForErasure() {
+        invalidateAllSecurityNotifications()
         repeatedRequestsByAccount = [:]
+        DeviceSecurityAlertLedger.clearAll(defaults: defaults)
+        compromiseModalDismissalRevision &+= 1
         clear()
         otherProfilePrompts = [:]
         dismissedOtherProfilePromptIDs = []
@@ -863,6 +975,13 @@ final class DeviceLinkStore {
         guard stillIn(scope, using: appState) else { return }
         signIns = next
         signInsLoadError = nil
+        await syncSignInNotifications(
+            accountIdHex: scope.accountIdHex,
+            accountRef: scope.accountRef,
+            signIns: next,
+            runtimeGeneration: scope.runtimeGeneration,
+            using: appState
+        )
     }
 
     func startFresh(using appState: AppState) async throws {
@@ -873,11 +992,296 @@ final class DeviceLinkStore {
         await refresh(.signIns, using: appState)
     }
 
-    func dismissCompromiseWarning(using appState: AppState) async throws {
-        try await mutate(using: appState) { marmot, account in
-            try await marmot.dismissCompromiseWarning(accountRef: account)
+    func dismissCompromiseWarning(
+        expectedAccountIdHex: String? = nil,
+        expectedRuntimeGeneration: Int? = nil,
+        itemKeys: [String]? = nil,
+        using appState: AppState
+    ) async throws {
+        let capturedScope = try actionScope(using: appState)
+        if let expectedAccountIdHex, capturedScope.accountIdHex != expectedAccountIdHex {
+            return
         }
+        if let expectedRuntimeGeneration, capturedScope.runtimeGeneration != expectedRuntimeGeneration {
+            return
+        }
+        let capturedItemKeys = itemKeys ?? compromiseWarning.map(CompromiseWarningPresentation.itemKey)
+        try await mutate(in: capturedScope, using: appState) { marmot, account in
+            try await self.calls.dismissCompromiseWarning(marmot, account)
+        }
+        if isEligibleForSecurityNotifications(
+            accountIdHex: capturedScope.accountIdHex,
+            accountRef: capturedScope.accountRef,
+            runtimeGeneration: capturedScope.runtimeGeneration,
+            using: appState
+        ) {
+            markCompromiseModalSeen(
+                accountIdHex: capturedScope.accountIdHex,
+                itemKeys: capturedItemKeys
+            )
+        }
+        guard stillIn(capturedScope, using: appState) else { return }
         await refresh(.compromise, using: appState)
+    }
+
+    // MARK: - Sign-in & Compromise Notifications
+
+    @discardableResult
+    private func bumpSecurityNotificationRevision(
+        accountIdHex: String,
+        kind: DeviceSecurityNotificationKind
+    ) -> UInt64 {
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: kind)
+        let next = (securityNotificationRevisions[key] ?? 0) &+ 1
+        securityNotificationRevisions[key] = next
+        return next
+    }
+
+    private func invalidateSecurityNotifications(for accountIdHex: String) {
+        for kind in [DeviceSecurityNotificationKind.signIn, .compromise] {
+            _ = bumpSecurityNotificationRevision(accountIdHex: accountIdHex, kind: kind)
+        }
+    }
+
+    private func invalidateAllSecurityNotifications() {
+        for key in securityNotificationRevisions.keys {
+            securityNotificationRevisions[key] = (securityNotificationRevisions[key] ?? 0) &+ 1
+        }
+    }
+
+    private func isEligibleForSecurityNotifications(
+        accountIdHex: String,
+        accountRef: String,
+        runtimeGeneration: Int,
+        using appState: AppState
+    ) -> Bool {
+        appState.canUseLiveRuntime
+            && !appState.isAccountExitInProgress
+            && appState.runtimeGeneration == runtimeGeneration
+            && !appState.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef)
+            && appState.accounts.contains {
+                $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked
+            }
+    }
+
+    private func enqueueSecurityNotificationOperation(
+        accountIdHex: String,
+        kind: DeviceSecurityNotificationKind,
+        _ work: @escaping @MainActor (UInt64) async -> Void
+    ) async {
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: kind)
+        let revision = bumpSecurityNotificationRevision(accountIdHex: accountIdHex, kind: kind)
+        let previous = securityNotificationOperations[key]
+        let operation = Task { @MainActor in
+            await previous?.value
+            guard self.securityNotificationRevisions[key] == revision else { return }
+            await work(revision)
+        }
+        securityNotificationOperations[key] = operation
+        await operation.value
+        if securityNotificationRevisions[key] == revision {
+            securityNotificationOperations.removeValue(forKey: key)
+        }
+    }
+
+    private func refreshOtherProfileSecurityAlerts(using appState: AppState) async {
+        guard isAvailable else { return }
+        let activeId = scope?.accountIdHex
+        let others = appState.accounts.filter {
+            !$0.signedOut && !$0.unlinked && $0.accountIdHex != activeId
+        }
+        for account in others {
+            await refreshOtherProfileSignIns(accountIdHex: account.accountIdHex, using: appState)
+            await refreshOtherProfileCompromise(accountIdHex: account.accountIdHex, using: appState)
+        }
+    }
+
+    private func refreshOtherProfileSignIns(accountIdHex: String, using appState: AppState) async {
+        guard isAvailable,
+              let scope = self.scope,
+              let client = try? appState.currentMarmotClient(),
+              let account = appState.accounts.first(where: {
+                  $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked
+              }),
+              account.accountIdHex != scope.accountIdHex else { return }
+        let ticket = UUID()
+        otherProfileSignInTickets[accountIdHex] = ticket
+        guard let next = try? await calls.signIns(client.marmot, account.label) else { return }
+        guard self.scope == scope,
+              matches(appState),
+              otherProfileSignInTickets[accountIdHex] == ticket else { return }
+        await syncSignInNotifications(
+            accountIdHex: account.accountIdHex,
+            accountRef: account.label,
+            signIns: next,
+            runtimeGeneration: scope.runtimeGeneration,
+            using: appState
+        )
+    }
+
+    private func refreshOtherProfileCompromise(accountIdHex: String, using appState: AppState) async {
+        guard isAvailable,
+              let scope = self.scope,
+              let client = try? appState.currentMarmotClient(),
+              let account = appState.accounts.first(where: {
+                  $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked
+              }),
+              account.accountIdHex != scope.accountIdHex else { return }
+        let ticket = UUID()
+        otherProfileCompromiseTickets[accountIdHex] = ticket
+        guard let next = try? await calls.compromiseWarning(client.marmot, account.label) else { return }
+        guard self.scope == scope,
+              matches(appState),
+              otherProfileCompromiseTickets[accountIdHex] == ticket else { return }
+        await syncCompromiseNotifications(
+            accountIdHex: account.accountIdHex,
+            accountRef: account.label,
+            compromiseWarning: next,
+            runtimeGeneration: scope.runtimeGeneration,
+            using: appState
+        )
+    }
+
+    private func syncSignInNotifications(
+        accountIdHex: String,
+        accountRef: String,
+        signIns: [UnrecognizedSignInFfi],
+        runtimeGeneration: Int,
+        using appState: AppState
+    ) async {
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: .signIn)
+        await enqueueSecurityNotificationOperation(accountIdHex: accountIdHex, kind: .signIn) { revision in
+            @MainActor func isCurrent() -> Bool {
+                self.securityNotificationRevisions[key] == revision
+                    && self.isEligibleForSecurityNotifications(
+                        accountIdHex: accountIdHex,
+                        accountRef: accountRef,
+                        runtimeGeneration: runtimeGeneration,
+                        using: appState
+                    )
+            }
+            guard isCurrent() else { return }
+
+            var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            let plan = SignInAlertNotificationPlanner.plan(
+                signIns: signIns,
+                compromiseWarning: [],
+                announcedSignIns: record.announcedSignInSlots,
+                announcedWarnings: [],
+                shownReviewCount: record.shownReviewCount
+            )
+            let allCurrentSlots = Set(signIns.map(\.slotIdHex))
+            if plan.withdrawReview {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .signIn
+                )
+                record.shownReviewCount = 0
+                record.announcedSignInSlots.formIntersection(allCurrentSlots)
+                DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                return
+            }
+            guard let count = plan.reviewCount else {
+                let pruned = record.announcedSignInSlots.intersection(allCurrentSlots)
+                if pruned != record.announcedSignInSlots {
+                    record.announcedSignInSlots = pruned
+                    DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                }
+                return
+            }
+            let posted = await appState.notifications.presentDeviceSecurityNotification(
+                accountIdHex: accountIdHex,
+                accountRef: accountRef,
+                kind: .signIn,
+                count: count,
+                alerting: plan.reviewAlerts,
+                isCurrent: isCurrent
+            )
+            guard posted else { return }
+            guard isCurrent() else {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .signIn
+                )
+                return
+            }
+            var latest = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            latest.announcedSignInSlots.formUnion(plan.activeReviewSlots)
+            latest.announcedSignInSlots.formIntersection(allCurrentSlots)
+            latest.shownReviewCount = count
+            DeviceSecurityAlertLedger.save(latest, for: accountIdHex, defaults: self.defaults)
+        }
+    }
+
+    private func syncCompromiseNotifications(
+        accountIdHex: String,
+        accountRef: String,
+        compromiseWarning: [CompromiseWarningItemFfi],
+        runtimeGeneration: Int,
+        using appState: AppState
+    ) async {
+        let key = SecurityNotificationKey(accountIdHex: accountIdHex, kind: .compromise)
+        await enqueueSecurityNotificationOperation(accountIdHex: accountIdHex, kind: .compromise) { revision in
+            @MainActor func isCurrent() -> Bool {
+                self.securityNotificationRevisions[key] == revision
+                    && self.isEligibleForSecurityNotifications(
+                        accountIdHex: accountIdHex,
+                        accountRef: accountRef,
+                        runtimeGeneration: runtimeGeneration,
+                        using: appState
+                    )
+            }
+            guard isCurrent() else { return }
+
+            var record = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            let plan = SignInAlertNotificationPlanner.plan(
+                signIns: [],
+                compromiseWarning: compromiseWarning,
+                announcedSignIns: [],
+                announcedWarnings: record.announcedWarningKeys,
+                shownReviewCount: 0
+            )
+            if plan.withdrawCompromise {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .compromise
+                )
+                record.announcedWarningKeys = []
+                record.presentedWarningKeys = []
+                DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                return
+            }
+            guard plan.postCompromise else {
+                let prunedAnnounced = record.announcedWarningKeys.intersection(plan.activeWarningKeys)
+                let prunedPresented = record.presentedWarningKeys.intersection(plan.activeWarningKeys)
+                if prunedAnnounced != record.announcedWarningKeys
+                    || prunedPresented != record.presentedWarningKeys {
+                    record.announcedWarningKeys = prunedAnnounced
+                    record.presentedWarningKeys = prunedPresented
+                    DeviceSecurityAlertLedger.save(record, for: accountIdHex, defaults: self.defaults)
+                }
+                return
+            }
+            let posted = await appState.notifications.presentDeviceSecurityNotification(
+                accountIdHex: accountIdHex,
+                accountRef: accountRef,
+                kind: .compromise,
+                count: compromiseWarning.count,
+                alerting: true,
+                isCurrent: isCurrent
+            )
+            guard posted else { return }
+            guard isCurrent() else {
+                appState.notifications.withdrawDeviceSecurityNotification(
+                    accountIdHex: accountIdHex,
+                    kind: .compromise
+                )
+                return
+            }
+            var latest = DeviceSecurityAlertLedger.record(for: accountIdHex, defaults: self.defaults)
+            latest.announcedWarningKeys = plan.activeWarningKeys
+            DeviceSecurityAlertLedger.save(latest, for: accountIdHex, defaults: self.defaults)
+        }
     }
 
     /// Ends one "still in your old device list" hint. It neither links nor
