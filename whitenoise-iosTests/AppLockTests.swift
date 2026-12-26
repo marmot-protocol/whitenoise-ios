@@ -5,14 +5,10 @@ import Testing
 @MainActor
 struct AppLockTests {
     final class Clock {
-        var now: Date
+        private(set) var now = ContinuousClock.now
 
-        init(_ now: Date = Date(timeIntervalSince1970: 1_000_000)) {
-            self.now = now
-        }
-
-        func advance(_ seconds: TimeInterval) {
-            now = now.addingTimeInterval(seconds)
+        func advance(_ seconds: Int) {
+            now += .seconds(seconds)
         }
     }
 
