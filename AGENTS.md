@@ -371,8 +371,8 @@ devices, sign-ins and compromise warning, re-reading on MDK's
 `CompromiseWarningChanged`/`KeyPackageRefreshOverdueChanged` events, and routes
 user choices back; MDK owns every decision. Each action captures its account and
 runtime once and runs every MDK call (and any sheet it opens) against them, never
-the profile active by the time a later step runs. Word `device group refused: <reason>`
-refusals through `DeviceGroupRefusal`. Only the new device can start a link, and
+the profile active by the time a later step runs. Word `MarmotKitError.Refused`
+codes through `DeviceGroupRefusal`. Only the new device can start a link, and
 either device may look new to the other, so the Devices screen offers both sides:
 Add a New Device (steps for the new device, waiting for its request) and Link to
 Another Device; sign-in rows open Add a New Device. "Signed in on another
@@ -708,6 +708,11 @@ chat's draft when the account's drafts load next, unless the chat has one.
   `no_test_sleep` rule enforces this; a deliberate sleep that is not a wait
   needs `// swiftlint:disable:next no_test_sleep` with the reason above it.
   Host views through `withHostedWindow`.
+- Use `.timeLimit` only to end a hang, and give it five minutes. In a complete
+  run it also counts the time a test waits for a free thread or the main
+  actor, which on CI can be more than two minutes, and a default wait of 120
+  seconds should still be able to fail first. When one limit is exceeded,
+  Xcode ends the test process with all tests still in it.
 - Don't add test-only hooks to app code: no `…ForTesting` members, and no
   `#if DEBUG` blocks that exist only so tests can pause, replace or inspect
   something. Take the dependency as an init parameter with the production

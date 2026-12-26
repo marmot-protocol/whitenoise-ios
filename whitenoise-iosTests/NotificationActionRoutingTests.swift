@@ -631,6 +631,153 @@ struct NotificationActionRoutingTests {
 
         await coldAppState.startRuntimeSuspension().value
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func reactRechecksPreviewPolicyBeforePublishingEndToEnd() async throws {
+        try await withTestClient { client in
+            var scheduledFailures: [UNNotificationRequest] = []
+            let notifications = AppNotifications.test(
+                notificationRequestScheduler: { scheduledFailures.append($0) }
+            )
+            let defaultsSuite = "NotificationReactRecheckTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+            defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountDefaults: defaults,
+                erasureDefaults: defaults,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            let watchdog = MarmotFixtureWatchdog.start("Notification reaction recheck did not complete", breaking: client)
+            defer { watchdog.cancel() }
+
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            appState.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Recheck Test",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let sent = try await client.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Hello preview recheck"
+            )
+            let targetMessageId = try #require(sent.messageIds.first)
+            let messageRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                notificationKey: "notif-recheck-1",
+                messageIdHex: targetMessageId
+            )
+
+            // Preview privacy tightened to `.generic` during async reads stops publication
+            // and posts the existing privacy recovery notice once.
+            var previewChecks = 0
+            await appState.performNotificationAction(
+                .react(messageRoute, accountIdHex: account.accountIdHex, messageIdHex: targetMessageId, emoji: "🔥"),
+                notificationPreviewMode: {
+                    previewChecks += 1
+                    return previewChecks == 1 ? .senderAndMessage : .generic
+                }
+            )
+            #expect(previewChecks == 2)
+            #expect(try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            ).isEmpty)
+            #expect(scheduledFailures.count == 1)
+            #expect(scheduledFailures.first?.content.title == L10n.string("Couldn't react"))
+            #expect(scheduledFailures.first?.content.body == L10n.string("Open the chat to react."))
+        }
+    }
+
+    @Test func reactRechecksExpirationAndCancellationImmediatelyBeforePublishing() async throws {
+        var expiringTarget = timelineRecord(messageIdHex: "msg-expiring", sender: "peer-1", timelineAt: 100)
+        expiringTarget.retentionExpiresAt = 500
+        let accountIdHex = "1111111111111111111111111111111111111111111111111111111111111111"
+
+        // 1. Target expiring during `loadReactions` is rejected with a fresh clock before publishing.
+        var clockReads = 0
+        var publishedCount = 0
+        await #expect(throws: NotificationActionError.targetUnavailable) {
+            _ = try await AppState.executeNotificationReaction(
+                accountIdHex: accountIdHex,
+                emoji: "🔥",
+                blockedSenders: [],
+                notificationPreviewMode: { .senderAndMessage },
+                wallClockSeconds: {
+                    clockReads += 1
+                    return clockReads == 1 ? 499 : 500
+                },
+                loadTarget: { expiringTarget },
+                loadReactions: { [] },
+                publishReaction: { publishedCount += 1 }
+            )
+        }
+        #expect(clockReads == 2)
+        #expect(publishedCount == 0)
+
+        // 2. Preview policy tightened during `loadReactions` returns `.previewBlocked` without publishing.
+        var previewOutcomePublished = 0
+        let blockedOutcome = try await AppState.executeNotificationReaction(
+            accountIdHex: accountIdHex,
+            emoji: "🔥",
+            blockedSenders: [],
+            notificationPreviewMode: { .senderOnly },
+            wallClockSeconds: { 499 },
+            loadTarget: { expiringTarget },
+            loadReactions: { [] },
+            publishReaction: { previewOutcomePublished += 1 }
+        )
+        #expect(blockedOutcome == .previewBlocked)
+        #expect(previewOutcomePublished == 0)
+
+        // 3. Cancellation arriving during `loadReactions` aborts before publishing.
+        var cancelledPublishCount = 0
+        let cancelledPublishTask = Task { @MainActor in
+            try await AppState.executeNotificationReaction(
+                accountIdHex: accountIdHex,
+                emoji: "🔥",
+                blockedSenders: [],
+                notificationPreviewMode: { .senderAndMessage },
+                wallClockSeconds: { 499 },
+                loadTarget: { expiringTarget },
+                loadReactions: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return []
+                },
+                publishReaction: { cancelledPublishCount += 1 }
+            )
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelledPublishTask.value
+        }
+        #expect(cancelledPublishCount == 0)
+
+        // 4. Cancellation arriving during page retrieval in `findTimelineMessage` throws before returning a match.
+        let page = TimelinePageFfi(messages: [expiringTarget], hasMoreBefore: false, hasMoreAfter: false)
+        let cancelledLookupTask = Task {
+            try MarmotClient.findTimelineMessage(messageIdHex: "msg-expiring") { _, _, _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return page
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelledLookupTask.value
+        }
+    }
 }
 
 @MainActor

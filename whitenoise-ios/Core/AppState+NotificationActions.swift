@@ -146,6 +146,9 @@ extension AppState {
         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode = {
             NotificationPreviewStore.mode()
+        },
+        wallClockSeconds: @escaping @MainActor () -> UInt64 = {
+            UInt64(max(0, Date().timeIntervalSince1970))
         }
     ) async {
         let reply = reply ?? keepReply(of: operation)
@@ -154,7 +157,8 @@ extension AppState {
             reply: reply,
             backgroundBatchCutoff: backgroundBatchCutoff,
             now: now,
-            notificationPreviewMode: notificationPreviewMode
+            notificationPreviewMode: notificationPreviewMode,
+            wallClockSeconds: wallClockSeconds
         )
         if let reply { await conversationDraftStore.endReply(reply) }
     }
@@ -178,7 +182,8 @@ extension AppState {
         reply: NotificationReply?,
         backgroundBatchCutoff: ContinuousClock.Instant?,
         now: @escaping @MainActor () -> ContinuousClock.Instant,
-        notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode
+        notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode,
+        wallClockSeconds: @escaping @MainActor () -> UInt64
     ) async {
         guard !blocksAccountWork else { return }
         switch operation {
@@ -311,34 +316,45 @@ extension AppState {
                 }
                 let blockedUsers = try await client.getBlockedUsers(accountRef: route.accountRef)
                 let blockedSenders = Set(blockedUsers.map { $0.publicKey.lowercased() })
-                let nowSeconds = UInt64(max(0, Date().timeIntervalSince1970))
-                guard let target = try await client.findTimelineMessage(
-                    accountRef: route.accountRef,
-                    groupIdHex: route.groupIdHex,
-                    messageIdHex: messageIdHex
-                ), NotificationReactionEligibility.isMessageEligible(
-                    target,
-                    nowSeconds: nowSeconds,
-                    blockedSenders: blockedSenders
-                ) else {
-                    throw NotificationActionError.targetUnavailable
-                }
-                let existingReactions = try await client.messageReactions(
-                    accountRef: route.accountRef,
-                    groupIdHex: route.groupIdHex,
-                    messageIdHex: messageIdHex
-                )
-                if !NotificationReactionEligibility.alreadyReacted(
-                    existingReactions,
+                let outcome = try await Self.executeNotificationReaction(
                     accountIdHex: account.accountIdHex,
-                    emoji: safeEmoji
-                ) {
-                    _ = try await client.reactToMessage(
-                        accountRef: route.accountRef,
-                        groupIdHex: route.groupIdHex,
-                        targetMessageId: messageIdHex,
-                        emoji: safeEmoji
-                    )
+                    emoji: safeEmoji,
+                    blockedSenders: blockedSenders,
+                    notificationPreviewMode: notificationPreviewMode,
+                    wallClockSeconds: wallClockSeconds,
+                    loadTarget: {
+                        try await client.findTimelineMessage(
+                            accountRef: route.accountRef,
+                            groupIdHex: route.groupIdHex,
+                            messageIdHex: messageIdHex
+                        )
+                    },
+                    loadReactions: {
+                        try await client.messageReactions(
+                            accountRef: route.accountRef,
+                            groupIdHex: route.groupIdHex,
+                            messageIdHex: messageIdHex
+                        )
+                    },
+                    publishReaction: {
+                        _ = try await client.reactToMessage(
+                            accountRef: route.accountRef,
+                            groupIdHex: route.groupIdHex,
+                            targetMessageId: messageIdHex,
+                            emoji: safeEmoji
+                        )
+                    }
+                )
+                if outcome == .previewBlocked {
+                    if !self.blocksAccountWork {
+                        await notifications.presentNotificationActionFailure(
+                            title: L10n.string("Couldn't react"),
+                            body: L10n.string("Open the chat to react."),
+                            route: route
+                        )
+                    }
+                    markSucceeded()
+                    return
                 }
                 markSucceeded()
                 // Acknowledging a message with a reaction implies it was read.
@@ -395,6 +411,53 @@ extension AppState {
                 await self.refreshAccountUnreadSummaries(using: client)
             }
         }
+    }
+
+    enum NotificationReactionPublishOutcome: Equatable {
+        case published
+        case previewBlocked
+    }
+
+    @MainActor
+    static func executeNotificationReaction(
+        accountIdHex: String,
+        emoji: String,
+        blockedSenders: Set<String>,
+        notificationPreviewMode: @MainActor () -> NotificationPreviewMode,
+        wallClockSeconds: @MainActor () -> UInt64,
+        loadTarget: () async throws -> TimelineMessageRecordFfi?,
+        loadReactions: () async throws -> [TimelineUserReactionFfi],
+        publishReaction: () async throws -> Void
+    ) async throws -> NotificationReactionPublishOutcome {
+        guard let target = try await loadTarget(),
+              NotificationReactionEligibility.isMessageEligible(
+                  target,
+                  nowSeconds: wallClockSeconds(),
+                  blockedSenders: blockedSenders
+              )
+        else {
+            throw NotificationActionError.targetUnavailable
+        }
+        let existingReactions = try await loadReactions()
+        guard notificationPreviewMode().revealsMessageContent else {
+            return .previewBlocked
+        }
+        guard NotificationReactionEligibility.isMessageEligible(
+            target,
+            nowSeconds: wallClockSeconds(),
+            blockedSenders: blockedSenders
+        ) else {
+            throw NotificationActionError.targetUnavailable
+        }
+        try Task.checkCancellation()
+        if !NotificationReactionEligibility.alreadyReacted(
+            existingReactions,
+            accountIdHex: accountIdHex,
+            emoji: emoji
+        ) {
+            try await publishReaction()
+        }
+        return .published
     }
 
     @MainActor

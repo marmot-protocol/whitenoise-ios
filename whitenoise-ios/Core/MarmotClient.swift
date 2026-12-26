@@ -585,13 +585,12 @@ nonisolated final class MarmotClient: Sendable {
         pageSize: UInt32 = 100,
         maxPages: Int = 5
     ) async throws -> TimelineMessageRecordFfi? {
-        let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return nil }
-        var before: UInt64?
-        var beforeMessageId: String?
-        for _ in 0..<maxPages {
-            try Task.checkCancellation()
-            let page = try marmot.timelineMessages(
+        try Self.findTimelineMessage(
+            messageIdHex: messageIdHex,
+            pageSize: pageSize,
+            maxPages: maxPages
+        ) { before, beforeMessageId, limit in
+            try marmot.timelineMessages(
                 accountRef: accountRef,
                 query: TimelineMessageQueryFfi(
                     groupIdHex: groupIdHex,
@@ -604,9 +603,26 @@ nonisolated final class MarmotClient: Sendable {
                     beforeMessageId: beforeMessageId,
                     after: nil,
                     afterMessageId: nil,
-                    limit: pageSize
+                    limit: limit
                 )
             )
+        }
+    }
+
+    nonisolated static func findTimelineMessage(
+        messageIdHex: String,
+        pageSize: UInt32 = 100,
+        maxPages: Int = 5,
+        readPage: (_ before: UInt64?, _ beforeMessageId: String?, _ limit: UInt32) throws -> TimelinePageFfi
+    ) throws -> TimelineMessageRecordFfi? {
+        let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return nil }
+        var before: UInt64?
+        var beforeMessageId: String?
+        for _ in 0..<maxPages {
+            try Task.checkCancellation()
+            let page = try readPage(before, beforeMessageId, pageSize)
+            try Task.checkCancellation()
             if let match = page.messages.reversed().first(where: {
                 $0.messageIdHex.caseInsensitiveCompare(targetId) == .orderedSame
             }) {

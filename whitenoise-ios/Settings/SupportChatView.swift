@@ -130,7 +130,7 @@ struct WhiteNoiseSupportAvatar: View {
 }
 
 nonisolated enum WhiteNoiseSupportContact {
-    static let npub = "npub1zymqqmvktw8lkr5dp6zzw5xk3fkdqcynj4l3f080k3amy28ses6setzznv"
+    static let npub = OfficialAccount.whiteNoiseSupportNpub
 
     static var recipient: ResolvedRecipient? {
         RecipientIdentifierQuery.resolvedProfileReference(npub)

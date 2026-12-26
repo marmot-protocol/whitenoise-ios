@@ -9,10 +9,10 @@ import MarmotKit
 /// superseded while the account list, a policy read or a policy write was
 /// pending, and keeping it from reporting a grant that was pending. The
 /// decisions themselves are in `AttachmentPolicyBridgeTests`.
-// The limit sits above two chained 30-second latch waits, so their own
-// timeouts report first.
+// The limit leaves room for a slow start on CI and one latch wait that times
+// out, so that the wait reports first.
 @MainActor
-@Suite(.timeLimit(.minutes(2)))
+@Suite(.timeLimit(.minutes(5)))
 struct AttachmentPolicyBridgeWiringTests {
     private static let alice = accountSummary("alice", byte: "aa")
     private static let bob = accountSummary("bob", byte: "bb")
