@@ -189,7 +189,8 @@ nonisolated enum GroupSharedMediaPresentation {
                             kind: message.kind,
                             content: message.plaintext,
                             timelineAt: message.timelineAt,
-                            isLinkEligible: true
+                            isLinkEligible: true,
+                            markdown: message.contentTokens
                         )
                         return !SharedMediaLibraryPresentation.linkItems(from: [record]).isEmpty
                     case .messageEditedOrReprojected, .messageDeleted:

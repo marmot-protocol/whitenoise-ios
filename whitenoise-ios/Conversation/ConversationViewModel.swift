@@ -2632,9 +2632,13 @@ final class ConversationViewModel {
             var previewURL: URL?
             var contactIDs: [String] = []
             if !media.isEmpty, !context.showsDebugStyle || MessageSemantics.debugStyle(for: record).isUserVisibleBubble {
-                for attachment in media where attachment.rejectionKind == nil && (attachment.kind == .document || attachment.kind == .unsupported) {
-                    labels.append(attachment.fileName)
-                    if DocumentPreviewFormat(for: attachment) == .contact { contactIDs.append(attachment.id) }
+                for attachment in media where attachment.rejectionKind == nil {
+                    labels.append(contentsOf: AttachmentSearchMetadata.searchableLabels(for: attachment))
+                    if (attachment.kind == .document || attachment.kind == .unsupported),
+                       DocumentPreviewFormat(for: attachment) == .contact
+                    {
+                        contactIDs.append(attachment.id)
+                    }
                 }
             }
             if let activity {
@@ -2654,6 +2658,29 @@ final class ConversationViewModel {
                 let blocks = markdownDisplayBlocks(for: item)
                 text = blocks.map { $0.flatMap(\.textFields).joined(separator: "\n") }
                     ?? (media.isEmpty || !record.plaintext.isEmpty ? ContentSanitizer.messageBody(displayBody(of: record)) : "")
+                var seenLinks = Set<String>()
+                for target in MessageLinkTarget.targets(in: blocks, includeImageLinks: false) {
+                    let scheme = target.url.scheme?.lowercased()
+                    guard scheme == "http" || scheme == "https" else { continue }
+                    let destination = target.url.absoluteString
+                    if seenLinks.insert(destination.lowercased()).inserted {
+                        labels.append(destination)
+                    }
+                }
+                if blocks == nil {
+                    let scanRecord = SharedMediaLibraryPresentation.LinkScanRecord(
+                        messageIdHex: record.messageIdHex,
+                        kind: record.kind,
+                        content: displayBody(of: record),
+                        timelineAt: record.recordedAt,
+                        isLinkEligible: true
+                    )
+                    for link in SharedMediaLibraryPresentation.linkItems(from: [scanRecord]) {
+                        if seenLinks.insert(link.urlString.lowercased()).inserted {
+                            labels.append(link.urlString)
+                        }
+                    }
+                }
                 if media.isEmpty, !context.showsDebugStyle, context.showsLinkPreviews {
                     previewURL = LinkPreviewMetadata.previewURL(in: blocks)
                 }

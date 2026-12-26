@@ -16,6 +16,127 @@ struct ConversationSearchModelTests {
         #expect(viewModel.search.currentMatch?.messageIdHex == activity.messageIdHex)
     }
 
+    @Test func searchesAllAttachmentFilenamesAndCategoriesAndWebLinkDestinations() {
+        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Chat"))
+        let photo = encryptedMediaReference(fileName: "sunset-beach.jpg", mediaType: "image/jpeg", sourceEpoch: 1)
+        let video = encryptedMediaReference(fileName: "demo-reel.mp4", mediaType: "video/mp4", sourceEpoch: 1)
+        let voice = encryptedMediaReference(fileName: "standup-note.m4a", mediaType: "audio/mp4", sourceEpoch: 1)
+        let doc = encryptedMediaReference(fileName: "roadmap.pdf", mediaType: "application/pdf", sourceEpoch: 1)
+
+        let photoMsg = timelineRecord(messageIdHex: hex("11"), plaintext: "", timelineAt: 1, media: [photo])
+        let videoMsg = timelineRecord(messageIdHex: hex("12"), plaintext: "", timelineAt: 2, media: [video])
+        let voiceMsg = timelineRecord(messageIdHex: hex("13"), plaintext: "", timelineAt: 3, media: [voice])
+        let docMsg = timelineRecord(messageIdHex: hex("14"), plaintext: "", timelineAt: 4, media: [doc])
+        let labeledLinkMsg = timelineRecord(
+            messageIdHex: hex("15"),
+            plaintext: "Read [Quarterly Plan](https://docs.example.org/q4-plan)",
+            contentTokens: MarkdownDocumentFfi(
+                blocks: [.paragraph(inlines: [
+                    .text(content: "Read "),
+                    .link(
+                        dest: "https://docs.example.org/q4-plan",
+                        title: nil,
+                        children: [.text(content: "Quarterly Plan")],
+                        classification: .web,
+                        verdict: .external(url: "https://docs.example.org/q4-plan", displayHost: nil, confirmationReasons: [])
+                    ),
+                ])],
+                truncated: false
+            ),
+            timelineAt: 5
+        )
+        let wwwLinkMsg = timelineRecord(
+            messageIdHex: hex("16"),
+            plaintext: "Visit www.marmot.example/spec",
+            contentTokens: MarkdownDocumentFfi(
+                blocks: [.paragraph(inlines: [
+                    .text(content: "Visit "),
+                    .autolink(
+                        url: "www.marmot.example/spec",
+                        kind: .www,
+                        classification: .web,
+                        verdict: .external(url: "https://www.marmot.example/spec", displayHost: nil, confirmationReasons: [])
+                    ),
+                ])],
+                truncated: false
+            ),
+            timelineAt: 6
+        )
+
+        viewModel.show(
+            .init(messages: [photoMsg, videoMsg, voiceMsg, docMsg, labeledLinkMsg, wwwLinkMsg], hasMoreBefore: false, hasMoreAfter: false)
+        )
+        viewModel.search.activate()
+
+        viewModel.search.query = "sunset-beach"
+        #expect(viewModel.search.currentMatch?.messageIdHex == photoMsg.messageIdHex)
+        viewModel.search.query = "photo"
+        #expect(viewModel.search.currentMatch?.messageIdHex == photoMsg.messageIdHex)
+
+        viewModel.search.query = "demo-reel"
+        #expect(viewModel.search.currentMatch?.messageIdHex == videoMsg.messageIdHex)
+        viewModel.search.query = "video"
+        #expect(viewModel.search.currentMatch?.messageIdHex == videoMsg.messageIdHex)
+
+        viewModel.search.query = "standup-note"
+        #expect(viewModel.search.currentMatch?.messageIdHex == voiceMsg.messageIdHex)
+        viewModel.search.query = "voice"
+        #expect(viewModel.search.currentMatch?.messageIdHex == voiceMsg.messageIdHex)
+
+        viewModel.search.query = "document"
+        #expect(viewModel.search.currentMatch?.messageIdHex == docMsg.messageIdHex)
+
+        viewModel.search.query = "Quarterly Plan"
+        #expect(viewModel.search.currentMatch?.messageIdHex == labeledLinkMsg.messageIdHex)
+        viewModel.search.query = "docs.example.org/q4-plan"
+        #expect(viewModel.search.currentMatch?.messageIdHex == labeledLinkMsg.messageIdHex)
+
+        viewModel.search.query = "www.marmot.example/spec"
+        #expect(viewModel.search.currentMatch?.messageIdHex == wwwLinkMsg.messageIdHex)
+        viewModel.search.query = "https://www.marmot.example/spec"
+        #expect(viewModel.search.currentMatch?.messageIdHex == wwwLinkMsg.messageIdHex)
+
+        // Editing a message replaces its old link match with the new destination.
+        let editedLinkMsg = timelineRecord(
+            messageIdHex: hex("15"),
+            plaintext: "Read [Updated Plan](https://docs.example.org/q1-next)",
+            contentTokens: MarkdownDocumentFfi(
+                blocks: [.paragraph(inlines: [
+                    .text(content: "Read "),
+                    .link(
+                        dest: "https://docs.example.org/q1-next",
+                        title: nil,
+                        children: [.text(content: "Updated Plan")],
+                        classification: .web,
+                        verdict: .external(url: "https://docs.example.org/q1-next", displayHost: nil, confirmationReasons: [])
+                    ),
+                ])],
+                truncated: false
+            ),
+            timelineAt: 5
+        )
+        viewModel.show(
+            .init(messages: [photoMsg, videoMsg, voiceMsg, docMsg, editedLinkMsg, wwwLinkMsg], hasMoreBefore: false, hasMoreAfter: false)
+        )
+        viewModel.search.refreshAfterTimelineChange()
+        viewModel.search.query = "q4-plan"
+        #expect(viewModel.search.matches.isEmpty)
+        viewModel.search.query = "q1-next"
+        #expect(viewModel.search.currentMatch?.messageIdHex == editedLinkMsg.messageIdHex)
+
+        // Deleting or expiring messages removes them from search matches.
+        var deletedDoc = docMsg
+        deletedDoc.deleted = true
+        viewModel.show(
+            .init(messages: [videoMsg, voiceMsg, deletedDoc, editedLinkMsg, wwwLinkMsg], hasMoreBefore: false, hasMoreAfter: false)
+        )
+        viewModel.search.refreshAfterTimelineChange()
+        viewModel.search.query = "sunset-beach"
+        #expect(viewModel.search.matches.isEmpty)
+        viewModel.search.query = "roadmap.pdf"
+        #expect(viewModel.search.matches.isEmpty)
+    }
+
     @Test func confirmedGenericVCardKeepsItsSearchableNameWithDocumentDownloadsOff() async throws {
         let app = AppState.test()
         let viewModel = ConversationViewModel(appState: app, group: group(name: "Chat"))

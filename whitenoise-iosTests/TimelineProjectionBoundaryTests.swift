@@ -194,7 +194,7 @@ struct TimelineProjectionBoundaryTests {
         #expect(MessageSpeechPresentation.textActions(for: unsupported, myAccountID: nil, standaloneEmoji: false, hasSpokenText: true).isEmpty)
     }
 
-    @Test func searchMatchesTheDocumentFilenameButSkipsUnlabeledMediaTiles() {
+    @Test func searchMatchesAcceptedAttachmentFilenamesAndCategories() {
         let model = ConversationViewModel(appState: AppState.test(), group: testGroup())
         let image = mediaReference(sourceEpoch: 42)
         var document = image
@@ -204,12 +204,14 @@ struct TimelineProjectionBoundaryTests {
         let file = timelineRecord(messageIdHex: hexId(2), plaintext: "", media: [document])
         model.show(.init(messages: [photo, file], hasMoreBefore: false, hasMoreAfter: false))
         model.search.activate()
-        for query in [image.fileName, L10n.string("Photo"), "File"] {
+        for query in [image.fileName, L10n.string("Photo")] {
             model.search.query = query
-            #expect(model.search.matches.isEmpty)
+            #expect(model.search.matches.map(\.messageIdHex) == [photo.messageIdHex])
         }
-        model.search.query = "itinerary"
-        #expect(model.search.matches.map(\.messageIdHex) == [file.messageIdHex])
+        for query in ["File", "itinerary"] {
+            model.search.query = query
+            #expect(model.search.matches.map(\.messageIdHex) == [file.messageIdHex])
+        }
     }
 
     @Test func searchMatchesAStickerCaptionButSkipsTheStandaloneStickerLabel() {

@@ -89,8 +89,12 @@ nonisolated enum AccountAttachmentLibraryPresentation {
     static func matches(
         _ item: AccountAttachmentItem,
         category: AccountAttachmentCategory,
-        searchText: String
+        searchText: String,
+        allowedGroupIds: Set<String>? = nil
     ) -> Bool {
+        if let allowedGroupIds, !allowedGroupIds.contains(item.groupIdHex) {
+            return false
+        }
         switch category {
         case .all:
             break
@@ -101,18 +105,18 @@ nonisolated enum AccountAttachmentLibraryPresentation {
         case .audio:
             guard item.isAudio else { return false }
         }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return true }
-        return item.attachment.fileName.localizedStandardContains(query)
-            || item.attachment.mediaType.localizedStandardContains(query)
+        return AttachmentSearchMetadata.matches(query: searchText, attachment: item.attachment)
     }
 
     static func filteredItems(
         _ items: [AccountAttachmentItem],
         category: AccountAttachmentCategory,
-        searchText: String
+        searchText: String,
+        allowedGroupIds: Set<String>? = nil
     ) -> [AccountAttachmentItem] {
-        items.filter { matches($0, category: category, searchText: searchText) }
+        items.filter {
+            matches($0, category: category, searchText: searchText, allowedGroupIds: allowedGroupIds)
+        }
     }
 
     static func monthSections(
@@ -353,6 +357,13 @@ final class AccountAttachmentLibraryModel {
         }
     }
 
+    var allowedGroupIds: Set<String>? {
+        didSet {
+            guard oldValue != allowedGroupIds else { return }
+            recomputeDerivedPresentation()
+        }
+    }
+
     private(set) var selectedGroupIdHex: String?
     private(set) var isLoading = false
     private(set) var loadError: String?
@@ -363,8 +374,10 @@ final class AccountAttachmentLibraryModel {
     private var baseline: AccountAttachmentHistoryClient.VersionBox?
     private var cursor: AccountAttachmentHistoryClient.CursorBox?
     private var canLoadMore = true
-    private var didLoad = false
+    private(set) var didLoad = false
     private var loadedQuery: AccountAttachmentQueryFfi?
+    private var inFlightQuery: AccountAttachmentQueryFfi?
+    private var pendingVersionRefreshNowSeconds: UInt64?
     private var generation = 0
     private var filterOwnerAccount: String?
     private let pageLimit: UInt32
@@ -392,6 +405,19 @@ final class AccountAttachmentLibraryModel {
 
     func rebuildMonthSections() {
         visualMonthSections = AccountAttachmentLibraryPresentation.monthSections(visualItems)
+    }
+
+    func reset() {
+        generation &+= 1
+        scope = nil
+        filterOwnerAccount = nil
+        inFlightQuery = nil
+        isLoading = false
+        loadError = nil
+        resetPages()
+        selectedGroupIdHex = nil
+        searchText = ""
+        allowedGroupIds = nil
     }
 
     func load(using appState: AppState, force: Bool = false, nextPage: Bool = false) async {
@@ -451,21 +477,25 @@ final class AccountAttachmentLibraryModel {
                 if force || loadedQuery != currentQuery {
                     generation &+= 1
                     isLoading = false
+                    inFlightQuery = nil
                     resetPages()
                 } else if isLoading {
                     generation &+= 1
                     isLoading = false
+                    inFlightQuery = nil
                 }
                 return
             }
             generation &+= 1
             scope = nil
+            inFlightQuery = nil
+            resetPages()
             if !hasActiveAccount {
                 filterOwnerAccount = nil
                 selectedGroupIdHex = nil
                 searchText = ""
+                allowedGroupIds = nil
             }
-            resetPages()
             loadError = hasActiveAccount ? nil : L10n.string("Couldn't load media and files.")
             isLoading = hasActiveAccount
             return
@@ -476,27 +506,38 @@ final class AccountAttachmentLibraryModel {
             generation &+= 1
             scope = newScope
             filterOwnerAccount = newScope.account
+            isLoading = false
+            inFlightQuery = nil
+            resetPages()
             if accountChanged {
                 selectedGroupIdHex = nil
                 searchText = ""
+                allowedGroupIds = nil
             }
-            isLoading = false
-            resetPages()
         }
 
-        let queryChanged = loadedQuery != nil && loadedQuery != currentQuery
+        let queryChanged = (loadedQuery != nil && loadedQuery != currentQuery)
+            || (inFlightQuery != nil && inFlightQuery != currentQuery)
         guard !isLoading || force || queryChanged, force || nextPage || !didLoad || queryChanged else { return }
         guard !nextPage || hasMore else { return }
         if force || queryChanged {
             generation &+= 1
+            inFlightQuery = nil
             resetPages()
         }
 
         let requestGeneration = generation
         let query = currentQuery
+        inFlightQuery = query
         isLoading = true
         loadError = nil
-        defer { if generation == requestGeneration { isLoading = false } }
+        var ownsLoadState = true
+        defer {
+            if ownsLoadState, generation == requestGeneration {
+                isLoading = false
+                inFlightQuery = nil
+            }
+        }
 
         do {
             var hops = 0
@@ -522,7 +563,12 @@ final class AccountAttachmentLibraryModel {
                 recomputeDerivedPresentation()
 
                 let newlyMatchedCount = uniqueNew.filter {
-                    AccountAttachmentLibraryPresentation.matches($0, category: category, searchText: searchText)
+                    AccountAttachmentLibraryPresentation.matches(
+                        $0,
+                        category: category,
+                        searchText: searchText,
+                        allowedGroupIds: allowedGroupIds
+                    )
                 }.count
                 let totalMatchedCount = filteredItems.count
                 let shouldContinueForFilter = nextPage
@@ -546,6 +592,23 @@ final class AccountAttachmentLibraryModel {
         } catch {
             guard generation == requestGeneration else { return }
             loadError = L10n.string("Couldn't load media and files.")
+            return
+        }
+
+        guard generation == requestGeneration, scope == newScope else { return }
+        ownsLoadState = false
+        isLoading = false
+        inFlightQuery = nil
+        guard !Task.isCancelled else { return }
+        if let pendingNowSeconds = pendingVersionRefreshNowSeconds {
+            pendingVersionRefreshNowSeconds = nil
+            await refreshVersion(
+                scope: newScope,
+                ownerScope: ownerScope,
+                hasActiveAccount: hasActiveAccount,
+                clientProvider: clientProvider,
+                nowSeconds: pendingNowSeconds
+            )
         }
     }
 
@@ -577,8 +640,13 @@ final class AccountAttachmentLibraryModel {
         clientProvider: @MainActor () throws -> AccountAttachmentHistoryClient,
         nowSeconds: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) async {
-        guard !isLoading,
-              let previous = baseline,
+        if isLoading {
+            if let activeScope = scope, currentScope == activeScope {
+                pendingVersionRefreshNowSeconds = max(pendingVersionRefreshNowSeconds ?? nowSeconds, nowSeconds)
+            }
+            return
+        }
+        guard let previous = baseline,
               let activeScope = scope,
               currentScope == activeScope else { return }
 
@@ -631,7 +699,7 @@ final class AccountAttachmentLibraryModel {
     ) {
         for attempt in 0...1 {
             try Task.checkCancellation()
-            guard generation == requestGeneration, scope == activeScope else {
+            guard generation == requestGeneration, scope == activeScope, inFlightQuery == query else {
                 throw CancellationError()
             }
             let client = try clientProvider()
@@ -641,8 +709,9 @@ final class AccountAttachmentLibraryModel {
                 pageLimit,
                 cursor
             )
+            try Task.checkCancellation()
             _ = try clientProvider()
-            guard generation == requestGeneration, scope == activeScope else {
+            guard generation == requestGeneration, scope == activeScope, inFlightQuery == query else {
                 throw CancellationError()
             }
 
@@ -678,6 +747,7 @@ final class AccountAttachmentLibraryModel {
         nextExpiry = nil
         hasNewAttachments = false
         loadedQuery = nil
+        pendingVersionRefreshNowSeconds = nil
         didLoad = false
     }
 
@@ -685,7 +755,8 @@ final class AccountAttachmentLibraryModel {
         filteredItems = AccountAttachmentLibraryPresentation.filteredItems(
             items,
             category: category,
-            searchText: searchText
+            searchText: searchText,
+            allowedGroupIds: allowedGroupIds
         )
         visualItems = filteredItems.filter(\.isVisual)
         visualMonthSections = AccountAttachmentLibraryPresentation.monthSections(visualItems)

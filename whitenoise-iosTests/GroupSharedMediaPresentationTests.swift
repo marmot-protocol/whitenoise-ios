@@ -373,5 +373,13 @@ extension GroupSharedMediaPresentationTests {
             accountIdHex: accountID,
             groupIdHex: groupID
         ))
+
+        // Bare www. links also invalidate Group Info's link summary.
+        let wwwMessage = timelineRecord(messageIdHex: "m-www", plaintext: "See www.example.com/guide", timelineAt: 15)
+        #expect(GroupSharedMediaPresentation.invalidatesLinkSummary(
+            makeUpdate(changes: [.upsert(trigger: .newMessage, message: wwwMessage)]),
+            accountIdHex: accountID,
+            groupIdHex: groupID
+        ))
     }
 }
