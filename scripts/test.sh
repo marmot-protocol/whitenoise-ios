@@ -16,14 +16,26 @@ xcodebuild_args=(
   -skipMacroValidation
 )
 
-# Opt-in cache locations. Unset locally so developers keep sharing Xcode's
-# DerivedData with the IDE; CI points them at gitignored build/ subdirectories
-# it can restore between runs.
+# Opt-in cache locations. CI points DerivedData and SourcePackages at gitignored
+# build/ subdirectories it can restore between runs. Local runs default to a
+# shared SwiftPM package cache and content-addressed compilation cache under
+# ~/Library/Caches/whitenoise-ios so fresh git worktrees skip re-downloading
+# MarmotKitFFI / Stripe and replay cached compile outputs (set
+# WN_TEST_LOCAL_CACHE=0 to disable).
 if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
   xcodebuild_args+=(-derivedDataPath "$WN_TEST_DERIVED_DATA")
 fi
 if [ -n "${WN_TEST_SOURCE_PACKAGES:-}" ]; then
   xcodebuild_args+=(-clonedSourcePackagesDirPath "$WN_TEST_SOURCE_PACKAGES")
+fi
+if [ -z "${CI:-}" ] && [ "${WN_TEST_LOCAL_CACHE:-1}" != "0" ]; then
+  local_cache_root="${XDG_CACHE_HOME:-$HOME/Library/Caches}/whitenoise-ios"
+  package_cache="${WN_TEST_PACKAGE_CACHE:-$local_cache_root/SwiftPMCache}"
+  mkdir -p "$package_cache"
+  xcodebuild_args+=(-packageCachePath "$package_cache")
+  if [ -z "${WN_TEST_COMPILATION_CACHE:-}" ]; then
+    WN_TEST_COMPILATION_CACHE="$local_cache_root/CompilationCache"
+  fi
 fi
 
 build_settings=(
@@ -41,16 +53,17 @@ build_settings=(
 # the app group from the simulated entitlements, which carry no team prefix, so
 # manual ad-hoc signing works on a CI runner with no signing identity.
 
-# Nothing indexes a CI checkout, so skip index-while-building there. Local runs
-# keep writing the index store the IDE reads.
-if [ -n "${CI:-}" ]; then
+# CLI test runs do not feed Xcode's IDE index, so skip index-while-building by
+# default (set WN_TEST_INDEX_STORE=1 to keep writing the index store locally).
+if [ -n "${CI:-}" ] || [ "${WN_TEST_INDEX_STORE:-0}" != "1" ]; then
   build_settings+=(COMPILER_INDEX_STORE_ENABLE=NO)
 fi
 
 # Content-addressed compiler caching. Cache keys hash compiler inputs, not file
-# mtimes, so a fresh clone still replays cached objects; prefix mapping keeps
-# keys independent of the checkout path.
+# mtimes, so a fresh clone or worktree still replays cached objects; prefix
+# mapping keeps keys independent of the checkout path.
 if [ -n "${WN_TEST_COMPILATION_CACHE:-}" ]; then
+  mkdir -p "$WN_TEST_COMPILATION_CACHE"
   build_settings+=(
     COMPILATION_CACHE_ENABLE_CACHING=YES
     COMPILATION_CACHE_CAS_PATH="$WN_TEST_COMPILATION_CACHE"
