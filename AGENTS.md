@@ -708,6 +708,11 @@ chat's draft when the account's drafts load next, unless the chat has one.
   `no_test_sleep` rule enforces this; a deliberate sleep that is not a wait
   needs `// swiftlint:disable:next no_test_sleep` with the reason above it.
   Host views through `withHostedWindow`.
+- Use `.timeLimit` only to end a hang, and give it five minutes. In a complete
+  run it also counts the time a test waits for a free thread or the main
+  actor, which on CI can be more than two minutes, and a default wait of 120
+  seconds should still be able to fail first. When one limit is exceeded,
+  Xcode ends the test process with all tests still in it.
 - Don't add test-only hooks to app code: no `…ForTesting` members, and no
   `#if DEBUG` blocks that exist only so tests can pause, replace or inspect
   something. Take the dependency as an init parameter with the production

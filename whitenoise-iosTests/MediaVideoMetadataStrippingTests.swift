@@ -304,7 +304,7 @@ struct MediaVideoMetadataStrippingTests {
         #expect(tracks.contains { $0.mediaType == .audio })
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func multiTrackAppendFailureAndCancellationTerminateWithoutHanging() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MultiTrackFailureTest-\(UUID().uuidString)", isDirectory: true)
