@@ -113,11 +113,12 @@ class TestShardingTests(unittest.TestCase):
                     )
                 raise AssertionError(f"unexpected subprocess.run: {cmd}")
 
+            logs = pathlib.Path(tmp) / "logs"
             with mock.patch.dict(os.environ, {"WN_TEST_DERIVED_DATA": str(dd), "WN_TEST_FAST_SYSCALLS": "1"}, clear=False), \
                  mock.patch.object(SHARDED.subprocess, "check_output", return_value=self._sim_payload(2)), \
                  mock.patch.object(SHARDED.subprocess, "run", side_effect=fake_run), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                rc = SHARDED.main(["--shards", "2", "--skip-build"])
+                rc = SHARDED.main(["--shards", "2", "--skip-build"], log_dir=logs)
 
             self.assertEqual(rc, 0)
             self.assertEqual(len(recorded), 2)
@@ -135,6 +136,7 @@ class TestShardingTests(unittest.TestCase):
     def test_main_fails_when_shard_matches_zero_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
             dd = pathlib.Path(tmp) / "dd"
+            logs = pathlib.Path(tmp) / "logs"
             products = dd / "Build/Products"
             products.mkdir(parents=True)
             xctestrun = products / "Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun"
@@ -149,14 +151,51 @@ class TestShardingTests(unittest.TestCase):
                  mock.patch.object(SHARDED.subprocess, "check_output", return_value=self._sim_payload(2)), \
                  mock.patch.object(SHARDED.subprocess, "run", side_effect=fake_run), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                rc = SHARDED.main(["--shards", "2", "--skip-build"])
+                rc = SHARDED.main(["--shards", "2", "--skip-build"], log_dir=logs)
             self.assertEqual(rc, 1)
             for idx in (0, 1):
-                (ROOT / f"build/TestResults-shard-{idx}.log").unlink(missing_ok=True)
+                log_file = logs / f"TestResults-shard-{idx}.log"
+                self.assertTrue(log_file.is_file())
+                self.assertIn("Test run with 0 tests", log_file.read_text(encoding="utf-8"))
+
+    def test_main_fails_on_nonzero_shard_exit_writes_only_failed_log_and_clears_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dd = pathlib.Path(tmp) / "dd"
+            logs = pathlib.Path(tmp) / "logs"
+            logs.mkdir()
+            stale = logs / "TestResults-shard-1.log"
+            stale.write_text("stale previous failure", encoding="utf-8")
+            products = dd / "Build/Products"
+            products.mkdir(parents=True)
+            (products / "Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun").write_text("stub", encoding="utf-8")
+
+            def fake_run(cmd, **kwargs):
+                if cmd[0] == "xcrun":
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if "SIM-0" in " ".join(cmd):
+                    return subprocess.CompletedProcess(
+                        cmd, 65, "✘ Test broken() failed\nTest run with 5 tests in 1 suite failed after 0.500 seconds.\n", ""
+                    )
+                return subprocess.CompletedProcess(
+                    cmd, 0, "Test run with 10 tests in 2 suites passed after 0.200 seconds.\n", ""
+                )
+
+            with mock.patch.dict(os.environ, {"WN_TEST_DERIVED_DATA": str(dd), "WN_TEST_FAST_SYSCALLS": "0"}, clear=False), \
+                 mock.patch.object(SHARDED.subprocess, "check_output", return_value=self._sim_payload(2)), \
+                 mock.patch.object(SHARDED.subprocess, "run", side_effect=fake_run), \
+                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = SHARDED.main(["--shards", "2", "--skip-build"], log_dir=logs)
+
+            self.assertEqual(rc, 1)
+            self.assertFalse(stale.exists(), "stale shard log from prior run should be cleared")
+            failed_log = logs / "TestResults-shard-0.log"
+            self.assertTrue(failed_log.is_file())
+            self.assertIn("✘ Test broken() failed", failed_log.read_text(encoding="utf-8"))
 
     def test_single_simulator_fallback_forwards_skip_build(self):
         with tempfile.TemporaryDirectory() as tmp:
             dd = pathlib.Path(tmp) / "dd"
+            logs = pathlib.Path(tmp) / "logs"
             products = dd / "Build/Products"
             products.mkdir(parents=True)
             (products / "Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun").write_text("stub", encoding="utf-8")
@@ -172,7 +211,7 @@ class TestShardingTests(unittest.TestCase):
                  mock.patch.object(SHARDED.subprocess, "check_output", return_value=self._sim_payload(1)), \
                  mock.patch.object(SHARDED.subprocess, "run", side_effect=fake_run), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                rc = SHARDED.main(["--shards", "2", "--skip-build"])
+                rc = SHARDED.main(["--shards", "2", "--skip-build"], log_dir=logs)
 
             self.assertEqual(rc, 0)
             self.assertTrue(captured["cmd"][0].endswith("scripts/test.sh"))

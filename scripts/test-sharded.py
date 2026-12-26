@@ -231,7 +231,7 @@ def build_for_testing(repo_root: pathlib.Path, destination: str, derived_data: s
         sys.exit(res.returncode)
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, log_dir: pathlib.Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--shards",
@@ -350,6 +350,11 @@ def main(argv=None) -> int:
         xc_matches = re.findall(r"Executed (\d+) tests?, with (\d+) failures?", combined)
         return idx, sim["name"], res.returncode, elapsed, st_match.groups() if st_match else None, xc_matches[-1] if xc_matches else None, combined
 
+    shard_log_dir = log_dir if log_dir is not None else (repo_root / "build")
+    if shard_log_dir.is_dir():
+        for old_log in shard_log_dir.glob("TestResults-shard-*.log"):
+            old_log.unlink(missing_ok=True)
+
     start_tests = time.monotonic()
     try:
         with ThreadPoolExecutor(max_workers=len(sims)) as test_pool:
@@ -389,10 +394,9 @@ def main(argv=None) -> int:
     )
 
     if failed_shards:
-        log_dir = repo_root / "build"
-        log_dir.mkdir(parents=True, exist_ok=True)
+        shard_log_dir.mkdir(parents=True, exist_ok=True)
         for idx, name, reason, output in failed_shards:
-            log_path = log_dir / f"TestResults-shard-{idx}.log"
+            log_path = shard_log_dir / f"TestResults-shard-{idx}.log"
             log_path.write_text(output, encoding="utf-8")
             print(f"\n--- FAILED SHARD {idx} ({name}: {reason}) — full log: {log_path} ---", file=sys.stderr)
             issue_lines = [
