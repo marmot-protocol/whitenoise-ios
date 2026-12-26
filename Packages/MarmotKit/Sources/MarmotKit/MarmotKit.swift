@@ -2501,7 +2501,7 @@ public protocol ConversationWindowSubscriptionProtocol: AnyObject, Sendable {
     func page(revision: ConversationWindowRevisionFfi, direction: ConversationPageDirectionFfi, count: UInt32, timeoutMs: UInt32) async throws  -> ConversationWindowSnapshotFfi
 
     /**
-     * Resume following new arrivals. Retains the current row budget (up to 200).
+     * Resume following new arrivals, with as many rows as the window opened with.
      */
     func returnToLatest(revision: ConversationWindowRevisionFfi, timeoutMs: UInt32) async throws  -> ConversationWindowSnapshotFfi
 
@@ -2657,7 +2657,7 @@ open func page(revision: ConversationWindowRevisionFfi, direction: ConversationP
 }
 
     /**
-     * Resume following new arrivals. Retains the current row budget (up to 200).
+     * Resume following new arrivals, with as many rows as the window opened with.
      */
 open func returnToLatest(revision: ConversationWindowRevisionFfi, timeoutMs: UInt32)async throws  -> ConversationWindowSnapshotFfi  {
     return
@@ -3946,8 +3946,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func backupSettings(accountRef: String) async throws  -> BackupSettingsFfi
 
     /**
-     * Deprecated compatibility shim: revoke automatic permission before
-     * evaluating new host network policy. Prefer `begin_network_class_update`.
+     * Deprecated since 0.24.0: use `begin_network_class_update`.
+     * Revoke automatic permission before evaluating new host network policy.
      */
     func beginAttachmentPermissionUpdate(accountRef: String) async throws  -> String
 
@@ -4142,8 +4142,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * KeyPackages don't meet is passed over and not listed, so an empty
      * list does not mean the new device reaches every chat. A chat admin
      * can turn the component on; removing a device frees its leaves.
-     * Empty until this device trusts a device group, and always empty unless the host turns device groups on. Read it when
-     * showing the device list; it is not evented.
+     * Empty until this device trusts a device group, and while device groups
+     * are off. Read it when showing the device list; it is not evented.
      */
     func chatsClosedToLinkedDevices(accountRef: String) async throws  -> [ChatClosedToLinkedDevicesFfi]
 
@@ -4215,7 +4215,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * warning is open. An item means someone holding the account's signing
      * key, or a session with its remote signer, published where the
      * account's devices did not. The app writes the wording, and never says
-     * the account's devices stopped them. Always empty unless the host turns device groups on. Refresh on `CompromiseWarningChanged`.
+     * the account's devices stopped them. Always empty while device groups
+     * are off. Refresh on `CompromiseWarningChanged`.
      */
     func compromiseWarning(accountRef: String) async throws  -> [CompromiseWarningItemFfi]
 
@@ -4245,8 +4246,12 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func confirmPeerPqKey(accountRef: String, peerAccountIdHex: String, observedPqKeyHashHex: String?) async throws
 
     /**
-     * Confirm the two words at MDK's positions, in order. A busy/error result
-     * keeps the core confirmation flow; hosts clear their managed input copies.
+     * Confirm the two words at MDK's positions, in order. A refusal keeps the
+     * words for another try, except `recovery_words_not_started`: there are
+     * none to confirm. After any other error the words may have been accepted
+     * all the same, and nothing shows for certain which words are current.
+     * Have the user keep these words and any earlier ones. Hosts clear their
+     * managed input copies.
      */
     func confirmRecoveryWords(accountRef: String, answers: [String]) async throws
 
@@ -4468,7 +4473,7 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * account post-quantum key each roster device's leaf carries), this
      * device's own account post-quantum key, and each of its KeyPackage
      * slots, primary first. Keys are SHA-256 hashes; nothing secret is
-     * read. Refused with `DeviceGroupRefused("roster_unavailable")` when the
+     * read. Fails with `Refused` (`roster_unavailable`) when the
      * roster cannot be read. Refresh on `LinkedDevicesChanged`.
      */
     func deviceSecurityStatus(accountRef: String) async throws  -> DeviceSecurityStatusFfi
@@ -5016,7 +5021,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Whether this device's KeyPackage refresh is overdue because its
      * device group can't take the announcement that must come first. While
      * it is, warn the user: after 30 days inviters stop treating this device
-     * as fresh. Always false until this device trusts a device group, and unless the host turns device groups on. Refresh on
+     * as fresh. Always false until this device trusts a device group, and
+     * while device groups are off. Refresh on
      * `KeyPackageRefreshOverdueChanged`.
      */
     func keyPackageRefreshOverdue(accountRef: String) async throws  -> Bool
@@ -5041,7 +5047,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     /**
      * This account's own devices, from the roster of the device group this
      * device trusts: this device first, then by when each was linked. Empty
-     * until this device trusts a device group, and always empty unless the host turns device groups on. Refresh on `LinkedDevicesChanged`.
+     * until this device trusts a device group, and while device groups are
+     * off. Refresh on `LinkedDevicesChanged`.
      */
     func linkedDevices(accountRef: String) async throws  -> [LinkedDeviceFfi]
 
@@ -5061,6 +5068,14 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * is available on the message's timeline row `media` outcomes.
      */
     func listMedia(accountRef: String, groupIdHex: String, limit: UInt32?) throws  -> [MediaRecordFfi]
+
+    /**
+     * Load this client's saved network policy while it is open, as the free
+     * `load_network_policy` does before a client exists. `None` means no
+     * saved override. Credentials are never returned. `shutdown_and_close`
+     * waits for the storage read, and a load after it starts is refused.
+     */
+    func loadNetworkPolicy() throws  -> NetworkStatusFfi?
 
     /**
      * Local-storage KeyPackage inventory with typed durable provenance.
@@ -5375,7 +5390,9 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * devices not yet holding its account's key; ask the user to check with
      * them. While an invite's group holds such a key, `accept_group_invite`
      * fails with `PeerPqKeyUnconfirmed`.
-     * Refresh on `PeerPqKeyAlertsChanged`.
+     * Answers from the account's last published state: it waits for no
+     * running work, and can miss an alert that work raised but has not
+     * published yet. Refresh on `PeerPqKeyAlertsChanged`.
      */
     func peerPqKeyAlerts(accountRef: String) async throws  -> [PeerPqKeyAlertFfi]
 
@@ -5717,7 +5734,7 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * its KeyPackage slot so inviters stop adding it. The decision is
      * recorded at once and carried out as the device group allows;
      * `linked_devices` shows the device with `removal_pending` until the
-     * device group takes it. Refused with `DeviceGroupRefused`:
+     * device group takes it. Fails with `Refused`:
      * `roster_unsupported` (device groups unavailable for this client), `no_device_group`,
      * `unknown_device`, `this_device` (sign out instead),
      * `device_link_pending` while the device's link may still fail, or
@@ -5734,8 +5751,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * longer has, because the chat doesn't take a same-account removal; a
      * chat admin can remove it. The device is one this account removed, or
      * one its device group stopped listing, as after a failed link. Zero
-     * until this device trusts a device group, and always zero unless the host turns device groups on. Read it when showing the
-     * device list; it is not evented.
+     * until this device trusts a device group, and while device groups are
+     * off. Read it when showing the device list; it is not evented.
      */
     func removedDeviceLeftoverChats(accountRef: String) async throws  -> UInt32
 
@@ -5743,7 +5760,7 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Rename one of this account's devices, this one included, by its
      * `slot_id_hex` from `linked_devices`: one roster commit in the device
      * group. Any device may rename any device. The label is at most 64
-     * bytes of UTF-8; empty clears it. Refused with `DeviceGroupRefused`:
+     * bytes of UTF-8; empty clears it. Fails with `Refused`:
      * `roster_unsupported` (device groups unavailable for this client), `label_too_long`,
      * `no_device_group`, `unknown_device`, `roster_unavailable`, or
      * `device_group_busy` while the device group has an earlier change in
@@ -6136,6 +6153,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func setAccountSelectedRelaysOnly(accountRef: String, selectedRelaysOnly: Bool) throws
 
     /**
+     * Deprecated since 0.24.0: use `set_runtime_network_class`, and
+     * `set_automatic_fetch_policy` for the media categories.
      * Apply a single-use generation; false means stale, foreign, or already used.
      */
     func setAttachmentAutomaticPermission(accountRef: String, generation: String, permission: AttachmentAutomaticPermissionFfi) async throws  -> Bool
@@ -6236,6 +6255,16 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func setLocalNotificationsEnabled(accountRef: String, enabled: Bool) throws  -> NotificationSettingsFfi
 
     func setNativePushEnabled(accountRef: String, enabled: Bool) async throws  -> NotificationSettingsFfi
+
+    /**
+     * Save a network policy on this client's root while it is open. Use this
+     * rather than the free `set_network_policy` once a client exists:
+     * `shutdown_and_close` waits for a save in progress, so no save still
+     * holds the root after it returns, and a save after it starts is
+     * refused. Returns `SavedForRestart` when this process already routes by
+     * a different policy.
+     */
+    func setNetworkPolicy(policy: NetworkPolicyFfi) throws  -> NetworkPolicySaveFfi
 
     func setOnboardingDiscoveryRelays(accountRef: String, discoveryRelays: [String]) async throws  -> OnboardingSnapshotFfi
 
@@ -6471,7 +6500,7 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     /**
      * Whether this device started fresh and still has no device group, so
      * the app can say that only chats it is invited to from now on are here.
-     * Always false unless the host turns device groups on.
+     * Always false while device groups are off.
      */
     func startedFresh(accountRef: String) async throws  -> Bool
 
@@ -6763,8 +6792,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Sign-ins of this account that this device does not recognize, the
      * earliest to appear first. For one that is `before_this_device`, ask
      * whether the user still has it; for any other, ask whether it was them.
-     * Always empty unless the host turns device groups on. Refresh
-     * on `UnrecognizedSignInsChanged`.
+     * Always empty while device groups are off. Refresh on
+     * `UnrecognizedSignInsChanged`.
      */
     func unrecognizedSignIns(accountRef: String) async throws  -> [UnrecognizedSignInFfi]
 
@@ -8079,8 +8108,8 @@ open func backupSettings(accountRef: String)async throws  -> BackupSettingsFfi  
 }
 
     /**
-     * Deprecated compatibility shim: revoke automatic permission before
-     * evaluating new host network policy. Prefer `begin_network_class_update`.
+     * Deprecated since 0.24.0: use `begin_network_class_update`.
+     * Revoke automatic permission before evaluating new host network policy.
      */
 open func beginAttachmentPermissionUpdate(accountRef: String)async throws  -> String  {
     return
@@ -8652,8 +8681,8 @@ open func chatNotificationSettings(accountRef: String, groupIdHex: String)throws
      * KeyPackages don't meet is passed over and not listed, so an empty
      * list does not mean the new device reaches every chat. A chat admin
      * can turn the component on; removing a device frees its leaves.
-     * Empty until this device trusts a device group, and always empty unless the host turns device groups on. Read it when
-     * showing the device list; it is not evented.
+     * Empty until this device trusts a device group, and while device groups
+     * are off. Read it when showing the device list; it is not evented.
      */
 open func chatsClosedToLinkedDevices(accountRef: String)async throws  -> [ChatClosedToLinkedDevicesFfi]  {
     return
@@ -8888,7 +8917,8 @@ open func collectNotificationsAfterWake(maxWaitMs: UInt32, source: NotificationW
      * warning is open. An item means someone holding the account's signing
      * key, or a session with its remote signer, published where the
      * account's devices did not. The app writes the wording, and never says
-     * the account's devices stopped them. Always empty unless the host turns device groups on. Refresh on `CompromiseWarningChanged`.
+     * the account's devices stopped them. Always empty while device groups
+     * are off. Refresh on `CompromiseWarningChanged`.
      */
 open func compromiseWarning(accountRef: String)async throws  -> [CompromiseWarningItemFfi]  {
     return
@@ -8987,8 +9017,12 @@ open func confirmPeerPqKey(accountRef: String, peerAccountIdHex: String, observe
 }
 
     /**
-     * Confirm the two words at MDK's positions, in order. A busy/error result
-     * keeps the core confirmation flow; hosts clear their managed input copies.
+     * Confirm the two words at MDK's positions, in order. A refusal keeps the
+     * words for another try, except `recovery_words_not_started`: there are
+     * none to confirm. After any other error the words may have been accepted
+     * all the same, and nothing shows for certain which words are current.
+     * Have the user keep these words and any earlier ones. Hosts clear their
+     * managed input copies.
      */
 open func confirmRecoveryWords(accountRef: String, answers: [String])async throws   {
     return
@@ -9664,7 +9698,7 @@ open func deviceLinkSnapshot(accountRef: String)async throws  -> DeviceLinkSnaps
      * account post-quantum key each roster device's leaf carries), this
      * device's own account post-quantum key, and each of its KeyPackage
      * slots, primary first. Keys are SHA-256 hashes; nothing secret is
-     * read. Refused with `DeviceGroupRefused("roster_unavailable")` when the
+     * read. Fails with `Refused` (`roster_unavailable`) when the
      * roster cannot be read. Refresh on `LinkedDevicesChanged`.
      */
 open func deviceSecurityStatus(accountRef: String)async throws  -> DeviceSecurityStatusFfi  {
@@ -11226,7 +11260,8 @@ open func keyPackageMaintenanceStatus(accountRef: String)async throws  -> KeyPac
      * Whether this device's KeyPackage refresh is overdue because its
      * device group can't take the announcement that must come first. While
      * it is, warn the user: after 30 days inviters stop treating this device
-     * as fresh. Always false until this device trusts a device group, and unless the host turns device groups on. Refresh on
+     * as fresh. Always false until this device trusts a device group, and
+     * while device groups are off. Refresh on
      * `KeyPackageRefreshOverdueChanged`.
      */
 open func keyPackageRefreshOverdue(accountRef: String)async throws  -> Bool  {
@@ -11315,7 +11350,8 @@ open func linkDevice(accountRef: String, promptId: String, label: String, addToA
     /**
      * This account's own devices, from the roster of the device group this
      * device trusts: this device first, then by when each was linked. Empty
-     * until this device trusts a device group, and always empty unless the host turns device groups on. Refresh on `LinkedDevicesChanged`.
+     * until this device trusts a device group, and while device groups are
+     * off. Refresh on `LinkedDevicesChanged`.
      */
 open func linkedDevices(accountRef: String)async throws  -> [LinkedDeviceFfi]  {
     return
@@ -11361,6 +11397,19 @@ open func listMedia(accountRef: String, groupIdHex: String, limit: UInt32?)throw
         FfiConverterString.lower(accountRef),
         FfiConverterString.lower(groupIdHex),
         FfiConverterOptionUInt32.lower(limit),$0
+    )
+})
+}
+
+    /**
+     * Load this client's saved network policy while it is open, as the free
+     * `load_network_policy` does before a client exists. `None` means no
+     * saved override. Credentials are never returned. `shutdown_and_close`
+     * waits for the storage read, and a load after it starts is refused.
+     */
+open func loadNetworkPolicy()throws  -> NetworkStatusFfi?  {
+    return try  FfiConverterOptionTypeNetworkStatusFfi.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_load_network_policy(self.uniffiClonePointer(),$0
     )
 })
 }
@@ -12064,7 +12113,9 @@ open func pauseMaintenance(accountRef: String)async throws   {
      * devices not yet holding its account's key; ask the user to check with
      * them. While an invite's group holds such a key, `accept_group_invite`
      * fails with `PeerPqKeyUnconfirmed`.
-     * Refresh on `PeerPqKeyAlertsChanged`.
+     * Answers from the account's last published state: it waits for no
+     * running work, and can miss an alert that work raised but has not
+     * published yet. Refresh on `PeerPqKeyAlertsChanged`.
      */
 open func peerPqKeyAlerts(accountRef: String)async throws  -> [PeerPqKeyAlertFfi]  {
     return
@@ -13147,7 +13198,7 @@ open func removeChatAttachments(accountRef: String, groupIdHex: String)async thr
      * its KeyPackage slot so inviters stop adding it. The decision is
      * recorded at once and carried out as the device group allows;
      * `linked_devices` shows the device with `removal_pending` until the
-     * device group takes it. Refused with `DeviceGroupRefused`:
+     * device group takes it. Fails with `Refused`:
      * `roster_unsupported` (device groups unavailable for this client), `no_device_group`,
      * `unknown_device`, `this_device` (sign out instead),
      * `device_link_pending` while the device's link may still fail, or
@@ -13212,8 +13263,8 @@ open func removeMembersDetailed(accountRef: String, groupIdHex: String, memberRe
      * longer has, because the chat doesn't take a same-account removal; a
      * chat admin can remove it. The device is one this account removed, or
      * one its device group stopped listing, as after a failed link. Zero
-     * until this device trusts a device group, and always zero unless the host turns device groups on. Read it when showing the
-     * device list; it is not evented.
+     * until this device trusts a device group, and while device groups are
+     * off. Read it when showing the device list; it is not evented.
      */
 open func removedDeviceLeftoverChats(accountRef: String)async throws  -> UInt32  {
     return
@@ -13237,7 +13288,7 @@ open func removedDeviceLeftoverChats(accountRef: String)async throws  -> UInt32 
      * Rename one of this account's devices, this one included, by its
      * `slot_id_hex` from `linked_devices`: one roster commit in the device
      * group. Any device may rename any device. The label is at most 64
-     * bytes of UTF-8; empty clears it. Refused with `DeviceGroupRefused`:
+     * bytes of UTF-8; empty clears it. Fails with `Refused`:
      * `roster_unsupported` (device groups unavailable for this client), `label_too_long`,
      * `no_device_group`, `unknown_device`, `roster_unavailable`, or
      * `device_group_busy` while the device group has an earlier change in
@@ -14430,6 +14481,8 @@ open func setAccountSelectedRelaysOnly(accountRef: String, selectedRelaysOnly: B
 }
 
     /**
+     * Deprecated since 0.24.0: use `set_runtime_network_class`, and
+     * `set_automatic_fetch_policy` for the media categories.
      * Apply a single-use generation; false means stale, foreign, or already used.
      */
 open func setAttachmentAutomaticPermission(accountRef: String, generation: String, permission: AttachmentAutomaticPermissionFfi)async throws  -> Bool  {
@@ -14713,6 +14766,22 @@ open func setNativePushEnabled(accountRef: String, enabled: Bool)async throws  -
             liftFunc: FfiConverterTypeNotificationSettingsFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
+}
+
+    /**
+     * Save a network policy on this client's root while it is open. Use this
+     * rather than the free `set_network_policy` once a client exists:
+     * `shutdown_and_close` waits for a save in progress, so no save still
+     * holds the root after it returns, and a save after it starts is
+     * refused. Returns `SavedForRestart` when this process already routes by
+     * a different policy.
+     */
+open func setNetworkPolicy(policy: NetworkPolicyFfi)throws  -> NetworkPolicySaveFfi  {
+    return try  FfiConverterTypeNetworkPolicySaveFfi_lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_set_network_policy(self.uniffiClonePointer(),
+        FfiConverterTypeNetworkPolicyFfi_lower(policy),$0
+    )
+})
 }
 
 open func setOnboardingDiscoveryRelays(accountRef: String, discoveryRelays: [String])async throws  -> OnboardingSnapshotFfi  {
@@ -15302,7 +15371,7 @@ open func startFresh(accountRef: String)async throws   {
     /**
      * Whether this device started fresh and still has no device group, so
      * the app can say that only chats it is invited to from now on are here.
-     * Always false unless the host turns device groups on.
+     * Always false while device groups are off.
      */
 open func startedFresh(accountRef: String)async throws  -> Bool  {
     return
@@ -16120,8 +16189,8 @@ open func unreactFromMessageMatching(accountRef: String, groupIdHex: String, tar
      * Sign-ins of this account that this device does not recognize, the
      * earliest to appear first. For one that is `before_this_device`, ask
      * whether the user still has it; for any other, ask whether it was them.
-     * Always empty unless the host turns device groups on. Refresh
-     * on `UnrecognizedSignInsChanged`.
+     * Always empty while device groups are off. Refresh on
+     * `UnrecognizedSignInsChanged`.
      */
 open func unrecognizedSignIns(accountRef: String)async throws  -> [UnrecognizedSignInFfi]  {
     return
@@ -31869,8 +31938,8 @@ public func FfiConverterTypeDeviceLinkSnapshotFfi_lower(_ value: DeviceLinkSnaps
  */
 public struct DeviceSecurityStatusFfi {
     /**
-     * `None` until this device trusts a device group, and unless the host
-     * turns device groups on.
+     * `None` until this device trusts a device group, and while device groups
+     * are off.
      */
     public var deviceGroup: DeviceGroupSecurityFfi?
     /**
@@ -31887,8 +31956,8 @@ public struct DeviceSecurityStatusFfi {
     // declare one manually.
     public init(
         /**
-         * `None` until this device trusts a device group, and unless the host
-         * turns device groups on.
+         * `None` until this device trusts a device group, and while device groups
+         * are off.
          */deviceGroup: DeviceGroupSecurityFfi?,
         /**
          * The account post-quantum key this device's proofs carry: for the
@@ -41973,6 +42042,196 @@ public func FfiConverterTypeNativeStartupSnapshotFfi_lift(_ buf: RustBuffer) thr
 #endif
 public func FfiConverterTypeNativeStartupSnapshotFfi_lower(_ value: NativeStartupSnapshotFfi) -> RustBuffer {
     return FfiConverterTypeNativeStartupSnapshotFfi.lower(value)
+}
+
+
+/**
+ * Host-supplied network policy. Credentials are write-only: both username
+ * and password must be nonempty UTF-8 without NUL totaling at most 234 bytes
+ * to enable authentication, or both empty for an unauthenticated proxy. The
+ * endpoint must be a numeric IP and port.
+ */
+public struct NetworkPolicyFfi {
+    public var mode: NetworkModeFfi
+    public var proxyEndpoint: String
+    public var username: String
+    public var password: String
+    public var torEgress: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mode: NetworkModeFfi, proxyEndpoint: String, username: String, password: String, torEgress: Bool) {
+        self.mode = mode
+        self.proxyEndpoint = proxyEndpoint
+        self.username = username
+        self.password = password
+        self.torEgress = torEgress
+    }
+}
+
+#if compiler(>=6)
+extension NetworkPolicyFfi: Sendable {}
+#endif
+
+
+extension NetworkPolicyFfi: Equatable, Hashable {
+    public static func ==(lhs: NetworkPolicyFfi, rhs: NetworkPolicyFfi) -> Bool {
+        if lhs.mode != rhs.mode {
+            return false
+        }
+        if lhs.proxyEndpoint != rhs.proxyEndpoint {
+            return false
+        }
+        if lhs.username != rhs.username {
+            return false
+        }
+        if lhs.password != rhs.password {
+            return false
+        }
+        if lhs.torEgress != rhs.torEgress {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(mode)
+        hasher.combine(proxyEndpoint)
+        hasher.combine(username)
+        hasher.combine(password)
+        hasher.combine(torEgress)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNetworkPolicyFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NetworkPolicyFfi {
+        return
+            try NetworkPolicyFfi(
+                mode: FfiConverterTypeNetworkModeFfi.read(from: &buf),
+                proxyEndpoint: FfiConverterString.read(from: &buf),
+                username: FfiConverterString.read(from: &buf),
+                password: FfiConverterString.read(from: &buf),
+                torEgress: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NetworkPolicyFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeNetworkModeFfi.write(value.mode, into: &buf)
+        FfiConverterString.write(value.proxyEndpoint, into: &buf)
+        FfiConverterString.write(value.username, into: &buf)
+        FfiConverterString.write(value.password, into: &buf)
+        FfiConverterBool.write(value.torEgress, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkPolicyFfi_lift(_ buf: RustBuffer) throws -> NetworkPolicyFfi {
+    return try FfiConverterTypeNetworkPolicyFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkPolicyFfi_lower(_ value: NetworkPolicyFfi) -> RustBuffer {
+    return FfiConverterTypeNetworkPolicyFfi.lower(value)
+}
+
+
+/**
+ * Installed policy without credentials. `authenticated` reports whether
+ * credentials exist, never their values.
+ */
+public struct NetworkStatusFfi {
+    public var mode: NetworkModeFfi
+    public var proxyEndpoint: String?
+    public var authenticated: Bool
+    public var torEgress: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mode: NetworkModeFfi, proxyEndpoint: String?, authenticated: Bool, torEgress: Bool) {
+        self.mode = mode
+        self.proxyEndpoint = proxyEndpoint
+        self.authenticated = authenticated
+        self.torEgress = torEgress
+    }
+}
+
+#if compiler(>=6)
+extension NetworkStatusFfi: Sendable {}
+#endif
+
+
+extension NetworkStatusFfi: Equatable, Hashable {
+    public static func ==(lhs: NetworkStatusFfi, rhs: NetworkStatusFfi) -> Bool {
+        if lhs.mode != rhs.mode {
+            return false
+        }
+        if lhs.proxyEndpoint != rhs.proxyEndpoint {
+            return false
+        }
+        if lhs.authenticated != rhs.authenticated {
+            return false
+        }
+        if lhs.torEgress != rhs.torEgress {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(mode)
+        hasher.combine(proxyEndpoint)
+        hasher.combine(authenticated)
+        hasher.combine(torEgress)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNetworkStatusFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NetworkStatusFfi {
+        return
+            try NetworkStatusFfi(
+                mode: FfiConverterTypeNetworkModeFfi.read(from: &buf),
+                proxyEndpoint: FfiConverterOptionString.read(from: &buf),
+                authenticated: FfiConverterBool.read(from: &buf),
+                torEgress: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NetworkStatusFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeNetworkModeFfi.write(value.mode, into: &buf)
+        FfiConverterOptionString.write(value.proxyEndpoint, into: &buf)
+        FfiConverterBool.write(value.authenticated, into: &buf)
+        FfiConverterBool.write(value.torEgress, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkStatusFfi_lift(_ buf: RustBuffer) throws -> NetworkStatusFfi {
+    return try FfiConverterTypeNetworkStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkStatusFfi_lower(_ value: NetworkStatusFfi) -> RustBuffer {
+    return FfiConverterTypeNetworkStatusFfi.lower(value)
 }
 
 
@@ -64719,24 +64978,20 @@ public enum MarmotKitError: Swift.Error {
     /**
      * The account exists but its raw private key could not be located in the
      * keystore — e.g. a public-only / watch-only account, or a secret that was
-     * never loaded. Distinct, typed variant (#543) so a key-backup surface can
-     * tell "this account has no exportable key" apart from a generic runtime
-     * failure without string-parsing.
+     * never loaded.
      */
     case SecretNotFound(details: String
     )
     /**
      * The platform secret store / keychain is locked, uninitialized, or
-     * otherwise unavailable, so the raw private key could not be read. Typed
-     * variant (#543) so a key-backup surface can prompt the user to unlock the
-     * keystore rather than reporting an opaque runtime error.
+     * otherwise unavailable, so the raw private key could not be read. Prompt
+     * the user to unlock it.
      */
     case KeystoreUnavailable(details: String
     )
     /**
      * The user supplied an empty passphrase for NIP-49 encrypted key export.
-     * Distinct typed variant (#544) so backup UI can keep the user in the
-     * passphrase sheet instead of showing a generic runtime failure.
+     * Keep them in the passphrase sheet.
      */
     case EmptyPassphrase
     /**
@@ -64747,9 +65002,7 @@ public enum MarmotKitError: Swift.Error {
     )
     /**
      * A filesystem IO error while reading the key, appending the reveal audit
-     * entry, or persisting the NIP-49 key-security byte. Typed variant (#543)
-     * so a key-backup surface can distinguish disk failures from arbitrary
-     * runtime faults.
+     * entry, or persisting the NIP-49 key-security byte.
      */
     case Io(details: String
     )
@@ -64786,15 +65039,6 @@ public enum MarmotKitError: Swift.Error {
      */
     case GroupSendQueueFull(groupIdHex: String
     )
-    /**
-     * The group is halted and cannot send until another member re-admits this
-     * device with a replacement Welcome. Messages accepted before the halt are
-     * still held and publish once the repair lands; only this new send was
-     * refused. Typed rather than the untyped [`MarmotKitError::Runtime`] bucket
-     * so the host can tell the user the conversation needs re-joining instead of
-     * surfacing opaque error text (mdk#1177). Not worth an automatic retry: the
-     * repair arrives on a remote member's schedule.
-     */
     case GroupUnrecoverableRepairRequired(groupIdHex: String
     )
     case InvalidSticker(details: String
@@ -64852,6 +65096,12 @@ public enum MarmotKitError: Swift.Error {
      * Recovery must restart its authenticated challenge, not retry the grant.
      */
     case GroupRecoverySourceMismatch(groupIdHex: String
+    )
+    /**
+     * MDK refused this, and `code` says why. The API guide names the codes to
+     * act on under each method; handle any other as a plain failure.
+     */
+    case Refused(code: String
     )
     case Runtime(details: String
     )
@@ -64914,6 +65164,10 @@ public enum MarmotKitError: Swift.Error {
     case RelayCheckRunning
     case RelayWarningNotDismissible
     case StaleRelayRepairProposal
+    case InvalidNetworkPolicy(details: String
+    )
+    case NetworkPolicyUnavailable(details: String
+    )
 }
 
 
@@ -65179,45 +65433,54 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
         case 106: return .GroupRecoverySourceMismatch(
             groupIdHex: try FfiConverterString.read(from: &buf)
             )
-        case 107: return .Runtime(
+        case 107: return .Refused(
+            code: try FfiConverterString.read(from: &buf)
+            )
+        case 108: return .Runtime(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 108: return .AccountWorkerBusy
-        case 109: return .AccountWorkerResponseTimedOut
-        case 110: return .ChatWindowInvalidLimit
-        case 111: return .ChatWindowStale
-        case 112: return .ChatWindowAnchorOutside
-        case 113: return .ChatWindowClosed
-        case 114: return .ChatWindowQuery(
+        case 109: return .AccountWorkerBusy
+        case 110: return .AccountWorkerResponseTimedOut
+        case 111: return .ChatWindowInvalidLimit
+        case 112: return .ChatWindowStale
+        case 113: return .ChatWindowAnchorOutside
+        case 114: return .ChatWindowClosed
+        case 115: return .ChatWindowQuery(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 115: return .InvalidChatListQuery(
+        case 116: return .InvalidChatListQuery(
             reason: try FfiConverterTypeChatListQueryErrorFfi.read(from: &buf)
             )
-        case 116: return .ConversationWindowInvalidLimit
-        case 117: return .MessageDraftRevisionConflict
-        case 118: return .ConversationWindowStale
-        case 119: return .ConversationWindowWrongGeneration
-        case 120: return .ConversationWindowAnchorOutside
-        case 121: return .ConversationWindowClosed
-        case 122: return .ConversationWindowNotReady
-        case 123: return .ConversationWindowTimedOut
-        case 124: return .ConversationWindowInvalidTarget
-        case 125: return .ConversationWindowQuery(
+        case 117: return .ConversationWindowInvalidLimit
+        case 118: return .MessageDraftRevisionConflict
+        case 119: return .ConversationWindowStale
+        case 120: return .ConversationWindowWrongGeneration
+        case 121: return .ConversationWindowAnchorOutside
+        case 122: return .ConversationWindowClosed
+        case 123: return .ConversationWindowNotReady
+        case 124: return .ConversationWindowTimedOut
+        case 125: return .ConversationWindowInvalidTarget
+        case 126: return .ConversationWindowQuery(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 126: return .ConversationWindowPresentation(
+        case 127: return .ConversationWindowPresentation(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 127: return .ConversationWindowMessageNotRetained
-        case 128: return .InvalidAppComponent(
+        case 128: return .ConversationWindowMessageNotRetained
+        case 129: return .InvalidAppComponent(
             details: try FfiConverterString.read(from: &buf)
             )
-        case 129: return .ReactionNotFound
-        case 130: return .IncompatibleKeyPackage
-        case 131: return .RelayCheckRunning
-        case 132: return .RelayWarningNotDismissible
-        case 133: return .StaleRelayRepairProposal
+        case 130: return .ReactionNotFound
+        case 131: return .IncompatibleKeyPackage
+        case 132: return .RelayCheckRunning
+        case 133: return .RelayWarningNotDismissible
+        case 134: return .StaleRelayRepairProposal
+        case 135: return .InvalidNetworkPolicy(
+            details: try FfiConverterString.read(from: &buf)
+            )
+        case 136: return .NetworkPolicyUnavailable(
+            details: try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -65730,118 +65993,133 @@ public struct FfiConverterTypeMarmotKitError: FfiConverterRustBuffer {
             FfiConverterString.write(groupIdHex, into: &buf)
 
 
-        case let .Runtime(details):
+        case let .Refused(code):
             writeInt(&buf, Int32(107))
+            FfiConverterString.write(code, into: &buf)
+
+
+        case let .Runtime(details):
+            writeInt(&buf, Int32(108))
             FfiConverterString.write(details, into: &buf)
 
 
         case .AccountWorkerBusy:
-            writeInt(&buf, Int32(108))
-
-
-        case .AccountWorkerResponseTimedOut:
             writeInt(&buf, Int32(109))
 
 
-        case .ChatWindowInvalidLimit:
+        case .AccountWorkerResponseTimedOut:
             writeInt(&buf, Int32(110))
 
 
-        case .ChatWindowStale:
+        case .ChatWindowInvalidLimit:
             writeInt(&buf, Int32(111))
 
 
-        case .ChatWindowAnchorOutside:
+        case .ChatWindowStale:
             writeInt(&buf, Int32(112))
 
 
-        case .ChatWindowClosed:
+        case .ChatWindowAnchorOutside:
             writeInt(&buf, Int32(113))
 
 
-        case let .ChatWindowQuery(details):
+        case .ChatWindowClosed:
             writeInt(&buf, Int32(114))
+
+
+        case let .ChatWindowQuery(details):
+            writeInt(&buf, Int32(115))
             FfiConverterString.write(details, into: &buf)
 
 
         case let .InvalidChatListQuery(reason):
-            writeInt(&buf, Int32(115))
+            writeInt(&buf, Int32(116))
             FfiConverterTypeChatListQueryErrorFfi.write(reason, into: &buf)
 
 
         case .ConversationWindowInvalidLimit:
-            writeInt(&buf, Int32(116))
-
-
-        case .MessageDraftRevisionConflict:
             writeInt(&buf, Int32(117))
 
 
-        case .ConversationWindowStale:
+        case .MessageDraftRevisionConflict:
             writeInt(&buf, Int32(118))
 
 
-        case .ConversationWindowWrongGeneration:
+        case .ConversationWindowStale:
             writeInt(&buf, Int32(119))
 
 
-        case .ConversationWindowAnchorOutside:
+        case .ConversationWindowWrongGeneration:
             writeInt(&buf, Int32(120))
 
 
-        case .ConversationWindowClosed:
+        case .ConversationWindowAnchorOutside:
             writeInt(&buf, Int32(121))
 
 
-        case .ConversationWindowNotReady:
+        case .ConversationWindowClosed:
             writeInt(&buf, Int32(122))
 
 
-        case .ConversationWindowTimedOut:
+        case .ConversationWindowNotReady:
             writeInt(&buf, Int32(123))
 
 
-        case .ConversationWindowInvalidTarget:
+        case .ConversationWindowTimedOut:
             writeInt(&buf, Int32(124))
 
 
-        case let .ConversationWindowQuery(details):
+        case .ConversationWindowInvalidTarget:
             writeInt(&buf, Int32(125))
-            FfiConverterString.write(details, into: &buf)
 
 
-        case let .ConversationWindowPresentation(details):
+        case let .ConversationWindowQuery(details):
             writeInt(&buf, Int32(126))
             FfiConverterString.write(details, into: &buf)
 
 
-        case .ConversationWindowMessageNotRetained:
+        case let .ConversationWindowPresentation(details):
             writeInt(&buf, Int32(127))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case .ConversationWindowMessageNotRetained:
+            writeInt(&buf, Int32(128))
 
 
         case let .InvalidAppComponent(details):
-            writeInt(&buf, Int32(128))
+            writeInt(&buf, Int32(129))
             FfiConverterString.write(details, into: &buf)
 
 
         case .ReactionNotFound:
-            writeInt(&buf, Int32(129))
-
-
-        case .IncompatibleKeyPackage:
             writeInt(&buf, Int32(130))
 
 
-        case .RelayCheckRunning:
+        case .IncompatibleKeyPackage:
             writeInt(&buf, Int32(131))
 
 
-        case .RelayWarningNotDismissible:
+        case .RelayCheckRunning:
             writeInt(&buf, Int32(132))
 
 
-        case .StaleRelayRepairProposal:
+        case .RelayWarningNotDismissible:
             writeInt(&buf, Int32(133))
+
+
+        case .StaleRelayRepairProposal:
+            writeInt(&buf, Int32(134))
+
+
+        case let .InvalidNetworkPolicy(details):
+            writeInt(&buf, Int32(135))
+            FfiConverterString.write(details, into: &buf)
+
+
+        case let .NetworkPolicyUnavailable(details):
+            writeInt(&buf, Int32(136))
+            FfiConverterString.write(details, into: &buf)
 
         }
     }
@@ -67051,6 +67329,267 @@ public func FfiConverterTypeNativeStartupStageFfi_lower(_ value: NativeStartupSt
 
 
 extension NativeStartupStageFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Candidate-only network check. A successful check does not attest the
+ * proxy's broader egress policy.
+ */
+
+public enum NetworkCheckOutcomeFfi {
+
+    case off
+    case invalidCandidate
+    case tor
+    case notTor
+    case proxyUnreachable
+    case timeout
+    case invalidResponse
+}
+
+
+#if compiler(>=6)
+extension NetworkCheckOutcomeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNetworkCheckOutcomeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = NetworkCheckOutcomeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NetworkCheckOutcomeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .off
+
+        case 2: return .invalidCandidate
+
+        case 3: return .tor
+
+        case 4: return .notTor
+
+        case 5: return .proxyUnreachable
+
+        case 6: return .timeout
+
+        case 7: return .invalidResponse
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NetworkCheckOutcomeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .off:
+            writeInt(&buf, Int32(1))
+
+
+        case .invalidCandidate:
+            writeInt(&buf, Int32(2))
+
+
+        case .tor:
+            writeInt(&buf, Int32(3))
+
+
+        case .notTor:
+            writeInt(&buf, Int32(4))
+
+
+        case .proxyUnreachable:
+            writeInt(&buf, Int32(5))
+
+
+        case .timeout:
+            writeInt(&buf, Int32(6))
+
+
+        case .invalidResponse:
+            writeInt(&buf, Int32(7))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkCheckOutcomeFfi_lift(_ buf: RustBuffer) throws -> NetworkCheckOutcomeFfi {
+    return try FfiConverterTypeNetworkCheckOutcomeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkCheckOutcomeFfi_lower(_ value: NetworkCheckOutcomeFfi) -> RustBuffer {
+    return FfiConverterTypeNetworkCheckOutcomeFfi.lower(value)
+}
+
+
+extension NetworkCheckOutcomeFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Whether outbound connections go direct or through a required SOCKS5 proxy.
+ */
+
+public enum NetworkModeFfi {
+
+    case off
+    case required
+}
+
+
+#if compiler(>=6)
+extension NetworkModeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNetworkModeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = NetworkModeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NetworkModeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .off
+
+        case 2: return .required
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NetworkModeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .off:
+            writeInt(&buf, Int32(1))
+
+
+        case .required:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkModeFfi_lift(_ buf: RustBuffer) throws -> NetworkModeFfi {
+    return try FfiConverterTypeNetworkModeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkModeFfi_lower(_ value: NetworkModeFfi) -> RustBuffer {
+    return FfiConverterTypeNetworkModeFfi.lower(value)
+}
+
+
+extension NetworkModeFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What `set_network_policy` did with a valid policy.
+ */
+
+public enum NetworkPolicySaveFfi {
+
+    /**
+     * Saved, and this process now routes by it.
+     */
+    case installed
+    /**
+     * Saved; this process keeps its current policy until the next launch.
+     */
+    case savedForRestart
+}
+
+
+#if compiler(>=6)
+extension NetworkPolicySaveFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNetworkPolicySaveFfi: FfiConverterRustBuffer {
+    typealias SwiftType = NetworkPolicySaveFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NetworkPolicySaveFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .installed
+
+        case 2: return .savedForRestart
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NetworkPolicySaveFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .installed:
+            writeInt(&buf, Int32(1))
+
+
+        case .savedForRestart:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkPolicySaveFfi_lift(_ buf: RustBuffer) throws -> NetworkPolicySaveFfi {
+    return try FfiConverterTypeNetworkPolicySaveFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkPolicySaveFfi_lower(_ value: NetworkPolicySaveFfi) -> RustBuffer {
+    return FfiConverterTypeNetworkPolicySaveFfi.lower(value)
+}
+
+
+extension NetworkPolicySaveFfi: Equatable, Hashable {}
 
 
 
@@ -75407,6 +75946,30 @@ fileprivate struct FfiConverterOptionTypeModerationReportConfigFfi: FfiConverter
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeNetworkStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = NetworkStatusFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNetworkStatusFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNetworkStatusFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeNotificationUpdateFfi: FfiConverterRustBuffer {
     typealias SwiftType = NotificationUpdateFfi?
 
@@ -80357,6 +80920,19 @@ fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: In
     }
 }
 /**
+ * Probe a candidate without installing it or changing the current policy.
+ * Off performs no I/O. A Required candidate uses only that proxy and never
+ * falls back to a direct connection. This blocking network call must run off
+ * the UI thread.
+ */
+public func checkNetworkPolicy(policy: NetworkPolicyFfi) -> NetworkCheckOutcomeFfi  {
+    return try!  FfiConverterTypeNetworkCheckOutcomeFfi_lift(try! rustCall() {
+    uniffi_marmot_uniffi_fn_func_check_network_policy(
+        FfiConverterTypeNetworkPolicyFfi_lower(policy),$0
+    )
+})
+}
+/**
  * Decode one Nostr reference token for one context. `ReferenceContextFfi`
  * documents the accepted families and the bounded failure per context.
  */
@@ -80365,6 +80941,22 @@ public func decodeReference(reference: String, context: ReferenceContextFfi)thro
     uniffi_marmot_uniffi_fn_func_decode_reference(
         FfiConverterString.lower(reference),
         FfiConverterTypeReferenceContextFfi_lower(context),$0
+    )
+})
+}
+/**
+ * Load the saved policy without installing it. `None` means no saved override
+ * and the legacy environment fallback still applies. Credentials are never
+ * returned; `authenticated` says whether the saved policy has them. Saving
+ * replaces the saved credentials, so a host that edits a saved authenticated
+ * policy must supply the username and password again. Credentials are read
+ * from the keychain service that saved them. Refused while a client is open
+ * on the root; use `Marmot::load_network_policy` then.
+ */
+public func loadNetworkPolicy(rootPath: String)throws  -> NetworkStatusFfi?  {
+    return try  FfiConverterOptionTypeNetworkStatusFfi.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_func_load_network_policy(
+        FfiConverterString.lower(rootPath),$0
     )
 })
 }
@@ -80404,6 +80996,18 @@ public func maxFileMediaCiphertextBytes() -> UInt64  {
 })
 }
 /**
+ * Report the policy installed in this process, or `None` when nothing has
+ * been installed yet. This never reads the environment and never installs a
+ * policy, so a host can call it before opening a client. It does not say
+ * whether a saved policy exists; use `load_network_policy` for that.
+ */
+public func networkStatus()throws  -> NetworkStatusFfi?  {
+    return try  FfiConverterOptionTypeNetworkStatusFfi.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_func_network_status($0
+    )
+})
+}
+/**
  * Parse one authenticated encrypted-media `imeta` tag using MDK's frozen V1
  * or current V2 validation rules.
  *
@@ -80420,6 +81024,24 @@ public func parseMediaImetaTag(tag: MessageTagFfi, sourceEpoch: UInt64)throws  -
     uniffi_marmot_uniffi_fn_func_parse_media_imeta_tag(
         FfiConverterTypeMessageTagFfi_lower(tag),
         FfiConverterUInt64.lower(sourceEpoch),$0
+    )
+})
+}
+/**
+ * Validate and save a policy, then install it if this process has none yet.
+ * Returns `SavedForRestart` when this process already has a different policy
+ * installed, or no usable one because an invalid `WN_SOCKS5_*` environment
+ * was latched: the change applies from the next launch, `network_status` keeps
+ * reporting the live policy and `load_network_policy` the saved one, so a
+ * host can say "restart to apply". Refused while a client is open on the
+ * root; use `Marmot::set_network_policy` then.
+ */
+public func setNetworkPolicy(rootPath: String, keychainService: String, policy: NetworkPolicyFfi)throws  -> NetworkPolicySaveFfi  {
+    return try  FfiConverterTypeNetworkPolicySaveFfi_lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_func_set_network_policy(
+        FfiConverterString.lower(rootPath),
+        FfiConverterString.lower(keychainService),
+        FfiConverterTypeNetworkPolicyFfi_lower(policy),$0
     )
 })
 }
@@ -80451,7 +81073,13 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_func_check_network_policy() != 52063) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_func_decode_reference() != 26323) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_func_load_network_policy() != 44073) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_func_marmot_deployment_neutral() != 64004) {
@@ -80463,7 +81091,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_func_max_file_media_ciphertext_bytes() != 26159) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_func_network_status() != 34408) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_func_parse_media_imeta_tag() != 61566) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_func_set_network_policy() != 22020) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_func_verify_public_nostr_event_json() != 9646) {
@@ -80541,7 +81175,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_conversationwindowsubscription_page() != 15846) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_conversationwindowsubscription_return_to_latest() != 56492) {
+    if (uniffi_marmot_uniffi_checksum_method_conversationwindowsubscription_return_to_latest() != 11195) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_conversationwindowsubscription_set_visible_anchor() != 19067) {
@@ -80730,7 +81364,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_backup_settings() != 16609) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_begin_attachment_permission_update() != 59035) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_begin_attachment_permission_update() != 46663) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_begin_backup_restore() != 30607) {
@@ -80811,7 +81445,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_chat_notification_settings() != 39885) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_chats_closed_to_linked_devices() != 50790) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_chats_closed_to_linked_devices() != 48773) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_check_account_relays() != 44300) {
@@ -80847,7 +81481,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_collect_notifications_after_wake() != 273) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_compromise_warning() != 22017) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_compromise_warning() != 32753) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_configure_moderation_reporting() != 22367) {
@@ -80862,7 +81496,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_peer_pq_key() != 23737) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_recovery_words() != 10586) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_recovery_words() != 598) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_content_reports() != 24193) {
@@ -80952,7 +81586,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_device_link_snapshot() != 33425) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_device_security_status() != 51626) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_device_security_status() != 37598) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_disband_group() != 1732) {
@@ -81162,7 +81796,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_key_package_maintenance_status() != 367) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_key_package_refresh_overdue() != 2529) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_key_package_refresh_overdue() != 49173) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_largest_retained_attachments() != 59582) {
@@ -81174,13 +81808,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_link_device() != 52255) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_linked_devices() != 14077) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_linked_devices() != 11081) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_list_accounts() != 45372) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_list_media() != 53110) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_load_network_policy() != 30720) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_local_account_key_packages() != 49372) {
@@ -81285,7 +81922,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_pause_maintenance() != 52660) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 32158) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 59931) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_pending_external_tree_invites() != 6741) {
@@ -81438,7 +82075,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_remove_chat_attachments() != 2085) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_remove_linked_device() != 50194) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_remove_linked_device() != 3112) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_remove_members() != 32012) {
@@ -81447,10 +82084,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_remove_members_detailed() != 52572) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_removed_device_leftover_chats() != 2777) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_removed_device_leftover_chats() != 7702) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_rename_linked_device() != 1837) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_rename_linked_device() != 11357) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_replace_encrypted_media_blob_endpoints() != 51075) {
@@ -81615,7 +82252,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_account_selected_relays_only() != 5545) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_set_attachment_automatic_permission() != 64043) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_attachment_automatic_permission() != 45892) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_attachment_download_policy() != 9264) {
@@ -81661,6 +82298,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_native_push_enabled() != 28116) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_network_policy() != 19462) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_onboarding_discovery_relays() != 681) {
@@ -81738,7 +82378,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_start_fresh() != 59058) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_started_fresh() != 26792) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_started_fresh() != 51680) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_startup_diagnostics_snapshot() != 61678) {
@@ -81855,7 +82495,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_unreact_from_message_matching() != 28175) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_unrecognized_sign_ins() != 30445) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_unrecognized_sign_ins() != 10220) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_update_app_component() != 33870) {
