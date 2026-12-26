@@ -531,11 +531,13 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         queuedActionOperationsCount += operations.count
         let clock = actionClock
         let previousTask = actionOperationTask
+        let accepted = operations.map { ($0, appState.keepReply(of: $0)) }
         let task = Task { @MainActor [weak self] in
             await previousTask?.value
-            for operation in operations {
+            for (operation, reply) in accepted {
                 await appState.performNotificationAction(
                     operation,
+                    reply: reply,
                     backgroundBatchCutoff: backgroundBatchCutoff,
                     now: clock
                 )

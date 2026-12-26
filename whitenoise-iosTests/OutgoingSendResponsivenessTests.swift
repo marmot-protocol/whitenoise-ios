@@ -333,6 +333,23 @@ struct OutgoingSendResponsivenessTests {
         #expect(tokens[1] != staged.clientToken)
     }
 
+    /// The text overtakes the photo, so its bubble is in its place from the start.
+    @Test func aTextIsShownAboveAPhotoThatIsStillUploading() throws {
+        let harness = SendHarness()
+        harness.installWindow([])
+        let file = MediaDraftAttachment(fileName: "photo.jpg", mediaType: "image/jpeg", data: Data([1, 2, 3]), dim: nil)
+        let photo = try #require(harness.composer.stage(text: "", attachments: [file]))
+        let text = try #require(harness.composer.stage(text: "look"))
+        let order = ["msg:\(text.tempId)", "msg:\(photo.tempId)"]
+        #expect(harness.rowIDs == order)
+
+        harness.store.markLocalSendSubmitted(tempId: text.tempId)
+        harness.installWindow([
+            harness.ownRecord(id: hexId(6), text: "look", timelineAt: 20, delivered: false, token: text.clientToken),
+        ])
+        #expect(harness.rowIDs == order)
+    }
+
     @Test func identicalBackToBackSendsProduceOneRowEach() async throws {
         let harness = SendHarness()
         harness.installWindow([])

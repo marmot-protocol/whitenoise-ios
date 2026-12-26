@@ -66,9 +66,28 @@ struct AppStateBootstrapTests {
                 return try await AccountRefreshReads.live.onboardingSnapshot(client, accountID)
             }
         )
+        let notifiedAccountIDs = Mutex<[String]>([])
+        let withdrawn = Mutex<[String]>([])
+        let unreadableDrafts = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("unreadable".utf8).write(to: unreadableDrafts)
+        defer { try? FileManager.default.removeItem(at: unreadableDrafts) }
         let appState = try ownedAppState(
             client: try ownedTestClient(),
-            notifications: deniedNotifications(),
+            notifications: .test(
+                requestAuthorizationHandler: { false },
+                authorizationStatusProvider: { .denied },
+                remoteNotificationRegistrar: {},
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: {
+                    notifiedAccountIDs.withLock { $0 }.map {
+                        DeliveredNotificationDescriptor(
+                            identifier: $0, route: nil, isMessageNotification: true, isActionFailure: false, accountIdHex: $0)
+                    }
+                },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { ids in withdrawn.withLock { $0 += ids } }
+            ),
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: unreadableDrafts),
             accountDefaults: accountDefaults,
             accountRefreshReads: reads
         )
@@ -103,8 +122,12 @@ struct AppStateBootstrapTests {
         #expect(await RemoteAvatarDiskCache.groupShared.data(forKey: rawGroupKey) == png)
         #expect(await RemoteAvatarDiskCache.groupThumbnailShared.data(forKey: thumbGroupKey) == png)
 
+        notifiedAccountIDs.withLock { $0 = [wipedAccount.accountIdHex, importedSnapshot.accountIdHex] }
         #expect(await appState.signOutAndWipeActiveAccount())
 
+        #expect(withdrawn.withLock { $0 } == [wipedAccount.accountIdHex])
+        // Drafts that were never moved into MDK may still be in this file.
+        #expect(appState.pendingWipeReport?.stages.flatMap(\.failures).contains { $0.kind == .drafts } == true)
         // Profile B remains signed in, yet profile A's cached avatars are purged.
         #expect(appState.phase == .ready)
         #expect(appState.accounts.contains { $0.accountIdHex == importedSnapshot.accountIdHex })
@@ -292,8 +315,10 @@ struct AppStateBootstrapTests {
         )
         appState.setAppSceneActive(true)
         await appState.bootstrap()
-        _ = try await appState.createIdentity()
+        let account = try await appState.createIdentity()
         #expect(appState.phase == .ready)
+        let stickerPacks = StickerDefaultPackLedger(defaults: accountDefaults)
+        stickerPacks.record(["pack"], accountRef: account.label)
 
         // Pause `eraseAppData()` in `prepareForAppErasure()`, then start
         // background suspension so it claims the storage-close gate and parks
@@ -337,6 +362,8 @@ struct AppStateBootstrapTests {
         }
         try await suspensionFinished.wait()
         await suspension.value
+        // The profile was removed before the erasure failed, and its data with it.
+        #expect(stickerPacks.offered(accountRef: account.label).isEmpty)
 
         #expect(initialMarmot.storageIsClosed())
         #expect(!appState.isErasingAppData)
@@ -1080,7 +1107,7 @@ struct AppStateBootstrapTests {
         let closeRelease = TestLatch()
         defer { closeRelease.signal() }
         let shouldParkClose = Mutex(false)
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .denied },
             notificationRequestScheduler: { _ in
@@ -1155,7 +1182,7 @@ struct AppStateBootstrapTests {
         // runtime nor schedule a failure notification referencing the wiped route.
         await appState.performNotificationAction(.reply(route, text: "stale"))
         await appState.performNotificationAction(.markRead(route, messageIdHex: "msg-2"))
-        await appState.performNotificationAction(.rejectedReply(route))
+        await appState.performNotificationAction(.rejectedReply(route, text: "stale"))
         await #expect(throws: NotificationActionError.runtimeUnavailable) {
             _ = try await appState.runtimeLifecycle.startRuntimeForNotificationAction()
         }
@@ -1419,7 +1446,7 @@ struct AppStateBootstrapTests {
         let unlinkedId = hex("cc")
         let removedDelivered = Mutex<[String]>([])
         let swept = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             authorizationStatusProvider: { .authorized },
             pendingNotificationDescriptorsProvider: { [] },
             deliveredNotificationDescriptorsProvider: {
@@ -1483,7 +1510,7 @@ struct AppStateBootstrapTests {
         let unlinkedId = hex("dd")
         let removedDelivered = Mutex<[String]>([])
         let swept = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             authorizationStatusProvider: { .authorized },
             pendingNotificationDescriptorsProvider: { [] },
             deliveredNotificationDescriptorsProvider: {
@@ -1555,7 +1582,7 @@ struct AppStateBootstrapTests {
             let unlinkedLabel = created.label
             let removedDelivered = Mutex<[String]>([])
             let swept = TestLatch()
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 authorizationStatusProvider: { .authorized },
                 pendingNotificationDescriptorsProvider: { [] },
                 deliveredNotificationDescriptorsProvider: {
@@ -1636,7 +1663,7 @@ struct AppStateBootstrapTests {
             let snapshotRelease = TestLatch()
             defer { snapshotRelease.signal() }
 
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 authorizationStatusProvider: { .authorized },
                 pendingNotificationDescriptorsProvider: { [] },
                 deliveredNotificationDescriptorsProvider: {
@@ -2292,9 +2319,33 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    /// MDK answers a second creation with the profile it is still setting up.
+    /// The app's own list leaves that one out until its setup is finished, and
+    /// two creations at once would both be too early to find it in MDK's.
+    @Test func aProfileThatIsStillBeingSetUpIsNeverReturnedAsANewOne() async throws {
+        let appState = try testAppState()
+        await appState.bootstrap()
+        func create(_ name: String) -> Task<IdentityCreationResultFfi, Error> {
+            let profile = UserProfileMetadataFfi(name: name, displayName: name, about: nil, picture: nil,
+                                                 banner: nil, nip05: nil, lud16: nil)
+            return Task { try await appState.createIdentityForProfileSetup(initialProfile: profile) }
+        }
+        let creations = [create("Mine"), create("Johnny Appleseed")]
+        let mine = try await creations[0].value.account
+        await #expect(throws: MarmotKitError.AccountSetupRetryRequired) { try await creations[1].value }
+        #expect(appState.accounts.isEmpty)
+        await #expect(throws: MarmotKitError.AccountSetupRetryRequired) { try await create("Johnny Appleseed").value }
+
+        let client = try appState.currentMarmotClient()
+        #expect(try await client.listAccounts().map(\.label) == [mine.label])
+        #expect(try await client.userProfileForEditing(accountIdHex: mine.accountIdHex)?.name == "Mine")
+
+        await appState.startRuntimeSuspension().value
+    }
+
     @Test func identityActivationReturnsBeforeNotificationDefaultsFinish() async throws {
         let checkpoint = AsyncTestCheckpoint()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: {
                 await checkpoint.pause()
                 return false
@@ -2436,7 +2487,7 @@ struct AppStateBootstrapTests {
             let firstPromptCancelled = TestLatch()
             let secondPromptEntered = TestLatch()
             let requestCount = Mutex(0)
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     let attempt = requestCount.withLock { count -> Int in
                         count += 1
@@ -2489,7 +2540,7 @@ struct AppStateBootstrapTests {
             var client: MarmotClient? = try ownedTestClient()
             let rootPath = client!.rootPath
             let relayUrls = client!.relayUrls
-            let initialNotifications = AppNotifications(
+            let initialNotifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     firstPromptEntered.signal()
                     try await withTaskCancellationHandler {
@@ -2553,7 +2604,7 @@ struct AppStateBootstrapTests {
             let promptCancelled = TestLatch()
             let drainRelease = TestLatch()
             let requestCount = Mutex(0)
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     requestCount.withLock { $0 += 1 }
                     promptEntered.signal()
@@ -2603,7 +2654,7 @@ struct AppStateBootstrapTests {
             let promptEntered = TestLatch()
             let promptCancelled = TestLatch()
             let drainRelease = TestLatch()
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 requestAuthorizationHandler: {
                     promptEntered.signal()
                     await withTaskCancellationHandler {
@@ -3674,7 +3725,7 @@ struct AppStateBootstrapTests {
 
     @Test func accountAttentionChangesSynchronizeApplicationBadge() async throws {
         var appliedBadgeCounts: [Int] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .denied },
             remoteNotificationRegistrar: {},
@@ -4193,7 +4244,7 @@ struct AppStateBootstrapTests {
         let release = TestLatch()
         defer { release.signal() }
         var holdsRegistration = false
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { true },
             authorizationStatusProvider: {
                 if holdsRegistration {
@@ -4344,51 +4395,6 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
-    @Test func groupRecoveryNoticesRespectAccountAndRuntimeOwnership() async throws {
-        let seeded = try await readyAppStateWithCreatedIdentities()
-        let appState = seeded.appState
-        let account = try #require(appState.activeAccount)
-        let generation = try #require(appState.runtimeEventsGeneration)
-        let event = MarmotEventFfi.groupChangeSuperseded(
-            accountIdHex: account.accountIdHex, accountLabel: account.label,
-            groupIdHex: "group", commitIdHex: "commit", kind: "invite",
-            outcome: "reinvite_required", reason: "concurrent_change"
-        )
-        appState.dismissToast()
-        appState.handleRuntimeEvent(event, generation: generation - 1)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(.groupChangeSuperseded(
-            accountIdHex: "unavailable-account", accountLabel: "private",
-            groupIdHex: "group", commitIdHex: "commit", kind: "invite",
-            outcome: "conflict", reason: "concurrent_change"
-        ), generation: generation)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(event, generation: generation)
-        #expect(appState.activeToast?.style == .warning)
-        appState.dismissToast()
-
-        let rewind = MarmotEventFfi.groupEvent(
-            accountIdHex: account.accountIdHex, accountLabel: account.label, groupIdHex: "group",
-            event: .groupHydrationQuarantined(reason: .rewindRestoreFailed)
-        )
-        appState.handleRuntimeEvent(rewind, generation: generation - 1)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(.groupEvent(
-            accountIdHex: "unavailable-account", accountLabel: "private", groupIdHex: "group",
-            event: .groupHydrationQuarantined(reason: .rewindRestoreFailed)
-        ), generation: generation)
-        #expect(appState.activeToast == nil)
-        appState.handleRuntimeEvent(rewind, generation: generation)
-        #expect(appState.activeToast?.style == .warning)
-        appState.dismissToast()
-
-        await appState.startRuntimeSuspension().value
-        #expect(appState.runtimeEventsGeneration == nil)
-        appState.handleRuntimeEvent(event, generation: generation)
-        #expect(appState.activeToast == nil)
-        await stopReadyRuntime(appState)
-    }
-
     /// MDK keeps the encryption state of chats the user deleted, and can set
     /// those aside too. The notice tells the user to open the chat.
     @Test func theRepairNoticeNamesTheChatAndSkipsDeletedOnes() async throws {
@@ -4403,12 +4409,12 @@ struct AppStateBootstrapTests {
         ).requireCreated()
         appState.dismissToast()
 
-        await appState.announceChatToRepair(
-            accountID: account.accountIdHex, groupID: hex("99"), generation: generation)
+        await appState.runtimeEvents.announceChatToRepair(
+            accountID: account.accountIdHex, groupID: hex("99"), generation: generation, host: appState)
         #expect(appState.activeToast == nil)
 
-        await appState.announceChatToRepair(
-            accountID: account.accountIdHex, groupID: chat.groupIdHex, generation: generation)
+        await appState.runtimeEvents.announceChatToRepair(
+            accountID: account.accountIdHex, groupID: chat.groupIdHex, generation: generation, host: appState)
         #expect(appState.activeToast?.message?.contains("Listed") == true)
         await stopReadyRuntime(appState)
     }
@@ -4708,10 +4714,7 @@ struct AppStateBootstrapTests {
         await appState.bootstrap()
         let account = try await appState.createIdentity()
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         _ = try await client!.marmot.setNativePushEnabled(accountRef: account.label, enabled: true)
 
         #expect(await appState.signOut())
@@ -4755,10 +4758,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         #expect(await appState.notificationSettings(for: account.label)?.nativePushEnabled == false)
 
         #expect(await appState.signOut())
@@ -4819,13 +4819,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        // Wait for createIdentity()'s notification-defaults follow-up to finish
-        // and drain any background push-registration sync it scheduled so it
-        // cannot consume the test's synthetic restore intent mid-setup.
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         // An exit turned push off and left a pending restore intent before being interrupted.
         appState.nativePushRestoreIntents.mark(account.label)
@@ -4865,10 +4859,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -4905,10 +4896,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -4958,10 +4946,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -5031,10 +5016,7 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
         appState.activeAccountRef = account.label
-        try await eventually {
-            await appState.notificationSettings(for: account.label)?.localNotificationsEnabled == false
-        }
-        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+        try await settleNewIdentityNotifications(appState)
         let marmot = try #require(appState.client?.marmot)
         appState.nativePushRestoreIntents.mark(account.label)
         _ = try await marmot.setNativePushEnabled(accountRef: account.label, enabled: false)
@@ -5256,7 +5238,7 @@ struct AppStateBootstrapTests {
         let permissionRequested = TestLatch()
         let permissionAnswered = TestLatch()
         let promptCancelled = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: {
                 permissionRequested.signal()
                 try await withTaskCancellationHandler {
@@ -5409,6 +5391,7 @@ struct AppStateBootstrapTests {
     private func ownedAppState(
         client: MarmotClient,
         notifications: AppNotifications,
+        conversationDraftStore: ConversationDraftStore? = nil,
         accountDefaults: UserDefaults,
         signUpDraftStore: SignUpDraftStore? = nil,
         erasureDefaults: UserDefaults? = nil,
@@ -5431,6 +5414,7 @@ struct AppStateBootstrapTests {
         try TestRuntimeScope.own(AppState.test(
             client: client,
             notifications: notifications,
+            conversationDraftStore: conversationDraftStore,
             signUpDraftStore: signUpDraftStore,
             accountDefaults: accountDefaults,
             erasureDefaults: erasureDefaults,
@@ -5475,10 +5459,24 @@ struct AppStateBootstrapTests {
         return (appState, [account])
     }
 
+    /// Waits for `createIdentity()`'s notification defaults, then drains the push
+    /// sync they schedule, so it can't consume a restore intent the test marks.
+    /// The defaults clear their pending mark in the same main-actor turn that
+    /// schedules the sync; the saved setting changes before either.
+    private func settleNewIdentityNotifications(
+        _ appState: AppState,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        try await eventually(sourceLocation: sourceLocation) {
+            appState.pendingNotificationDefaults.accountRefs.isEmpty
+        }
+        await appState.notificationCoordinator.cancelNativePushRegistrationTask()
+    }
+
     private func deniedNotifications(
         remoteNotificationRegistrar: @escaping () -> Void = {}
     ) -> AppNotifications {
-        AppNotifications(
+        AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .denied },
             remoteNotificationRegistrar: remoteNotificationRegistrar
@@ -5489,7 +5487,7 @@ struct AppStateBootstrapTests {
         onAuthorizationRequest: @escaping () -> Void = {},
         remoteNotificationRegistrar: @escaping () -> Void = {}
     ) -> AppNotifications {
-        AppNotifications(
+        AppNotifications.test(
             requestAuthorizationHandler: {
                 onAuthorizationRequest()
                 return true

@@ -137,54 +137,6 @@ struct MessageDeletionTests {
         #expect(!(await viewModel.moderation.deleteForMe(mine)))
     }
 
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func deviceLocalMembershipEventsRefreshOnlyTheOpenConversation() async throws {
-        try await withTestClient { client in
-            let state = try appState(accountRef: "members", accountIdHex: hex("11"), client: client)
-            state.setPhase(.ready)
-            let generation = try #require(state.runtimeEventsGeneration)
-            let route = try #require(state.beginViewingChat(groupIdHex: "group"))
-            defer { state.endViewingChat(route) }
-            func event(_ group: String, _ kind: GroupEventKindFfi) -> MarmotEventFfi {
-                .groupEvent(accountIdHex: hex("11"), accountLabel: "members", groupIdHex: group, event: kind)
-            }
-
-            state.handleRuntimeEvent(event("other", .localGroupCopyRestored), generation: generation)
-            #expect(state.groupMembershipUpdate == nil)
-            state.handleRuntimeEvent(event("group", .messageReceived(senderIdHex: hex("22"), epoch: 1)), generation: generation)
-            #expect(state.groupMembershipUpdate == nil)
-
-            state.handleRuntimeEvent(event("group", .localGroupCopyTerminated(voluntary: false)), generation: generation)
-            let first = try #require(state.groupMembershipUpdate)
-            #expect(first.groupID == "group" && first.accountID == hex("11"))
-            state.handleRuntimeEvent(event("group", .groupMemberLeavesRemoved(epoch: 3)), generation: generation)
-            #expect(state.groupMembershipUpdate?.id != first.id)
-        }
-    }
-
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func moderationRefreshSurvivesNavigationAwayFromTheVisibleTimeline() async throws {
-        try await withTestClient { client in
-            let state = try appState(accountRef: "reports", accountIdHex: hex("11"), client: client)
-            state.setPhase(.ready)
-            #expect(state.visibleChat == nil)
-            state.moderationProjectionRoute = AppState.GroupRecoveryUpdate(accountID: hex("11"), groupID: "group")
-            let generation = try #require(state.runtimeEventsGeneration)
-            let update = RuntimeProjectionUpdateFfi(accountIdHex: hex("11"), accountLabel: "reports",
-                update: TimelineProjectionUpdateFfi(groupIdHex: "group", messages: [], changes: [],
-                    chatListRow: nil, chatListTrigger: .snapshotRefresh))
-            state.handleRuntimeEvent(.projectionUpdated(update: update), generation: generation)
-            #expect(state.groupProjectionUpdate?.groupID == "group")
-            let token = state.groupProjectionUpdate?.id
-            var unrelated = update
-            unrelated.update.groupIdHex = "other-group"
-            state.handleRuntimeEvent(.projectionUpdated(update: unrelated), generation: generation)
-            #expect(state.groupProjectionUpdate?.id == token)
-            state.handleRuntimeEvent(.projectionUpdated(update: update), generation: generation - 1)
-            #expect(state.groupProjectionUpdate?.id == token)
-        }
-    }
-
     @Test(.marmotRuntimeConcurrencyLimit, .sharedAvatarCacheAccess)
     func deletingAChatRemovesTheDecryptedMedia() async throws {
         try await withTestClient { client in

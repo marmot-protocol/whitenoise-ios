@@ -1712,8 +1712,8 @@ struct ChatsListView: View {
         layout: ChatListAttachmentSearchLayout
     ) -> some View {
         Section {
-            if layout.showsContinuationFooterLoadMore {
-                Text("No matching items in loaded history")
+            if let noMatchesMessage = layout.continuationFooterNoMatchesMessage {
+                Text(noMatchesMessage)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

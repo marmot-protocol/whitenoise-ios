@@ -73,7 +73,8 @@ struct UserFacingError: Equatable {
              .InvalidIdentity(let details), .InvalidKeyPackageEvent(let details),
              .StorageBusy(let details), .StorageClosed(let details),
              .SecretNotFound(let details), .KeystoreUnavailable(let details),
-             .EncryptionFailed(let details), .Io(let details), .StorageFull(let details):
+             .EncryptionFailed(let details), .Io(let details), .StorageFull(let details),
+             .Refused(let details):
             return details
         case .MediaAttachmentRejected(_, let details), .MediaUnfetchable(let details),
              .MediaDownloadFailed(let details), .ChatWindowQuery(let details):

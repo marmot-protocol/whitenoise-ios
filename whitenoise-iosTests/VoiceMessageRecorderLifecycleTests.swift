@@ -27,7 +27,7 @@ struct VoiceMessageRecorderLifecycleTests {
     @Test func releasingARecordingRecorderStopsTheMicrophone() async throws {
         let session = AudioSessionSpy()
         let microphone = VoiceRecordingMicrophoneDouble()
-        var recorder: VoiceMessageRecorder? = VoiceMessageRecorder(
+        var recorder: VoiceMessageRecorder? = VoiceMessageRecorder.test(
             audioSession: session,
             microphone: microphone.microphone
         )
@@ -51,7 +51,7 @@ struct VoiceMessageRecorderLifecycleTests {
 
     @Test func slidingLeftDiscardsTheRecordingSoReleasingSendsNothing() async throws {
         let microphone = VoiceRecordingMicrophoneDouble()
-        let recorder = VoiceMessageRecorder(audioSession: AudioSessionSpy(), microphone: microphone.microphone)
+        let recorder = VoiceMessageRecorder.test(microphone: microphone.microphone)
 
         recorder.beginPress { error in Issue.record(error, "recording failed to start") }
         try await eventually { recorder.hasStartedRecording }
@@ -63,7 +63,7 @@ struct VoiceMessageRecorderLifecycleTests {
     }
 
     @Test func slidingLeftAfterLockingKeepsRecording() async throws {
-        let recorder = VoiceMessageRecorder(audioSession: AudioSessionSpy(), microphone: VoiceRecordingMicrophoneDouble().microphone)
+        let recorder = VoiceMessageRecorder.test(microphone: VoiceRecordingMicrophoneDouble().microphone)
 
         recorder.beginPress { error in Issue.record(error, "recording failed to start") }
         try await eventually { recorder.hasStartedRecording }
@@ -77,12 +77,12 @@ struct VoiceMessageRecorderLifecycleTests {
     @Test func aLockedRecordingFinishesIntoADraftAtTheLimit() async throws {
         let session = AudioSessionSpy()
         let microphone = VoiceRecordingMicrophoneDouble()
-        let recorder = VoiceMessageRecorder(audioSession: session, microphone: microphone.microphone)
+        let recorder = VoiceMessageRecorder.test(audioSession: session, microphone: microphone.microphone)
         var finished: [VoiceRecordingResult] = []
 
         recorder.beginPress { error in
             Issue.record(error, "recording failed to start")
-        } onLimitReached: { finished.append($0) }
+        } onStopped: { finished.append($0) }
         try await eventually { recorder.hasStartedRecording }
         recorder.updateDrag(CGSize(width: 0, height: HoldGesturePolicy.lockTranslationY - 1))
         microphone.elapsedSeconds = VoiceRecordingLimit.maxDurationSeconds + 30
@@ -96,14 +96,66 @@ struct VoiceMessageRecorderLifecycleTests {
         #expect(microphone.stops == 1)
     }
 
-    @Test func aHeldRecordingFinishesIntoADraftAtTheLimitAndReleasingSendsNothingMore() async throws {
+    enum Stop: CaseIterable { case whileHolding, asTheFingerLifts, asSendIsTapped }
+
+    /// A call takes the microphone, and the stopped recorder then reads 0
+    /// seconds. What was cut short is kept, but never sent unasked.
+    @Test(arguments: Stop.allCases)
+    func aRecordingThatIOSStopsFinishesWithWhatItHas(stop: Stop) async throws {
         let microphone = VoiceRecordingMicrophoneDouble()
-        let recorder = VoiceMessageRecorder(audioSession: AudioSessionSpy(), microphone: microphone.microphone)
+        let recorder = VoiceMessageRecorder.test(microphone: microphone.microphone)
         var finished: [VoiceRecordingResult] = []
 
         recorder.beginPress { error in
             Issue.record(error, "recording failed to start")
-        } onLimitReached: { finished.append($0) }
+        } onStopped: { finished.append($0) }
+        microphone.elapsedSeconds = 12
+        try await eventually { recorder.durationSeconds == 12 }
+        if stop == .asSendIsTapped {
+            recorder.updateDrag(CGSize(width: 0, height: HoldGesturePolicy.lockTranslationY - 1))
+        }
+        microphone.isRecording = false
+        microphone.elapsedSeconds = 0
+
+        // The last two come before the recorder looks again.
+        switch stop {
+        case .whileHolding: try await eventually { !recorder.isActive }
+        case .asTheFingerLifts: break
+        case .asSendIsTapped: #expect(recorder.stopLockedRecording() == nil)
+        }
+        #expect(recorder.endPress() == nil)
+        #expect(!recorder.isActive)
+        #expect(finished.map(\.durationSeconds) == [12])
+        #expect(microphone.stops == 1)
+    }
+
+    /// A hands-free recording can last longer than the screen stays on by itself.
+    @Test func theScreenStaysOnOnlyWhileRecording() async throws {
+        var staysOn: [Bool] = []
+        func record() async throws -> VoiceMessageRecorder {
+            let recorder = VoiceMessageRecorder.test(
+                microphone: VoiceRecordingMicrophoneDouble().microphone,
+                keepScreenOn: { staysOn.append($0) })
+            recorder.beginPress { error in Issue.record(error, "recording failed to start") }
+            #expect(staysOn.last != true)
+            try await eventually { recorder.hasStartedRecording }
+            #expect(staysOn.last == true)
+            return recorder
+        }
+        _ = try await record().endPress()
+        #expect(staysOn.last == false)
+        try await record().cancel()
+        #expect(staysOn.last == false)
+    }
+
+    @Test func aHeldRecordingFinishesIntoADraftAtTheLimitAndReleasingSendsNothingMore() async throws {
+        let microphone = VoiceRecordingMicrophoneDouble()
+        let recorder = VoiceMessageRecorder.test(microphone: microphone.microphone)
+        var finished: [VoiceRecordingResult] = []
+
+        recorder.beginPress { error in
+            Issue.record(error, "recording failed to start")
+        } onStopped: { finished.append($0) }
         try await eventually { recorder.hasStartedRecording }
         microphone.elapsedSeconds = VoiceRecordingLimit.maxDurationSeconds + 30
 
@@ -116,7 +168,7 @@ struct VoiceMessageRecorderLifecycleTests {
     }
 
     @Test func pendingHoldTaskDoesNotRetainRecorderOwner() async {
-        var recorder: VoiceMessageRecorder? = VoiceMessageRecorder()
+        var recorder: VoiceMessageRecorder? = .test(microphone: VoiceRecordingMicrophoneDouble().microphone)
         weak let weakRecorder = recorder
 
         recorder?.beginPress { _ in }
@@ -170,17 +222,14 @@ struct VoiceMessageRecorderLifecycleTests {
             tokenMatches: true
         ) == .stageForReview)
 
-        // Switching chat, account, or runtime retires stale work.
+        // Switching chat or account retires stale work.
         let differentChat = VoiceRecordingPreparationOrigin(
             accountRef: "alice", groupIdHex: "group-2", runtimeGeneration: 1
         )
         let differentAccount = VoiceRecordingPreparationOrigin(
             accountRef: "bob", groupIdHex: "group-1", runtimeGeneration: 1
         )
-        let differentRuntime = VoiceRecordingPreparationOrigin(
-            accountRef: "alice", groupIdHex: "group-1", runtimeGeneration: 2
-        )
-        for changed in [differentChat, differentAccount, differentRuntime] {
+        for changed in [differentChat, differentAccount] {
             #expect(VoiceRecordingPreparationPolicy.disposition(
                 sendsWhenReady: false,
                 isEditing: false,
@@ -191,6 +240,18 @@ struct VoiceMessageRecorderLifecycleTests {
                 tokenMatches: true
             ) == .discardStale)
         }
+
+        // The runtime starts anew whenever the app comes back. The chat is still
+        // the same, so the recording stays, but isn't sent unasked.
+        #expect(VoiceRecordingPreparationPolicy.disposition(
+            sendsWhenReady: true,
+            isEditing: false,
+            originAtStart: origin,
+            originNow: VoiceRecordingPreparationOrigin(accountRef: "alice", groupIdHex: "group-1", runtimeGeneration: 2),
+            composerAtHoldStart: hold,
+            composerNow: hold,
+            tokenMatches: true
+        ) == .stageForReview)
 
         // Cancelled / superseded preparation token retires stale work.
         #expect(VoiceRecordingPreparationPolicy.disposition(
@@ -221,7 +282,7 @@ struct VoiceMessageRecorderLifecycleTests {
     }
 
     @Test func cancelIfActiveStopsPendingPressBeforeRecorderStarts() {
-        let recorder = VoiceMessageRecorder()
+        let recorder = VoiceMessageRecorder.test(microphone: VoiceRecordingMicrophoneDouble().microphone)
 
         recorder.beginPress { _ in }
         #expect(recorder.isActive)

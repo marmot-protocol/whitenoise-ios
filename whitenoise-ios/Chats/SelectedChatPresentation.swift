@@ -67,12 +67,18 @@ enum SelectedChatPresentation {
         )
     }
 
+    /// Whether MDK resolved the title from the direct peer rather than a group
+    /// name or fallback placeholder. A named 2-member group still reports a
+    /// `peerId`, but its own name wins (#1259).
+    static func usesPeerTitle(_ selected: ConversationPresentationFfi) -> Bool {
+        guard case .literal = selected.title, selected.peerId != nil else { return false }
+        return selected.titleSource == .peerProfile || selected.titleSource == .peerFallback
+    }
+
     /// A local nickname replaces only a title MDK took from the peer. A named
     /// 2-member group still reports a `peerId`, but its own name wins (#1259).
     static func nicknameTitle(for selected: ConversationPresentationFfi, nickname: String?) -> String? {
-        guard selected.peerId != nil,
-              selected.titleSource == .peerProfile || selected.titleSource == .peerFallback
-        else { return nil }
+        guard usesPeerTitle(selected) else { return nil }
         return ContentSanitizer.displayName(nickname)
     }
 

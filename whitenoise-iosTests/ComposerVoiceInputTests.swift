@@ -6,7 +6,11 @@ import Testing
 /// and `ComposerDictationTests` cover the hold itself.
 @MainActor
 final class ComposerVoiceInputTests {
-    private let composer = ConversationComposerState()
+    private let composer = ConversationComposerState(voiceRecorder: .test(
+        microphone: VoiceRecordingMicrophone(requestPermission: { true }, startRecording: { url in
+            try Data("voice".utf8).write(to: url)
+            return VoiceRecordingTake(isRecording: { true }, meter: { (3, -20) }, currentTime: { 3 }, stop: {})
+        })))
     private let toasts = ToastState()
     private var origin = VoiceRecordingPreparationOrigin(accountRef: "me", groupIdHex: hex("aa"), runtimeGeneration: 1)
     /// The text and the attachments of each send.
@@ -67,6 +71,31 @@ final class ComposerVoiceInputTests {
         try await record(sendsWhenReady: false)
         #expect(sends.isEmpty)
         #expect(composer.mediaDrafts.count == 1)
+    }
+
+    /// As when a call comes in, or the app goes to the background.
+    @Test func anInterruptedRecordingIsKeptForReview() async throws {
+        voiceInput.keepInterruptedRecording()
+        #expect(composer.voicePreparationTask == nil)
+
+        voiceInput.beginPress()
+        try await eventually { composer.voiceRecorder.hasStartedRecording }
+        voiceInput.keepInterruptedRecording()
+        // The finger lifts later.
+        voiceInput.endPress()
+        try await eventually { composer.voicePreparationTask == nil }
+        #expect(composer.mediaDrafts.map(\.durationSeconds) == [3])
+        #expect(sends.isEmpty)
+    }
+
+    /// The app comes back from the background with a new runtime.
+    @Test func aRecordingThatCannotBeReadSaysSoUnderANewRuntime() async throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        voiceInput.addRecording(
+            VoiceRecordingResult(url: missing, fileName: "voice.m4a", durationSeconds: 2, waveformSamples: []))
+        origin = VoiceRecordingPreparationOrigin(accountRef: "me", groupIdHex: hex("aa"), runtimeGeneration: 2)
+        try await eventually { composer.voicePreparationTask == nil }
+        #expect(notice == L10n.string("Couldn't add attachment"))
     }
 
     @Test(arguments: [

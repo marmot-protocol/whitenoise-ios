@@ -125,9 +125,9 @@ final class ComposerModel {
     @ObservationIgnored var canSendMediaAttachments: () -> Bool = { false }
     @ObservationIgnored var currentGroupEpoch: () -> UInt64? = { nil }
     @ObservationIgnored var isOnline: () -> Bool = { MediaAutoDownloadStore.shared.isOnline }
-    @ObservationIgnored var enqueueSubmission: (@escaping @MainActor () async -> Void) -> Task<Void, Never> = {
-        operation in Task { @MainActor in await operation() }
-    }
+    @ObservationIgnored var enqueueSubmission: (
+        _ hasAttachments: Bool, _ operation: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> = { _, operation in Task { @MainActor in await operation() } }
     @ObservationIgnored private let draftMediaUploads: DraftMediaPreuploads
     /// Byte progress of file-backed uploads, read by the pending media bubble.
     @ObservationIgnored let uploadProgress: MediaUploadProgressStore
@@ -309,7 +309,7 @@ final class ComposerModel {
         }
         reusableClientTokens.removeValue(forKey: rowId)
         failedDraftRevisions.removeValue(forKey: rowId)
-        await enqueueSubmission { [weak self] in
+        await enqueueSubmission(!staged.attachments.isEmpty) { [weak self] in
             guard let self else { return }
             let draftRevision: MessageDraftRevisionFfi?
             if let savedRevision {
@@ -427,7 +427,7 @@ final class ComposerModel {
         )
     }
 
-    /// Admits staged sends in tap order; MDK owns publication after acceptance.
+    /// Admits staged sends in the order of `sendQueue`; MDK owns publication after acceptance.
     @discardableResult
     func submit(
         _ staged: StagedOutgoingSend,
@@ -482,7 +482,7 @@ final class ComposerModel {
         draftRevision: MessageDraftRevisionFfi?,
         completion: (@MainActor (Bool) async -> Void)?
     ) async -> OutgoingSendSizeRejection? {
-        await sendQueue.enqueue { [self] () -> OutgoingSendSizeRejection? in
+        await sendQueue.enqueue(hasAttachments: false) { [self] () -> OutgoingSendSizeRejection? in
             // host_message_send: the send task itself, from dequeue; queue wait excluded.
             let sendTask = appState.productAnalytics.beginTiming()
             var sendOutcome = HostPerformanceOutcomeFfi.cancelled
@@ -561,7 +561,7 @@ final class ComposerModel {
         draftRevision: MessageDraftRevisionFfi?,
         completion: (@MainActor (Bool) async -> Void)?
     ) async -> OutgoingSendSizeRejection? {
-        await sendQueue.enqueue { [self] () -> OutgoingSendSizeRejection? in
+        await sendQueue.enqueue(hasAttachments: true) { [self] () -> OutgoingSendSizeRejection? in
             // host_message_send: the send task itself, from dequeue; queue wait excluded.
             let sendTask = appState.productAnalytics.beginTiming()
             var sendOutcome = HostPerformanceOutcomeFfi.cancelled

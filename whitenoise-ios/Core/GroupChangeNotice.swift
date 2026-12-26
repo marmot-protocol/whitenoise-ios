@@ -41,6 +41,16 @@ enum GroupChangeNotice {
         return .warning(L10n.string("Review group changes"), message: message, duration: 6)
     }
 
+    /// Only a secret answer limits who may receive it.
+    static let newMembersReason = "app_message_new_members"
+
+    static var secretAnswerNotSent: Toast {
+        .error(
+            L10n.string("Secret answer not sent"),
+            message: L10n.string("Someone joined the chat. Answer it at the terminal.")
+        )
+    }
+
     static func repairToast(chatName: String?) -> Toast {
         .warning(
             L10n.string("A chat needs a repair"),
@@ -87,6 +97,7 @@ enum GroupChangeNotice {
         reason: String,
         artifact: OversizedArtifactFfi? = nil
     ) -> Toast {
+        if reason == newMembersReason { return secretAnswerNotSent }
         let title: String
         switch intentKind {
         case "invite":
@@ -139,6 +150,8 @@ enum GroupChangeNotice {
 struct RefusedIntentAnnouncements {
     private var seen: [String] = []
     private let capacity = 64
+    /// How many refused secret answers were announced, by chat.
+    private(set) var secretAnswers: [String: Int] = [:]
 
     /// Whether `event` is a notice not announced before; records it if so.
     mutating func admit(_ event: MarmotEventFfi) -> Bool {
@@ -157,6 +170,9 @@ struct RefusedIntentAnnouncements {
         guard !seen.contains(key) else { return false }
         seen.append(key)
         if seen.count > capacity { seen.removeFirst(seen.count - capacity) }
+        if case .groupEvent(_, _, let groupIdHex, .queuedIntentRefused(_, _, GroupChangeNotice.newMembersReason, _, _)) = event {
+            secretAnswers[groupIdHex, default: 0] += 1
+        }
         return true
     }
 }

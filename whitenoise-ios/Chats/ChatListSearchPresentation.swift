@@ -121,4 +121,12 @@ nonisolated struct ChatListAttachmentSearchLayout: Equatable {
         self.showsSectionRefresh = showsAttachmentSection && hasNewAttachments
         self.showsSectionLoadMore = showsAttachmentSection && hasMoreAttachments && attachmentLoadError == nil
     }
+
+    /// Explicit attachments-scoped wording for the continuation footer rendered
+    /// beneath matching chat rows when loaded attachment history has no matches.
+    var continuationFooterNoMatchesMessage: String? {
+        showsContinuationFooterLoadMore
+            ? L10n.string("No matching attachments in loaded history")
+            : nil
+    }
 }

@@ -379,12 +379,15 @@ final class MediaAutoDownloadStore {
 
     private static let lockdownBaselinePrefix = "media.lockdownFetchBaseline:"
 
-    private static func lockdownBaselineKey(accountIdHex: String) -> String {
+    static func lockdownBaselineKey(accountIdHex: String) -> String {
         "\(lockdownBaselinePrefix)\(accountIdHex.lowercased())"
     }
 
-    func clearLockdownBaseline(accountID: String) {
-        defaults.removeObject(forKey: Self.lockdownBaselineKey(accountIdHex: accountID))
+    /// Forgets a removed profile's download choices.
+    static func clear(accountIdHex: String, defaults: UserDefaults) {
+        guard !accountIdHex.isEmpty else { return }
+        defaults.removeObject(forKey: storageKey(accountIdHex: accountIdHex))
+        defaults.removeObject(forKey: lockdownBaselineKey(accountIdHex: accountIdHex))
     }
 
     func clearAllLockdownBaselines() {
@@ -555,7 +558,7 @@ final class MediaAutoDownloadStore {
 
     func didApplyAutomaticFetchPolicy(accountID: String, clearsBaseline: Bool) {
         guard clearsBaseline else { return }
-        clearLockdownBaseline(accountID: accountID)
+        defaults.removeObject(forKey: Self.lockdownBaselineKey(accountIdHex: accountID))
     }
 
     /// Whether automatic downloads of `type` can fire for at least some senders

@@ -48,6 +48,10 @@ nonisolated struct VoiceRecordingPreparationOrigin: Equatable, Sendable {
     let accountRef: String?
     let groupIdHex: String
     let runtimeGeneration: Int
+
+    func isSameChat(as other: Self) -> Bool {
+        accountRef == other.accountRef && groupIdHex == other.groupIdHex
+    }
 }
 
 nonisolated enum VoiceRecordingPreparationDisposition: Equatable, Sendable {
@@ -57,10 +61,11 @@ nonisolated enum VoiceRecordingPreparationDisposition: Equatable, Sendable {
 }
 
 /// Decides what to do when a completed voice recording finishes preparing off-main.
-/// Leaving the originating chat/account/runtime or cancelling/superseding the take
+/// Leaving the originating chat/account or cancelling/superseding the take
 /// retires stale work without touching the current composer. Reply-target or draft
 /// changes during a quick-send hold fall back to staging for review via
-/// `ComposerDictationPresentation.sendsOnFinish`.
+/// `ComposerDictationPresentation.sendsOnFinish`, and so does a new runtime,
+/// which starts whenever the app comes back.
 nonisolated enum VoiceRecordingPreparationPolicy {
     static func disposition(
         sendsWhenReady: Bool,
@@ -71,10 +76,10 @@ nonisolated enum VoiceRecordingPreparationPolicy {
         composerNow: ComposerHoldSnapshot,
         tokenMatches: Bool
     ) -> VoiceRecordingPreparationDisposition {
-        guard tokenMatches, originNow == originAtStart else {
+        guard tokenMatches, originNow.isSameChat(as: originAtStart) else {
             return .discardStale
         }
-        if sendsWhenReady && ComposerDictationPresentation.sendsOnFinish(
+        if sendsWhenReady, originNow == originAtStart, ComposerDictationPresentation.sendsOnFinish(
             isEditing: isEditing,
             composerAtHoldStart: composerAtHoldStart,
             composerNow: composerNow
@@ -164,12 +169,15 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
 
     private let audioSession: VoiceAudioSessionConfiguring
     private let microphone: VoiceRecordingMicrophone
+    /// The locked screen would end a hands-free recording.
+    private let keepScreenOn: @MainActor (Bool) -> Void
+    private let directory: URL
     private var take: VoiceRecordingTake?
     private var recordingURL: URL?
     private var audioSessionLease: VoiceAudioSession.Lease?
     private var currentDragTranslation: CGSize = .zero
     private var holdTask: Task<Void, Never>?
-    private var onLimitReached: ((VoiceRecordingResult) -> Void)?
+    private var onStopped: ((VoiceRecordingResult) -> Void)?
     private var meterTask: Task<Void, Never>?
     private var waveformAccumulator = VoiceRecordingWaveformAccumulator()
 
@@ -179,10 +187,15 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
 
     init(
         audioSession: VoiceAudioSessionConfiguring = AVAudioSession.sharedInstance(),
-        microphone: VoiceRecordingMicrophone = .live
+        microphone: VoiceRecordingMicrophone = .live,
+        keepScreenOn: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 },
+        directory: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WhiteNoiseVoiceRecordings", isDirectory: true)
     ) {
         self.audioSession = audioSession
         self.microphone = microphone
+        self.keepScreenOn = keepScreenOn
+        self.directory = directory
         super.init()
     }
 
@@ -192,13 +205,15 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
         }
     }
 
+    /// `onStopped` gets a recording that ended by itself: at the limit, or
+    /// because iOS stopped the microphone.
     func beginPress(
         onError: @escaping (Error) -> Void,
-        onLimitReached: @escaping (VoiceRecordingResult) -> Void = { _ in }
+        onStopped: @escaping (VoiceRecordingResult) -> Void = { _ in }
     ) {
         guard state == .idle else { return }
         state = .pressing
-        self.onLimitReached = onLimitReached
+        self.onStopped = onStopped
         currentDragTranslation = .zero
         durationSeconds = 0
         waveformSamples = []
@@ -246,13 +261,21 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
             return nil
         case .recording(let locked):
             guard !locked else { return nil }
-            return finishRecording()
+            return finishIfComplete()
         }
     }
 
     func stopLockedRecording() -> VoiceRecordingResult? {
         guard state.isLocked else { return nil }
-        return finishRecording()
+        return finishIfComplete()
+    }
+
+    /// Nil if iOS has just stopped the recording. What was cut short isn't
+    /// sent unasked, so it goes to `onStopped`.
+    private func finishIfComplete() -> VoiceRecordingResult? {
+        guard take?.isRecording() == false else { return finishRecording() }
+        finishStopped()
+        return nil
     }
 
     func cancel() {
@@ -292,8 +315,6 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
             throw Failure.startFailed
         }
 
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("WhiteNoiseVoiceRecordings", isDirectory: true)
         do {
             try FileManager.default.createDirectory(
                 at: directory,
@@ -319,6 +340,7 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
             self.take = take
             self.recordingURL = url
             state = .recording(locked: HoldGesturePolicy.shouldLock(translation: currentDragTranslation))
+            keepScreenOn(true)
             Haptics.tap()
             startMetering()
         } catch is CancellationError {
@@ -338,6 +360,8 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
                     return
                 }
                 guard !Task.isCancelled, let self, let take = self.take else { return }
+                // Before the meter, which reads 0 seconds once it has stopped.
+                guard take.isRecording() else { return self.finishStopped() }
                 let level = take.meter()
                 self.durationSeconds = min(level.seconds, VoiceRecordingLimit.maxDurationSeconds)
                 let power = level.averagePower
@@ -348,16 +372,16 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
                     self.waveformSamples.removeFirst(self.waveformSamples.count - MediaWaveformAnalyzer.sampleCount)
                 }
                 if level.seconds >= VoiceRecordingLimit.maxDurationSeconds {
-                    self.finishAtLimit()
+                    self.finishStopped()
                     return
                 }
             }
         }
     }
 
-    private func finishAtLimit() {
+    private func finishStopped() {
         meterTask = nil
-        let handler = onLimitReached
+        let handler = onStopped
         guard let result = finishRecording() else { return }
         Haptics.tap()
         handler?(result)
@@ -391,7 +415,7 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
     private func reset(deleteFile: Bool) {
         holdTask?.cancel()
         holdTask = nil
-        onLimitReached = nil
+        onStopped = nil
         meterTask?.cancel()
         meterTask = nil
         take?.stop()
@@ -403,6 +427,7 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
         durationSeconds = 0
         waveformSamples = []
         waveformAccumulator.reset()
+        keepScreenOn(false)
         if deleteFile, let url {
             try? FileManager.default.removeItem(at: url)
         }

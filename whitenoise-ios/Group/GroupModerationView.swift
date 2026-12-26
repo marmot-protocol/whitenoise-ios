@@ -343,7 +343,7 @@ struct GroupModerationView: View {
     @State private var model = GroupModerationModel()
     @State private var projectionRevision = UUID()
     @State private var expandedEntryIDs: Set<String> = []
-    @State private var projectionRoute: AppState.GroupRecoveryUpdate?
+    @State private var projectionRoute: RuntimeEventRouter.GroupRecoveryUpdate?
     @State private var deleteTarget: GroupModerationModel.Entry?
     @State private var operation: Task<Void, Never>?
     @State private var voicePlayback: ConversationVoicePlaybackCoordinator
@@ -465,11 +465,11 @@ struct GroupModerationView: View {
         .navigationTitle("Moderation")
         .onAppear {
             guard let accountID = appState.activeAccount?.accountIdHex else { return }
-            let route = AppState.GroupRecoveryUpdate(accountID: accountID, groupID: conversation.group.groupIdHex)
+            let route = RuntimeEventRouter.GroupRecoveryUpdate(accountID: accountID, groupID: conversation.group.groupIdHex)
             projectionRoute = route
-            appState.moderationProjectionRoute = route
+            appState.runtimeEvents.moderationProjectionRoute = route
         }
-        .onChange(of: appState.groupProjectionUpdate) { _, update in
+        .onChange(of: appState.runtimeEvents.groupProjectionUpdate) { _, update in
             guard let update, update.groupID == conversation.group.groupIdHex,
                   update.accountID == appState.activeAccount?.accountIdHex else { return }
             projectionRevision = update.id
@@ -487,8 +487,8 @@ struct GroupModerationView: View {
         .onDisappear {
             voicePlayback.stop()
             operation?.cancel()
-            if appState.moderationProjectionRoute?.id == projectionRoute?.id {
-                appState.moderationProjectionRoute = nil
+            if appState.runtimeEvents.moderationProjectionRoute?.id == projectionRoute?.id {
+                appState.runtimeEvents.moderationProjectionRoute = nil
             }
         }
     }

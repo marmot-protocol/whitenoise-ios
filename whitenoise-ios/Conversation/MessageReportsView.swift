@@ -107,7 +107,7 @@ struct MessageReportsSection: View {
     let conversation: ConversationViewModel
     @State private var model = MessageReportsModel()
     @State private var revision = UUID()
-    @State private var route: AppState.GroupRecoveryUpdate?
+    @State private var route: RuntimeEventRouter.GroupRecoveryUpdate?
     @State private var operation: Task<Void, Never>?
 
     private var refreshKey: String {
@@ -135,11 +135,11 @@ struct MessageReportsSection: View {
         }
         .onAppear {
             guard let account = appState.activeAccount?.accountIdHex else { return }
-            let route = AppState.GroupRecoveryUpdate(accountID: account, groupID: conversation.group.groupIdHex)
+            let route = RuntimeEventRouter.GroupRecoveryUpdate(accountID: account, groupID: conversation.group.groupIdHex)
             self.route = route
-            appState.moderationProjectionRoute = route
+            appState.runtimeEvents.moderationProjectionRoute = route
         }
-        .onChange(of: appState.groupProjectionUpdate) { _, update in
+        .onChange(of: appState.runtimeEvents.groupProjectionUpdate) { _, update in
             guard let update, update.groupID == conversation.group.groupIdHex,
                   update.accountID == appState.activeAccount?.accountIdHex else { return }
             revision = update.id
@@ -149,7 +149,7 @@ struct MessageReportsSection: View {
         }
         .onDisappear {
             operation?.cancel()
-            if appState.moderationProjectionRoute?.id == route?.id { appState.moderationProjectionRoute = nil }
+            if appState.runtimeEvents.moderationProjectionRoute?.id == route?.id { appState.runtimeEvents.moderationProjectionRoute = nil }
         }
     }
 

@@ -59,7 +59,7 @@ private actor ScriptedRuntimeFactory {
 
 @MainActor
 private func runtimeOwnershipDeniedNotifications() -> AppNotifications {
-    AppNotifications(
+    AppNotifications.test(
         requestAuthorizationHandler: { false },
         authorizationStatusProvider: { .denied },
         remoteNotificationRegistrar: {}
@@ -349,7 +349,7 @@ struct RuntimeOwnershipTests {
         let promptStarted = TestLatch()
         let promptAnswered = TestLatch()
         let promptCancelled = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: {
                 promptStarted.signal()
                 try await withTaskCancellationHandler {
@@ -655,7 +655,7 @@ struct RuntimeOwnershipTests {
         //    AND posts a local failure notification (not a windowless toast).
         var coldFactoryCalls = 0
         var scheduledFailureTitles: [String] = []
-        let coldNotifications = AppNotifications(
+        let coldNotifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1049,7 +1049,7 @@ struct RuntimeOwnershipTests {
         await seedState.startRuntimeSuspension().value
 
         var recordedBadges: [Int] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1124,7 +1124,7 @@ struct RuntimeOwnershipTests {
         let drainEntered = TestLatch()
         let drainRelease = TestLatch()
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1603,7 +1603,7 @@ struct RuntimeOwnershipTests {
         let relayUrls = try #require(initialClient?.relayUrls)
         var leasedEphemeral: MarmotClient?
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1784,7 +1784,7 @@ struct RuntimeOwnershipTests {
 
         var scheduledFailureTitles: [String] = []
         let removedDeliveredIDs = Mutex<[[String]]>([])
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1838,8 +1838,14 @@ struct RuntimeOwnershipTests {
 
         // 2. A rejected reply (and any background action) dispatches immediately
         //    through the delegate path before any scene phase or bootstrap.
-        await notifications.dispatchActionResponse(.rejectedReply(route))
+        let tooLong = String(repeating: "x", count: ContentSanitizer.maxMessageLength + 1)
+        await notifications.dispatchActionResponse(try #require(NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.replyActionIdentifier, userText: tooLong, route: route)))
         #expect(scheduledFailureTitles.count == 1)
+        // Neither does a reply that iOS leaves no time for.
+        await coldAppState.performNotificationAction(
+            .reply(route, text: "no time left"), backgroundBatchCutoff: .now - .seconds(1))
+        #expect(scheduledFailureTitles.count == 2)
         #expect(constructedModes.isEmpty)
 
         // 3. A reply action dispatches immediately on a cold UI-less launch via
@@ -1863,6 +1869,11 @@ struct RuntimeOwnershipTests {
         #expect(coldAppState.pendingChatId == created.groupIdHex)
         #expect(coldAppState.client?.cursorPersistence == .advance)
         #expect(constructedModes == [.frozen, .advance])
+
+        // 5. The chat opens with what wasn't sent.
+        let draft = await coldAppState.conversationDraftStore.snapshot(
+            accountRef: account.label, groupIdHex: created.groupIdHex)
+        #expect(draft?.canonicalText == "\(tooLong)\nno time left")
 
         await coldAppState.startRuntimeSuspension().value
     }
@@ -2006,6 +2017,68 @@ struct RuntimeOwnershipTests {
         #expect(suspensionFinished)
     }
 
+    /// iOS can end the app while a reply still waits for the one before it.
+    @Test func aReplyIsKeptBeforeItsTurn() async throws {
+        let seedClient = try TestRuntimeScope.own(
+            MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = seedClient.rootPath
+        let relayUrls = seedClient.relayUrls
+        let seedState = AppState.test(
+            client: seedClient,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        )
+        seedState.setAppSceneActive(true)
+        await seedState.bootstrap()
+        let account = try await seedState.createIdentity()
+        let groupIdHex = try await seedClient.createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Queued replies", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        await seedState.startRuntimeSuspension().value
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draftFile = directory.appendingPathComponent("drafts.json")
+        let isOpening = TestLatch()
+        let mayOpen = TestLatch()
+        defer { mayOpen.signal() }
+        let notifications = AppNotifications.test(notificationRequestScheduler: { _ in })
+        let appState = AppState.test(
+            notifications: notifications,
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile),
+            runtimeClientFactory: { _, _, _, _ in
+                isOpening.signal()
+                await mayOpen.hold()
+                throw NotificationActionError.runtimeUnavailable
+            }
+        )
+        notifications.configure(appState: appState)
+        let route = LocalNotificationRoute(
+            accountRef: account.label, groupIdHex: groupIdHex, notificationKey: "queued", messageIdHex: nil)
+        let first = Task { await notifications.dispatchActionResponse(.reply(route, text: "first")) }
+        try await isOpening.wait()
+        let isQueued = TestLatch()
+        let second = Task {
+            // Accepting a response doesn't suspend before it is queued.
+            isQueued.signal()
+            await notifications.dispatchActionResponse(.reply(route, text: "second"))
+        }
+        try await isQueued.wait()
+
+        let relaunched = AppState.test(
+            client: try TestRuntimeScope.own(
+                MarmotClient(rootPath: rootPath, relayUrls: relayUrls), ownsRoot: false, retainingClient: false),
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile))
+        relaunched.setPhase(.ready)
+        #expect(await relaunched.conversationDraftStore.snapshot(
+            accountRef: account.label, groupIdHex: groupIdHex)?.canonicalText == "first\nsecond")
+
+        mayOpen.signal()
+        await first.value
+        await second.value
+    }
+
     @Test func queuedColdLaunchNotificationActionsShareBatchCutoffAndResetWhenQueueDrains() async throws {
         // Seed an account + group so real queued `.reply` operations execute
         // end-to-end through `AppNotifications`' serial action queue.
@@ -2031,7 +2104,7 @@ struct RuntimeOwnershipTests {
 
         var fakeNow = ContinuousClock.now
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},

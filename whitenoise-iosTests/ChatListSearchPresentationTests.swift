@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import whitenoise_ios
@@ -195,6 +196,27 @@ struct ChatListSearchPresentationTests {
         #expect(matchingChatsWithRemainingHistory.showsAttachmentContinuationFooter)
         #expect(matchingChatsWithRemainingHistory.showsContinuationFooterLoadMore)
         #expect(matchingChatsWithRemainingHistory.showsContinuationFooterRefresh)
+        #expect(
+            matchingChatsWithRemainingHistory.continuationFooterNoMatchesMessage
+                == L10n.string("No matching attachments in loaded history")
+        )
+        #expect(withRemainingHistory.continuationFooterNoMatchesMessage == nil)
+
+        let matchingChatsRefreshOnly = ChatListAttachmentSearchLayout(
+            isFiltering: true,
+            hasChatRows: true,
+            identifierResolution: .idle,
+            hasMatchingAttachments: false,
+            hasLoadedAnyAttachments: true,
+            attachmentLoadError: nil,
+            hasMoreAttachments: false,
+            hasNewAttachments: true,
+            isLoadingAttachments: false
+        )
+        #expect(matchingChatsRefreshOnly.showsAttachmentContinuationFooter)
+        #expect(matchingChatsRefreshOnly.showsContinuationFooterRefresh)
+        #expect(!matchingChatsRefreshOnly.showsContinuationFooterLoadMore)
+        #expect(matchingChatsRefreshOnly.continuationFooterNoMatchesMessage == nil)
 
         let matchingChatsExhausted = ChatListAttachmentSearchLayout(
             isFiltering: true,
