@@ -73,6 +73,11 @@ test-only +TARGETS:
     done
     ./scripts/test.sh "${args[@]}"
 
+# Re-run targeted test suite(s) without rebuilding (reuses the latest Staging .xctestrun).
+[positional-arguments]
+test-rerun +TARGETS:
+    @WN_TEST_SKIP_BUILD=1 just test-only "$@"
+
 # Run the full unit test suite (Staging scheme).
 test:
     @./scripts/test.sh

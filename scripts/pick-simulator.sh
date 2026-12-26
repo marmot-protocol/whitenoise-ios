@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Print an xcodebuild `-destination` string for the newest available iPhone
-# simulator on this machine. CI uses this instead of hardcoding a device/runtime
+# simulator on this machine, preferring one that is already booted to avoid a
+# cold simulator boot. CI uses this instead of hardcoding a device/runtime
 # that may not be installed on the runner image. Set WN_TEST_DEVICE_NAME to pick
 # that device on the newest runtime that has it.
 set -euo pipefail
@@ -18,11 +19,11 @@ udid=$(
         | (.key | capture("iOS-(?<maj>[0-9]+)-(?<min>[0-9]+)")) as $v
         | .value[]
         | select(.isAvailable and (if $device == "" then .name | test("iPhone") else .name == $device end))
-        | [ ($v.maj | tonumber), ($v.min | tonumber), .udid ]
+        | [ ($v.maj | tonumber), ($v.min | tonumber), (if .state == "Booted" then 1 else 0 end), .udid ]
       ]
-      | sort_by(.[0], .[1])
+      | sort_by(.[0], .[1], .[2])
       | last
-      | .[2] // empty
+      | .[3] // empty
     '
 )
 
