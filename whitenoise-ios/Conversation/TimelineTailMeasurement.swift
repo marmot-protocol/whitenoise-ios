@@ -5,9 +5,9 @@ struct TimelineTailMeasurement: Equatable {
     let lastRowID: String?
     let isPinned: Bool
 
-    init(lastRowID: String? = nil, distanceToBottom: CGFloat = .infinity) {
+    init(lastRowID: String? = nil, distanceToBottom: CGFloat = .infinity, isRestoringPlace: Bool = false) {
         self.lastRowID = lastRowID
-        isPinned = distanceToBottom <= TimelineBottom.pinnedThreshold
+        isPinned = !isRestoringPlace && distanceToBottom <= TimelineBottom.pinnedThreshold
     }
 
     func isConversationTail(currentLastRowID: String?, hasMoreAfter: Bool, isPaging: Bool) -> Bool {

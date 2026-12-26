@@ -179,8 +179,15 @@ struct ChatListViewportTests {
             .min { abs($0.frame.midY - middle) < abs($1.frame.midY - middle) }?.groupId)
     }
 
-    @Test(arguments: [Gesture?.none, .dragging, .decelerating])
-    func aPageAboveTheReaderKeepsTheirRowInALazyContainer(gesture: Gesture?) throws {
+    private func rowsOnScreen(in scroll: UIScrollView) -> Set<String> {
+        let visible = scroll.contentOffset.y..<(scroll.contentOffset.y + viewportHeight)
+        return Set(scroll.subviews.compactMap { $0 as? ChatListAnchorView }
+            .filter { $0.frame.maxY > visible.lowerBound && $0.frame.minY < visible.upperBound }.map(\.groupId))
+    }
+
+    /// MDK can give the same rows a new number before they render, for example once it has noted the reader's place.
+    @Test(arguments: [Gesture?.none, .dragging, .decelerating], [false, true])
+    func aPageAboveTheReaderKeepsTheirRowInALazyContainer(gesture: Gesture?, isRenumbered: Bool) throws {
         let viewport = ChatListViewport()
         let gestureScroll = GestureScrollView()
         let old = (100..<200).map(String.init)
@@ -193,19 +200,86 @@ struct ChatListViewportTests {
         let oldOffset = try offset(of: anchor, in: scroll)
         gestureScroll.gesture = gesture
 
+        // Rows differ in height, so the estimate is never exact.
+        scroll.contentSize.height += 90
         let new = (50..<200).map(String.init)
         viewport.prepare(for: self.window(new, sequence: 1), displayID: { $0 }, lazyRowIDs: old)
-        viewport.followPendingRow()
+        viewport.followPendingRow(in: 1)
+        if isRenumbered { viewport.followPendingRow(in: 2) }
         // A gesture keeps moving the viewport while the page lands.
         let gestureTravel: CGFloat = gesture == nil ? 0 : 30
         scroll.contentOffset.y += gestureTravel
-        layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: 1)
+        #expect(viewport.isRestoringPlace)
+        // The end of the list is measured whenever it moves, for the last time when the row is put back.
+        var isRestoringAtTheLastMove = true
+        let moves = scroll.observe(\.contentOffset) { _, _ in
+            MainActor.assumeIsolated { isRestoringAtTheLastMove = viewport.isRestoringPlace }
+        }
+        defer { moves.invalidate() }
+        layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: isRenumbered ? 2 : 1)
 
+        #expect(!isRestoringAtTheLastMove)
         #expect(abs(try offset(of: anchor, in: scroll) - (oldOffset - gestureTravel)) < 0.5)
     }
 
-    @Test(arguments: [Gesture?.none, .dragging, .decelerating])
-    func aRowTheLazyContainerDroppedIsFoundAgain(gesture: Gesture?) async throws {
+    /// Coming back to a chat reopens it with fewer rows. The ones it drops stay on screen a little longer.
+    @Test func aRowTheOutgoingWindowNoLongerHasIsNotTheReadersRow() throws {
+        let viewport = ChatListViewport()
+        let outgoing = (100..<200).map(String.init)
+        let (window, scroll) = try makeList(ids: [], viewport: viewport)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        scroll.contentOffset.y = 10 * rowHeight + 17
+        layoutLazily(ids: outgoing, in: scroll, viewport: viewport, sequence: 1)
+        let reader = try middleRow(in: scroll)
+        let oldOffset = try offset(of: reader, in: scroll)
+        let dropped = ChatListAnchorView()
+        dropped.frame = CGRect(x: 0, y: scroll.contentOffset.y + (viewportHeight - rowHeight) / 2,
+                               width: scroll.bounds.width, height: rowHeight)
+        dropped.updateAnchor(groupId: "0", sequence: 0, viewport: viewport)
+        scroll.addSubview(dropped)
+        scroll.layoutIfNeeded()
+
+        let new = (0..<200).map(String.init)
+        viewport.prepare(for: self.window(new, sequence: 2), displayID: { $0 }, lazyRowIDs: outgoing)
+        viewport.followPendingRow(in: 2)
+        layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: 2)
+
+        #expect(abs(try offset(of: reader, in: scroll) - oldOffset) < 0.5)
+    }
+
+    @Test(arguments: [false, true])
+    func aRowIsKeptWhileAnotherScreenCoversTheChat(isLaidOutMeanwhile: Bool) async throws {
+        let viewport = ChatListViewport()
+        let old = (100..<200).map(String.init)
+        let (window, scroll) = try makeList(ids: [], viewport: viewport)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        scroll.contentSize.height = CGFloat(old.count) * rowHeight
+        scroll.contentOffset.y = 10 * rowHeight + 17
+        layoutLazily(ids: old, in: scroll, viewport: viewport, sequence: 0)
+        let reader = try middleRow(in: scroll)
+        let oldOffset = try offset(of: reader, in: scroll)
+        // Rows differ in height, so the estimate is never exact.
+        scroll.contentSize.height += 90
+
+        let screen = try #require(scroll.superview)
+        scroll.removeFromSuperview()
+        let new = (50..<200).map(String.init)
+        viewport.prepare(for: self.window(new, sequence: 1), displayID: { $0 }, lazyRowIDs: old)
+        viewport.followPendingRow(in: 1)
+        if isLaidOutMeanwhile {
+            layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: 1)
+            await Task.yield()
+        }
+        #expect(viewport.isRestoringPlace)
+        screen.addSubview(scroll)
+        layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: 1)
+
+        #expect(abs(try offset(of: reader, in: scroll) - oldOffset) < 0.5)
+    }
+
+    /// Another window can land before the row is found, for example with even older messages.
+    @Test(arguments: [Gesture?.none, .dragging, .decelerating], [false, true])
+    func aRowTheLazyContainerDroppedIsFoundAgain(gesture: Gesture?, isReplacedAgain: Bool) async throws {
         let viewport = ChatListViewport()
         let gestureScroll = GestureScrollView()
         let old = (100..<200).map(String.init)
@@ -217,22 +291,76 @@ struct ChatListViewportTests {
         let anchor = try middleRow(in: scroll)
         let oldOffset = try offset(of: anchor, in: scroll)
         gestureScroll.gesture = gesture
+        var reported: [Set<String>] = []
+        viewport.didShowRows = { reported.append($0) }
 
         // The container renders the page before the viewport has moved, so the
         // reader's row is no longer among the rows it lays out.
         let new = (0..<200).map(String.init)
         viewport.prepare(for: self.window(new, sequence: 1), displayID: { $0 }, lazyRowIDs: old)
+        // SwiftUI reports the rows that are on screen instead.
+        viewport.reportRowsOnScreen()
         // A gesture keeps moving the viewport while the row is being found.
         let gestureTravel: CGFloat = gesture == nil ? 0 : 30
         scroll.contentOffset.y += gestureTravel
         layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: 1)
         #expect(!viewport.isLaidOut(anchor))
+        let last = isReplacedAgain ? (-150..<200).map(String.init) : new
+        if isReplacedAgain {
+            viewport.prepare(for: self.window(last, sequence: 2), displayID: { $0 }, lazyRowIDs: new)
+            viewport.followPendingRow(in: 2)
+        }
 
         try await eventually {
-            layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: 1)
+            layoutLazily(ids: last, in: scroll, viewport: viewport, sequence: isReplacedAgain ? 2 : 1)
             return viewport.isLaidOut(anchor)
         }
         #expect(abs(try offset(of: anchor, in: scroll) - (oldOffset - gestureTravel)) < 0.5)
+
+        // The rows that were on screen on the way there are not reported.
+        try await eventually { !reported.isEmpty }
+        #expect(reported == [rowsOnScreen(in: scroll)])
+    }
+
+    enum Interruption: CaseIterable { case cancelled, jump, jumpRightAfterwards }
+
+    /// When the list is about to show other messages, the ones on screen are not the reader's place. Once it does, they are.
+    @Test(arguments: Interruption.allCases)
+    func anInterruptedRestorationReportsNoRows(interruption: Interruption) async throws {
+        let viewport = ChatListViewport()
+        let old = (100..<200).map(String.init)
+        let (window, scroll) = try makeList(ids: [], viewport: viewport)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        scroll.contentSize.height = CGFloat(old.count) * rowHeight
+        scroll.contentOffset.y = 10 * rowHeight + 17
+        layoutLazily(ids: old, in: scroll, viewport: viewport, sequence: 0)
+        var reported: [Set<String>] = []
+        viewport.didShowRows = { reported.append($0) }
+
+        let new = (50..<200).map(String.init)
+        viewport.prepare(for: self.window(new, sequence: 1), displayID: { $0 }, lazyRowIDs: old)
+        #expect(viewport.isRestoringPlace)
+        var jump: UUID?
+        switch interruption {
+        case .cancelled: viewport.cancelRestoration()
+        case .jump: jump = viewport.beginProgrammaticScroll()
+        case .jumpRightAfterwards:
+            viewport.followPendingRow(in: 1)
+            layoutLazily(ids: new, in: scroll, viewport: viewport, sequence: 1)
+            jump = viewport.beginProgrammaticScroll()
+        }
+        #expect(!viewport.isRestoringPlace)
+        // SwiftUI reports the rows that the jump passes.
+        if jump != nil { viewport.reportRowsOnScreen() }
+        await Task.yield()
+
+        #expect(viewport.visibleAnchor() != nil)
+        #expect(reported.isEmpty)
+
+        guard let jump else { return }
+        viewport.endProgrammaticScroll(jump)
+        try await eventually { !reported.isEmpty }
+        #expect(reported == [rowsOnScreen(in: scroll)])
     }
 
     @Test func aLazyRestorationIsAbandonedOnceANewerWindowRenders() throws {

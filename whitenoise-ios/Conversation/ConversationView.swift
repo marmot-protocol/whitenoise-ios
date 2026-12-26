@@ -1568,7 +1568,16 @@ struct ConversationView: View {
                                          model.displayID(for: $0.timeline.messageIdHex)
                                      } ?? [])
                 }
-                viewModel?.windowDidChange = { viewport.followPendingRow() }
+                viewModel?.windowDidChange = { viewport.followPendingRow(in: $0.revision.sequence) }
+                viewport.didShowRows = { [
+                    weak model = viewModel, visibility = timelineVisibility,
+                    isInitialTimelinePositionSettled = $isInitialTimelinePositionSettled
+                ] rowIDs in
+                    guard let model, isInitialTimelinePositionSettled.wrappedValue else { return }
+                    // A row that the list has dropped can keep its frame a little longer.
+                    let visible = rowIDs.intersection(visibility.visibleRowKeys)
+                    model.markVisibleMessagesRead(model.records(forRowFrameKeys: visible))
+                }
                 reconcileDraftMediaUploads()
                 await viewModel?.start()
             }
@@ -2458,7 +2467,8 @@ struct ConversationView: View {
                                     contentHeight: geometry.contentSize.height,
                                     visibleBottomY: geometry.visibleRect.maxY,
                                     bottomContentInset: geometry.contentInsets.bottom
-                                )
+                                ),
+                                isRestoringPlace: conversationViewport.isRestoringPlace
                             )
                         } action: { _, measurement in
                             measuredTimelineTail = measurement
@@ -3727,9 +3737,8 @@ struct ConversationView: View {
         let visibleRowKeys = timelineVisibility.visibleRowKeys
         guard !visibleRowKeys.isEmpty else { return }
         viewModel.timelineStore.recordVisibleRows(visibleRowKeys)
-        viewModel.markVisibleMessagesRead(
-            viewModel.records(forRowFrameKeys: visibleRowKeys)
-        )
+        // `didShowRows` marks those that are on screen by their own frames, too.
+        conversationViewport.reportRowsOnScreen()
     }
 
     /// Tells the pinned date which day the topmost visible row belongs to.
