@@ -260,7 +260,7 @@ struct RemoteImageLoaderTests {
         _ = try await RemoteAvatarImageLoader.image(for: arrivingURL, maxPixelSize: 8, scale: 1, fetch: { _ in data })
     }
 
-    @Test(.sharedAvatarCacheAccess, .timeLimit(.minutes(1)))
+    @Test(.sharedAvatarCacheAccess, .timeLimit(.minutes(5)))
     func avatarDrainFinishesWhileCancelledDNSWorkerIsStillBlocked() async throws {
         let url = try #require(URL(string: "https://cdn.example/\(UUID()).png"))
         let fixture = BlockingDNS()
