@@ -40,6 +40,7 @@ nonisolated struct AgentRequestCalls: Sendable {
             query: query
         )
     }
+    var sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static let live = AgentRequestCalls(
         sendCustomEvent: { appState, accountRef, groupIdHex, payload, clientToken in
@@ -49,6 +50,7 @@ nonisolated struct AgentRequestCalls: Sendable {
                 kind: payload.kind,
                 tags: payload.tags,
                 content: payload.content,
+                onlyToMembers: payload.onlyToMembers,
                 clientToken: clientToken
             )
         },
@@ -60,6 +62,52 @@ nonisolated struct AgentRequestCalls: Sendable {
             )
         }
     )
+}
+
+extension AgentRequestCalls {
+    /// What became of an accepted send. MDK checks who is in the chat as it
+    /// encrypts, which is after it accepts, and its events don't replay after a
+    /// suspension, so this asks until MDK has decided.
+    ///
+    /// Nothing marks a send that MDK held until the group settled as gone out,
+    /// so a held one is followed while the request `isPending`, and for some
+    /// minutes once its chat is closed.
+    @MainActor
+    func finalStatus(
+        _ appState: AppState, accountRef: String, groupIdHex: String, clientToken: String,
+        isPending: @MainActor () -> Bool
+    ) async -> LocalSendStatusFfi? {
+        var delay = Duration.milliseconds(250)
+        var readsSinceClosed = 0
+        while true {
+            do {
+                let status = try await localSendStatus(appState, accountRef, groupIdHex, clientToken)
+                switch status {
+                case .queued, .engineOwned:
+                    break
+                case .completed(let summary) where summary.acceptDisposition == .acceptedPending:
+                    if !isPending() { readsSinceClosed += 1 }
+                    guard readsSinceClosed <= 20 else { return status }
+                default:
+                    return status
+                }
+            } catch {
+                guard Self.isRuntimeAway(error) else { return nil }
+            }
+            do { try await sleep(delay) } catch { return nil }
+            delay = min(delay * 2, .seconds(30))
+        }
+    }
+
+    /// The runtime is closed or reopening, as it is while the app is in the background.
+    private static func isRuntimeAway(_ error: Error) -> Bool {
+        if case ForegroundRuntimeMutationError.runtimeUnavailable = error { return true }
+        switch error as? MarmotKitError {
+        case .RuntimeStopping, .StorageClosed, .Io: return true
+        case let error?: return error.isTransientStartupReadinessFailure
+        case nil: return false
+        }
+    }
 }
 
 /// Tracks in-flight and pending kind-1202 answers and controls for a conversation,
@@ -82,6 +130,10 @@ final class AgentInteractionStore {
         var sendFailed: Bool = false
         var statusUnknown: Bool = false
     }
+
+    /// MDK didn't send a request limited to certain members, because someone
+    /// else was in the chat.
+    nonisolated struct RefusedForNewMember: Error {}
 
     typealias SendCustomEventOperation = @MainActor (
         _ payload: AgentRequestPayload,
@@ -249,7 +301,7 @@ final class AgentInteractionStore {
             guard pendingByKey[key]?.clientToken == existing.clientToken else {
                 return nil
             }
-            if let resolved = applySendStatus(
+            if let resolved = try applySendStatus(
                 key: existing.key,
                 token: existing.clientToken,
                 senderAccountIdHex: existing.senderAccountIdHex,
@@ -291,7 +343,7 @@ final class AgentInteractionStore {
             if let checkStatus {
                 do {
                     let status = try await checkStatus(token)
-                    if let recovered = applySendStatus(
+                    if let recovered = try applySendStatus(
                         key: key,
                         token: token,
                         senderAccountIdHex: senderAccountIdHex,
@@ -300,6 +352,8 @@ final class AgentInteractionStore {
                     ) {
                         return recovered
                     }
+                } catch let refusal as RefusedForNewMember {
+                    throw refusal
                 } catch {
                     if pendingByKey[key]?.clientToken == token {
                         pendingByKey[key]?.sendFailed = false
@@ -336,13 +390,19 @@ final class AgentInteractionStore {
         }
     }
 
+    /// Marks an accepted request that MDK then didn't send.
+    func markUnsent(key: String, token: String) {
+        guard pendingByKey[key]?.clientToken == token else { return }
+        pendingByKey[key]?.sendFailed = true
+    }
+
     private func applySendStatus(
         key: String,
         token: String,
         senderAccountIdHex: String,
         status: LocalSendStatusFfi?,
         ambiguousWhenMissing: Bool
-    ) -> LocalSendAcceptanceFfi? {
+    ) throws -> LocalSendAcceptanceFfi? {
         guard pendingByKey[key]?.clientToken == token else { return nil }
         switch status {
         case .queued(let messageIdHex), .engineOwned(let messageIdHex):
@@ -365,6 +425,7 @@ final class AgentInteractionStore {
         case .rejected, .refusedNewMembers:
             pendingByKey[key]?.sendFailed = true
             pendingByKey[key]?.statusUnknown = false
+            if status == .refusedNewMembers { throw RefusedForNewMember() }
             return nil
         case nil:
             pendingByKey[key]?.sendFailed = !ambiguousWhenMissing

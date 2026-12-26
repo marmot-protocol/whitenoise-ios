@@ -152,6 +152,13 @@ struct GroupChangeNoticeTests {
         #expect(invite?.message != notMember?.message)
     }
 
+    /// Trying again can't help while the new member is in the chat.
+    @Test func aSecretAnswerDroppedForANewMemberPointsToTheTerminal() {
+        let toast = GroupChangeNotice.toast(for: refusal(kind: "app_message", reason: "app_message_new_members"))
+        #expect(toast?.title == GroupChangeNotice.secretAnswerNotSent.title)
+        #expect(toast?.message == GroupChangeNotice.secretAnswerNotSent.message)
+    }
+
     private func notDelivered(commit: String = "commit", kind: String, reason: String) -> MarmotEventFfi {
         .groupEvent(accountIdHex: "account", accountLabel: "private profile", groupIdHex: "group",
                     event: .groupChangeNotDelivered(commitIdHex: commit, intentKind: kind, reason: reason))

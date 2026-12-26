@@ -458,7 +458,6 @@ final class DeviceLinkStore {
             clearAccountAlertState(accountIdHex: id, notifications: appState.notifications)
             remindedUnlinkedAccountIDs.insert(id)
             raiseUnlinkedNotice(id)
-            if id == scope?.accountIdHex { clear() }
             // The alert's Remove or Later routes away from it.
             Task { try? await appState.refreshAccounts() }
             return

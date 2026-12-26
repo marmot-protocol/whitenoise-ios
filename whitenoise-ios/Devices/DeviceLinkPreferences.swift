@@ -33,6 +33,11 @@ nonisolated enum PostLinkChatsNoticeDismissal {
         stored.append(key)
         defaults.set(stored, forKey: storageKey)
     }
+
+    static func clear(accountIdHex: String, defaults: UserDefaults) {
+        guard !accountIdHex.isEmpty, let stored = defaults.stringArray(forKey: storageKey) else { return }
+        defaults.set(stored.filter { !$0.hasPrefix("\(accountIdHex):") }, forKey: storageKey)
+    }
 }
 
 /// Persists per-account delivery bookkeeping for unknown sign-in and
@@ -98,7 +103,9 @@ nonisolated enum DeviceSecurityAlertLedger {
             defaults.removeObject(forKey: storageKey)
             return
         }
-        guard let data = try? JSONEncoder().encode(records) else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(records) else { return }
         defaults.set(data, forKey: storageKey)
     }
 }

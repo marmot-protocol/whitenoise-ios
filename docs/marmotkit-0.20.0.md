@@ -39,7 +39,8 @@ earlier) refuses an upgraded account database.
   with `.agentItem`; `NotificationTrafficClassFfi.agentActivity` is removed (MDK
   now notifies on `.standard` only when an agent item's latest version has
   `alerts == true`, or for non-commentary final agent words). Answers and
-  controls publish kind `1202` through `sendCustomEventWithClientToken`.
+  controls publish kind `1202` through `sendCustomEventWithClientToken`, and
+  secret answers through `sendCustomEventToMembersWithClientToken`.
 - **Local send status:** `LocalSendStatusFfi.queued` and `.engineOwned` carry
   `messageIdHex: String`, and `.refusedNewMembers` is added and treated as a
   definitive rejection in `ComposerModel`.

@@ -619,7 +619,8 @@ struct GroupDetailsView: View {
                     npub: contactNpub,
                     profileName: contactProfileName,
                     nostrAddress: contactNip05,
-                    isAddressVerified: contactIdentity.verifiedNip05 == contactNip05
+                    isAddressVerified: contactIdentity.verifiedNip05 == contactNip05,
+                    isOfficialAccount: viewModel.isOfficialDirectChat
                 ) { size in
                     if viewModel.offersAvatarReveal {
                         avatarRevealButton {

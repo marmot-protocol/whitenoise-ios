@@ -304,6 +304,7 @@ struct ChatsListView: View {
         .onChange(of: showRelays) { _, isOpen in
             if !isOpen {
                 reconcilePendingChatNavigation(unwindCommitted: true)
+                consumePendingDevicesRoute()
             }
         }
         // The stored chat's row may arrive after the first bind; retry as rows change.
@@ -1638,12 +1639,20 @@ struct ChatsListView: View {
             return
         }
 
-        // Compact layout: wait for Settings, Media Library, pushed conversations,
+        // Compact layout: wait for Settings, Relays, Media Library, pushed conversations,
         // or obstructing sheets to finish unwinding before setting `showDevices`,
-        // because `.onChange(of: showSettings)` resets `showDevices = false`.
-        let needsUnwind = hasObstructingSheet || showSettings || showMediaLibrary || !path.isEmpty
+        // because `.onChange(of: showSettings)` resets `showDevices = false` and sibling
+        // destinations on the same `NavigationStack` cannot present simultaneously.
+        let needsUnwind = ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: hasObstructingSheet,
+            showSettings: showSettings,
+            showRelays: showRelays,
+            showMediaLibrary: showMediaLibrary,
+            hasOpenChat: !path.isEmpty
+        )
         if needsUnwind {
             showSettings = false
+            showRelays = false
             showMediaLibrary = false
             path = []
             return

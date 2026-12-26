@@ -52,18 +52,18 @@ struct PollVotesSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .onChange(of: watch, initial: true) { previous, current in
-            if let previous, previous != current { appState.pollVotesInvalidation.end(previous) }
-            if let current { appState.pollVotesInvalidation.begin(current) }
+            if let previous, previous != current { appState.runtimeEvents.pollVotesInvalidation.end(previous) }
+            if let current { appState.runtimeEvents.pollVotesInvalidation.begin(current) }
         }
         .onDisappear {
-            if let watch { appState.pollVotesInvalidation.end(watch) }
+            if let watch { appState.runtimeEvents.pollVotesInvalidation.end(watch) }
         }
         // Window reprojections cover changed rows; runtime projection events
         // also cover same-tally re-votes the window deduplicates.
         .task(id: LoadKey(
             subject: subject,
             reprojection: viewModel.pollReprojectionRevision(for: messageIdHex),
-            invalidation: appState.pollVotesInvalidation.revision,
+            invalidation: appState.runtimeEvents.pollVotesInvalidation.revision,
             runtimeGeneration: appState.runtimeGeneration,
             runtimeReady: appState.canUseRuntimeForForegroundWork,
             retry: retryCount

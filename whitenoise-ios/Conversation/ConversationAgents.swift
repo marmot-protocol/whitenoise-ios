@@ -312,13 +312,15 @@ final class ConversationAgents {
             ))
             return
         }
-        let payload = AgentRequestBuilder.questionAnswers(
+        var payload = AgentRequestBuilder.questionAnswers(
             agentPubkeyHex: projection.sender,
             targetEventIdHex: projection.messageIdHex,
             answers: answers,
             containsSecret: containsSecret,
             nonSecretSummary: containsSecret ? nil : summary
         )
+        // Someone may join between the check above and the encryption.
+        if containsSecret, let me = myAccountId { payload.onlyToMembers = [me, projection.sender] }
         await send(
             key: AgentInteractionStore.itemKey(targetEventIdHex: projection.messageIdHex),
             summary: containsSecret ? L10n.string("Answer sent") : summary,
@@ -409,8 +411,9 @@ final class ConversationAgents {
               let senderId = myAccountId else { return }
         let groupIdHex = chat.groupIdHex()
         let calls = calls
+        let announced = appState.runtimeEvents.refusedIntentAnnouncements.secretAnswers[groupIdHex]
         do {
-            _ = try await interactions.submit(
+            let acceptance = try await interactions.submit(
                 key: key,
                 summary: summary,
                 senderAccountIdHex: senderId,
@@ -421,6 +424,22 @@ final class ConversationAgents {
             ) { request, token in
                 try await calls.sendCustomEvent(appState, accountRef, groupIdHex, request, token)
             }
+            guard payload.onlyToMembers != nil, let token = acceptance?.clientToken else { return }
+            // On its own, so that leaving the chat doesn't hide a refusal.
+            Task { [weak self] in
+                let status = await calls.finalStatus(
+                    appState, accountRef: accountRef, groupIdHex: groupIdHex, clientToken: token,
+                    isPending: { self?.interactions.pendingRequest(forKey: key)?.clientToken == token })
+                guard status == .refusedNewMembers || status == .rejected else { return }
+                self?.interactions.markUnsent(key: key, token: token)
+                // MDK raises an event if it refuses a send it had held, but that
+                // is lost while the app is suspended.
+                guard status == .refusedNewMembers,
+                      appState.runtimeEvents.refusedIntentAnnouncements.secretAnswers[groupIdHex] == announced else { return }
+                appState.present(GroupChangeNotice.secretAnswerNotSent)
+            }
+        } catch is AgentInteractionStore.RefusedForNewMember {
+            appState.present(GroupChangeNotice.secretAnswerNotSent)
         } catch {
             appState.present(UserFacingError.toast(title: L10n.string("Couldn't send action"), error: error))
         }

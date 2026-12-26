@@ -96,6 +96,19 @@ enum ChatSplitSelection {
         return showSettings ? .settingsEmpty : .chatsEmpty
     }
 
+    /// Whether consuming a pending Devices route in compact stack layout must
+    /// unwind an active sibling destination, pushed chat, or obstructing sheet
+    /// before presenting `LinkedDevicesView`.
+    static func compactDevicesRouteNeedsUnwind(
+        hasObstructingSheet: Bool,
+        showSettings: Bool,
+        showRelays: Bool,
+        showMediaLibrary: Bool,
+        hasOpenChat: Bool
+    ) -> Bool {
+        hasObstructingSheet || showSettings || showRelays || showMediaLibrary || hasOpenChat
+    }
+
     /// The neighbouring chat for Option-Up/Down. From no selection, Down picks the first and Up the last.
     static func adjacentGroupId(to current: String?, in ids: [String], offset: Int) -> String? {
         guard !ids.isEmpty else { return nil }

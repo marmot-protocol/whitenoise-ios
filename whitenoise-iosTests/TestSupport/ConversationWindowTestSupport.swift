@@ -3,15 +3,24 @@ import Foundation
 import MarmotKit
 
 /// The live window of an open chat, without a runtime. A chat can send while it
-/// has one. It has no pages to give and nowhere to go.
+/// has one. It has no pages to give and nowhere to go, unless a test says what
+/// going to the latest messages answers.
 ///
-/// It holds no state of its own, and it must subclass the UniFFI object, whose
-/// Sendable conformance is unchecked.
+/// Its only state is that immutable answer, and it must subclass the UniFFI
+/// object, whose Sendable conformance is unchecked.
 // swiftlint:disable:next no_unchecked_sendable
 final class ConversationWindowDouble: ConversationWindowSubscription, @unchecked Sendable {
-    init() { super.init(noPointer: .init()) }
+    typealias Answer = @Sendable () async throws -> ConversationWindowSnapshotFfi
+
+    private let latest: Answer
+
+    init(returnToLatest latest: @escaping Answer = { throw CancellationError() }) {
+        self.latest = latest
+        super.init(noPointer: .init())
+    }
 
     required init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        latest = { throw CancellationError() }
         super.init(unsafeFromRawPointer: pointer)
     }
 
@@ -29,7 +38,7 @@ final class ConversationWindowDouble: ConversationWindowSubscription, @unchecked
 
     override func returnToLatest(revision: ConversationWindowRevisionFfi,
                                  timeoutMs: UInt32) async throws -> ConversationWindowSnapshotFfi {
-        throw CancellationError()
+        try await latest()
     }
 
     override func setVisibleAnchor(revision: ConversationWindowRevisionFfi, messageIdHex: String,

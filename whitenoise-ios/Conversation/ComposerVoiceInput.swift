@@ -128,7 +128,7 @@ struct ComposerVoiceInput {
         composer.voiceBaseline = holdSnapshot
         composer.voiceRecorder.beginPress { error in
             toasts.present(UserFacingError.toast(title: L10n.string("Couldn't record audio"), error: error))
-        } onLimitReached: { result in
+        } onStopped: { result in
             addRecording(result)
         }
     }
@@ -157,6 +157,13 @@ struct ComposerVoiceInput {
         guard let result = composer.voiceRecorder.stopLockedRecording() else { return }
         dismissKeyboard()
         addRecording(result, sendsWhenReady: true)
+    }
+
+    /// What was said until a call came in, the app was left or the composer
+    /// went away is kept for review.
+    func keepInterruptedRecording() {
+        guard let result = composer.voiceRecorder.finishIfActive() else { return }
+        addRecording(result)
     }
 
     func cancelRecording() {
@@ -216,7 +223,7 @@ struct ComposerVoiceInput {
                 return
             } catch {
                 guard composer.voicePreparationGeneration == generation,
-                      origin() == originAtStart else { return }
+                      origin().isSameChat(as: originAtStart) else { return }
                 toasts.present(UserFacingError.toast(title: L10n.string("Couldn't add attachment"), error: error))
             }
         }

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -435,6 +436,41 @@ struct StickerLibraryTests {
         try await harness.library.uninstall(fresh)
         #expect(harness.uninstalls == [fresh.coordinate])
         #expect(!harness.library.isInstalled(fresh.coordinate))
+    }
+
+    /// Add turns into Remove in the same place, so a second tap could take the pack away again.
+    @available(iOS 26.0, *)
+    @Test func aPacksPageAddsAtOnceAndAsksBeforeRemoving() async throws {
+        let harness = Harness()
+        let pack = harness.discovered[0]
+        await harness.library.loadInstalledIfNeeded()
+        let screen = UIHostingController(rootView: NavigationStack {
+            StickerPackDetailView(library: harness.library, pack: pack)
+        })
+        try await withHostedWindow(screen) { window in
+            try await pressBarButton(L10n.string("Add"), in: window)
+            try await eventually { harness.installs == [pack.coordinate] }
+
+            try await pressBarButton(L10n.string("Remove"), in: window)
+            try await eventually { screen.presentedViewController != nil || !harness.uninstalls.isEmpty }
+            #expect((screen.presentedViewController as? UIAlertController)?.title == L10n.string("Remove this sticker pack?"))
+        }
+        #expect(harness.uninstalls.isEmpty)
+    }
+
+    private func pressBarButton(_ title: String, in window: UIWindow) async throws {
+        func buttons(in view: UIView) -> [UIBarButtonItem] {
+            guard let bar = view as? UINavigationBar else { return view.subviews.flatMap(buttons) }
+            return bar.topItem?.trailingItemGroups.flatMap(\.barButtonItems) ?? []
+        }
+        var button: UIBarButtonItem?
+        try await eventually {
+            window.layoutIfNeeded()
+            button = buttons(in: window).first { $0.title == title }
+            return button != nil
+        }
+        let action = try #require(button?.action)
+        #expect(UIApplication.shared.sendAction(action, to: button?.target, from: button, for: nil))
     }
 
     @Test func eachAccountGetsTheDefaultPacksOnce() async throws {
