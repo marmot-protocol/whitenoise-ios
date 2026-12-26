@@ -1539,18 +1539,29 @@ struct ConversationView: View {
                 }
                 viewModel?.openingMessageId = initialTargetMessageIdHex == initialUnreadMessageIdHex ? nil : initialTargetMessageIdHex
                 let viewport = conversationViewport
-                viewModel?.windowWillChange = { [weak model = viewModel] snapshot in
+                // The view model keeps this closure. If it used any other property of the screen, it would keep the
+                // whole screen, which keeps the view model, and a closed chat would never be freed.
+                viewModel?.windowWillChange = { [
+                    weak model = viewModel,
+                    isInitialTimelinePositionSettled = $isInitialTimelinePositionSettled,
+                    isAtTimelineBottom = $isAtTimelineBottom,
+                    userMovedAwayFromTimelineBottom = $userMovedAwayFromTimelineBottom,
+                    pendingBottomScrollRequest = $pendingBottomScrollRequest,
+                    pendingBottomScrollTask = $pendingBottomScrollTask
+                ] snapshot in
                     guard let model, TimelineInitialTargetScrollPolicy.restoresPlaceAcrossWindowReplacement(
                         isFollowingLatest: model.viewportIntent == .followingLatest,
-                        didFinishPositioning: isInitialTimelinePositionSettled
+                        didFinishPositioning: isInitialTimelinePositionSettled.wrappedValue
                     ) else {
                         viewport.cancelRestoration()
                         return
                     }
                     // A page replacement must not inherit the previous page's bottom.
-                    isAtTimelineBottom = false
-                    userMovedAwayFromTimelineBottom = true
-                    cancelPendingBottomScroll()
+                    isAtTimelineBottom.wrappedValue = false
+                    userMovedAwayFromTimelineBottom.wrappedValue = true
+                    pendingBottomScrollTask.wrappedValue?.cancel()
+                    pendingBottomScrollTask.wrappedValue = nil
+                    pendingBottomScrollRequest.wrappedValue = nil
                     viewport.prepare(for: snapshot, displayID: { model.displayID(for: $0) },
                                      lazyRowIDs: model.conversationWindow?.messages.map {
                                          model.displayID(for: $0.timeline.messageIdHex)
