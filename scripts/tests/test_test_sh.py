@@ -42,8 +42,18 @@ class TestShTests(unittest.TestCase):
             fake_xcodebuild = bin_dir / "xcodebuild"
             fake_xcodebuild.write_text(
                 "#!/usr/bin/env bash\n"
-                f'printf "xcodebuild|OS=%s|GATE=%s|%s\\n" '
-                '"${TEST_RUNNER_OS_ACTIVITY_MODE:-}" "${TEST_RUNNER_WN_TEST_GATE_CORES:-}" "$*" '
+                'injected=""\n'
+                'prev=""\n'
+                'for arg in "$@"; do\n'
+                '  if [ "$prev" = "-xctestrun" ] && [ -f "$arg" ]; then\n'
+                '    injected=$(python3 -c "import plistlib,sys; p=plistlib.load(open(sys.argv[1],\'rb\')); '
+                't=p.get(\'whitenoise-iosTests\',{}); '
+                'print(t.get(\'TestingEnvironmentVariables\',{}).get(\'DYLD_INSERT_LIBRARIES\',\'\'))" "$arg")\n'
+                '  fi\n'
+                '  prev="$arg"\n'
+                'done\n'
+                f'printf "xcodebuild|OS=%s|GATE=%s|DYLD=%s|%s\\n" '
+                '"${TEST_RUNNER_OS_ACTIVITY_MODE:-}" "${TEST_RUNNER_WN_TEST_GATE_CORES:-}" "$injected" "$*" '
                 f'>> "{log_file}"\n'
                 f"{write_line}"
                 'if [ "$1" = "test-without-building" ]; then echo "Test run with 1 tests in 1 suite passed after 0.01s"; fi\n',
@@ -87,6 +97,8 @@ class TestShTests(unittest.TestCase):
                 check=False,
             )
             invocations = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            leftover_fasttest = [p.name for p in products.glob(".wn-fasttest-*")]
+            self.assertEqual(leftover_fasttest, [], f"leaked temp xctestrun files: {leftover_fasttest}")
             return res, invocations
 
     def test_stale_default_derived_data_is_cleared_and_falls_back_to_project(self):
@@ -160,16 +172,18 @@ class TestShTests(unittest.TestCase):
         self.assertNotIn("COMPILER_INDEX_STORE_ENABLE=NO", build_off[0])
 
     def test_fast_syscalls_patches_xctestrun_raises_gate_and_cleans_up(self):
-        # Default local run (WN_TEST_FAST_SYSCALLS unset -> 1) patches a temp .xctestrun,
-        # raises local runtime gate to 32 (8 permits), and removes the temp file on exit.
+        # Truly unset/empty local WN_TEST_FAST_SYSCALLS defaults to 1, patches a
+        # temp .xctestrun with the interposer dylib, raises local gate to 32,
+        # and removes the temp file on exit (asserted inside run_test_sh).
         res, invocations = self.run_test_sh(
-            extra_env={"WN_TEST_FAST_SYSCALLS": "1"},
+            extra_env={"WN_TEST_FAST_SYSCALLS": ""},
             build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         test_lines = [l for l in invocations if "test-without-building" in l]
         self.assertEqual(len(test_lines), 1)
-        self.assertIn("OS=disable|GATE=32|", test_lines[0])
+        self.assertIn("OS=disable|GATE=32|DYLD=", test_lines[0])
+        self.assertIn("wn-sim-fasttest-", test_lines[0])
         self.assertIn(".wn-fasttest-", test_lines[0])
 
         # Explicit user gate override is preserved even when fast_syscalls=1.
@@ -179,7 +193,7 @@ class TestShTests(unittest.TestCase):
         )
         self.assertEqual(res_ovr.returncode, 0, res_ovr.stderr)
         test_ovr = [l for l in inv_ovr if "test-without-building" in l]
-        self.assertIn("OS=disable|GATE=12|", test_ovr[0])
+        self.assertIn("OS=disable|GATE=12|DYLD=", test_ovr[0])
 
         # CI leaves fast syscalls off by default and exits 0 cleanly with empty cleanup_files.
         res_ci, inv_ci = self.run_test_sh(
@@ -189,6 +203,7 @@ class TestShTests(unittest.TestCase):
         self.assertEqual(res_ci.returncode, 0, res_ci.stderr)
         test_ci = [l for l in inv_ci if "test-without-building" in l]
         self.assertNotIn(".wn-fasttest-", test_ci[0])
+        self.assertIn("DYLD=|", test_ci[0])
 
 
 if __name__ == "__main__":

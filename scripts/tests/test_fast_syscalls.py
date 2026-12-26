@@ -1,6 +1,8 @@
 """Exercise .xctestrun patching in scripts/patch-xctestrun-fasttest.py."""
 import importlib.util
 import pathlib
+import shutil
+import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -59,6 +61,19 @@ class FastSyscallsPatcherTests(unittest.TestCase):
             env["DYLD_INSERT_LIBRARIES"],
             "/usr/lib/libXCTestBundleInject.dylib:/cache/wn-sim-fasttest.dylib",
         )
+
+    def test_interposer_c_source_typechecks_cleanly(self):
+        source = ROOT / "scripts/lib/wn-sim-fasttest.c"
+        self.assertTrue(source.is_file())
+        if not shutil.which("clang"):
+            self.skipTest("clang not available")
+        res = subprocess.run(
+            ["clang", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", str(source)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":

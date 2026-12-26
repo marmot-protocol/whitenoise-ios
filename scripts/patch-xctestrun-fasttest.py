@@ -49,7 +49,14 @@ def patch_xctestrun_plist(data: dict, dylib_path: str) -> dict:
 def build_interposer_dylib(source_path: pathlib.Path, cache_dir: pathlib.Path) -> pathlib.Path:
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip()
     arch = os.uname().machine
-    digest = hashlib.sha256(source_path.read_bytes() + sdk.encode() + arch.encode()).hexdigest()[:16]
+    compile_flags = [
+        "-shared", "-O2",
+        "-arch", arch,
+        "-isysroot", sdk,
+        "-mios-simulator-version-min=17.0",
+    ]
+    digest_input = source_path.read_bytes() + "\0".join(compile_flags).encode()
+    digest = hashlib.sha256(digest_input).hexdigest()[:16]
     cache_dir.mkdir(parents=True, exist_ok=True)
     dylib = cache_dir / f"wn-sim-fasttest-{arch}-{digest}.dylib"
     if dylib.is_file():
@@ -57,14 +64,7 @@ def build_interposer_dylib(source_path: pathlib.Path, cache_dir: pathlib.Path) -
     tmp_dylib = cache_dir / f".tmp-{os.getpid()}-{dylib.name}"
     try:
         subprocess.run(
-            [
-                "clang", "-shared", "-O2",
-                "-arch", arch,
-                "-isysroot", sdk,
-                "-mios-simulator-version-min=17.0",
-                str(source_path),
-                "-o", str(tmp_dylib),
-            ],
+            ["clang", *compile_flags, str(source_path), "-o", str(tmp_dylib)],
             check=True,
         )
         subprocess.run(["codesign", "-s", "-", "--force", str(tmp_dylib)], check=True, stderr=subprocess.DEVNULL)
