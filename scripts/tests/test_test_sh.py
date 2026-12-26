@@ -23,7 +23,8 @@ class TestShTests(unittest.TestCase):
             with (dd / "info.plist").open("wb") as f:
                 plistlib.dump({"WorkspacePath": str(ROOT / "whitenoise-ios.xcodeproj")}, f)
             for name in pre_xctestruns:
-                (products / name).write_text("stub", encoding="utf-8")
+                with (products / name).open("wb") as f:
+                    plistlib.dump({"whitenoise-iosTests": {"TestHostPath": "stub"}}, f)
 
             log_file = tmp_path / "invocations.log"
             bin_dir = tmp_path / "bin"
@@ -32,13 +33,27 @@ class TestShTests(unittest.TestCase):
             write_line = ""
             if build_writes_xctestrun:
                 target = products / build_writes_xctestrun
-                write_line = f'if [ "$1" = "build-for-testing" ]; then touch "{target}"; fi\n'
+                write_line = (
+                    'if [ "$1" = "build-for-testing" ]; then '
+                    f'python3 -c \'import plistlib; plistlib.dump({{"whitenoise-iosTests": {{"TestHostPath": "stub"}}}}, open("{target}", "wb"))\'; '
+                    'fi\n'
+                )
 
             fake_xcodebuild = bin_dir / "xcodebuild"
             fake_xcodebuild.write_text(
                 "#!/usr/bin/env bash\n"
-                f'printf "xcodebuild|OS=%s|GATE=%s|%s\\n" '
-                '"${TEST_RUNNER_OS_ACTIVITY_MODE:-}" "${TEST_RUNNER_WN_TEST_GATE_CORES:-}" "$*" '
+                'injected=""\n'
+                'prev=""\n'
+                'for arg in "$@"; do\n'
+                '  if [ "$prev" = "-xctestrun" ] && [ -f "$arg" ]; then\n'
+                '    injected=$(python3 -c "import plistlib,sys; p=plistlib.load(open(sys.argv[1],\'rb\')); '
+                't=p.get(\'whitenoise-iosTests\',{}); '
+                'print(t.get(\'TestingEnvironmentVariables\',{}).get(\'DYLD_INSERT_LIBRARIES\',\'\'))" "$arg")\n'
+                '  fi\n'
+                '  prev="$arg"\n'
+                'done\n'
+                f'printf "xcodebuild|OS=%s|GATE=%s|DYLD=%s|%s\\n" '
+                '"${TEST_RUNNER_OS_ACTIVITY_MODE:-}" "${TEST_RUNNER_WN_TEST_GATE_CORES:-}" "$injected" "$*" '
                 f'>> "{log_file}"\n'
                 f"{write_line}"
                 'if [ "$1" = "test-without-building" ]; then echo "Test run with 1 tests in 1 suite passed after 0.01s"; fi\n',
@@ -49,16 +64,26 @@ class TestShTests(unittest.TestCase):
             fake_xcrun = bin_dir / "xcrun"
             fake_xcrun.write_text(
                 "#!/usr/bin/env bash\n"
+                'if [ "$1" = "--sdk" ]; then echo "/fake/sdk"; exit 0; fi\n'
                 f'printf "xcrun|%s\\n" "$*" >> "{log_file}"\n',
                 encoding="utf-8",
             )
             fake_xcrun.chmod(fake_xcrun.stat().st_mode | stat.S_IXUSR)
+
+            for tool, body in (
+                ("clang", '#!/usr/bin/env bash\nout=""; while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi; done; touch "$out"\n'),
+                ("codesign", "#!/usr/bin/env bash\nexit 0\n"),
+            ):
+                p = bin_dir / tool
+                p.write_text(body, encoding="utf-8")
+                p.chmod(p.stat().st_mode | stat.S_IXUSR)
 
             env = {
                 "PATH": f"{bin_dir}:/usr/bin:/bin",
                 "HOME": str(home),
                 "WN_TEST_DESTINATION": "platform=iOS Simulator,id=STUB-UDID",
                 "WN_TEST_RESULT_BUNDLE": str(tmp_path / "TestResults.xcresult"),
+                "WN_TEST_FAST_SYSCALLS": "0",
             }
             if extra_env:
                 env.update(extra_env)
@@ -72,6 +97,8 @@ class TestShTests(unittest.TestCase):
                 check=False,
             )
             invocations = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            leftover_fasttest = [p.name for p in products.glob(".wn-fasttest-*")]
+            self.assertEqual(leftover_fasttest, [], f"leaked temp xctestrun files: {leftover_fasttest}")
             return res, invocations
 
     def test_stale_default_derived_data_is_cleared_and_falls_back_to_project(self):
@@ -143,6 +170,40 @@ class TestShTests(unittest.TestCase):
         self.assertNotIn("-packageCachePath", build_off[0])
         self.assertNotIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build_off[0])
         self.assertNotIn("COMPILER_INDEX_STORE_ENABLE=NO", build_off[0])
+
+    def test_fast_syscalls_patches_xctestrun_raises_gate_and_cleans_up(self):
+        # Truly unset/empty local WN_TEST_FAST_SYSCALLS defaults to 1, patches a
+        # temp .xctestrun with the interposer dylib, raises local gate to 32,
+        # and removes the temp file on exit (asserted inside run_test_sh).
+        res, invocations = self.run_test_sh(
+            extra_env={"WN_TEST_FAST_SYSCALLS": ""},
+            build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        test_lines = [l for l in invocations if "test-without-building" in l]
+        self.assertEqual(len(test_lines), 1)
+        self.assertIn("OS=disable|GATE=32|DYLD=", test_lines[0])
+        self.assertIn("wn-sim-fasttest-", test_lines[0])
+        self.assertIn(".wn-fasttest-", test_lines[0])
+
+        # Explicit user gate override is preserved even when fast_syscalls=1.
+        res_ovr, inv_ovr = self.run_test_sh(
+            extra_env={"WN_TEST_FAST_SYSCALLS": "1", "TEST_RUNNER_WN_TEST_GATE_CORES": "12"},
+            build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
+        )
+        self.assertEqual(res_ovr.returncode, 0, res_ovr.stderr)
+        test_ovr = [l for l in inv_ovr if "test-without-building" in l]
+        self.assertIn("OS=disable|GATE=12|DYLD=", test_ovr[0])
+
+        # CI leaves fast syscalls off by default and exits 0 cleanly with empty cleanup_files.
+        res_ci, inv_ci = self.run_test_sh(
+            extra_env={"CI": "true", "WN_TEST_FAST_SYSCALLS": ""},
+            build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
+        )
+        self.assertEqual(res_ci.returncode, 0, res_ci.stderr)
+        test_ci = [l for l in inv_ci if "test-without-building" in l]
+        self.assertNotIn(".wn-fasttest-", test_ci[0])
+        self.assertIn("DYLD=|", test_ci[0])
 
 
 if __name__ == "__main__":

@@ -695,7 +695,11 @@ chat's draft when the account's drafts load next, unless the chat has one.
   would count time queued behind the gate.
 - The gate allows `max(1, cores/4)` runtimes. CI pins
   `TEST_RUNNER_WN_TEST_GATE_CORES=3` in `ios-ci.yml`, so it runs 1 permit on
-  any runner; the same setting reproduces CI's single permit locally. It
+  any runner. Locally, `scripts/test.sh` injects a simulator-only `mlock`/`munlock`
+  interposer (`WN_TEST_FAST_SYSCALLS=1`) and runs 8 permits (`TEST_RUNNER_WN_TEST_GATE_CORES=32`),
+  or 2 permits (`8`) with `WN_TEST_FAST_SYSCALLS=0`. To reproduce CI's exact
+  single-permit, non-interposed behavior locally, set both
+  `WN_TEST_FAST_SYSCALLS=0` and `TEST_RUNNER_WN_TEST_GATE_CORES=3`. It
   changes only the permit count, not the CPUs the simulator gets.
 - On CI, `scripts/test.sh` boots the simulator after the build instead of
   alongside it; the comment there says why, and the measurements are in #1378.

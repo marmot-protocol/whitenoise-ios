@@ -167,11 +167,15 @@ PY
 # Local runtime-test tuning (CI sets its own env in ios-ci.yml):
 # - Disable noisy OS activity/CFPrefs logging (~53K lines / 18+ MB per full run)
 #   unless explicitly overridden.
-# - Cap local runtime gate concurrency at 2 permits (WN_TEST_GATE_CORES=8):
-#   higher concurrency thrashes SQLCipher's mlock/munlock VM lock on macOS.
+# - Without the simulator syscall interposer, cap local runtime gate concurrency
+#   at 2 permits (WN_TEST_GATE_CORES=8) because higher concurrency thrashes
+#   SQLCipher's mlock/munlock VM lock on macOS. When the interposer is active
+#   and attached, raise the default to 8 permits (WN_TEST_GATE_CORES=32).
+user_gate_cores="${TEST_RUNNER_WN_TEST_GATE_CORES:-}"
+fast_syscalls="${WN_TEST_FAST_SYSCALLS:-$([ -z "${CI:-}" ] && echo 1 || echo 0)}"
 if [ -z "${CI:-}" ]; then
   export TEST_RUNNER_OS_ACTIVITY_MODE="${TEST_RUNNER_OS_ACTIVITY_MODE:-disable}"
-  export TEST_RUNNER_WN_TEST_GATE_CORES="${TEST_RUNNER_WN_TEST_GATE_CORES:-8}"
+  export TEST_RUNNER_WN_TEST_GATE_CORES="${user_gate_cores:-8}"
 fi
 
 # When skipping the build, verify a Staging .xctestrun exists BEFORE booting the
@@ -219,13 +223,34 @@ elif [ -n "$udid" ]; then
   phase "simulator-boot" boot_simulator
 fi
 
+cleanup_files=()
+cleanup() {
+  if [ "${#cleanup_files[@]}" -eq 0 ]; then
+    return 0
+  fi
+  for f in "${cleanup_files[@]}"; do
+    rm -f "$f"
+  done
+}
+trap cleanup EXIT
+
 xctestrun_args=()
 if [ -z "$resolved_xctestrun" ]; then
   post_products_dir="$(find_products_dir || true)"
   resolved_xctestrun="$(find_staging_xctestrun "$post_products_dir" || true)"
 fi
 if [ -n "$resolved_xctestrun" ]; then
-  xctestrun_args=(-xctestrun "$resolved_xctestrun" -destination "$DESTINATION")
+  if [ "$fast_syscalls" = "1" ]; then
+    patched_xctestrun="$(dirname "$resolved_xctestrun")/.wn-fasttest-$$.xctestrun"
+    cleanup_files+=("$patched_xctestrun")
+    python3 scripts/patch-xctestrun-fasttest.py "$resolved_xctestrun" "$patched_xctestrun"
+    xctestrun_args=(-xctestrun "$patched_xctestrun" -destination "$DESTINATION")
+    if [ -z "$user_gate_cores" ]; then
+      export TEST_RUNNER_WN_TEST_GATE_CORES="32"
+    fi
+  else
+    xctestrun_args=(-xctestrun "$resolved_xctestrun" -destination "$DESTINATION")
+  fi
 fi
 
 extra_test_args=("$@")
@@ -250,7 +275,7 @@ fi
 
 if [ "$has_only_testing" = true ]; then
   test_log="$(mktemp)"
-  trap 'rm -f "$test_log"' EXIT
+  cleanup_files+=("$test_log")
   phase "test-without-building" run_logged "$test_log" "${test_cmd[@]}"
   if ! grep -Eq 'Executed [1-9][0-9]* tests?|Test run with [1-9][0-9]* tests?' "$test_log"; then
     echo "error: filter matched 0 tests — check suite/function names (Swift Testing functions need trailing '()')." >&2
