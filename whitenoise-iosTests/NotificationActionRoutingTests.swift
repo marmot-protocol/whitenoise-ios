@@ -130,6 +130,654 @@ struct NotificationActionRoutingTests {
             route: route
         ) == nil)
     }
+
+    @Test func reactActionCarriesBoundAccountMessageAndEmoji() {
+        let operation = NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.reactActionIdentifier,
+            userText: nil,
+            route: route,
+            accountIdHex: "1111111111111111111111111111111111111111111111111111111111111111",
+            reactionEmoji: "🔥"
+        )
+        #expect(operation == .react(
+            route,
+            accountIdHex: "1111111111111111111111111111111111111111111111111111111111111111",
+            messageIdHex: "message-a",
+            emoji: "🔥"
+        ))
+    }
+
+    @Test func reactActionDropsMissingTargetOrUnsupportedCustomShortcode() {
+        #expect(NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.reactActionIdentifier,
+            userText: nil,
+            route: routeWithoutMessageId,
+            reactionEmoji: "🔥"
+        ) == nil)
+        #expect(NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.reactActionIdentifier,
+            userText: nil,
+            route: route,
+            reactionEmoji: nil
+        ) == nil)
+        #expect(NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.reactActionIdentifier,
+            userText: nil,
+            route: route,
+            reactionEmoji: ":partyparrot:"
+        ) == nil)
+    }
+
+    @Test func quickReactionStoreSkipsCustomShortcodesAndMatchesVariationSelectors() throws {
+        let suite = try #require(UserDefaults(suiteName: "NotificationQuickReactionTests.\(UUID())"))
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: suite) == nil)
+        #expect(NotificationQuickReactionStore.eligibleEmoji(from: [":custom:", "  ", "🤘", "🔥"]) == "🤘")
+        #expect(NotificationQuickReactionStore.eligibleEmoji(from: [":only_custom:"]) == NotificationQuickReactionStore.defaultEmoji)
+        #expect(NotificationQuickReactionStore.sameEmoji("❤️", "❤"))
+        #expect(!NotificationQuickReactionStore.sameEmoji("❤️", "🔥"))
+
+        #expect(NotificationQuickReactionStore.setEmoji(from: [":custom:", "🚀", "🔥"], defaults: suite))
+        #expect(!NotificationQuickReactionStore.setEmoji(from: [":custom:", "🚀", "🔥"], defaults: suite))
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: suite) == "🚀")
+        #expect(NotificationQuickReactionStore.emoji(defaults: suite) == "🚀")
+        #expect(NotificationQuickReactionStore.setEmoji(from: ["🔥"], defaults: suite))
+        #expect(NotificationQuickReactionStore.emoji(defaults: suite) == "🔥")
+        #expect(NotificationQuickReactionStore.registeredEmojis(defaults: suite) == [
+            "🔥",
+            "🚀",
+            NotificationQuickReactionStore.defaultEmoji,
+        ])
+    }
+
+    @Test func chatAndMessageEligibilityRejectsUnrecoverableExpiredInvalidatedBlockedAndNonChatRows() {
+        var row = chatListRow(groupIdHex: hex("aa"), title: "Team")
+        #expect(NotificationReactionEligibility.isChatEligible(row))
+
+        row.lifecycleState = .unrecoverable
+        #expect(!NotificationReactionEligibility.isChatEligible(row))
+        row.lifecycleState = .disbanded
+        #expect(!NotificationReactionEligibility.isChatEligible(row))
+        row.lifecycleState = .reinitialized
+        #expect(!NotificationReactionEligibility.isChatEligible(row))
+        let pendingRow = chatListRow(groupIdHex: hex("aa"), pendingConfirmation: true, title: "Team")
+        #expect(!NotificationReactionEligibility.isChatEligible(pendingRow))
+
+        let eligible = timelineRecord(messageIdHex: hex("10"), sender: hex("22"), timelineAt: 100)
+        #expect(NotificationReactionEligibility.isMessageEligible(eligible, nowSeconds: 200, blockedSenders: []))
+        #expect(!NotificationReactionEligibility.isMessageEligible(
+            eligible,
+            nowSeconds: 200,
+            blockedSenders: [hex("22").lowercased()]
+        ))
+
+        var expired = eligible
+        expired.retentionExpiresAt = 200
+        #expect(!NotificationReactionEligibility.isMessageEligible(expired, nowSeconds: 200, blockedSenders: []))
+
+        let invalidated = timelineRecord(
+            messageIdHex: hex("11"),
+            timelineAt: 100,
+            invalidationStatus: "invalidated"
+        )
+        #expect(!NotificationReactionEligibility.isMessageEligible(invalidated, nowSeconds: 200, blockedSenders: []))
+
+        for nonReactableKind in [
+            MessageSemantics.kindReaction,
+            MessageSemantics.kindGroupSystem,
+            MessageSemantics.kindDelete,
+            MessageSemantics.kindEdit,
+            MessageSemantics.kindAgentOperation,
+        ] {
+            let record = timelineRecord(messageIdHex: hex("12"), kind: nonReactableKind, timelineAt: 100)
+            #expect(!NotificationReactionEligibility.isMessageEligible(record, nowSeconds: 200, blockedSenders: []))
+        }
+    }
+
+    @Test func accountEligibilityRejectsUnlinkedAndSignedOutSummaries() {
+        let active = AccountSummaryFfi(
+            label: "a", accountIdHex: "11", localSigning: true, externalSigning: false,
+            signedOut: false, running: true, unlinked: false
+        )
+        let unlinked = AccountSummaryFfi(
+            label: "a", accountIdHex: "11", localSigning: true, externalSigning: false,
+            signedOut: false, running: false, unlinked: true
+        )
+        let signedOut = AccountSummaryFfi(
+            label: "a", accountIdHex: "11", localSigning: true, externalSigning: false,
+            signedOut: true, running: false, unlinked: false
+        )
+        #expect(NotificationReactionEligibility.isAccountEligible(active))
+        #expect(!NotificationReactionEligibility.isAccountEligible(unlinked))
+        #expect(!NotificationReactionEligibility.isAccountEligible(signedOut))
+    }
+
+    @Test func reactRefusesPreviewRestrictedPolicyWithoutStartingRuntime() async throws {
+        var scheduled: [UNNotificationRequest] = []
+        let runtimeRequests = Mutex(0)
+        let appState = AppState.test(
+            notifications: AppNotifications(notificationRequestScheduler: { scheduled.append($0) }),
+            runtimeClientFactory: { _, _, _, _ in
+                runtimeRequests.withLock { $0 += 1 }
+                throw NotificationActionError.runtimeUnavailable
+            }
+        )
+
+        await appState.performNotificationAction(
+            .react(route, accountIdHex: nil, messageIdHex: "message-a", emoji: "🔥"),
+            notificationPreviewMode: { .generic }
+        )
+
+        let request = try #require(scheduled.first)
+        #expect(scheduled.count == 1)
+        #expect(request.content.title == L10n.string("Couldn't react"))
+        #expect(request.content.body == L10n.string("Open the chat to react."))
+        #expect(runtimeRequests.withLock { $0 } == 0)
+    }
+
+    @Test func reactSuppressesSilentlyForUnlinkedAccountWithoutStartingRuntime() async throws {
+        var scheduled: [UNNotificationRequest] = []
+        let runtimeRequests = Mutex(0)
+        let accountIdHex = "1111111111111111111111111111111111111111111111111111111111111111"
+        let appState = AppState.test(
+            notifications: AppNotifications(notificationRequestScheduler: { scheduled.append($0) }),
+            runtimeClientFactory: { _, _, _, _ in
+                runtimeRequests.withLock { $0 += 1 }
+                throw NotificationActionError.runtimeUnavailable
+            }
+        )
+        if let sweep = appState.markAccountUnlinkedAndSweepNotifications(
+            accountIdHex: accountIdHex,
+            accountRef: route.accountRef
+        ) {
+            await sweep.value
+        }
+
+        await appState.performNotificationAction(
+            .react(route, accountIdHex: accountIdHex, messageIdHex: "message-a", emoji: "🔥"),
+            notificationPreviewMode: { .senderAndMessage }
+        )
+
+        #expect(scheduled.isEmpty)
+        #expect(runtimeRequests.withLock { $0 } == 0)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func reactPublishesOnceIdempotentlyAndRejectsDeletedOrMismatchedAccountTargets() async throws {
+        try await withTestClient { client in
+            var scheduledFailures: [UNNotificationRequest] = []
+            let removedDelivered = Mutex<[String]>([])
+            let notifications = AppNotifications(
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                },
+                notificationRequestScheduler: { scheduledFailures.append($0) }
+            )
+            let defaults = try #require(UserDefaults(suiteName: "NotificationReactBindingTests.\(UUID())"))
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountDefaults: defaults,
+                erasureDefaults: defaults,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            let watchdog = MarmotFixtureWatchdog.start("Notification reaction did not complete", breaking: client)
+            defer { watchdog.cancel() }
+
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            appState.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "React Test",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let sent = try await client.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Hello notification"
+            )
+            let targetMessageId = try #require(sent.messageIds.first)
+            let messageRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                notificationKey: "notif-react-1",
+                messageIdHex: targetMessageId
+            )
+
+            // 1. First reaction succeeds and removes delivered notification.
+            await appState.performNotificationAction(
+                .react(messageRoute, accountIdHex: account.accountIdHex, messageIdHex: targetMessageId, emoji: "🔥"),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            await notifications.drainNotificationCenterMutations()
+            let reactionsAfterFirst = try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            )
+            #expect(reactionsAfterFirst.count == 1)
+            #expect(reactionsAfterFirst.first?.emoji == "🔥")
+            #expect(removedDelivered.withLock { $0.contains("notif-react-1") })
+            #expect(scheduledFailures.isEmpty)
+
+            // 2. Repeating the same reaction (e.g. after cold launch) is idempotent.
+            await appState.performNotificationAction(
+                .react(messageRoute, accountIdHex: account.accountIdHex, messageIdHex: targetMessageId, emoji: "🔥"),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            let reactionsAfterRepeat = try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            )
+            #expect(reactionsAfterRepeat.count == 1)
+            #expect(scheduledFailures.isEmpty)
+
+            // 3. Account identity mismatch suppresses silently without reacting or posting a failure alert.
+            await appState.performNotificationAction(
+                .react(
+                    messageRoute,
+                    accountIdHex: String(repeating: "f", count: 64),
+                    messageIdHex: targetMessageId,
+                    emoji: "🚀"
+                ),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            let reactionsAfterMismatch = try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            )
+            #expect(reactionsAfterMismatch.count == 1)
+            #expect(scheduledFailures.isEmpty)
+
+            // 4. Deleted target message is rejected and offers safe recovery notice.
+            _ = try await client.deleteMessage(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                targetMessageId: targetMessageId
+            )
+            await appState.performNotificationAction(
+                .react(messageRoute, accountIdHex: account.accountIdHex, messageIdHex: targetMessageId, emoji: "🚀"),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            let reactionsAfterDelete = try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            )
+            #expect(!reactionsAfterDelete.contains { $0.emoji == "🚀" })
+            #expect(scheduledFailures.count == 1)
+            #expect(scheduledFailures.first?.content.title == L10n.string("Couldn't react"))
+        }
+    }
+
+    @Test func keepReplyIgnoresReactAndMarkReadAndHonorsBlockedAccountWork() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draftFile = directory.appendingPathComponent("drafts.json")
+        let runtimeRequests = Mutex(0)
+        var scheduledFailures: [UNNotificationRequest] = []
+        let defaultsSuite = "NotificationKeepReplyTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+        let notifications = AppNotifications.test(notificationRequestScheduler: { scheduledFailures.append($0) })
+        let appState = AppState.test(
+            notifications: notifications,
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile),
+            accountDefaults: defaults,
+            erasureDefaults: defaults,
+            runtimeClientFactory: { _, _, _, _ in
+                runtimeRequests.withLock { $0 += 1 }
+                throw NotificationActionError.runtimeUnavailable
+            }
+        )
+
+        let reactOperation = NotificationActionOperation.react(
+            route,
+            accountIdHex: "1111111111111111111111111111111111111111111111111111111111111111",
+            messageIdHex: "message-a",
+            emoji: "🔥"
+        )
+        #expect(appState.keepReply(of: reactOperation) == nil)
+        #expect(appState.keepReply(of: .markRead(route, messageIdHex: "message-a")) == nil)
+        #expect(appState.keepReply(of: .openChat(route)) == nil)
+
+        let keptReply = try #require(appState.keepReply(of: .reply(route, text: "kept reply")))
+        #expect(keptReply.text == "kept reply")
+        await appState.conversationDraftStore.endReply(keptReply)
+
+        let oversized = String(repeating: "a", count: ContentSanitizer.maxMessageLength + 1)
+        let keptRejected = try #require(appState.keepReply(of: .rejectedReply(route, text: oversized)))
+        #expect(keptRejected.text == oversized)
+        await appState.conversationDraftStore.endReply(keptRejected)
+
+        // While account work is blocked (e.g. during erasure), neither reply preservation nor
+        // reaction execution runs or opens a runtime.
+        appState.erasureState.begin()
+        #expect(appState.keepReply(of: .reply(route, text: "blocked")) == nil)
+        #expect(appState.keepReply(of: .rejectedReply(route, text: oversized)) == nil)
+        await appState.performNotificationAction(
+            reactOperation,
+            notificationPreviewMode: { .senderAndMessage }
+        )
+        #expect(runtimeRequests.withLock { $0 } == 0)
+        #expect(scheduledFailures.isEmpty)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit, .closesTestRuntimes)
+    func reactReplyAndMarkReadCoexistWithReplyPreservation() async throws {
+        let seedClient = try TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = seedClient.rootPath
+        let relayUrls = seedClient.relayUrls
+        let seedState = AppState.test(
+            client: seedClient,
+            notifications: AppNotifications.test(
+                requestAuthorizationHandler: { false },
+                authorizationStatusProvider: { .denied },
+                remoteNotificationRegistrar: {}
+            ),
+            accountDefaults: IsolatedAccountDefaults.make()
+        )
+        seedState.setAppSceneActive(true)
+        await seedState.bootstrap()
+        let account = try await seedState.createIdentity()
+        let groupIdHex = try await seedClient.createGroupWithOptionsDetailed(
+            accountRef: account.label,
+            name: "Combined Actions",
+            memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        let liveMessageId = try #require(
+            try await seedClient.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Original message"
+            ).messageIds.first
+        )
+        let deletedMessageId = try #require(
+            try await seedClient.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Will be deleted"
+            ).messageIds.first
+        )
+        _ = try await seedClient.deleteMessage(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            targetMessageId: deletedMessageId
+        )
+        await seedState.startRuntimeSuspension().value
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draftFile = directory.appendingPathComponent("drafts.json")
+        var scheduledFailureTitles: [String] = []
+        let notifications = AppNotifications.test(
+            requestAuthorizationHandler: { false },
+            authorizationStatusProvider: { .authorized },
+            remoteNotificationRegistrar: {},
+            notificationRequestScheduler: { request in
+                scheduledFailureTitles.append(request.content.title)
+            }
+        )
+        let coldAppState = AppState.test(
+            client: nil,
+            notifications: notifications,
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile),
+            accountDefaults: IsolatedAccountDefaults.make(),
+            runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                try TestRuntimeScope.own(
+                    MarmotClient(
+                        rootPath: rootPath,
+                        relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence,
+                        telemetryConfig: telemetryConfig
+                    ),
+                    ownsRoot: false,
+                    retainingClient: false
+                )
+            }
+        )
+        notifications.configure(appState: coldAppState)
+        #expect(!coldAppState.sceneHasReportedPhase)
+
+        let liveRoute = LocalNotificationRoute(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            notificationKey: "notif-combined-live",
+            messageIdHex: liveMessageId
+        )
+        let deletedRoute = LocalNotificationRoute(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            notificationKey: "notif-combined-deleted",
+            messageIdHex: deletedMessageId
+        )
+
+        // 1. A normal reply succeeds on a cold launch and forgets its temporary reply file.
+        await notifications.dispatchActionResponse(.reply(liveRoute, text: "sent reply"))
+        #expect(scheduledFailureTitles.isEmpty)
+
+        // 2. An oversized reply and a timed-out reply are both preserved as unsent replies.
+        let oversized = String(repeating: "x", count: ContentSanitizer.maxMessageLength + 1)
+        let rejected = try #require(NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.replyActionIdentifier,
+            userText: oversized,
+            route: liveRoute
+        ))
+        #expect(rejected == .rejectedReply(liveRoute, text: oversized))
+        await notifications.dispatchActionResponse(rejected)
+        await coldAppState.performNotificationAction(
+            .reply(liveRoute, text: "no time left"),
+            backgroundBatchCutoff: .now - .seconds(1)
+        )
+        #expect(scheduledFailureTitles == [
+            ConversationSendRecovery.notice(for: .text, restored: true).title,
+            L10n.string("Reply not sent"),
+        ])
+
+        // 3. React and Mark as Read run independently without disturbing preserved reply text.
+        await coldAppState.performNotificationAction(
+            .react(liveRoute, accountIdHex: account.accountIdHex, messageIdHex: liveMessageId, emoji: "🔥"),
+            notificationPreviewMode: { .senderAndMessage }
+        )
+        await notifications.dispatchActionResponse(
+            .markRead(liveRoute, messageIdHex: liveMessageId)
+        )
+        #expect(scheduledFailureTitles.count == 2)
+
+        // 4. A rejected reaction target reports its own failure without clearing preserved replies.
+        await coldAppState.performNotificationAction(
+            .react(deletedRoute, accountIdHex: account.accountIdHex, messageIdHex: deletedMessageId, emoji: "🚀"),
+            notificationPreviewMode: { .senderAndMessage }
+        )
+        #expect(scheduledFailureTitles == [
+            ConversationSendRecovery.notice(for: .text, restored: true).title,
+            L10n.string("Reply not sent"),
+            L10n.string("Couldn't react"),
+        ])
+
+        // 5. Foreground bootstrap verifies the reaction persisted and both unsent replies recover intact.
+        coldAppState.setAppSceneActive(true)
+        await coldAppState.bootstrap()
+        let liveClient = try #require(coldAppState.client)
+        let reactions = try await liveClient.messageReactions(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            messageIdHex: liveMessageId
+        )
+        #expect(reactions.count == 1)
+        #expect(reactions.first?.emoji == "🔥")
+        let deletedReactions = try await liveClient.messageReactions(
+            accountRef: account.label,
+            groupIdHex: groupIdHex,
+            messageIdHex: deletedMessageId
+        )
+        #expect(!deletedReactions.contains { $0.emoji == "🚀" })
+        let recovered = await coldAppState.conversationDraftStore.snapshot(
+            accountRef: account.label,
+            groupIdHex: groupIdHex
+        )
+        #expect(recovered?.canonicalText == "\(oversized)\nno time left")
+
+        await coldAppState.startRuntimeSuspension().value
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func reactRechecksPreviewPolicyBeforePublishingEndToEnd() async throws {
+        try await withTestClient { client in
+            var scheduledFailures: [UNNotificationRequest] = []
+            let notifications = AppNotifications.test(
+                notificationRequestScheduler: { scheduledFailures.append($0) }
+            )
+            let defaultsSuite = "NotificationReactRecheckTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+            defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountDefaults: defaults,
+                erasureDefaults: defaults,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            let watchdog = MarmotFixtureWatchdog.start("Notification reaction recheck did not complete", breaking: client)
+            defer { watchdog.cancel() }
+
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            appState.activeAccountRef = account.label
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Recheck Test",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let sent = try await client.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Hello preview recheck"
+            )
+            let targetMessageId = try #require(sent.messageIds.first)
+            let messageRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                notificationKey: "notif-recheck-1",
+                messageIdHex: targetMessageId
+            )
+
+            // Preview privacy tightened to `.generic` during async reads stops publication
+            // and posts the existing privacy recovery notice once.
+            var previewChecks = 0
+            await appState.performNotificationAction(
+                .react(messageRoute, accountIdHex: account.accountIdHex, messageIdHex: targetMessageId, emoji: "🔥"),
+                notificationPreviewMode: {
+                    previewChecks += 1
+                    return previewChecks == 1 ? .senderAndMessage : .generic
+                }
+            )
+            #expect(previewChecks == 2)
+            #expect(try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            ).isEmpty)
+            #expect(scheduledFailures.count == 1)
+            #expect(scheduledFailures.first?.content.title == L10n.string("Couldn't react"))
+            #expect(scheduledFailures.first?.content.body == L10n.string("Open the chat to react."))
+        }
+    }
+
+    @Test func reactRechecksExpirationAndCancellationImmediatelyBeforePublishing() async throws {
+        var expiringTarget = timelineRecord(messageIdHex: "msg-expiring", sender: "peer-1", timelineAt: 100)
+        expiringTarget.retentionExpiresAt = 500
+        let accountIdHex = "1111111111111111111111111111111111111111111111111111111111111111"
+
+        // 1. Target expiring during `loadReactions` is rejected with a fresh clock before publishing.
+        var clockReads = 0
+        var publishedCount = 0
+        await #expect(throws: NotificationActionError.targetUnavailable) {
+            _ = try await AppState.executeNotificationReaction(
+                accountIdHex: accountIdHex,
+                emoji: "🔥",
+                blockedSenders: [],
+                notificationPreviewMode: { .senderAndMessage },
+                wallClockSeconds: {
+                    clockReads += 1
+                    return clockReads == 1 ? 499 : 500
+                },
+                loadTarget: { expiringTarget },
+                loadReactions: { [] },
+                publishReaction: { publishedCount += 1 }
+            )
+        }
+        #expect(clockReads == 2)
+        #expect(publishedCount == 0)
+
+        // 2. Preview policy tightened during `loadReactions` returns `.previewBlocked` without publishing.
+        var previewOutcomePublished = 0
+        let blockedOutcome = try await AppState.executeNotificationReaction(
+            accountIdHex: accountIdHex,
+            emoji: "🔥",
+            blockedSenders: [],
+            notificationPreviewMode: { .senderOnly },
+            wallClockSeconds: { 499 },
+            loadTarget: { expiringTarget },
+            loadReactions: { [] },
+            publishReaction: { previewOutcomePublished += 1 }
+        )
+        #expect(blockedOutcome == .previewBlocked)
+        #expect(previewOutcomePublished == 0)
+
+        // 3. Cancellation arriving during `loadReactions` aborts before publishing.
+        var cancelledPublishCount = 0
+        let cancelledPublishTask = Task { @MainActor in
+            try await AppState.executeNotificationReaction(
+                accountIdHex: accountIdHex,
+                emoji: "🔥",
+                blockedSenders: [],
+                notificationPreviewMode: { .senderAndMessage },
+                wallClockSeconds: { 499 },
+                loadTarget: { expiringTarget },
+                loadReactions: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return []
+                },
+                publishReaction: { cancelledPublishCount += 1 }
+            )
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelledPublishTask.value
+        }
+        #expect(cancelledPublishCount == 0)
+
+        // 4. Cancellation arriving during page retrieval in `findTimelineMessage` throws before returning a match.
+        let page = TimelinePageFfi(messages: [expiringTarget], hasMoreBefore: false, hasMoreAfter: false)
+        let cancelledLookupTask = Task {
+            try MarmotClient.findTimelineMessage(messageIdHex: "msg-expiring") { _, _, _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return page
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelledLookupTask.value
+        }
+    }
 }
 
 @MainActor
@@ -227,6 +875,303 @@ struct NotificationActionCategoryTests {
         #expect(category.actions.first is UNTextInputNotificationAction)
         // Neither action should foreground the app; both run in the background.
         #expect(category.actions.allSatisfy { !$0.options.contains(.foreground) })
+    }
+
+    @Test func registeredQuickReactionCategoryRequiresAuthenticationAndBindsEmojiTitle() {
+        let fireCategory = AppNotifications.messageWithReactionNotificationCategory(emoji: "🔥")
+        let heartCategory = AppNotifications.messageWithReactionNotificationCategory(emoji: "❤️")
+        #expect(fireCategory.identifier == NotificationActionCategory.messageWithReaction(emoji: "🔥"))
+        #expect(fireCategory.identifier != heartCategory.identifier)
+        #expect(fireCategory.actions.map(\.identifier) == [
+            NotificationActionCategory.replyActionIdentifier,
+            NotificationActionCategory.reactActionIdentifier,
+            NotificationActionCategory.markReadActionIdentifier,
+        ])
+        let reactAction = fireCategory.actions[1]
+        #expect(reactAction.title == L10n.formatted("React %@", "🔥"))
+        #expect(reactAction.options.contains(.authenticationRequired))
+        #expect(!reactAction.options.contains(.foreground))
+        #expect(NotificationActionCategory.isMessageCategory(NotificationActionCategory.message))
+        #expect(NotificationActionCategory.isMessageCategory(fireCategory.identifier))
+        #expect(NotificationActionCategory.isMessageCategory(heartCategory.identifier))
+    }
+
+    @Test func projectionBindsQuickReactionOnlyForRevealedNonReactionMessages() throws {
+        let revealed = try #require(LocalNotificationProjection.makePresentation(
+            for: actionTestUpdate(),
+            previewMode: .senderAndMessage,
+            quickReactionEmoji: "🔥"
+        ))
+        #expect(revealed.categoryIdentifier == NotificationActionCategory.messageWithReaction(emoji: "🔥"))
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: revealed.userInfo) == "🔥")
+
+        let senderOnly = try #require(LocalNotificationProjection.makePresentation(
+            for: actionTestUpdate(),
+            previewMode: .senderOnly,
+            quickReactionEmoji: "🔥"
+        ))
+        #expect(senderOnly.categoryIdentifier == NotificationActionCategory.message)
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: senderOnly.userInfo) == nil)
+
+        let generic = try #require(LocalNotificationProjection.makePresentation(
+            for: actionTestUpdate(),
+            previewMode: .generic,
+            quickReactionEmoji: "🔥"
+        ))
+        #expect(generic.categoryIdentifier == NotificationActionCategory.message)
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: generic.userInfo) == nil)
+
+        let reactionUpdate = NotificationUpdateFfi(
+            notificationKey: "notif-r",
+            conversationKey: "conv-a",
+            trigger: .newMessage,
+            accountRef: "account-a",
+            accountIdHex: "1111111111111111111111111111111111111111111111111111111111111111",
+            groupIdHex: "group-a",
+            groupName: "Group A",
+            isDm: false,
+            isMention: false,
+            messageIdHex: "message-r",
+            sender: NotificationUserFfi(
+                accountIdHex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                displayName: "Alice",
+                pictureUrl: nil
+            ),
+            receiver: NotificationUserFfi(
+                accountIdHex: "1111111111111111111111111111111111111111111111111111111111111111",
+                displayName: "Me",
+                pictureUrl: nil
+            ),
+            previewText: nil,
+            reactionEmoji: "👍",
+            reactedToPreview: "Hello",
+            timestampMs: 1_700_000_000_123,
+            isFromSelf: false
+        )
+        let reactionPresentation = try #require(LocalNotificationProjection.makePresentation(
+            for: reactionUpdate,
+            previewMode: .senderAndMessage,
+            quickReactionEmoji: "🔥"
+        ))
+        #expect(reactionPresentation.categoryIdentifier == NotificationActionCategory.message)
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: reactionPresentation.userInfo) == nil)
+    }
+
+    @Test func foregroundBatchSummaryDowngradesQuickReactionCategoryAndStripsEmoji() throws {
+        var batch = ForegroundNotificationBatch()
+        let first = try #require(LocalNotificationProjection.makePresentation(
+            for: actionTestUpdate(messageIdHex: "message-1", previewText: "First"),
+            previewMode: .senderAndMessage,
+            quickReactionEmoji: "🔥"
+        ))
+        var secondUpdate = actionTestUpdate(messageIdHex: "message-2", previewText: "Second")
+        secondUpdate.notificationKey = "notif-b"
+        secondUpdate.timestampMs += 500
+        let second = try #require(LocalNotificationProjection.makePresentation(
+            for: secondUpdate,
+            previewMode: .senderAndMessage,
+            quickReactionEmoji: "🔥"
+        ))
+
+        let singlePlan = batch.schedule(first, now: 10, previewMode: .senderAndMessage)
+        #expect(singlePlan.presentation.categoryIdentifier == NotificationActionCategory.messageWithReaction(emoji: "🔥"))
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: singlePlan.presentation.userInfo) == "🔥")
+
+        let summaryPlan = batch.schedule(second, now: 10.5, previewMode: .senderAndMessage)
+        #expect(summaryPlan.presentation.categoryIdentifier == NotificationActionCategory.message)
+        #expect(LocalNotificationProjection.quickReactionEmoji(from: summaryPlan.presentation.userInfo) == nil)
+    }
+
+    @Test func rapidABATogglePreservesFinalEmojiAndRetainsIntermediateCategory() async throws {
+        let suiteName = "NotificationQuickReactionABA.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let enteredSecond = DispatchSemaphore(value: 0)
+        let releaseSecond = DispatchSemaphore(value: 0)
+        defer { releaseSecond.signal() }
+        let releaseResult = Mutex<DispatchTimeoutResult?>(nil)
+        let thumbsUpCategoryID = NotificationActionCategory.messageWithReaction(emoji: "👍")
+        let pauseOnThumbsUp = Mutex(false)
+        let registrationCount = Mutex(0)
+        let registeredCategoryIDs = Mutex<[Set<String>]>([])
+
+        let notifications = AppNotifications(
+            notificationCategoriesSetter: { categories in
+                let ids = Set(categories.map(\.identifier))
+                let shouldPause = pauseOnThumbsUp.withLock { armed -> Bool in
+                    guard armed, ids.contains(thumbsUpCategoryID) else { return false }
+                    armed = false
+                    return true
+                }
+                registrationCount.withLock { $0 += 1 }
+                registeredCategoryIDs.withLock { $0.append(ids) }
+                if shouldPause {
+                    enteredSecond.signal()
+                    let waitResult = releaseSecond.wait(timeout: .now() + .seconds(5))
+                    releaseResult.withLock { $0 = waitResult }
+                }
+            },
+            quickReactionDefaultsSuiteName: suiteName
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        await notifications.drainNotificationCenterMutations()
+        registrationCount.withLock { $0 = 0 }
+        registeredCategoryIDs.withLock { $0.removeAll() }
+
+        appState.setQuickReactions(["🔥", "👍"])
+        await notifications.drainNotificationCenterMutations()
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == "🔥")
+
+        // Toggle 🔥 -> 👍, wait until 👍 is mid-flight on centerMutationQueue, then toggle back to 🔥
+        // before 👍 has written to defaults. The third update must NOT short-circuit.
+        pauseOnThumbsUp.withLock { $0 = true }
+        appState.setQuickReactions(["👍", "🔥"])
+        #expect(enteredSecond.wait(timeout: .now() + .seconds(5)) == .success)
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == "🔥")
+
+        appState.setQuickReactions(["🔥", "👍"])
+        releaseSecond.signal()
+        await notifications.drainNotificationCenterMutations()
+
+        #expect(releaseResult.withLock { $0 } == .success)
+
+        #expect(registrationCount.withLock { $0 } == 3)
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == "🔥")
+        let finalCategories = try #require(registeredCategoryIDs.withLock { $0.last })
+        #expect(finalCategories.contains(NotificationActionCategory.messageWithReaction(emoji: "🔥")))
+        #expect(finalCategories.contains(NotificationActionCategory.messageWithReaction(emoji: "👍")))
+
+        // Saving the already-current emoji once settled short-circuits cleanly.
+        appState.setQuickReactions(["🔥", "👍"])
+        await notifications.drainNotificationCenterMutations()
+        #expect(registrationCount.withLock { $0 } == 3)
+
+        // Draining before domain wipe prevents a pre-wipe resetQuickReactions() block from
+        // resurrecting old registered emojis after removePersistentDomain.
+        appState.resetQuickReactions()
+        await notifications.drainNotificationCenterMutations()
+        notifications.resetScheduledQuickReactionState()
+        defaults.removePersistentDomain(forName: suiteName)
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+
+        #expect(NotificationQuickReactionStore.storedEmoji(defaults: defaults) == NotificationQuickReactionStore.defaultEmoji)
+        #expect(
+            NotificationQuickReactionStore.registeredEmojis(defaults: defaults)
+                == [NotificationQuickReactionStore.defaultEmoji]
+        )
+    }
+
+    @Test func evictedQuickReactionEmojiStaysRegisteredWhileReferencedByLiveNotifications() async throws {
+        // Round-trip decoding and invalid category rejection.
+        for emoji in ["🔥", "❤️", "👨‍👩‍👧‍👦"] {
+            let categoryID = NotificationActionCategory.messageWithReaction(emoji: emoji)
+            #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: categoryID) == emoji)
+        }
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: NotificationActionCategory.message) == nil)
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_zz") == nil)
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_3a637573746f6d3a") == nil)
+        #expect(NotificationActionCategory.quickReactionEmoji(fromCategoryIdentifier: "dm_message_actions_react_\(String(repeating: "61", count: 140))") == nil)
+        // Producer rejects values exceeding the 128-byte decoder cap so every stored value round-trips.
+        let oversizedEmoji = String(repeating: "👨‍👩‍👧", count: 8)
+        #expect(oversizedEmoji.utf8.count > NotificationQuickReactionStore.maxEmojiUTF8Bytes)
+        #expect(NotificationQuickReactionStore.validatedEmoji(oversizedEmoji) == nil)
+        let validMultiScalar = try #require(NotificationQuickReactionStore.validatedEmoji("👨‍👩‍👧"))
+        #expect(
+            NotificationActionCategory.quickReactionEmoji(
+                fromCategoryIdentifier: NotificationActionCategory.messageWithReaction(emoji: validMultiScalar)
+            ) == validMultiScalar
+        )
+
+        let suiteName = "NotificationQuickReactionEviction.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fireCategoryID = NotificationActionCategory.messageWithReaction(emoji: "🔥")
+        let activeCategoryIDs = Mutex<[String]?>([fireCategoryID, NotificationActionCategory.message, "unrelated_category"])
+        let latestCategories = Mutex<Set<UNNotificationCategory>>([])
+
+        let notifications = AppNotifications(
+            notificationCategoriesSetter: { categories in
+                latestCategories.withLock { $0 = categories }
+            },
+            activeNotificationCategoryIdentifiersProvider: {
+                activeCategoryIDs.withLock { $0 }
+            },
+            quickReactionDefaultsSuiteName: suiteName
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        await notifications.drainNotificationCenterMutations()
+
+        appState.setQuickReactions(["🔥"])
+        await notifications.drainNotificationCenterMutations()
+
+        // Twelve distinct subsequent emojis evict 🔥 from the bounded persisted MRU list.
+        let replacementEmojis = ["😂", "👍", "🎉", "🚀", "🙏", "👀", "💯", "😍", "🤯", "🫡", "👏", "🦫"]
+        for emoji in replacementEmojis {
+            appState.setQuickReactions([emoji])
+        }
+        await notifications.drainNotificationCenterMutations()
+
+        let persisted = NotificationQuickReactionStore.registeredEmojis(defaults: defaults)
+        #expect(persisted.count == NotificationQuickReactionStore.maxRetainedRegisteredEmojis)
+        #expect(!persisted.contains("🔥"))
+
+        // While a delivered/pending notification still references 🔥, its category (and all three
+        // actions: Reply, React 🔥, Mark as read) remains registered without inflating persisted storage.
+        let retainedFireCategory = try #require(
+            latestCategories.withLock { $0.first { $0.identifier == fireCategoryID } }
+        )
+        #expect(retainedFireCategory.actions.map(\.identifier) == [
+            NotificationActionCategory.replyActionIdentifier,
+            NotificationActionCategory.reactActionIdentifier,
+            NotificationActionCategory.markReadActionIdentifier,
+        ])
+
+        // An incomplete/timed-out Notification Center lookup (`nil`) preserves previously
+        // retained live categories instead of pruning them on a partial result.
+        activeCategoryIDs.withLock { $0 = nil }
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+        #expect(latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        // Post-erasure registration (`includeLiveNotifications: false`) never resurrects stale
+        // categories even if Notification Center has not finished asynchronously flushing them
+        // or a subsequent lookup times out.
+        activeCategoryIDs.withLock { $0 = [fireCategoryID] }
+        notifications.registerNotificationCategories(includeLiveNotifications: false)
+        await notifications.drainNotificationCenterMutations()
+        #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        activeCategoryIDs.withLock { $0 = nil }
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+        #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        // Re-enabling a complete live lookup while the notification is still present restores it,
+        // and dismissing the notification drops it cleanly on the next complete registration.
+        activeCategoryIDs.withLock { $0 = [fireCategoryID] }
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+        #expect(latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        activeCategoryIDs.withLock { $0 = [] }
+        notifications.registerNotificationCategories()
+        await notifications.drainNotificationCenterMutations()
+
+        #expect(!latestCategories.withLock { $0.contains { $0.identifier == fireCategoryID } })
+
+        // Live-notification retention stays strictly capped at `maxLiveNotificationEmojis`.
+        let excessLiveCategoryIDs = (0x1F600..<(0x1F600 + NotificationQuickReactionStore.maxLiveNotificationEmojis + 10))
+            .compactMap { UnicodeScalar($0).map(String.init) }
+            .map(NotificationActionCategory.messageWithReaction(emoji:))
+        let boundedLive = NotificationQuickReactionStore.liveNotificationEmojis(
+            fromCategoryIdentifiers: excessLiveCategoryIDs
+        )
+        #expect(boundedLive.count == NotificationQuickReactionStore.maxLiveNotificationEmojis)
     }
 }
 

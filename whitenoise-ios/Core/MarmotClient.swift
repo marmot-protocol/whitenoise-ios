@@ -571,6 +571,77 @@ nonisolated final class MarmotClient: Sendable {
         try marmot.timelineMessages(accountRef: accountRef, query: query)
     }
 
+    @concurrent
+    func getBlockedUsers(accountRef: String) async throws -> [BlockedUserFfi] {
+        try Task.checkCancellation()
+        return try marmot.getBlockedUsers(accountRef: accountRef)
+    }
+
+    @concurrent
+    func findTimelineMessage(
+        accountRef: String,
+        groupIdHex: String,
+        messageIdHex: String,
+        pageSize: UInt32 = 100,
+        maxPages: Int = 5
+    ) async throws -> TimelineMessageRecordFfi? {
+        try Self.findTimelineMessage(
+            messageIdHex: messageIdHex,
+            pageSize: pageSize,
+            maxPages: maxPages
+        ) { before, beforeMessageId, limit in
+            try marmot.timelineMessages(
+                accountRef: accountRef,
+                query: TimelineMessageQueryFfi(
+                    groupIdHex: groupIdHex,
+                    search: nil,
+                    sender: nil,
+                    since: nil,
+                    until: nil,
+                    cursorGroupId: nil,
+                    before: before,
+                    beforeMessageId: beforeMessageId,
+                    after: nil,
+                    afterMessageId: nil,
+                    limit: limit
+                )
+            )
+        }
+    }
+
+    nonisolated static func findTimelineMessage(
+        messageIdHex: String,
+        pageSize: UInt32 = 100,
+        maxPages: Int = 5,
+        readPage: (_ before: UInt64?, _ beforeMessageId: String?, _ limit: UInt32) throws -> TimelinePageFfi
+    ) throws -> TimelineMessageRecordFfi? {
+        let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return nil }
+        var before: UInt64?
+        var beforeMessageId: String?
+        for _ in 0..<maxPages {
+            try Task.checkCancellation()
+            let page = try readPage(before, beforeMessageId, pageSize)
+            try Task.checkCancellation()
+            if let match = page.messages.reversed().first(where: {
+                $0.messageIdHex.caseInsensitiveCompare(targetId) == .orderedSame
+            }) {
+                return match
+            }
+            guard page.hasMoreBefore, let oldest = page.messages.first else {
+                return nil
+            }
+            let nextBefore = oldest.timelineAt
+            let nextBeforeMessageId = oldest.messageIdHex
+            if before == nextBefore, beforeMessageId == nextBeforeMessageId {
+                return nil
+            }
+            before = nextBefore
+            beforeMessageId = nextBeforeMessageId
+        }
+        return nil
+    }
+
     /// Materializes a live group-state subscription snapshot off the main actor.
     /// `GroupStateSubscription.snapshot()` is synchronous and may touch Marmot
     /// storage while building the current group record.

@@ -73,6 +73,7 @@ enum NotificationActionError: Error {
     case runtimeUnavailable
     case markReadFailed
     case replyRejected
+    case targetUnavailable
 }
 
 enum RuntimeOwnershipContentionError: LocalizedError {
