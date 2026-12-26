@@ -109,42 +109,15 @@ case "$DESTINATION" in
   *) udid="" ;;
 esac
 
-if [ -n "$udid" ] && [ -z "${CI:-}" ]; then
-  xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 &
-  boot_pid=$!
-fi
-
-# Best effort, like the background boot: the test run still boots the simulator
-# itself if this fails, but say why it failed.
-boot_simulator() {
-  local output
-  if ! output=$(xcrun simctl bootstatus "$udid" -b 2>&1); then
-    echo "warning: simctl bootstatus failed: $output" >&2
-  fi
-}
-
-if [ -n "${WN_TEST_DERIVED_DATA:-}" ] && [ "${WN_TEST_SKIP_BUILD:-0}" != "1" ]; then
-  rm -f "$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun
-fi
-
-# Local runtime-test tuning (CI sets its own env in ios-ci.yml):
-# - Disable noisy OS activity/CFPrefs logging (~53K lines / 18 MB per full run)
-#   unless explicitly overridden.
-# - Cap local runtime gate concurrency at 2 permits (WN_TEST_GATE_CORES=8):
-#   higher concurrency thrashes SQLCipher's mlock/munlock VM lock on macOS.
-if [ -z "${CI:-}" ]; then
-  export TEST_RUNNER_OS_ACTIVITY_MODE="${TEST_RUNNER_OS_ACTIVITY_MODE:-disable}"
-  export TEST_RUNNER_WN_TEST_GATE_CORES="${TEST_RUNNER_WN_TEST_GATE_CORES:-8}"
-fi
-
-# Locate the generated .xctestrun for this checkout so `test-without-building`
-# skips reopening the Xcode project and re-resolving the SwiftPM package graph.
-find_xctestrun() {
-  local products_dir=""
+# Locate the Staging simulator .xctestrun directory for this checkout so
+# `test-without-building` skips reopening the Xcode project and re-resolving
+# the SwiftPM package graph.
+find_products_dir() {
   if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
-    products_dir="$WN_TEST_DERIVED_DATA/Build/Products"
-  else
-    products_dir="$(python3 - "$PWD/whitenoise-ios.xcodeproj" <<'PY'
+    printf '%s\n' "$WN_TEST_DERIVED_DATA/Build/Products"
+    return 0
+  fi
+  python3 - "$PWD/whitenoise-ios.xcodeproj" <<'PY'
 import glob, os, plistlib, sys
 target = os.path.realpath(sys.argv[1])
 best = None
@@ -162,22 +135,68 @@ for info in glob.glob(os.path.expanduser("~/Library/Developer/Xcode/DerivedData/
 if best:
     print(best[1])
 PY
-)"
+}
+
+find_staging_xctestrun() {
+  local products_dir="$1"
+  if [ -z "$products_dir" ] || [ ! -d "$products_dir" ]; then
+    return 0
   fi
-  if [ -n "$products_dir" ] && [ -d "$products_dir" ]; then
-    shopt -s nullglob
-    local runs=("$products_dir"/Whitenoise\ \(Staging\)_iphonesimulator*.xctestrun)
-    if [ "${#runs[@]}" -eq 0 ]; then
-      runs=("$products_dir"/*.xctestrun)
-    fi
-    shopt -u nullglob
-    if [ "${#runs[@]}" -eq 1 ]; then
-      printf '%s\n' "${runs[0]}"
-    fi
+  python3 - "$products_dir" <<'PY'
+import glob, os, sys
+pattern = os.path.join(sys.argv[1], "Whitenoise (Staging)_iphonesimulator*.xctestrun")
+matches = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+if matches:
+    print(matches[0])
+PY
+}
+
+# Local runtime-test tuning (CI sets its own env in ios-ci.yml):
+# - Disable noisy OS activity/CFPrefs logging (~53K lines / 18+ MB per full run)
+#   unless explicitly overridden.
+# - Cap local runtime gate concurrency at 2 permits (WN_TEST_GATE_CORES=8):
+#   higher concurrency thrashes SQLCipher's mlock/munlock VM lock on macOS.
+if [ -z "${CI:-}" ]; then
+  export TEST_RUNNER_OS_ACTIVITY_MODE="${TEST_RUNNER_OS_ACTIVITY_MODE:-disable}"
+  export TEST_RUNNER_WN_TEST_GATE_CORES="${TEST_RUNNER_WN_TEST_GATE_CORES:-8}"
+fi
+
+# When skipping the build, verify a Staging .xctestrun exists BEFORE booting the
+# simulator so a missing build fails immediately instead of waiting on a boot.
+pre_products_dir="$(find_products_dir || true)"
+resolved_xctestrun=""
+if [ "${WN_TEST_SKIP_BUILD:-0}" = "1" ]; then
+  resolved_xctestrun="$(find_staging_xctestrun "$pre_products_dir" || true)"
+  if [ -z "$resolved_xctestrun" ]; then
+    echo "error: WN_TEST_SKIP_BUILD=1 requested but no Staging .xctestrun found — run a build first." >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$udid" ] && [ -z "${CI:-}" ]; then
+  xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 &
+  boot_pid=$!
+fi
+
+# Best effort, like the background boot: the test run still boots the simulator
+# itself if this fails, but say why it failed.
+boot_simulator() {
+  local output
+  if ! output=$(xcrun simctl bootstatus "$udid" -b 2>&1); then
+    echo "warning: simctl bootstatus failed: $output" >&2
   fi
 }
 
 if [ "${WN_TEST_SKIP_BUILD:-0}" != "1" ]; then
+  # Clear prior Staging .xctestrun files before building so a stale artifact
+  # (e.g. from an older SDK or if Xcode writes to a custom DerivedData path)
+  # can never be selected instead of the freshly built binary.
+  if [ -n "$pre_products_dir" ] && [ -d "$pre_products_dir" ]; then
+    rm -f "$pre_products_dir"/Whitenoise\ \(Staging\)_iphonesimulator*.xctestrun
+  fi
+  if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
+    rm -f "$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun
+  fi
   phase "build-for-testing" run build-for-testing "${xcodebuild_args[@]}" "${build_settings[@]}"
 fi
 
@@ -188,12 +207,12 @@ elif [ -n "$udid" ]; then
 fi
 
 xctestrun_args=()
-resolved_xctestrun="$(find_xctestrun || true)"
+if [ -z "$resolved_xctestrun" ]; then
+  post_products_dir="$(find_products_dir || true)"
+  resolved_xctestrun="$(find_staging_xctestrun "$post_products_dir" || true)"
+fi
 if [ -n "$resolved_xctestrun" ]; then
   xctestrun_args=(-xctestrun "$resolved_xctestrun" -destination "$DESTINATION")
-elif [ "${WN_TEST_SKIP_BUILD:-0}" = "1" ]; then
-  echo "error: WN_TEST_SKIP_BUILD=1 requested but no .xctestrun found — run a build first." >&2
-  exit 1
 fi
 
 extra_test_args=("$@")

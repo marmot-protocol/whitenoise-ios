@@ -73,20 +73,10 @@ test-only +TARGETS:
     done
     ./scripts/test.sh "${args[@]}"
 
-# Re-run targeted test suite(s) without rebuilding (reuses the latest .xctestrun).
+# Re-run targeted test suite(s) without rebuilding (reuses the latest Staging .xctestrun).
 [positional-arguments]
 test-rerun +TARGETS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    args=()
-    for target in "$@"; do
-        if [[ "$target" == whitenoise-iosTests/* ]]; then
-            args+=("-only-testing:$target")
-        else
-            args+=("-only-testing:whitenoise-iosTests/$target")
-        fi
-    done
-    WN_TEST_SKIP_BUILD=1 ./scripts/test.sh "${args[@]}"
+    @WN_TEST_SKIP_BUILD=1 just test-only "$@"
 
 # Run the full unit test suite (Staging scheme).
 test:
