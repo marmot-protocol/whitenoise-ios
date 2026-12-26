@@ -371,8 +371,8 @@ devices, sign-ins and compromise warning, re-reading on MDK's
 `CompromiseWarningChanged`/`KeyPackageRefreshOverdueChanged` events, and routes
 user choices back; MDK owns every decision. Each action captures its account and
 runtime once and runs every MDK call (and any sheet it opens) against them, never
-the profile active by the time a later step runs. Word `device group refused: <reason>`
-refusals through `DeviceGroupRefusal`. Only the new device can start a link, and
+the profile active by the time a later step runs. Word `MarmotKitError.Refused`
+codes through `DeviceGroupRefusal`. Only the new device can start a link, and
 either device may look new to the other, so the Devices screen offers both sides:
 Add a New Device (steps for the new device, waiting for its request) and Link to
 Another Device; sign-in rows open Add a New Device. "Signed in on another
