@@ -356,7 +356,7 @@ final class ConversationViewModel {
         let timelineCustomEmojiRevision: Int
         let reactionArtworkCount: Int
         let installedEmojiRevision: Int
-        let installedEmojiScope: EmojiSetScope?
+        let installedEmojiScope: LibraryScope?
     }
 
     var customEmojiCatalogRevision: CustomEmojiCatalogRevision {

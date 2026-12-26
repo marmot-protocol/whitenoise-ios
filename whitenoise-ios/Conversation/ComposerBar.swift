@@ -341,7 +341,7 @@ struct ComposerBar: View {
     @State private var loadedInstalledEmojiImages: [InstalledComposerEmojiKey: UIImage] = [:]
     @State private var cachedCustomEmojiSendables: [CustomEmojiSendable] = []
     @State private var cachedChatScope: CustomEmojiScope?
-    @State private var cachedSetScope: EmojiSetScope?
+    @State private var cachedSetScope: LibraryScope?
     @State private var cachedSendablesRevision: ConversationViewModel.CustomEmojiCatalogRevision?
     @ScaledMetric(relativeTo: .body)
     private var fieldFontSize = BottomInputChromeLayout.fieldFontSize
@@ -1009,14 +1009,14 @@ struct ComposerBar: View {
     }
 
     private struct InstalledComposerEmojiKey: Hashable {
-        let scope: EmojiSetScope
+        let scope: LibraryScope
         let source: EmojiSetImageStore.Source
         let pixelSize: Int
     }
 
     private struct ComposerCustomEmojiTaskID: Equatable {
         let chatScope: CustomEmojiScope?
-        let setScope: EmojiSetScope?
+        let setScope: LibraryScope?
         let colonCount: Int
         let usedShortcodes: [CustomEmojiShortcode]
         let catalogRevision: ConversationViewModel.CustomEmojiCatalogRevision?
