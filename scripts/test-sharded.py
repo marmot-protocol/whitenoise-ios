@@ -11,6 +11,8 @@ and shard N-1 runs with `-skip-testing:` for the exact union of shards 0..N-2.
 Because `A ∪ B ∪ ... ∪ (Universe \\ (A ∪ B ∪ ...)) == Universe`, no test can
 ever be silently omitted even when suites or tests are added or renamed.
 """
+from __future__ import annotations
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import glob
@@ -263,8 +265,12 @@ def main(argv=None) -> int:
         print("error: no available iPhone simulator found.", file=sys.stderr)
         return 1
     if len(sims) < 2:
-        print("warning: fewer than 2 simulators available; falling back to scripts/test.sh", file=sys.stderr)
-        return subprocess.run([str(repo_root / "scripts/test.sh")], cwd=repo_root).returncode
+        if args.shards >= 2:
+            print("warning: fewer than 2 simulators available; falling back to scripts/test.sh", file=sys.stderr)
+        fallback_env = os.environ.copy()
+        if args.skip_build:
+            fallback_env["WN_TEST_SKIP_BUILD"] = "1"
+        return subprocess.run([str(repo_root / "scripts/test.sh")], cwd=repo_root, env=fallback_env).returncode
 
     print(
         f"==> sharding across {len(sims)} simulators: "
@@ -338,7 +344,7 @@ def main(argv=None) -> int:
         elapsed = time.monotonic() - t0
         combined = res.stdout + "\n" + res.stderr
         st_match = re.search(
-            r"Test run with (\d+) tests in (\d+) suites (passed|failed) after ([\d.]+) seconds",
+            r"Test run with (\d+) tests? in (\d+) suites? (passed|failed) after ([\d.]+) seconds",
             combined,
         )
         xc_matches = re.findall(r"Executed (\d+) tests?, with (\d+) failures?", combined)
@@ -361,14 +367,20 @@ def main(argv=None) -> int:
         xc_count = int(xc[0]) if xc else 0
         total_st += st_count
         total_xc += xc_count
-        status_word = "PASS" if rc == 0 else f"FAIL(rc={rc})"
+        matched_zero = rc == 0 and (st_count + xc_count) == 0
+        if rc != 0:
+            status_word = f"FAIL(rc={rc})"
+            failed_shards.append((idx, name, "non-zero exit", output))
+        elif matched_zero:
+            status_word = "FAIL(0 tests)"
+            failed_shards.append((idx, name, "matched 0 tests", output))
+        else:
+            status_word = "PASS"
         print(
             f"  shard {idx} [{name}]: {status_word} in {elapsed:.1f}s "
             f"(Swift Testing: {st_count}, XCTest: {xc_count})",
             flush=True,
         )
-        if rc != 0:
-            failed_shards.append((idx, name, output))
 
     print(
         f"==> sharded-test-without-building: {int(total_wall)}s "
@@ -376,9 +388,21 @@ def main(argv=None) -> int:
         flush=True,
     )
 
-    for idx, name, output in failed_shards:
-        print(f"\n--- FAILED SHARD {idx} ({name}) ---", file=sys.stderr)
-        print(output[-8000:], file=sys.stderr)
+    if failed_shards:
+        log_dir = repo_root / "build"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        for idx, name, reason, output in failed_shards:
+            log_path = log_dir / f"TestResults-shard-{idx}.log"
+            log_path.write_text(output, encoding="utf-8")
+            print(f"\n--- FAILED SHARD {idx} ({name}: {reason}) — full log: {log_path} ---", file=sys.stderr)
+            issue_lines = [
+                line for line in output.splitlines()
+                if any(tok in line for tok in ("✘ ", "failed after", "recorded an issue", "Failing tests:", "error:"))
+            ]
+            if issue_lines:
+                print("\n".join(issue_lines[:40]), file=sys.stderr)
+            else:
+                print(output[-4000:], file=sys.stderr)
 
     return 1 if failed_shards else 0
 

@@ -96,7 +96,3 @@ clean:
 # Full local verification gate (mirrors CI's Full CI lane, cheapest-first).
 precommit: checks test
     @echo "✓ precommit passed — ready for PR / merge."
-
-# Faster local verification gate using multi-simulator sharding.
-precommit-fast *args: checks (test-parallel args)
-    @echo "✓ precommit-fast passed — ready for PR / merge."
