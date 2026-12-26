@@ -113,9 +113,36 @@ class TestShTests(unittest.TestCase):
             build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
         )
         self.assertEqual(res.returncode, 0, res.stderr)
+        build_lines = [l for l in invocations if "build-for-testing" in l]
         test_lines = [l for l in invocations if "test-without-building" in l]
+        self.assertEqual(len(build_lines), 1)
         self.assertEqual(len(test_lines), 1)
         self.assertIn("OS=|GATE=|", test_lines[0])
+        self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", build_lines[0])
+        self.assertNotIn("-packageCachePath", build_lines[0])
+        self.assertNotIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build_lines[0])
+
+    def test_local_run_enables_shared_caches_and_opt_out_disables_them(self):
+        res, invocations = self.run_test_sh(
+            build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        build_lines = [l for l in invocations if "build-for-testing" in l]
+        self.assertEqual(len(build_lines), 1)
+        self.assertIn("-packageCachePath", build_lines[0])
+        self.assertIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build_lines[0])
+        self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", build_lines[0])
+
+        res_off, inv_off = self.run_test_sh(
+            extra_env={"WN_TEST_LOCAL_CACHE": "0", "WN_TEST_INDEX_STORE": "1"},
+            build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
+        )
+        self.assertEqual(res_off.returncode, 0, res_off.stderr)
+        build_off = [l for l in inv_off if "build-for-testing" in l]
+        self.assertEqual(len(build_off), 1)
+        self.assertNotIn("-packageCachePath", build_off[0])
+        self.assertNotIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build_off[0])
+        self.assertNotIn("COMPILER_INDEX_STORE_ENABLE=NO", build_off[0])
 
 
 if __name__ == "__main__":
