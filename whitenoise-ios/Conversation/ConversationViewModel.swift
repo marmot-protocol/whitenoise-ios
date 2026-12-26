@@ -616,6 +616,30 @@ final class ConversationViewModel {
         return groupMemberDetails.first { !$0.isSelf }?.npub
     }
 
+    /// Official badge eligibility for the conversation header and Chat Info.
+    /// Once MDK delivers `windowHeader`, badge eligibility and `displayTitle`
+    /// derive from the same snapshot (`memberCount == 2`, peer-sourced title,
+    /// and canonical `selected.peerId`). Before the first snapshot lands,
+    /// pre-load chrome falls back to `groupDisplay` (built from `ChatDestination`'s
+    /// `projectedGroup` and `directPeerAccountIdHex`) so genuine official DMs
+    /// keep their badge while loading; any remote rename or unavailability
+    /// reconciles atomically with the title when `windowHeader` arrives.
+    var isOfficialDirectChat: Bool {
+        if let header = windowHeader {
+            let isPeerTitledDirectChat = header.memberCount == 2
+                && SelectedChatPresentation.usesPeerTitle(header.selected)
+            return OfficialAccount.isOfficialDirectChat(
+                isDirectMessage: isPeerTitledDirectChat,
+                peerPublicKeyOrReference: header.selected.peerId
+            )
+        }
+        let display = groupDisplay
+        return OfficialAccount.isOfficialDirectChat(
+            isDirectMessage: display.isDirectMessage,
+            peerPublicKeyOrReference: display.otherMember
+        )
+    }
+
     var isSelfAdmin: Bool {
         if let header = windowHeader { return header.capabilities.isSelfAdmin }
         if let managementState { return managementState.isSelfAdmin }

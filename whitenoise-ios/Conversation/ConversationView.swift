@@ -39,11 +39,13 @@ enum ReplyPreviewLayout {
 nonisolated struct ConversationChromePresentation: Equatable {
     let title: String
     let subtitle: String?
+    var isOfficialAccount = false
 
     static func initial(
         chat: AppGroupRecordFfi,
         initialTitle: String?,
-        initialMemberCount: Int?
+        initialMemberCount: Int?,
+        initialOtherMember: String? = nil
     ) -> ConversationChromePresentation {
         let sanitizedName = ContentSanitizer.groupName(initialTitle)
             ?? ContentSanitizer.groupName(chat.name)
@@ -55,7 +57,11 @@ nonisolated struct ConversationChromePresentation: Equatable {
         let isDirectMessage = ContentSanitizer.groupName(chat.name) == nil && initialMemberCount == 2
         return ConversationChromePresentation(
             title: sanitizedName ?? IdentityFormatter.short(chat.groupIdHex),
-            subtitle: isDirectMessage ? nil : initialMemberCount.flatMap(memberSubtitle)
+            subtitle: isDirectMessage ? nil : initialMemberCount.flatMap(memberSubtitle),
+            isOfficialAccount: OfficialAccount.isOfficialDirectChat(
+                isDirectMessage: isDirectMessage,
+                peerPublicKeyOrReference: initialOtherMember
+            )
         )
     }
 
@@ -2055,9 +2061,14 @@ struct ConversationView: View {
                     headerAvatar(viewModel: viewModel, title: chrome.title)
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(chrome.title)
-                        .font(.headline)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(chrome.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if chrome.isOfficialAccount {
+                            OfficialAccountBadge(style: .compact)
+                        }
+                    }
                     conversationHeaderSecondary(
                         subtitle: chrome.subtitle,
                         retentionSeconds: viewModel?.group.disappearingMessageSecs ?? chat.disappearingMessageSecs
@@ -2070,7 +2081,14 @@ struct ConversationView: View {
         .accessibilityHint(isSelectingMessages ? "" : L10n.string("Shows conversation details"))
         // The bar caps the title's text size; a long press shows it at full size.
         .accessibilityShowsLargeContentViewer {
-            Text(chrome.title)
+            if chrome.isOfficialAccount {
+                Label(
+                    L10n.formatted("%@, %@", chrome.title, OfficialAccountBadge.accessibilityLabel),
+                    systemImage: OfficialAccountBadge.systemImageName
+                )
+            } else {
+                Text(chrome.title)
+            }
         }
     }
 
@@ -2124,13 +2142,15 @@ struct ConversationView: View {
         if let viewModel {
             return ConversationChromePresentation(
                 title: viewModel.displayTitle,
-                subtitle: viewModel.displaySubtitle
+                subtitle: viewModel.displaySubtitle,
+                isOfficialAccount: viewModel.isOfficialDirectChat
             )
         }
         return .initial(
             chat: chat,
             initialTitle: initialTitle,
-            initialMemberCount: initialMemberCount
+            initialMemberCount: initialMemberCount,
+            initialOtherMember: initialOtherMember
         )
     }
 

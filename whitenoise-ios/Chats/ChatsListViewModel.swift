@@ -95,6 +95,12 @@ final class ChatsListViewModel {
         let isTitlePending: Bool
         let isDirectMessage: Bool?
         let directPeerAccountIdHex: String?
+        var isOfficialAccount: Bool {
+            OfficialAccount.isOfficialDirectChat(
+                isDirectMessage: isDirectMessage,
+                peerPublicKeyOrReference: directPeerAccountIdHex
+            )
+        }
         /// Whose profile picture `avatarAsset` is. Nil for a group's own.
         let avatarOwnerAccountIdHex: String?
         /// Who invited this account, for rows still awaiting a reply. Marmot's
