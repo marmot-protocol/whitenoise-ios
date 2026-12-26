@@ -123,11 +123,63 @@ boot_simulator() {
   fi
 }
 
-if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
+if [ -n "${WN_TEST_DERIVED_DATA:-}" ] && [ "${WN_TEST_SKIP_BUILD:-0}" != "1" ]; then
   rm -f "$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun
 fi
 
-phase "build-for-testing" run build-for-testing "${xcodebuild_args[@]}" "${build_settings[@]}"
+# Local runtime-test tuning (CI sets its own env in ios-ci.yml):
+# - Disable noisy OS activity/CFPrefs logging (~53K lines / 18 MB per full run)
+#   unless explicitly overridden.
+# - Cap local runtime gate concurrency at 2 permits (WN_TEST_GATE_CORES=8):
+#   higher concurrency thrashes SQLCipher's mlock/munlock VM lock on macOS.
+if [ -z "${CI:-}" ]; then
+  export TEST_RUNNER_OS_ACTIVITY_MODE="${TEST_RUNNER_OS_ACTIVITY_MODE:-disable}"
+  export TEST_RUNNER_WN_TEST_GATE_CORES="${TEST_RUNNER_WN_TEST_GATE_CORES:-8}"
+fi
+
+# Locate the generated .xctestrun for this checkout so `test-without-building`
+# skips reopening the Xcode project and re-resolving the SwiftPM package graph.
+find_xctestrun() {
+  local products_dir=""
+  if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
+    products_dir="$WN_TEST_DERIVED_DATA/Build/Products"
+  else
+    products_dir="$(python3 - "$PWD/whitenoise-ios.xcodeproj" <<'PY'
+import glob, os, plistlib, sys
+target = os.path.realpath(sys.argv[1])
+best = None
+for info in glob.glob(os.path.expanduser("~/Library/Developer/Xcode/DerivedData/whitenoise-ios-*/info.plist")):
+    try:
+        ws = plistlib.load(open(info, "rb")).get("WorkspacePath", "")
+    except Exception:
+        continue
+    if os.path.realpath(ws) == target:
+        products = os.path.join(os.path.dirname(info), "Build", "Products")
+        if os.path.isdir(products):
+            mtime = os.path.getmtime(products)
+            if best is None or mtime > best[0]:
+                best = (mtime, products)
+if best:
+    print(best[1])
+PY
+)"
+  fi
+  if [ -n "$products_dir" ] && [ -d "$products_dir" ]; then
+    shopt -s nullglob
+    local runs=("$products_dir"/Whitenoise\ \(Staging\)_iphonesimulator*.xctestrun)
+    if [ "${#runs[@]}" -eq 0 ]; then
+      runs=("$products_dir"/*.xctestrun)
+    fi
+    shopt -u nullglob
+    if [ "${#runs[@]}" -eq 1 ]; then
+      printf '%s\n' "${runs[0]}"
+    fi
+  fi
+}
+
+if [ "${WN_TEST_SKIP_BUILD:-0}" != "1" ]; then
+  phase "build-for-testing" run build-for-testing "${xcodebuild_args[@]}" "${build_settings[@]}"
+fi
 
 if [ -n "$boot_pid" ]; then
   wait "$boot_pid" || true
@@ -135,17 +187,13 @@ elif [ -n "$udid" ]; then
   phase "simulator-boot" boot_simulator
 fi
 
-# When derived data is isolated, run the freshly generated .xctestrun directly
-# so `test-without-building` skips reopening the project and re-resolving the
-# SwiftPM package graph while the newly booted simulator is still settling.
 xctestrun_args=()
-if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
-  shopt -s nullglob
-  xctestruns=("$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun)
-  shopt -u nullglob
-  if [ "${#xctestruns[@]}" -eq 1 ]; then
-    xctestrun_args=(-xctestrun "${xctestruns[0]}" -destination "$DESTINATION")
-  fi
+resolved_xctestrun="$(find_xctestrun || true)"
+if [ -n "$resolved_xctestrun" ]; then
+  xctestrun_args=(-xctestrun "$resolved_xctestrun" -destination "$DESTINATION")
+elif [ "${WN_TEST_SKIP_BUILD:-0}" = "1" ]; then
+  echo "error: WN_TEST_SKIP_BUILD=1 requested but no .xctestrun found — run a build first." >&2
+  exit 1
 fi
 
 extra_test_args=("$@")
