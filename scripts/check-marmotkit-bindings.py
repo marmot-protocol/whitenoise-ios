@@ -76,20 +76,32 @@ def main():
         provenance[key] = value.strip()
     with tempfile.TemporaryDirectory(prefix="marmotkit-coherence-") as root:
         scratch = pathlib.Path(root)
-        package = json.loads(subprocess.check_output([
-            "swift", "package", "--package-path", str(package_dir),
-            "--scratch-path", str(scratch / "package"), "dump-package",
-        ], text=True))
         # Execute the version constants instead of matching Swift source spelling.
+        # Run `swift package dump-package` and `swiftc` concurrently so they overlap.
         values = ",\n".join(f'"{field}": MarmotKitVersion.{member}' for field, member in VERSION_FIELDS.items())
         driver = scratch / "ReadVersion.swift"
         driver.write_text("import Foundation\n@main enum ReadVersion {\n"
                           "static func main() throws {\nlet values: [String: String] = [\n"
                           + values + "\n]\nFileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: values))\n}}\n")
         executable = scratch / "read-version"
-        subprocess.run(["swiftc", "-parse-as-library",
-                        str(package_dir / "Sources/MarmotKit/MarmotKitVersion.swift"),
-                        str(driver), "-o", str(executable)], check=True)
+        dump_cmd = [
+            "swift", "package", "--package-path", str(package_dir),
+            "--scratch-path", str(scratch / "package"), "dump-package",
+        ]
+        compile_cmd = [
+            "swiftc", "-parse-as-library",
+            str(package_dir / "Sources/MarmotKit/MarmotKitVersion.swift"),
+            str(driver), "-o", str(executable),
+        ]
+        dump_proc = subprocess.Popen(dump_cmd, stdout=subprocess.PIPE, text=True)
+        compile_proc = subprocess.Popen(compile_cmd)
+        dump_stdout, _ = dump_proc.communicate()
+        compile_rc = compile_proc.wait()
+        if dump_proc.returncode != 0:
+            raise subprocess.CalledProcessError(dump_proc.returncode, dump_cmd, output=dump_stdout)
+        if compile_rc != 0:
+            raise subprocess.CalledProcessError(compile_rc, compile_cmd)
+        package = json.loads(dump_stdout)
         compiled_version = json.loads(subprocess.check_output([str(executable)], text=True))
     check_coherence(provenance, package, compiled_version)
     print("Published MarmotKit package and version provenance agree.")
