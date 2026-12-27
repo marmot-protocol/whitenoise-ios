@@ -346,6 +346,7 @@ extension AppState {
                     }
                 )
                 if outcome == .previewBlocked {
+                    markSucceeded()
                     if !self.blocksAccountWork {
                         await notifications.presentNotificationActionFailure(
                             title: L10n.string("Couldn't react"),
@@ -353,7 +354,6 @@ extension AppState {
                             route: route
                         )
                     }
-                    markSucceeded()
                     return
                 }
                 markSucceeded()
