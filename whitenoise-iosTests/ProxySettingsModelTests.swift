@@ -202,6 +202,28 @@ struct ProxySettingsModelTests {
         #expect(scripted.saved.withLock { $0.map(\.proxyEndpoint) } == ["192.168.1.20:9050"])
     }
 
+    @Test func aSaveRemembersWhatItSavedEvenIfTheDraftChangedMeanwhile() async {
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        var calls = NetworkPolicyCalls.inert
+        calls.saveOnRoot = { _, _ in
+            for await _ in answers { break }
+            return .installed
+        }
+        let model = ProxySettingsModel(store: .test(calls: calls), keepsDraftUntilWelcomeExit: false, target: { .root(path: "/unused") })
+        await model.load()
+        chooseTor(model)
+
+        let save = Task { await model.save() }
+        while !model.isSaving { await Task.yield() }
+        model.setKind(.direct)
+        answer.yield()
+
+        #expect(await save.value)
+        // Off was never saved, so it still counts as a change.
+        #expect(model.hasChanges)
+        #expect(model.original.kind == .tor)
+    }
+
     @Test func failedSaveKeepsTheDraftAndSaysWhy() async {
         let scripted = ScriptedPolicyCalls([.failure(.NetworkPolicyUnavailable(details: "a client is open on this root"))])
         let model = model(scripted)

@@ -126,6 +126,7 @@ struct ProxySettingsView: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
+            .disabled(model.isSaving)
             .accessibilityIdentifier("proxy.kind")
         } header: {
             Text("Connection")
@@ -220,7 +221,8 @@ struct ProxySettingsView: View {
             Button {
                 focusedField = nil
                 Task {
-                    guard let outcome = await model.check() else { return }
+                    // Announce only while the draft is still the one tested.
+                    guard let outcome = await model.check(), model.currentCheck == outcome else { return }
                     let draft = model.draft
                     let message = [
                         ProxySettingsPresentation.checkMessage(outcome, draft: draft),

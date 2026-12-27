@@ -24,7 +24,7 @@ nonisolated enum ProxySettingsPresentation {
 
     static func loginExplanation(_ kind: NetworkChoice.Kind) -> String {
         kind == .tor
-            ? L10n.string("With Tor, a login keeps White Noise on circuits of its own. It reaches the proxy unencrypted, so don’t reuse a password.")
+            ? L10n.string("With Tor, a login normally gives White Noise circuits of its own. It reaches the proxy unencrypted, so don’t reuse a password.")
             : L10n.string("Use the login your proxy requires. It reaches the proxy unencrypted, so don’t reuse a password.")
     }
 

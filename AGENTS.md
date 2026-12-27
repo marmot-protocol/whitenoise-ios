@@ -111,7 +111,9 @@ function that installs a network policy or makes requests under it;
 `checkNetworkPolicy`, `loadNetworkPolicy`, `networkStatus` and the
 deployment constants are the exceptions. The proxy screen on that Welcome
 keeps its choice in memory (`NetworkSettingsStore.keepForWelcomeExit`) and
-the exit makes the one save, so changing it there needs no restart. Account
+the exit makes the one save, so on a fresh launch changing it there needs no
+restart. After Erase App Data the process still routes by its earlier policy,
+so a different choice there needs a restart, as anywhere else. Account
 setup never starts while `networkSettings.restartPending` is set.
 
 Background task identifiers used during runtime suspension must be owned and

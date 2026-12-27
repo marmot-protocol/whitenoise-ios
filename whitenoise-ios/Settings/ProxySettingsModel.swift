@@ -179,11 +179,13 @@ final class ProxySettingsModel {
             return true
         }
         isSaving = true
-        let result = await store.save(draft, on: target())
+        let submitted = draft
+        let result = await store.save(submitted, on: target())
         isSaving = false
         switch result {
         case .success(let saved):
-            original = draft
+            // The saved choice, even if the draft changed while MDK answered.
+            original = submitted
             loadState = .loaded
             savedResult = saved
             return true

@@ -3984,67 +3984,67 @@
         }
       }
     },
-    "With Tor, a login keeps White Noise on circuits of its own. It reaches the proxy unencrypted, so don’t reuse a password." : {
+    "With Tor, a login normally gives White Noise circuits of its own. It reaches the proxy unencrypted, so don’t reuse a password." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mit Tor sorgen Zugangsdaten dafür, dass White Noise eigene Tor-Kanäle nutzt. Sie erreichen den Proxy unverschlüsselt, verwende also kein Passwort, das du auch anderswo verwendest."
+            "value" : "Mit Tor sorgen Zugangsdaten normalerweise dafür, dass White Noise eigene Tor-Kanäle nutzt. Sie erreichen den Proxy unverschlüsselt, verwende also kein Passwort, das du auch anderswo verwendest."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Con Tor, las credenciales hacen que White Noise tenga sus propios circuitos. Llegan al proxy sin cifrar, así que no reutilices ninguna contraseña."
+            "value" : "Con Tor, las credenciales normalmente hacen que White Noise tenga sus propios circuitos. Llegan al proxy sin cifrar, así que no reutilices ninguna contraseña."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Torin kanssa kirjautumistiedot pitävät White Noisen omissa piireissään. Ne kulkevat välityspalvelimelle salaamattomina, joten älä käytä samaa salasanaa muualla."
+            "value" : "Torin kanssa kirjautumistiedot antavat White Noiselle yleensä omat piirit. Ne kulkevat välityspalvelimelle salaamattomina, joten älä käytä samaa salasanaa muualla."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Avec Tor, des identifiants réservent à White Noise ses propres circuits. Ils parviennent au proxy sans chiffrement : n’utilisez pas un mot de passe déjà utilisé ailleurs."
+            "value" : "Avec Tor, des identifiants réservent normalement à White Noise ses propres circuits. Ils parviennent au proxy sans chiffrement : n’utilisez pas un mot de passe déjà utilisé ailleurs."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Con Tor, le credenziali fanno usare a White Noise circuiti propri. Arrivano al proxy senza crittografia, quindi non usare una password già usata altrove."
+            "value" : "Con Tor, di solito le credenziali fanno usare a White Noise circuiti propri. Arrivano al proxy senza crittografia, quindi non usare una password già usata altrove."
           }
         },
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Com o Tor, credenciais fazem o White Noise usar circuitos próprios. Elas chegam ao proxy sem criptografia, então não use uma senha que você já usa em outro lugar."
+            "value" : "Com o Tor, credenciais normalmente fazem o White Noise usar circuitos próprios. Elas chegam ao proxy sem criptografia, então não use uma senha que você já usa em outro lugar."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "С Tor учётные данные позволяют White Noise использовать собственные цепочки. Они передаются прокси без шифрования, поэтому не используйте пароль, который уже используете где-то ещё."
+            "value" : "С Tor учётные данные обычно позволяют White Noise использовать собственные цепочки. Они передаются прокси без шифрования, поэтому не используйте пароль, который уже используете где-то ещё."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tor ile kimlik bilgileri, White Noise’un kendi devrelerini kullanmasını sağlar. Proxy’ye şifrelenmeden ulaşırlar, bu yüzden başka yerde kullandığınız bir parolayı kullanmayın."
+            "value" : "Tor ile kimlik bilgileri genellikle White Noise’un kendi devrelerini kullanmasını sağlar. Proxy’ye şifrelenmeden ulaşırlar, bu yüzden başka yerde kullandığınız bir parolayı kullanmayın."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用 Tor 时，登录凭据可让 White Noise 使用自己的线路。凭据会以未加密的方式发送到代理，因此请勿重复使用密码。"
+            "value" : "使用 Tor 时，登录凭据通常可让 White Noise 使用自己的线路。凭据会以未加密的方式发送到代理，因此请勿重复使用密码。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用 Tor 時，登入憑證可讓 White Noise 使用自己的迴路。憑證會以未加密的方式傳送到代理，因此請勿重複使用密碼。"
+            "value" : "使用 Tor 時，登入憑證通常可讓 White Noise 使用自己的迴路。憑證會以未加密的方式傳送到代理，因此請勿重複使用密碼。"
           }
         }
       }

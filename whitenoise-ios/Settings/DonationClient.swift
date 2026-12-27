@@ -363,6 +363,8 @@ nonisolated final class URLSessionDonationClient: DonationClient {
             try Task.checkCancellation()
             do {
                 return try await load(request)
+            } catch let refusal as HostNetworkRoute.RouteError {
+                throw refusal
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
