@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import whitenoise_ios
 @testable import MarmotKit
@@ -1111,6 +1112,323 @@ struct GroupDetailsArchiveActionTests {
         #expect(deleteRequests.first?.1 == groupIdHex)
         #expect(deletedGroupIds == [groupIdHex])
         #expect(dismissed)
+    }
+
+    @Test func deleteLocalClearsNotificationsForDeletedChatOnly() async throws {
+        let deletedGroup = String(repeating: "ab", count: 32)
+        let siblingGroup = String(repeating: "cd", count: 32)
+        let profileA = AccountSummaryFfi(
+            label: "account-1",
+            accountIdHex: String(repeating: "11", count: 32),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let profileB = AccountSummaryFfi(
+            label: "account-2",
+            accountIdHex: String(repeating: "22", count: 32),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let pendingSeed: [DeliveredNotificationDescriptor] = [
+            DeliveredNotificationDescriptor(
+                identifier: "pending-msg-a",
+                route: LocalNotificationRoute(
+                    accountRef: profileA.label,
+                    groupIdHex: deletedGroup,
+                    notificationKey: "pending-msg-a",
+                    messageIdHex: "m1"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: profileA.accountIdHex
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "pending-other-profile-same-group",
+                route: LocalNotificationRoute(
+                    accountRef: profileB.label,
+                    groupIdHex: deletedGroup,
+                    notificationKey: "pending-other-profile-same-group",
+                    messageIdHex: "m2"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: profileB.accountIdHex
+            ),
+        ]
+        let deliveredSeed: [DeliveredNotificationDescriptor] = [
+            DeliveredNotificationDescriptor(
+                identifier: "delivered-msg-a",
+                route: LocalNotificationRoute(
+                    accountRef: profileA.label,
+                    groupIdHex: deletedGroup,
+                    notificationKey: "delivered-msg-a",
+                    messageIdHex: "m3"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: profileA.accountIdHex
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "delivered-invite-a",
+                route: LocalNotificationRoute(
+                    accountRef: profileA.label,
+                    groupIdHex: deletedGroup,
+                    notificationKey: "delivered-invite-a",
+                    messageIdHex: nil
+                ),
+                isMessageNotification: false,
+                isActionFailure: false,
+                accountIdHex: profileA.accountIdHex
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "delivered-removed-notice-a",
+                route: LocalNotificationRoute(
+                    accountRef: profileA.label,
+                    groupIdHex: deletedGroup,
+                    notificationKey: "delivered-removed-notice-a",
+                    messageIdHex: nil
+                ),
+                isMessageNotification: false,
+                isActionFailure: false,
+                accountIdHex: profileA.accountIdHex
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "delivered-sibling-chat-a",
+                route: LocalNotificationRoute(
+                    accountRef: profileA.label,
+                    groupIdHex: siblingGroup,
+                    notificationKey: "delivered-sibling-chat-a",
+                    messageIdHex: "m4"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: profileA.accountIdHex
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "delivered-other-profile-same-group",
+                route: LocalNotificationRoute(
+                    accountRef: profileB.label,
+                    groupIdHex: deletedGroup,
+                    notificationKey: "delivered-other-profile-same-group",
+                    messageIdHex: "m5"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: profileB.accountIdHex
+            ),
+        ]
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { pendingSeed },
+            deliveredNotificationDescriptorsProvider: { deliveredSeed },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        appState.accountStore.accounts = [profileA, profileB]
+        appState.activeAccountRef = profileA.label
+
+        let conversation = ConversationViewModel(
+            appState: appState,
+            group: archiveTestGroup(groupIdHex: deletedGroup, archived: false, selfMembership: .left)
+        )
+        let marmot = GroupDetailsMarmotDouble()
+        let model = groupDetailsModel(marmot: marmot)
+        model.conversation = conversation
+        marmot.deleteGroupLocal = { _, _ in true }
+
+        await model.deleteLocal(using: appState, dismiss: {})
+
+        let expected = Set(["pending-msg-a", "delivered-msg-a", "delivered-invite-a", "delivered-removed-notice-a"])
+        #expect(Set(removedPending.withLock { $0 }) == expected)
+        #expect(Set(removedDelivered.withLock { $0 }) == expected)
+    }
+
+    @Test func deleteLocalFailurePreservesChatNotifications() async throws {
+        let groupIdHex = String(repeating: "ab", count: 32)
+        let profileA = AccountSummaryFfi(
+            label: "account-1",
+            accountIdHex: String(repeating: "11", count: 32),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: {
+                [
+                    DeliveredNotificationDescriptor(
+                        identifier: "pending-a",
+                        route: LocalNotificationRoute(
+                            accountRef: profileA.label,
+                            groupIdHex: groupIdHex,
+                            notificationKey: "pending-a",
+                            messageIdHex: "m1"
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        accountIdHex: profileA.accountIdHex
+                    ),
+                ]
+            },
+            deliveredNotificationDescriptorsProvider: {
+                [
+                    DeliveredNotificationDescriptor(
+                        identifier: "delivered-a",
+                        route: LocalNotificationRoute(
+                            accountRef: profileA.label,
+                            groupIdHex: groupIdHex,
+                            notificationKey: "delivered-a",
+                            messageIdHex: "m2"
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        accountIdHex: profileA.accountIdHex
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        appState.accountStore.accounts = [profileA]
+        appState.activeAccountRef = profileA.label
+
+        let conversation = ConversationViewModel(
+            appState: appState,
+            group: archiveTestGroup(groupIdHex: groupIdHex, archived: false, selfMembership: .left)
+        )
+        let marmot = GroupDetailsMarmotDouble()
+        let model = groupDetailsModel(marmot: marmot)
+        model.conversation = conversation
+        marmot.deleteGroupLocal = { _, _ in
+            throw MarmotKitError.Runtime(details: "delete failed")
+        }
+
+        await model.deleteLocal(using: appState, dismiss: {})
+
+        #expect(removedPending.withLock { $0 }.isEmpty)
+        #expect(removedDelivered.withLock { $0 }.isEmpty)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func resetLocalClearsNotificationsForResetChatOnlyAndPreservesOnFailure() async throws {
+        try await withTestClient { client in
+            let resetGroup = String(repeating: "ef", count: 32)
+            let siblingGroup = String(repeating: "fe", count: 32)
+            let profileA = AccountSummaryFfi(
+                label: "account-1",
+                accountIdHex: String(repeating: "11", count: 32),
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: true,
+                unlinked: false
+            )
+            let profileB = AccountSummaryFfi(
+                label: "account-2",
+                accountIdHex: String(repeating: "22", count: 32),
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: true,
+                unlinked: false
+            )
+            let descriptors: [DeliveredNotificationDescriptor] = [
+                DeliveredNotificationDescriptor(
+                    identifier: "reset-msg-a",
+                    route: LocalNotificationRoute(
+                        accountRef: profileA.label,
+                        groupIdHex: resetGroup,
+                        notificationKey: "reset-msg-a",
+                        messageIdHex: "m1"
+                    ),
+                    isMessageNotification: true,
+                    isActionFailure: false,
+                    accountIdHex: profileA.accountIdHex
+                ),
+                DeliveredNotificationDescriptor(
+                    identifier: "sibling-msg-a",
+                    route: LocalNotificationRoute(
+                        accountRef: profileA.label,
+                        groupIdHex: siblingGroup,
+                        notificationKey: "sibling-msg-a",
+                        messageIdHex: "m2"
+                    ),
+                    isMessageNotification: true,
+                    isActionFailure: false,
+                    accountIdHex: profileA.accountIdHex
+                ),
+                DeliveredNotificationDescriptor(
+                    identifier: "other-profile-same-group",
+                    route: LocalNotificationRoute(
+                        accountRef: profileB.label,
+                        groupIdHex: resetGroup,
+                        notificationKey: "other-profile-same-group",
+                        messageIdHex: "m3"
+                    ),
+                    isMessageNotification: true,
+                    isActionFailure: false,
+                    accountIdHex: profileB.accountIdHex
+                ),
+            ]
+            let removedPending = Mutex<[String]>([])
+            let removedDelivered = Mutex<[String]>([])
+            let notifications = AppNotifications(
+                pendingNotificationDescriptorsProvider: { descriptors },
+                deliveredNotificationDescriptorsProvider: { descriptors },
+                pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+                deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
+            )
+            let appState = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: appState)
+            appState.setPhase(.ready)
+            appState.isAppSceneActive = true
+            appState.accountStore.accounts = [profileA, profileB]
+            appState.activeAccountRef = profileA.label
+            let previousMode = appState.developerMode
+            appState.developerMode = true
+            defer { appState.developerMode = previousMode }
+
+            // 1. Failed reset leaves notifications untouched.
+            let failingConversation = ConversationViewModel(
+                appState: appState,
+                group: archiveTestGroup(groupIdHex: resetGroup, archived: false)
+            )
+            let failingMarmot = GroupDetailsMarmotDouble()
+            let failingModel = groupDetailsModel(marmot: failingMarmot)
+            failingModel.conversation = failingConversation
+            failingMarmot.forgetGroupLocal = { _, _ in throw MarmotKitError.Runtime(details: "reset failed") }
+            await failingModel.resetLocal(using: appState, dismiss: {})
+            #expect(removedPending.withLock { $0 }.isEmpty)
+            #expect(removedDelivered.withLock { $0 }.isEmpty)
+
+            // 2. Successful reset removes only profile A's resetGroup notifications.
+            let conversation = ConversationViewModel(
+                appState: appState,
+                group: archiveTestGroup(groupIdHex: resetGroup, archived: false)
+            )
+            let marmot = GroupDetailsMarmotDouble()
+            let model = groupDetailsModel(marmot: marmot)
+            model.conversation = conversation
+            marmot.forgetGroupLocal = { _, _ in true }
+            marmot.clearResetMedia = { true }
+            await model.resetLocal(using: appState, dismiss: {})
+            #expect(removedPending.withLock { $0 } == ["reset-msg-a"])
+            #expect(removedDelivered.withLock { $0 } == ["reset-msg-a"])
+        }
     }
 
     @Test func deleteLocalIsUnavailableWhileStillAMemberWithALeaveInFlight() async throws {

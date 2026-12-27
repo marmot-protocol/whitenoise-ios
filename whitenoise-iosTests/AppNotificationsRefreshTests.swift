@@ -685,13 +685,262 @@ struct AppNotificationsRefreshTests {
         #expect(addedIdentifiers == ["action-failure:k-linked", "action-failure:k-mid-add"])
     }
 
+    @Test func conversationCleanupMatchesAllTypesForDeletedChatWithoutCrossingChatsOrProfiles() {
+        let profileA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let profileB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let group1 = "1111111111111111111111111111111111111111111111111111111111111111"
+        let group2 = "2222222222222222222222222222222222222222222222222222222222222222"
+
+        let notifications: [DeliveredNotificationDescriptor] = [
+            Self.descriptor(
+                identifier: "msg-a-g1",
+                accountRef: "alice",
+                groupIdHex: group1,
+                messageIdHex: "m1",
+                accountIdHex: profileA
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "invite-a-g1",
+                route: LocalNotificationRoute(
+                    accountRef: "alice",
+                    groupIdHex: group1,
+                    notificationKey: "invite-a-g1",
+                    messageIdHex: nil
+                ),
+                isMessageNotification: false,
+                isActionFailure: false,
+                accountIdHex: profileA
+            ),
+            DeliveredNotificationDescriptor(
+                identifier: "membership-a-g1",
+                route: LocalNotificationRoute(
+                    accountRef: "alice",
+                    groupIdHex: group1.uppercased(),
+                    notificationKey: "membership-a-g1",
+                    messageIdHex: nil
+                ),
+                isMessageNotification: false,
+                isActionFailure: false,
+                accountIdHex: profileA.uppercased()
+            ),
+            Self.descriptor(
+                identifier: "failure-a-g1",
+                accountRef: "alice",
+                groupIdHex: group1,
+                messageIdHex: "m2",
+                isActionFailure: true,
+                accountIdHex: nil
+            ),
+            // Duplicate identifier across pending + delivered must be deduplicated.
+            Self.descriptor(
+                identifier: "msg-a-g1",
+                accountRef: "alice",
+                groupIdHex: group1,
+                messageIdHex: "m1",
+                accountIdHex: profileA
+            ),
+            // Sibling chat in profile A must stay.
+            Self.descriptor(
+                identifier: "msg-a-g2",
+                accountRef: "alice",
+                groupIdHex: group2,
+                messageIdHex: "m3",
+                accountIdHex: profileA
+            ),
+            // Same groupIdHex in profile B must stay (even if label were reused).
+            Self.descriptor(
+                identifier: "msg-b-g1",
+                accountRef: "bob",
+                groupIdHex: group1,
+                messageIdHex: "m4",
+                accountIdHex: profileB
+            ),
+            Self.descriptor(
+                identifier: "reused-label-b-g1",
+                accountRef: "alice",
+                groupIdHex: group1,
+                messageIdHex: "m5",
+                accountIdHex: profileB
+            ),
+            // Account-level / non-chat notification without route must stay.
+            DeliveredNotificationDescriptor(
+                identifier: "non-chat-alert",
+                route: nil,
+                isMessageNotification: false,
+                isActionFailure: false,
+                accountIdHex: profileA,
+                accountRef: "alice"
+            ),
+        ]
+
+        let removed = ConversationNotificationCleanupPolicy.identifiersToRemove(
+            from: notifications,
+            accountIdHex: profileA,
+            accountRef: "alice",
+            groupIdHex: group1
+        )
+        #expect(removed == ["msg-a-g1", "invite-a-g1", "membership-a-g1", "failure-a-g1"])
+    }
+
+    @Test func removingDeletedChatNotificationsCancelsOnlyItsForegroundBatchAndWithdrawsInFlightSchedule() async throws {
+        let scheduleEntered = TestLatch()
+        let scheduleRelease = TestLatch()
+        defer { scheduleRelease.signal() }
+        let pauseNextSchedule = Mutex(false)
+        let scheduled = Mutex<[String]>([])
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } },
+            notificationRequestScheduler: { request in
+                let shouldPause = pauseNextSchedule.withLock { flag -> Bool in
+                    guard flag else { return false }
+                    flag = false
+                    return true
+                }
+                if shouldPause {
+                    scheduleEntered.signal()
+                    try? await scheduleRelease.wait()
+                }
+                scheduled.withLock { $0.append(request.identifier) }
+            },
+            notificationClock: { 10 }
+        )
+
+        // Seed foreground batches for two chats in account-a and the same group in account-b.
+        await notifications.present(update: Self.messageUpdate("m-a1", accountRef: "account-a", accountIdHex: "owner-a"))
+        await notifications.present(update: Self.messageUpdate("m-a2", accountRef: "account-a", accountIdHex: "owner-a", groupIdHex: "group-b"))
+        await notifications.present(update: Self.messageUpdate("m-b1", accountRef: "account-b", accountIdHex: "owner-b"))
+
+        // Start another foreground notification for (account-a, group-a) and pause it mid-schedule.
+        pauseNextSchedule.withLock { $0 = true }
+        let inFlight = Task { @MainActor in
+            await notifications.present(update: Self.messageUpdate("m-a3", accountRef: "account-a", accountIdHex: "owner-a"))
+        }
+        try await scheduleEntered.wait()
+
+        // Delete (account-a, group-a) while the schedule is in flight.
+        await notifications.removeNotifications(
+            forGroupIdHex: "group-a",
+            accountRef: "account-a",
+            accountIdHex: "owner-a"
+        )
+        let deletedBatchID = ForegroundNotificationBatch.identifier(account: "account-a", group: "group-a")
+        let siblingBatchID = ForegroundNotificationBatch.identifier(account: "account-a", group: "group-b")
+        let otherProfileBatchID = ForegroundNotificationBatch.identifier(account: "account-b", group: "group-a")
+        #expect(removedPending.withLock { $0 } == [deletedBatchID])
+        #expect(!removedPending.withLock { $0 }.contains(siblingBatchID))
+        #expect(!removedPending.withLock { $0 }.contains(otherProfileBatchID))
+
+        // Finish the in-flight schedule: post-await generation check must immediately withdraw it.
+        scheduleRelease.signal()
+        await inFlight.value
+        #expect(removedPending.withLock { $0 } == [deletedBatchID, deletedBatchID])
+        #expect(removedDelivered.withLock { $0 } == [deletedBatchID])
+
+        // A stale pre-delete generation captured before an async coordinator read is dropped without scheduling.
+        let staleGeneration: UInt64 = 0
+        let countBeforeStale = scheduled.withLock { $0.count }
+        await notifications.present(
+            update: Self.messageUpdate("m-stale", accountRef: "account-a", accountIdHex: "owner-a"),
+            expectedConversationCleanupGeneration: staleGeneration
+        )
+        #expect(scheduled.withLock { $0.count } == countBeforeStale)
+
+        // A fresh notification after a later group rejoin/recreation still posts normally.
+        let countBeforeFresh = scheduled.withLock { $0.count }
+        let pendingBeforeFresh = removedPending.withLock { $0.count }
+        await notifications.present(update: Self.messageUpdate("m-fresh", accountRef: "account-a", accountIdHex: "owner-a"))
+        #expect(scheduled.withLock { $0.count } == countBeforeFresh + 1)
+        #expect(removedPending.withLock { $0.count } == pendingBeforeFresh)
+    }
+
+    @Test func bulkAndAsyncAppStateDeleteGroupLocalClearsOnlySucceededChatsEvenAcrossProfileSwitch() async throws {
+        let profileA = AccountSummaryFfi(
+            label: "account-a",
+            accountIdHex: String(repeating: "aa", count: 32),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let profileB = AccountSummaryFfi(
+            label: "account-b",
+            accountIdHex: String(repeating: "bb", count: 32),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let pendingSeed: [DeliveredNotificationDescriptor] = [
+            Self.descriptor(identifier: "a-g1-pending", accountRef: "account-a", groupIdHex: "group-1", messageIdHex: "m1", accountIdHex: profileA.accountIdHex),
+            Self.descriptor(identifier: "a-g2-pending", accountRef: "account-a", groupIdHex: "group-2", messageIdHex: "m2", accountIdHex: profileA.accountIdHex),
+            Self.descriptor(identifier: "b-g1-pending", accountRef: "account-b", groupIdHex: "group-1", messageIdHex: "m3", accountIdHex: profileB.accountIdHex),
+        ]
+        let deliveredSeed: [DeliveredNotificationDescriptor] = [
+            Self.descriptor(identifier: "a-g1-delivered", accountRef: "account-a", groupIdHex: "group-1", messageIdHex: "m4", accountIdHex: profileA.accountIdHex),
+            Self.descriptor(identifier: "a-g2-delivered", accountRef: "account-a", groupIdHex: "group-2", messageIdHex: "m5", accountIdHex: profileA.accountIdHex),
+            Self.descriptor(identifier: "b-g1-delivered", accountRef: "account-b", groupIdHex: "group-1", messageIdHex: "m6", accountIdHex: profileB.accountIdHex),
+        ]
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: { pendingSeed },
+            deliveredNotificationDescriptorsProvider: { deliveredSeed },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        appState.accountStore.accounts = [profileA, profileB]
+        appState.activeAccountRef = profileA.label
+
+        struct DeleteFailure: Error {}
+
+        // Bulk delete of group-1 (succeeds) and group-2 (fails): only group-1 is cleared.
+        let unfinished = await ChatListSelection.runInTurn(
+            ["group-1", "group-2"],
+            isCurrent: { appState.activeAccountRef == profileA.label }
+        ) { groupIdHex in
+            do {
+                _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: groupIdHex) { _, id in
+                    if id == "group-2" { throw DeleteFailure() }
+                    return true
+                }
+                return true
+            } catch {
+                return false
+            }
+        }
+        #expect(unfinished == ["group-2"])
+        #expect(Set(removedPending.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
+        #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
+
+        // Switching to profile B while profile A's group-2 delete is in flight still clears profile A's group-2 only.
+        removedPending.withLock { $0.removeAll() }
+        removedDelivered.withLock { $0.removeAll() }
+        _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: "group-2") { _, _ in
+            appState.activeAccountRef = profileB.label
+            return true
+        }
+        #expect(Set(removedPending.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
+        #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
+    }
+
     private static func messageUpdate(
         _ messageIdHex: String,
         accountRef: String = "account-a",
-        accountIdHex: String = "owner"
+        accountIdHex: String = "owner",
+        groupIdHex: String = "group-a"
     ) -> NotificationUpdateFfi {
         NotificationUpdateFfi(notificationKey: messageIdHex, conversationKey: "chat", trigger: .newMessage,
-            accountRef: accountRef, accountIdHex: accountIdHex, groupIdHex: "group-a", groupName: "Group", isDm: false,
+            accountRef: accountRef, accountIdHex: accountIdHex, groupIdHex: groupIdHex, groupName: "Group", isDm: false,
             isMention: false, messageIdHex: messageIdHex,
             sender: NotificationUserFfi(accountIdHex: "sender", displayName: "Alice", pictureUrl: nil),
             receiver: NotificationUserFfi(accountIdHex: accountIdHex, displayName: "Me", pictureUrl: nil),

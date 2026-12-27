@@ -1239,6 +1239,32 @@ final class AppState {
         return draftsRemoved
     }
 
+    /// Deletes a chat's local copy and withdraws every pending and delivered
+    /// notification belonging to that chat in the owning profile.
+    @MainActor
+    @discardableResult
+    func deleteGroupLocal(
+        accountRef: String,
+        groupIdHex: String,
+        deleteOperation: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> Bool)? = nil
+    ) async throws -> Bool {
+        let accountIdHex = accounts.first(where: { $0.label == accountRef })?.accountIdHex
+        let deleted: Bool
+        if let deleteOperation {
+            deleted = try await deleteOperation(accountRef, groupIdHex)
+        } else {
+            let client = try currentMarmotClient()
+            deleted = try await client.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
+        }
+        await notifications.removeNotifications(
+            forGroupIdHex: groupIdHex,
+            accountRef: accountRef,
+            accountIdHex: accountIdHex
+        )
+        attachmentPolicyBridge.refreshContactsIfChanged()
+        return deleted
+    }
+
     /// Destructive "Sign Out & Wipe" of the active account. Drives the engine's
     /// `signOutAndWipe` (leave MLS groups, delete relay KeyPackages, wipe the
     /// local store, keys, and media) then runs the same post-sign-out cleanup

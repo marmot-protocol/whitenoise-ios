@@ -282,6 +282,13 @@ final class NotificationCoordinator {
         host: NotificationCoordinatorHost
     ) async {
         guard canPresentRuntimeNotificationUpdate(host: host) else { return }
+        let cleanupGeneration = await MainActor.run {
+            host.notifications.conversationCleanupGeneration(
+                accountIdHex: update.accountIdHex,
+                accountRef: update.accountRef,
+                groupIdHex: update.groupIdHex
+            )
+        }
         let localNotificationsEnabled = await localNotificationsEnabledForPresentation(
             accountRef: update.accountRef,
             host: host
@@ -310,7 +317,11 @@ final class NotificationCoordinator {
         }
         guard shouldPresent else { return }
         guard canPresentRuntimeNotificationUpdate(host: host) else { return }
-        await host.notifications.present(update: update, knownNames: knownNames)
+        await host.notifications.present(
+            update: update,
+            knownNames: knownNames,
+            expectedConversationCleanupGeneration: cleanupGeneration
+        )
     }
 
     @discardableResult

@@ -52,6 +52,11 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var activeBackgroundActionBatchCutoff: ContinuousClock.Instant?
     @ObservationIgnored private var applicationBadgeUpdateTask: Task<Void, Never>?
     @ObservationIgnored private var languageChangeObserver: (any NSObjectProtocol)?
+    /// Monotonic per-conversation cleanup epochs so an in-flight notification
+    /// presentation that began before a chat was deleted/reset is dropped or
+    /// withdrawn without blocking notifications if the chat is later recreated.
+    @ObservationIgnored private var conversationCleanupEpoch: UInt64 = 0
+    @ObservationIgnored private var conversationCleanupEpochsByKey: [String: UInt64] = [:]
 
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
@@ -282,11 +287,26 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// `knownNames` names the accounts the preview mentions; the caller reads
     /// them before its last eligibility check.
-    func present(update: NotificationUpdateFfi, knownNames: [String: String] = [:]) async {
+    func present(
+        update: NotificationUpdateFfi,
+        knownNames: [String: String] = [:],
+        expectedConversationCleanupGeneration: UInt64? = nil
+    ) async {
         guard !(appState?.isAccountUnlinked(
             accountIdHex: update.accountIdHex,
             accountRef: update.accountRef
         ) ?? false) else { return }
+        let cleanupGeneration = expectedConversationCleanupGeneration
+            ?? conversationCleanupGeneration(
+                accountIdHex: update.accountIdHex,
+                accountRef: update.accountRef,
+                groupIdHex: update.groupIdHex
+            )
+        guard conversationCleanupGeneration(
+            accountIdHex: update.accountIdHex,
+            accountRef: update.accountRef,
+            groupIdHex: update.groupIdHex
+        ) == cleanupGeneration else { return }
         // A private contact nickname (App-Group-backed, owner→contact keyed)
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
@@ -328,19 +348,29 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
         do {
             try await addNotificationRequest(request)
-            if appState?.isAccountUnlinked(
+            let deletedMidFlight = conversationCleanupGeneration(
+                accountIdHex: update.accountIdHex,
+                accountRef: update.accountRef,
+                groupIdHex: update.groupIdHex
+            ) != cleanupGeneration
+            if (appState?.isAccountUnlinked(
                 accountIdHex: update.accountIdHex,
                 accountRef: update.accountRef
-            ) ?? false {
+            ) ?? false) || deletedMidFlight {
                 removePendingNotificationRequests(withIdentifiers: [request.identifier])
                 removeDeliveredNotifications(withIdentifiers: [request.identifier])
                 await drainNotificationCenterMutations()
             }
         } catch {
+            let deletedMidFlight = conversationCleanupGeneration(
+                accountIdHex: update.accountIdHex,
+                accountRef: update.accountRef,
+                groupIdHex: update.groupIdHex
+            ) != cleanupGeneration
             guard !(appState?.isAccountUnlinked(
                 accountIdHex: update.accountIdHex,
                 accountRef: update.accountRef
-            ) ?? false) else { return }
+            ) ?? false), !deletedMidFlight else { return }
             appState?.present(.error(
                 L10n.string("Notification failed"),
                 message: L10n.string("We'll keep trying in the background.")
@@ -591,27 +621,134 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             content: NotificationContentDecorator.makeContent(for: presentation),
             trigger: nil
         )
+        let resolvedAccountIdHex = appState?.accounts
+            .first(where: { $0.label == route.accountRef })?.accountIdHex
+        let cleanupGeneration = conversationCleanupGeneration(
+            accountIdHex: resolvedAccountIdHex,
+            accountRef: route.accountRef,
+            groupIdHex: route.groupIdHex
+        )
         do {
             try await addNotificationRequest(request)
-            if appState?.isAccountUnlinked(
-                accountIdHex: nil,
+            let deletedMidFlight = conversationCleanupGeneration(
+                accountIdHex: resolvedAccountIdHex,
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            ) != cleanupGeneration
+            if (appState?.isAccountUnlinked(
+                accountIdHex: resolvedAccountIdHex,
                 accountRef: route.accountRef
-            ) ?? false {
+            ) ?? false) || deletedMidFlight {
                 removePendingNotificationRequests(withIdentifiers: [request.identifier])
                 removeDeliveredNotifications(withIdentifiers: [request.identifier])
                 await drainNotificationCenterMutations()
             }
         } catch {
+            let deletedMidFlight = conversationCleanupGeneration(
+                accountIdHex: resolvedAccountIdHex,
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            ) != cleanupGeneration
             guard !(appState?.isAccountUnlinked(
-                accountIdHex: nil,
+                accountIdHex: resolvedAccountIdHex,
                 accountRef: route.accountRef
-            ) ?? false) else { return }
+            ) ?? false), !deletedMidFlight else { return }
             appState?.present(.error(title, message: body))
         }
     }
 
-    func cancelForegroundBatches(accountRef: String? = nil) {
-        removePendingNotificationRequests(withIdentifiers: foregroundBatches.cancel(account: accountRef))
+    func cancelForegroundBatches(accountRef: String? = nil, groupIdHex: String? = nil) {
+        removePendingNotificationRequests(
+            withIdentifiers: foregroundBatches.cancel(account: accountRef, group: groupIdHex)
+        )
+    }
+
+    /// Current cleanup generation for a conversation. Callers can capture this
+    /// before suspending so any chat deletion that lands mid-flight withdraws
+    /// the stale notification instead of restoring it.
+    func conversationCleanupGeneration(
+        accountIdHex: String?,
+        accountRef: String,
+        groupIdHex: String
+    ) -> UInt64 {
+        conversationCleanupKeys(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef,
+            groupIdHex: groupIdHex
+        )
+        .compactMap { conversationCleanupEpochsByKey[$0] }
+        .max() ?? 0
+    }
+
+    private func recordConversationCleanup(
+        accountIdHex: String?,
+        accountRef: String,
+        groupIdHex: String
+    ) {
+        let keys = conversationCleanupKeys(
+            accountIdHex: accountIdHex,
+            accountRef: accountRef,
+            groupIdHex: groupIdHex
+        )
+        guard !keys.isEmpty else { return }
+        conversationCleanupEpoch &+= 1
+        for key in keys {
+            conversationCleanupEpochsByKey[key] = conversationCleanupEpoch
+        }
+    }
+
+    private func conversationCleanupKeys(
+        accountIdHex: String?,
+        accountRef: String,
+        groupIdHex: String
+    ) -> [String] {
+        let normalizedGroup = groupIdHex.lowercased()
+        guard !normalizedGroup.isEmpty else { return [] }
+        var keys: [String] = []
+        if let accountIdHex = accountIdHex?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !accountIdHex.isEmpty {
+            keys.append("id:\(accountIdHex.lowercased()):\(normalizedGroup)")
+        }
+        if !accountRef.isEmpty {
+            keys.append("ref:\(accountRef):\(normalizedGroup)")
+        }
+        return keys
+    }
+
+    /// Withdraws pending and delivered notifications (messages, invitations,
+    /// membership notices, action-failure alerts, and pending foreground
+    /// batches) belonging to one deleted or locally reset conversation without
+    /// touching other conversations or other profiles.
+    func removeNotifications(
+        forGroupIdHex groupIdHex: String,
+        accountRef: String,
+        accountIdHex: String? = nil
+    ) async {
+        guard !groupIdHex.isEmpty, !accountRef.isEmpty else { return }
+        let resolvedAccountIdHex = accountIdHex
+            ?? appState?.accounts.first(where: { $0.label == accountRef })?.accountIdHex
+        recordConversationCleanup(
+            accountIdHex: resolvedAccountIdHex,
+            accountRef: accountRef,
+            groupIdHex: groupIdHex
+        )
+        cancelForegroundBatches(accountRef: accountRef, groupIdHex: groupIdHex)
+        // Read pending before delivered so a request transitioning between the
+        // two reads is still caught by the second read.
+        let pending = await pendingNotificationDescriptors()
+        let delivered = await deliveredNotificationDescriptors()
+        guard !Task.isCancelled else { return }
+        let identifiers = ConversationNotificationCleanupPolicy.identifiersToRemove(
+            from: pending + delivered,
+            accountIdHex: resolvedAccountIdHex,
+            accountRef: accountRef,
+            groupIdHex: groupIdHex
+        )
+        if !identifiers.isEmpty {
+            removePendingNotificationRequests(withIdentifiers: identifiers)
+            removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+        await drainNotificationCenterMutations()
     }
 
     /// Withdraws pending and delivered notifications belonging to any of the
@@ -850,6 +987,51 @@ nonisolated enum AccountNotificationCleanupPolicy {
                 accountRefs: accountRefs
             ) else { return nil }
             guard !notification.identifier.isEmpty, seen.insert(notification.identifier).inserted else {
+                return nil
+            }
+            return notification.identifier
+        }
+    }
+}
+
+/// Matches pending and delivered notifications belonging to one deleted or
+/// locally reset conversation (messages, invitations, group membership notices,
+/// and action-failure alerts) without crossing into other conversations or
+/// other profiles that happen to share the same `groupIdHex`.
+nonisolated enum ConversationNotificationCleanupPolicy {
+    static func identifiersToRemove(
+        from notifications: [DeliveredNotificationDescriptor],
+        accountIdHex: String?,
+        accountRef: String,
+        groupIdHex: String
+    ) -> [String] {
+        guard !groupIdHex.isEmpty else { return [] }
+        let targetGroup = groupIdHex.lowercased()
+        let normalizedAccountIdHex = accountIdHex?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let hasTargetAccountId = !(normalizedAccountIdHex?.isEmpty ?? true)
+        guard hasTargetAccountId || !accountRef.isEmpty else { return [] }
+
+        var seen = Set<String>()
+        return notifications.compactMap { notification -> String? in
+            guard let route = notification.route,
+                  route.groupIdHex.lowercased() == targetGroup else {
+                return nil
+            }
+            let matchesAccount: Bool
+            if let notifAccountId = notification.accountIdHex, !notifAccountId.isEmpty {
+                if let normalizedAccountIdHex, !normalizedAccountIdHex.isEmpty {
+                    matchesAccount = notifAccountId.lowercased() == normalizedAccountIdHex
+                } else {
+                    matchesAccount = notification.accountRef == accountRef
+                }
+            } else {
+                matchesAccount = !accountRef.isEmpty && notification.accountRef == accountRef
+            }
+            guard matchesAccount,
+                  !notification.identifier.isEmpty,
+                  seen.insert(notification.identifier).inserted else {
                 return nil
             }
             return notification.identifier
