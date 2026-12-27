@@ -804,7 +804,7 @@ struct AppNotificationsRefreshTests {
                 }
                 if shouldPause {
                     scheduleEntered.signal()
-                    try? await scheduleRelease.wait()
+                    await scheduleRelease.hold()
                 }
                 scheduled.withLock { $0.append(request.identifier) }
             },
@@ -917,7 +917,7 @@ struct AppNotificationsRefreshTests {
         let notifications = AppNotifications(
             pendingNotificationDescriptorsProvider: {
                 sweepReadingPending.signal()
-                try? await allowSweepToRead.wait()
+                await allowSweepToRead.hold()
                 return pendingRequests.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
             },
             deliveredNotificationDescriptorsProvider: {
@@ -959,6 +959,7 @@ struct AppNotificationsRefreshTests {
             )
         }
         try await sweepReadingPending.wait()
+        await notifications.drainNotificationCenterMutations()
         removedPending.withLock { $0.removeAll() }
 
         // 3. A fresh delivery recreates the local chat in the SAME batch bucket (reusing the identifier
