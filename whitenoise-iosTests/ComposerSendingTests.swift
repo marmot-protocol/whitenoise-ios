@@ -97,6 +97,60 @@ struct ComposerSendingTests {
         #expect(bubbles.isEmpty)
     }
 
+    /// What the + menu sends at once, without the message field.
+    enum MenuSend: CaseIterable { case gif, sticker, location, user }
+
+    private func send(_ item: MenuSend, in chat: ConversationViewModel) throws {
+        let sending = sending(in: chat)
+        switch item {
+        case .gif:
+            let url = try #require(URL(string: "https://media2.giphy.com/media/wave/giphy.gif"))
+            sending.sendGiphyResult(GiphySearchResult(
+                id: "wave", title: "Wave", media: RemoteGiphyMedia(url: url, width: 480, height: 270, attribution: nil)))
+        case .sticker: sending.sendSticker(sticker("wave"))
+        case .location: sending.sendSharedLocation(latitude: 47, longitude: 8)
+        case .user: sending.sendSharedUser(name: "Ada", npub: try #require(NostrProfileReference.npub(fromAccountIdHex: hex("11"))))
+        }
+    }
+
+    /// It lands below everything else, however far up the reader is.
+    @Test(arguments: MenuSend.allCases) func aSendFromTheMenuLeadsToTheNewestMessage(_ item: MenuSend) throws {
+        try send(item, in: viewModel)
+        #expect(latest.value == 1)
+    }
+
+    @Test(arguments: MenuSend.allCases) func aMenuSendTheChatCannotTakeKeepsTheReadersPlace(_ item: MenuSend) throws {
+        let notOpenYet = ConversationViewModel(appState: appState, group: group(name: "Chat"))
+        try send(item, in: notOpenYet)
+        #expect(latest.value == 0)
+    }
+
+    private let poll = PollDraft.Submission(question: "Which day?", options: ["Monday", "Friday"], pollType: .singleChoice, endsAt: nil)
+
+    /// Without a runtime MDK can't take it.
+    @Test func aPollThatIsNotSentKeepsItsSheetAndTheReadersPlace() async throws {
+        let sending = sending(in: viewModel)
+        sending.openPollComposer()
+        let session = try #require(composer.pollComposerSession)
+        await #expect(throws: ForegroundRuntimeMutationError.runtimeUnavailable) { try await sending.sendPoll(poll, from: session) }
+        #expect(composer.pollComposerSession == session)
+        #expect(latest.value == 0)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit) func aSentPollClosesItsSheetAndLeadsToTheNewestMessage() async throws {
+        try await withOwnChat { _, appState, key in
+            let chat = ConversationViewModel(appState: appState, group: group(name: "Chat", id: key.groupIdHex))
+            await chat.start()
+            try await eventually { chat.canSendMessages }
+            let sending = ComposerSending.forTests(
+                composer: composer, appState: appState, viewModel: chat, followLatest: { latest.value += 1 })
+            sending.openPollComposer()
+            try await sending.sendPoll(poll, from: try #require(composer.pollComposerSession))
+            #expect(composer.pollComposerSession == nil)
+            #expect(latest.value == 1)
+        }
+    }
+
     /// The whole way through MDK: the saved draft is used up, and what is typed
     /// while the message is on its way becomes the next draft.
     @Test(.marmotRuntimeConcurrencyLimit) func sendingUsesUpTheSavedDraft() async throws {

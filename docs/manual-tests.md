@@ -2107,7 +2107,7 @@ Marmot root. Automated simulator checks do not replace these device checks.
 
 - Open a conversation with more than 100 unread messages at its unread marker. Scroll down across multiple newer-page spinners, pause at each boundary, and verify the same message stays at the same screen offset when the page loads, including the final page.
 - While still reading history, receive a message or let media expand. Neither should jump to the end or mark unseen messages read. At the actual conversation end, new messages should follow normally.
-- Confirm that sending a message and tapping the down arrow still reach the latest message. Check both slow paging and a quick page completion after you lift your finger.
+- Confirm that sending a message, also a GIF, sticker, location, user or poll from the **+** menu, and tapping the down arrow still reach the latest message. Check both slow paging and a quick page completion after you lift your finger.
 
 ## MarmotKit 0.10.2 attachments and diagnostics
 
