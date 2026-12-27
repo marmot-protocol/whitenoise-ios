@@ -158,6 +158,10 @@ class TestShTests(unittest.TestCase):
         self.assertEqual(len(build_lines), 1)
         self.assertIn("-packageCachePath", build_lines[0])
         self.assertIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build_lines[0])
+        self.assertIn("SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES", build_lines[0])
+        self.assertIn("CLANG_ENABLE_PREFIX_MAPPING=YES", build_lines[0])
+        self.assertIn("CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES", build_lines[0])
+        self.assertIn("COMPILATION_CACHE_LIMIT_SIZE=8000000000", build_lines[0])
         self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", build_lines[0])
 
         res_off, inv_off = self.run_test_sh(
