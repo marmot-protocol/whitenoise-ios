@@ -29,4 +29,12 @@ struct RuntimeLaunchGateTests {
         try Data().write(to: root.appendingPathComponent("shared.sqlite3"))
         #expect(RuntimeLaunchGate.holdsData(contentsOf: root))
     }
+
+    @Test func theNotificationExtensionOpensNoRuntimeOnAnEmptyRoot() {
+        // A stale push after Erase App Data must not install the direct
+        // route and contact relays; the push keeps its fallback text.
+        #expect(throws: LiveNotificationServiceWakeRuntime.WakeError.nothingToCollect) {
+            _ = try LiveNotificationServiceWakeRuntime(launchGate: RuntimeLaunchGate { false })
+        }
+    }
 }
