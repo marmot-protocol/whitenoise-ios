@@ -2431,7 +2431,9 @@ struct ConversationView: View {
                                 finishTimelineJump()
                             }
                             if oldPhase == .animating { finishTimelineJump(reaching: Self.timelineBottomID) }
-                            if phase == .idle {
+                            // The chat's own scroll stops short when the end moves meanwhile. While another one is
+                            // queued for that, the list is not where the reader stopped.
+                            if phase == .idle, pendingBottomScrollTask == nil {
                                 viewModel.reportConversationViewport(atTail: isMeasuredConversationTail(viewModel),
                                     visibleRowID: conversationViewport.visibleAnchor())
                                 if isMeasuredConversationTail(viewModel) { userMovedAwayFromTimelineBottom = false }
@@ -3243,8 +3245,7 @@ struct ConversationView: View {
     }
 
     private func canRequestNewerTimelinePage(viewModel: ConversationViewModel) -> Bool {
-        isInitialTimelinePositionSettled && viewModel.hasMoreAfter && !viewModel.isLoadingNewer
-            && !viewModel.isAwaitingPageCompletion && !isNavigatingTimeline
+        isInitialTimelinePositionSettled && viewModel.canLoadNewerPage && !isNavigatingTimeline
     }
 
     private func requestTimelinePage(_ edge: TimelinePaginationApproach.Edge, viewModel: ConversationViewModel) {
@@ -3370,7 +3371,8 @@ struct ConversationView: View {
 
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
         userMovedAwayFromTimelineBottom = false
-        if animated {
+        // An animation with nowhere to go would not end until something else scrolls the list.
+        if animated, !measuredTimelineTail.isAtEnd(of: viewModel?.timeline.last?.id) {
             withAnimation(.smooth(duration: 0.2)) {
                 proxy.scrollTo(Self.timelineBottomID, anchor: .bottom)
             }
@@ -4205,9 +4207,12 @@ struct ConversationView: View {
     /// its row is gone. A sent message takes the list to the end before the
     /// newest messages are there, and they can be taller than the ones it saw.
     private func reaimTimelineJump(proxy: ScrollViewProxy, viewModel: ConversationViewModel) {
-        guard let jump = timelineJumpAwaitingRow else { return }
-        guard jump.rowID != Self.timelineBottomID else {
-            scheduleScrollToBottom(proxy: proxy, animated: true, reason: .layoutChange, targetID: viewModel.timeline.last?.id)
+        guard let jump = timelineJumpAwaitingRow, jump.rowID != Self.timelineBottomID else {
+            // The end also moves without a new last message, for example when that one is edited. SwiftUI only follows
+            // from exactly there, and a scroll of the chat can leave the list up to a point above it.
+            if viewModel.viewportIntent == .followingLatest {
+                scheduleScrollToBottom(proxy: proxy, animated: true, reason: .layoutChange, targetID: viewModel.timeline.last?.id)
+            }
             return
         }
         guard viewModel.timeline.contains(where: { $0.id == jump.rowID }) else {
