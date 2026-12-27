@@ -1920,4 +1920,132 @@ extension DeviceLinkStoreTests {
             ))
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func otherProfileAlertReadsSurviveActiveProfileClearButDropOnGlobalClear() async throws {
+        try await withTestClient { client in
+            let scheduledIDs = Mutex<[String]>([])
+            let notifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { _ in },
+                notificationRequestScheduler: { request in
+                    scheduledIDs.withLock { $0.append(request.identifier) }
+                }
+            )
+            let state = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: state)
+            let f = DeviceLinkStoreFixture(client: client, state: state)
+            let store = f.makeStore()
+            await store.refresh(using: state)
+
+            let signInReadEntered = TestLatch()
+            let signInReadRelease = TestLatch()
+            defer { signInReadRelease.signal() }
+            let compromiseReadEntered = TestLatch()
+            let compromiseReadRelease = TestLatch()
+            defer { compromiseReadRelease.signal() }
+
+            let secondarySignIn = unrecognizedSignIn(
+                slot: hex("c3"),
+                beforeThisDevice: false,
+                signedIn: true,
+                state: .prompt
+            )
+            let secondaryWarning = CompromiseWarningItemFfi(
+                reason: .rejectedSignIn,
+                slotIdHex: hex("c4"),
+                keyPackageRefHex: nil,
+                occurredAt: 800
+            )
+            let secondaryLabel = f.secondary.label
+            f.signInsReadByAccount = { account in
+                guard account == secondaryLabel else { return [] }
+                signInReadEntered.signal()
+                try? await signInReadRelease.wait()
+                return [secondarySignIn]
+            }
+            f.compromiseReadByAccount = { account in
+                guard account == secondaryLabel else { return [] }
+                compromiseReadEntered.signal()
+                try? await compromiseReadRelease.wait()
+                return [secondaryWarning]
+            }
+
+            // Trigger both other-profile reads for secondary while primary is active.
+            store.observe(
+                .unrecognizedSignInsChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: secondaryLabel),
+                using: state
+            )
+            store.observe(
+                .compromiseWarningChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: secondaryLabel),
+                using: state
+            )
+            try await signInReadEntered.wait()
+            try await compromiseReadEntered.wait()
+
+            // Active profile primary clears/exits while secondary's reads are still in flight.
+            store.clearAccountAlertState(accountIdHex: f.primary.accountIdHex, notifications: notifications)
+            #expect(!store.isAvailable)
+
+            signInReadRelease.signal()
+            compromiseReadRelease.signal()
+
+            let expectedSignInID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: f.secondary.accountIdHex,
+                kind: .signIn
+            )
+            let expectedCompromiseID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: f.secondary.accountIdHex,
+                kind: .compromise
+            )
+            try await eventually {
+                Set(scheduledIDs.withLock { $0 }) == Set([expectedSignInID, expectedCompromiseID])
+            }
+
+            // Global clear() (runtime replacement / erasure) still drops in-flight other-profile reads.
+            let globalScheduled = Mutex<[String]>([])
+            let globalNotifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { _ in },
+                notificationRequestScheduler: { request in
+                    globalScheduled.withLock { $0.append(request.identifier) }
+                }
+            )
+            let globalState = AppState.test(client: client, notifications: globalNotifications)
+            globalNotifications.configure(appState: globalState)
+            let globalFixture = DeviceLinkStoreFixture(client: client, state: globalState)
+            let globalStore = globalFixture.makeStore()
+            await globalStore.refresh(using: globalState)
+
+            let globalReadEntered = TestLatch()
+            let globalReadRelease = TestLatch()
+            let globalReadFinished = TestLatch()
+            defer { globalReadRelease.signal() }
+            let globalSecondaryLabel = globalFixture.secondary.label
+            globalFixture.signInsReadByAccount = { account in
+                guard account == globalSecondaryLabel else { return [] }
+                globalReadEntered.signal()
+                try? await globalReadRelease.wait()
+                globalReadFinished.signal()
+                return [secondarySignIn]
+            }
+            globalStore.observe(
+                .unrecognizedSignInsChanged(
+                    accountIdHex: globalFixture.secondary.accountIdHex,
+                    accountLabel: globalSecondaryLabel
+                ),
+                using: globalState
+            )
+            try await globalReadEntered.wait()
+            globalStore.clear()
+            globalReadRelease.signal()
+            try await globalReadFinished.wait()
+            await Task.yield()
+            #expect(globalScheduled.withLock { $0 }.isEmpty)
+        }
+    }
 }

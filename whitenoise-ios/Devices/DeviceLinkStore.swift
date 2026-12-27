@@ -1108,8 +1108,8 @@ final class DeviceLinkStore {
         let ticket = UUID()
         otherProfileSignInTickets[accountIdHex] = ticket
         guard let next = try? await calls.signIns(client.marmot, account.label) else { return }
-        guard self.scope == scope,
-              matches(appState),
+        guard appState.canUseLiveRuntime,
+              appState.runtimeGeneration == scope.runtimeGeneration,
               otherProfileSignInTickets[accountIdHex] == ticket else { return }
         await syncSignInNotifications(
             accountIdHex: account.accountIdHex,
@@ -1131,8 +1131,8 @@ final class DeviceLinkStore {
         let ticket = UUID()
         otherProfileCompromiseTickets[accountIdHex] = ticket
         guard let next = try? await calls.compromiseWarning(client.marmot, account.label) else { return }
-        guard self.scope == scope,
-              matches(appState),
+        guard appState.canUseLiveRuntime,
+              appState.runtimeGeneration == scope.runtimeGeneration,
               otherProfileCompromiseTickets[accountIdHex] == ticket else { return }
         await syncCompromiseNotifications(
             accountIdHex: account.accountIdHex,

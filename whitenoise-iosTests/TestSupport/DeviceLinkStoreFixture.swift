@@ -43,6 +43,8 @@ final class DeviceLinkStoreFixture {
     var snapshotRead: ((String) async throws -> DeviceLinkSnapshotFfi)?
     var rosterRead: (() async throws -> [LinkedDeviceFfi])?
     var signInsRead: (() async throws -> [UnrecognizedSignInFfi])?
+    var signInsReadByAccount: ((String) async throws -> [UnrecognizedSignInFfi])?
+    var compromiseReadByAccount: ((String) async throws -> [CompromiseWarningItemFfi])?
     var start: ((Marmot, String) async throws -> DeviceLinkSnapshotFfi)?
     var rotate: ((Marmot, String) async throws -> Void)?
     var approval: ((String, String, String, Bool, Bool) async throws -> DeviceLinkSnapshotFfi)?
@@ -73,11 +75,13 @@ final class DeviceLinkStoreFixture {
         calls.leftoverChats = { _, _ in self.leftover }
         calls.startedFresh = { _, _ in self.fresh }
         calls.signIns = { _, account in
+            if let read = self.signInsReadByAccount { return try await read(account) }
             if let read = self.signInsRead { return try await read() }
             if let scoped = self.signInsByAccount[account] { return scoped }
             return account == self.appState.activeAccountRef ? self.signIns : []
         }
         calls.compromiseWarning = { _, account in
+            if let read = self.compromiseReadByAccount { return try await read(account) }
             if let scoped = self.warningsByAccount[account] { return scoped }
             return account == self.appState.activeAccountRef ? self.warnings : []
         }
