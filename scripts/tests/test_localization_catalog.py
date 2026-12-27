@@ -465,6 +465,10 @@ class RepositoryCatalogTests(unittest.TestCase):
     def test_removing_a_required_key_fails(self):
         self.assertIn("missing required key 'Leave “%@”?'", self.broken(lambda s: s.pop("Leave “%@”?")))
 
+    def test_removing_a_required_security_alert_key_fails(self):
+        self.assertIn("missing required key 'Confirm New Key'", self.broken(lambda s: s.pop("Confirm New Key")))
+        self.assertIn("missing required key 'Security Alert'", self.broken(lambda s: s.pop("Security Alert")))
+
     def test_sign_in_left_in_english_breaks_its_pin(self):
         def english(strings):
             strings["Sign In"]["localizations"]["de"]["stringUnit"]["value"] = "Sign In"

@@ -93,52 +93,6 @@ struct PeerPqKeyAlertTests {
         #expect(PeerPqKeyAlertPresentation.shortKeyFingerprint(nil) == nil)
     }
 
-    @Test func securityAlertStringsTranslateInNonEnglishLocales() {
-        let nonEnglishLocales = ["de", "es", "fi", "fr", "it", "pt", "ru", "tr", "zh-Hans", "zh-Hant"]
-        let plainKeys = [
-            "Confirm New Key",
-            "Confirm Without Key",
-            "This invitation is paused until you confirm.",
-            "Inviting this contact is paused until you confirm.",
-            "Couldn’t update key alert",
-            "Security Alert",
-            "Security key needs confirmation",
-            "Confirm this contact’s security key change before accepting this invitation.",
-        ]
-        let formattedKeys = [
-            "%@’s security key changed",
-            "Only confirm if you verified with %@ that their security key changed.",
-            "Observed key: %@",
-        ]
-
-        for localeID in nonEnglishLocales {
-            let locale = Locale(identifier: localeID)
-            for key in plainKeys {
-                let localized = L10n.formatted(
-                    String.LocalizationValue(key),
-                    arguments: [],
-                    locale: locale
-                )
-                #expect(!localized.isEmpty, "Expected non-empty \(localeID) translation for \(key)")
-                #expect(localized != key, "Expected \(localeID) translation to differ from English for \(key)")
-            }
-            for key in formattedKeys {
-                let english = L10n.formatted(
-                    String.LocalizationValue(key),
-                    arguments: ["Alice"],
-                    locale: Locale(identifier: "en")
-                )
-                let localized = L10n.formatted(
-                    String.LocalizationValue(key),
-                    arguments: ["Alice"],
-                    locale: locale
-                )
-                #expect(localized.contains("Alice"), "Expected placeholder in \(localeID) translation for \(key)")
-                #expect(localized != english, "Expected \(localeID) translation to differ from English for \(key)")
-            }
-        }
-    }
-
     @Test func groupReinitializedSystemEventRendersUpgradeNotice() {
         let event = GroupSystemEventFfi(
             provenance: .authenticatedGroupState,

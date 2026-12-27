@@ -61,6 +61,12 @@ REQUIRED_KEYS = (
     "Selected profile photo", "Camera Access Is Off", "Allow camera access in Settings to take photos and videos.",
     "Camera Is Restricted", "Camera access is restricted on this iPhone.", "Camera Unavailable",
     "The camera isn’t available on this iPhone right now.",
+    "%@’s security key changed", "Confirm New Key", "Confirm Without Key",
+    "This invitation is paused until you confirm.", "Inviting this contact is paused until you confirm.",
+    "Only confirm if you verified with %@ that their security key changed.",
+    "Observed key: %@", "Couldn’t update key alert", "Security Alert",
+    "Security key needs confirmation",
+    "Confirm this contact’s security key change before accepting this invitation.",
 )
 
 REQUIRED_PLURAL_KEYS = (
