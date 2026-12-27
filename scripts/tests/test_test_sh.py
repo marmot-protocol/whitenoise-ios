@@ -32,28 +32,32 @@ class TestShTests(unittest.TestCase):
 
             write_line = ""
             if build_writes_xctestrun:
+                stub_plist = tmp_path / "stub_xctestrun.plist"
+                with stub_plist.open("wb") as f:
+                    plistlib.dump({"whitenoise-iosTests": {"TestHostPath": "stub"}}, f)
                 target = products / build_writes_xctestrun
                 write_line = (
                     'if [ "$1" = "build-for-testing" ]; then '
-                    f'python3 -c \'import plistlib; plistlib.dump({{"whitenoise-iosTests": {{"TestHostPath": "stub"}}}}, open("{target}", "wb"))\'; '
+                    f'cp "{stub_plist}" "{target}"; '
                     'fi\n'
                 )
 
+            copied_dir = tmp_path / "seen_xctestruns"
+            copied_dir.mkdir()
             fake_xcodebuild = bin_dir / "xcodebuild"
             fake_xcodebuild.write_text(
                 "#!/usr/bin/env bash\n"
-                'injected=""\n'
+                'copied=""\n'
                 'prev=""\n'
                 'for arg in "$@"; do\n'
                 '  if [ "$prev" = "-xctestrun" ] && [ -f "$arg" ]; then\n'
-                '    injected=$(python3 -c "import plistlib,sys; p=plistlib.load(open(sys.argv[1],\'rb\')); '
-                't=p.get(\'whitenoise-iosTests\',{}); '
-                'print(t.get(\'TestingEnvironmentVariables\',{}).get(\'DYLD_INSERT_LIBRARIES\',\'\'))" "$arg")\n'
+                f'    copied="{copied_dir}/seen_$$.plist"\n'
+                '    cp "$arg" "$copied"\n'
                 '  fi\n'
                 '  prev="$arg"\n'
                 'done\n'
-                f'printf "xcodebuild|OS=%s|GATE=%s|DYLD=%s|%s\\n" '
-                '"${TEST_RUNNER_OS_ACTIVITY_MODE:-}" "${TEST_RUNNER_WN_TEST_GATE_CORES:-}" "$injected" "$*" '
+                f'printf "xcodebuild|OS=%s|GATE=%s|PLIST=%s|%s\\n" '
+                '"${TEST_RUNNER_OS_ACTIVITY_MODE:-}" "${TEST_RUNNER_WN_TEST_GATE_CORES:-}" "$copied" "$*" '
                 f'>> "{log_file}"\n'
                 f"{write_line}"
                 'if [ "$1" = "test-without-building" ]; then echo "Test run with 1 tests in 1 suite passed after 0.01s"; fi\n',
@@ -96,7 +100,23 @@ class TestShTests(unittest.TestCase):
                 cwd=ROOT,
                 check=False,
             )
-            invocations = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            raw_invocations = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            invocations = []
+            for line in raw_invocations:
+                if line.startswith("xcodebuild|") and "|PLIST=" in line:
+                    parts = line.split("|", 4)
+                    plist_path = parts[3].removeprefix("PLIST=")
+                    injected = ""
+                    if plist_path and pathlib.Path(plist_path).is_file():
+                        with pathlib.Path(plist_path).open("rb") as f:
+                            payload = plistlib.load(f)
+                        injected = (
+                            payload.get("whitenoise-iosTests", {})
+                            .get("TestingEnvironmentVariables", {})
+                            .get("DYLD_INSERT_LIBRARIES", "")
+                        )
+                    line = f"{parts[0]}|{parts[1]}|{parts[2]}|DYLD={injected}|{parts[4]}"
+                invocations.append(line)
             leftover_fasttest = [p.name for p in products.glob(".wn-fasttest-*")]
             self.assertEqual(leftover_fasttest, [], f"leaked temp xctestrun files: {leftover_fasttest}")
             return res, invocations
@@ -149,7 +169,7 @@ class TestShTests(unittest.TestCase):
         self.assertNotIn("-packageCachePath", build_lines[0])
         self.assertNotIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build_lines[0])
 
-    def test_local_run_enables_shared_caches_and_opt_out_disables_them(self):
+    def test_local_run_enables_shared_caches(self):
         res, invocations = self.run_test_sh(
             build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
         )
@@ -158,8 +178,13 @@ class TestShTests(unittest.TestCase):
         self.assertEqual(len(build_lines), 1)
         self.assertIn("-packageCachePath", build_lines[0])
         self.assertIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build_lines[0])
+        self.assertIn("SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES", build_lines[0])
+        self.assertIn("CLANG_ENABLE_PREFIX_MAPPING=YES", build_lines[0])
+        self.assertIn("CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES", build_lines[0])
+        self.assertIn("COMPILATION_CACHE_LIMIT_SIZE=8000000000", build_lines[0])
         self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", build_lines[0])
 
+    def test_local_run_cache_and_index_store_opt_out(self):
         res_off, inv_off = self.run_test_sh(
             extra_env={"WN_TEST_LOCAL_CACHE": "0", "WN_TEST_INDEX_STORE": "1"},
             build_writes_xctestrun="Whitenoise (Staging)_iphonesimulator27.3-arm64.xctestrun",
@@ -186,6 +211,7 @@ class TestShTests(unittest.TestCase):
         self.assertIn("wn-sim-fasttest-", test_lines[0])
         self.assertIn(".wn-fasttest-", test_lines[0])
 
+    def test_fast_syscalls_preserves_explicit_user_gate_override(self):
         # Explicit user gate override is preserved even when fast_syscalls=1.
         res_ovr, inv_ovr = self.run_test_sh(
             extra_env={"WN_TEST_FAST_SYSCALLS": "1", "TEST_RUNNER_WN_TEST_GATE_CORES": "12"},
@@ -195,6 +221,7 @@ class TestShTests(unittest.TestCase):
         test_ovr = [l for l in inv_ovr if "test-without-building" in l]
         self.assertIn("OS=disable|GATE=12|DYLD=", test_ovr[0])
 
+    def test_ci_leaves_fast_syscalls_off_by_default(self):
         # CI leaves fast syscalls off by default and exits 0 cleanly with empty cleanup_files.
         res_ci, inv_ci = self.run_test_sh(
             extra_env={"CI": "true", "WN_TEST_FAST_SYSCALLS": ""},

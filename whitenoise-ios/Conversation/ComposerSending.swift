@@ -268,18 +268,38 @@ struct ComposerSending {
     func sendGiphyResult(_ result: GiphySearchResult) {
         guard admitSendOrWarn(), let viewModel = viewModel() else { return }
         Task { await viewModel.sendPreparedComposerText(result.media.wireText) }
+        followLatest()
+    }
+
+    func sendSticker(_ sticker: StickerFfi) {
+        guard admitSendOrWarn(), let viewModel = viewModel() else { return }
+        Task { await viewModel.sendSticker(sticker) }
+        followLatest()
     }
 
     func sendSharedLocation(latitude: Double, longitude: Double) {
         guard let viewModel = viewModel(), viewModel.canSendMessages else { return }
         let text = SharedLocationText.value(latitude: latitude, longitude: longitude)
         Task { await viewModel.sendPreparedComposerText(text) }
+        followLatest()
     }
 
     func sendSharedUser(name: String?, npub: String) {
         guard let viewModel = viewModel(), viewModel.canSendMessages,
               let text = SharedUserText.value(name: name, npub: npub) else { return }
         Task { await viewModel.sendPreparedComposerText(text) }
+        followLatest()
+    }
+
+    /// The sheet of a poll that MDK doesn't take stays open, and the chat behind it where it is.
+    func sendPoll(_ submission: PollDraft.Submission, from session: PollComposerSession) async throws {
+        guard let viewModel = viewModel(), session.isCurrent(
+            activeAccountRef: activeAccountRef(), activeSessionID: composer.pollComposerSession?.id
+        ) else { throw PollActionError.unavailable }
+        try await viewModel.createPoll(submission)
+        guard composer.pollComposerSession?.id == session.id else { return }
+        composer.pollComposerSession = nil
+        followLatest()
     }
 }
 

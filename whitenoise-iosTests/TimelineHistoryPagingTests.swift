@@ -59,6 +59,13 @@ struct TimelineHistoryPagingTests {
         #expect(!passing.isConversationTail(currentLastRowID: "end", hasMoreAfter: false, isPaging: false))
     }
 
+    @Test func aPinnedListCanStillHaveSomethingToScroll() {
+        #expect(TimelineTailMeasurement(lastRowID: "end", distanceToBottom: 1).isAtEnd(of: "end"))
+        #expect(!TimelineTailMeasurement(lastRowID: "end", distanceToBottom: 20).isAtEnd(of: "end"))
+        // The new last row has no measured place yet.
+        #expect(!TimelineTailMeasurement(lastRowID: "end", distanceToBottom: 0).isAtEnd(of: "new"))
+    }
+
     @Test func queuedAutomaticScrollMustRecheckReadingIntent() {
         #expect(TimelineBottomScrollCoordinator.shouldExecute(reason: .layoutChange, isUserScrolling: false))
         #expect(!TimelineBottomScrollCoordinator.shouldExecute(

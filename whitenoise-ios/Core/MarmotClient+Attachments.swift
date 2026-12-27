@@ -27,7 +27,7 @@ extension MarmotClient {
     }
 
     /// Pages ascending message history backwards off the MainActor and extracts
-    /// HTTP(S) links newest-first. Returns `nil` only when `shouldContinue`
+    /// web links newest-first. Returns `nil` only when `shouldContinue`
     /// signals a superseded caller.
     @concurrent
     func scanSharedMediaLinks(
@@ -36,11 +36,13 @@ extension MarmotClient {
         messageLimit: Int = SharedMediaLibraryPresentation.linkScanMessageLimit,
         pageLimit: UInt32 = SharedMediaLibraryPresentation.linkScanPageLimit,
         stopAfterFirstLink: Bool = false,
+        startingCursor: SharedMediaLibraryPresentation.LinkScanCursor? = nil,
         shouldContinue: @escaping @Sendable () async throws -> Bool = { true }
     ) async throws -> SharedMediaLibraryPresentation.LinkScanResult? {
         try await SharedMediaLibraryPresentation.scanLinks(
             messageLimit: messageLimit,
-            stopAfterFirstLink: stopAfterFirstLink
+            stopAfterFirstLink: stopAfterFirstLink,
+            startingCursor: startingCursor
         ) { [self] before, beforeMessageId in
             let page = try await timelineMessages(
                 accountRef: accountRef,
@@ -69,7 +71,8 @@ extension MarmotClient {
                         isLinkEligible: SharedMediaLibraryPresentation.isLinkEligibleMessage(
                             kind: $0.kind,
                             tags: $0.tags
-                        )
+                        ),
+                        markdown: $0.deleted ? nil : $0.contentTokens
                     )
                 },
                 hasMoreBefore: page.hasMoreBefore

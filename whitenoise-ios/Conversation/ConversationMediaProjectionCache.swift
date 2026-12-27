@@ -32,6 +32,7 @@ final class ConversationMediaProjectionCache {
     private var projectionsByRowId: [String: [MessageMediaAttachment]] = [:]
     private var projectionKeysByRowId: [String: ProjectionKey] = [:]
     private var customEmojiByRowId: [String: RowCustomEmoji] = [:]
+    private(set) var customEmojiRevision = 0
     private let builders: ConversationProjectionBuilders
 
     init(builders: ConversationProjectionBuilders = .live) {
@@ -205,11 +206,14 @@ final class ConversationMediaProjectionCache {
             ? CustomEmojiResolver.candidates(tags: record.tags, attachments: attachments)
             : [:]
         guard !candidates.isEmpty else {
-            return customEmojiByRowId.removeValue(forKey: rowId) != nil
+            let removed = customEmojiByRowId.removeValue(forKey: rowId) != nil
+            if removed { customEmojiRevision &+= 1 }
+            return removed
         }
         guard customEmojiByRowId[rowId]?.candidates != candidates
                 || customEmojiByRowId[rowId]?.messageIdHex != record.messageIdHex else { return false }
         customEmojiByRowId[rowId] = RowCustomEmoji(messageIdHex: record.messageIdHex, candidates: candidates)
+        customEmojiRevision &+= 1
         return true
     }
 
@@ -217,6 +221,7 @@ final class ConversationMediaProjectionCache {
     func remove(rowId: String) -> Bool {
         let removedProjection = projectionsByRowId.removeValue(forKey: rowId) != nil
         let removedEmoji = customEmojiByRowId.removeValue(forKey: rowId) != nil
+        if removedEmoji { customEmojiRevision &+= 1 }
         projectionKeysByRowId.removeValue(forKey: rowId)
         return removedProjection || removedEmoji
     }

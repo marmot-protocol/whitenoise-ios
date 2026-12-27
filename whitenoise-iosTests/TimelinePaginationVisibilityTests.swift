@@ -81,6 +81,11 @@ struct TimelinePaginationReachTests {
         #expect(!TimelinePaginationReach.isWithinReach(distanceToEdge: viewport * 20, viewportHeight: viewport))
     }
 
+    @Test func withoutReachOnlyTheEdgeItselfCounts() {
+        #expect(TimelinePaginationReach.isWithinReach(distanceToEdge: 0, viewportHeight: 700, viewports: 0))
+        #expect(!TimelinePaginationReach.isWithinReach(distanceToEdge: 1, viewportHeight: 700, viewports: 0))
+    }
+
     @Test func unmeasuredGeometryRequestsNothing() {
         #expect(!TimelinePaginationReach.isWithinReach(distanceToEdge: 0, viewportHeight: 0))
         #expect(!TimelinePaginationReach.isWithinReach(distanceToEdge: .nan, viewportHeight: 700))

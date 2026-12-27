@@ -97,6 +97,7 @@ struct ComposerTextInput: UIViewRepresentable {
     @Binding var isFocused: Bool
     let fontSize: CGFloat
     let focusRequest: Int
+    var customEmojiImages: [CustomEmojiShortcode: UIImage] = [:]
     let onPasteImage: (UIImage) -> Void
     var onPasteFiles: (([ComposerPastedFileItem]) -> Void)? = nil
     var onBeginEditing: () -> Void = {}
@@ -125,6 +126,9 @@ struct ComposerTextInput: UIViewRepresentable {
         textView.backgroundColor = .clear
         textView.font = .systemFont(ofSize: fontSize)
         textView.textColor = .label
+        textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(
+            font: textView.font ?? .systemFont(ofSize: fontSize)
+        )
         textView.tintColor = UIColor(named: "AccentColor")
         textView.textContainerInset = UIEdgeInsets(
             top: BottomInputChromeLayout.fieldVerticalPadding,
@@ -151,19 +155,41 @@ struct ComposerTextInput: UIViewRepresentable {
         uiView.onPasteFiles = onPasteFiles
         uiView.onHardwareKey = onHardwareKey
         context.coordinator.updateDictationAvailability()
-        if uiView.text != text {
-            uiView.text = text
-            uiView.invalidateIntrinsicContentSize()
-            uiView.updateScrollability(
-                maximumHeight: maximumHeight,
-                fittingWidth: uiView.bounds.width,
-                revealSelection: uiView.isFirstResponder
+        let activeFont = UIFont.systemFont(ofSize: fontSize)
+        if uiView.font?.pointSize != activeFont.pointSize {
+            uiView.font = activeFont
+            uiView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: activeFont)
+            uiView.invalidateNaturalContentHeightCache()
+        }
+        let currentAttributed = uiView.attributedText ?? NSAttributedString()
+        let currentPlainText = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+        let isExternalDraftChange = currentPlainText != text
+        if isExternalDraftChange, uiView.markedTextRange != nil {
+            uiView.unmarkText()
+        }
+        if isExternalDraftChange || (uiView.markedTextRange == nil && !CustomEmojiComposerAttributedText.matches(
+            attributedText: currentAttributed,
+            draft: text,
+            images: customEmojiImages,
+            font: activeFont
+        )) {
+            context.coordinator.applyCustomEmoji(
+                for: text,
+                images: customEmojiImages,
+                font: activeFont,
+                in: uiView,
+                maximumHeight: maximumHeight
             )
         }
         if let override = selectionOverride,
            override.id != context.coordinator.lastSelectionOverrideId {
             context.coordinator.lastSelectionOverrideId = override.id
-            let clamped = min(max(0, override.location), (uiView.text as NSString).length)
+            let currentAttributed = uiView.attributedText ?? NSAttributedString()
+            let displayLocation = CustomEmojiComposerAttributedText.displayLocation(
+                fromDraftLocation: override.location,
+                in: currentAttributed
+            )
+            let clamped = min(max(0, displayLocation), currentAttributed.length)
             let range = NSRange(location: clamped, length: 0)
             if uiView.selectedRange != range {
                 uiView.selectedRange = range
@@ -216,6 +242,8 @@ struct ComposerTextInput: UIViewRepresentable {
         private var lastKeyboardLanguage: String?
         private var dictationPressOrigin: CGPoint = .zero
         private var dictationActionInstalled = false
+
+        private var isReconcilingCustomEmoji = false
 
         init(parent: ComposerTextInput) {
             self.parent = parent
@@ -340,22 +368,141 @@ struct ComposerTextInput: UIViewRepresentable {
             }
         }
 
-        func textViewDidChange(_ textView: UITextView) {
-            rememberKeyboardLanguage(of: textView)
-            parent.text = textView.text
-            parent.onSelectionChange(textView.selectedRange)
+        func applyCustomEmoji(
+            for draft: String,
+            images: [CustomEmojiShortcode: UIImage],
+            font: UIFont,
+            in textView: ImagePasteTextView,
+            maximumHeight: CGFloat
+        ) {
+            guard !isReconcilingCustomEmoji else { return }
+            isReconcilingCustomEmoji = true
+            defer { isReconcilingCustomEmoji = false }
+            let currentAttributed = textView.attributedText ?? NSAttributedString()
+            let wasAtEnd = textView.selectedRange.length == 0
+                && textView.selectedRange.location == currentAttributed.length
+            let previousDraftSelection = CustomEmojiComposerAttributedText.draftRange(
+                fromDisplayRange: textView.selectedRange,
+                in: currentAttributed
+            )
+            let previousPlainText = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+
+            if previousPlainText == draft {
+                CustomEmojiComposerAttributedText.applyInlineAttachments(
+                    to: textView.textStorage,
+                    images: images,
+                    font: font
+                )
+            } else {
+                textView.attributedText = CustomEmojiComposerAttributedText.attributedString(
+                    for: draft,
+                    images: images,
+                    font: font
+                )
+            }
+            textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: font)
+
+            let updatedAttributed = textView.attributedText ?? NSAttributedString()
+            if draft.isEmpty {
+                textView.selectedRange = NSRange(location: 0, length: 0)
+            } else if wasAtEnd
+                || (previousPlainText != draft && previousDraftSelection.location == (previousPlainText as NSString).length) {
+                textView.selectedRange = NSRange(location: updatedAttributed.length, length: 0)
+            } else {
+                let draftLength = (draft as NSString).length
+                let start = min(max(0, previousDraftSelection.location), draftLength)
+                let end = min(max(start, previousDraftSelection.location + previousDraftSelection.length), draftLength)
+                let targetDraftRange = NSRange(location: start, length: end - start)
+                textView.selectedRange = CustomEmojiComposerAttributedText.displayRange(
+                    fromDraftRange: targetDraftRange,
+                    in: updatedAttributed
+                )
+            }
             textView.invalidateIntrinsicContentSize()
-            guard let textView = textView as? ImagePasteTextView else { return }
             textView.invalidateNaturalContentHeightCache()
             textView.updateScrollability(
-                maximumHeight: parent.maximumHeight,
+                maximumHeight: maximumHeight,
                 fittingWidth: textView.bounds.width,
-                revealSelection: true
+                revealSelection: textView.isFirstResponder
             )
         }
 
+        func textViewDidChange(_ textView: UITextView) {
+            rememberKeyboardLanguage(of: textView)
+            let currentAttributed = textView.attributedText ?? NSAttributedString()
+            let extractedDraft = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+            parent.text = extractedDraft
+            parent.onSelectionChange(
+                CustomEmojiComposerAttributedText.draftRange(
+                    fromDisplayRange: textView.selectedRange,
+                    in: currentAttributed
+                )
+            )
+            if textView.typingAttributes[.attachment] != nil, let font = textView.font {
+                textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: font)
+            }
+            guard let textView = textView as? ImagePasteTextView else {
+                textView.invalidateIntrinsicContentSize()
+                return
+            }
+            textView.didDeliverTextViewDidChange = true
+            let activeFont = textView.font ?? .systemFont(ofSize: parent.fontSize)
+            if textView.markedTextRange == nil,
+               !CustomEmojiComposerAttributedText.matches(
+                   attributedText: currentAttributed,
+                   draft: extractedDraft,
+                   images: parent.customEmojiImages,
+                   font: activeFont
+               ) {
+                applyCustomEmoji(
+                    for: extractedDraft,
+                    images: parent.customEmojiImages,
+                    font: activeFont,
+                    in: textView,
+                    maximumHeight: parent.maximumHeight
+                )
+            } else {
+                textView.invalidateIntrinsicContentSize()
+                textView.invalidateNaturalContentHeightCache()
+                textView.updateScrollability(
+                    maximumHeight: parent.maximumHeight,
+                    fittingWidth: textView.bounds.width,
+                    revealSelection: true
+                )
+            }
+        }
+
         func textViewDidChangeSelection(_ textView: UITextView) {
-            parent.onSelectionChange(textView.selectedRange)
+            let currentAttributed = textView.attributedText ?? NSAttributedString()
+            parent.onSelectionChange(
+                CustomEmojiComposerAttributedText.draftRange(
+                    fromDisplayRange: textView.selectedRange,
+                    in: currentAttributed
+                )
+            )
+            if textView.typingAttributes[.attachment] != nil, let font = textView.font {
+                textView.typingAttributes = CustomEmojiComposerAttributedText.baseAttributes(font: font)
+            }
+            if !isReconcilingCustomEmoji,
+               let imagePasteTextView = textView as? ImagePasteTextView,
+               imagePasteTextView.markedTextRange == nil {
+                let activeFont = imagePasteTextView.font ?? .systemFont(ofSize: parent.fontSize)
+                let currentPlainText = CustomEmojiComposerAttributedText.plainText(from: currentAttributed)
+                if !CustomEmojiComposerAttributedText.matches(
+                    attributedText: currentAttributed,
+                    draft: currentPlainText,
+                    images: parent.customEmojiImages,
+                    font: activeFont
+                ) {
+                    applyCustomEmoji(
+                        for: currentPlainText,
+                        images: parent.customEmojiImages,
+                        font: activeFont,
+                        in: imagePasteTextView,
+                        maximumHeight: parent.maximumHeight
+                    )
+                }
+            }
             (textView as? ImagePasteTextView)?.revealSelectionAfterLayout()
         }
 
@@ -390,6 +537,7 @@ final class ImagePasteTextView: UITextView {
     var onHardwareKey: ((ComposerHardwareKey) -> Bool)?
     var maximumComposerHeight: CGFloat = 112
     private var needsSelectionReveal = false
+    fileprivate var didDeliverTextViewDidChange = false
     private var interceptedHardwareKeyCodes: Set<UIKeyboardHIDUsage> = []
     private var textVersion: UInt64 = 0
     private var cachedHeight: (key: HeightCacheKey, height: CGFloat)?
@@ -598,6 +746,52 @@ final class ImagePasteTextView: UITextView {
             return true
         }
         return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func copy(_ sender: Any?) {
+        performCopy(to: UIPasteboard.general) {
+            super.copy(sender)
+        }
+    }
+
+    func performCopy(to pasteboard: UIPasteboard, fallback: () -> Void) {
+        if let selected = selectedCustomEmojiPlainText() {
+            pasteboard.string = selected
+            return
+        }
+        fallback()
+    }
+
+    override func cut(_ sender: Any?) {
+        performCut(to: UIPasteboard.general) {
+            super.cut(sender)
+        }
+    }
+
+    func performCut(to pasteboard: UIPasteboard, fallback: () -> Void) {
+        if let selected = selectedCustomEmojiPlainText() {
+            pasteboard.string = selected
+            if let selectedTextRange {
+                let textBefore = attributedText.string
+                didDeliverTextViewDidChange = false
+                replace(selectedTextRange, withText: "")
+                if !didDeliverTextViewDidChange, attributedText.string != textBefore {
+                    delegate?.textViewDidChange?(self)
+                }
+            }
+            return
+        }
+        fallback()
+    }
+
+    func selectedCustomEmojiPlainText() -> String? {
+        guard selectedRange.length > 0,
+              let attributedText,
+              CustomEmojiComposerAttributedText.containsCustomEmojiAttachment(in: attributedText, range: selectedRange)
+        else { return nil }
+        return CustomEmojiComposerAttributedText.plainText(
+            from: attributedText.attributedSubstring(from: selectedRange)
+        )
     }
 
     override func paste(_ sender: Any?) {

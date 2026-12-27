@@ -2,6 +2,73 @@ import Foundation
 import Observation
 import MarmotKit
 
+/// Shared local-only search metadata for retained attachments across in-chat
+/// search, the account-wide Media & Files browser, and Chats search. Never
+/// triggers network fetches or attachment downloads.
+nonisolated enum AttachmentSearchMetadata {
+    static func categoryLabels(for kind: MediaAttachmentKind) -> [String] {
+        let candidates: [String]
+        switch kind {
+        case .image:
+            candidates = [
+                L10n.string("Photo"),
+                L10n.string("Photos"),
+                L10n.string("Image"),
+                L10n.string("Media"),
+                "Photo",
+                "Image",
+                "Media",
+            ]
+        case .video:
+            candidates = [
+                L10n.string("Video"),
+                L10n.string("Media"),
+                "Video",
+                "Media",
+            ]
+        case .audio:
+            candidates = [
+                L10n.string("Voice message"),
+                L10n.string("Voice"),
+                L10n.string("Audio"),
+                "Voice message",
+                "Voice",
+                "Audio",
+            ]
+        case .document, .unsupported:
+            candidates = [
+                L10n.string("Files"),
+                L10n.string("Documents"),
+                "File",
+                "Document",
+            ]
+        }
+        var seen = Set<String>()
+        return candidates.filter { !$0.isEmpty && seen.insert($0.localizedLowercase).inserted }
+    }
+
+    static func searchableLabels(for attachment: MessageMediaAttachment) -> [String] {
+        var labels: [String] = []
+        let fileName = attachment.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fileName.isEmpty {
+            labels.append(fileName)
+        }
+        let mediaType = attachment.mediaType.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mediaType.isEmpty {
+            labels.append(mediaType)
+        }
+        labels.append(contentsOf: categoryLabels(for: attachment.kind))
+        return labels
+    }
+
+    static func matches(query: String, attachment: MessageMediaAttachment) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        guard attachment.rejectionKind == nil else { return false }
+        return searchableLabels(for: attachment).contains { $0.localizedStandardContains(trimmed) }
+    }
+}
+
 /// One searchable timeline row: the row's timeline id, its message id, and the
 /// budget-bounded plain-text haystack derived from the message body.
 nonisolated struct ConversationSearchEntry: Equatable {

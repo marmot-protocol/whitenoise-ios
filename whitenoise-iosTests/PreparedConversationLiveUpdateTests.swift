@@ -175,8 +175,10 @@ struct PreparedConversationLiveUpdateTests {
         install([old, second, accepted])
         model.reportConversationViewport(atTail: true, visibleRowID: "msg:two")
         #expect(model.viewportIntent == .history("second"))
+        #expect(model.canLoadNewerPage)
         await model.returnConversationToLatest()
         #expect(model.viewportIntent == .followingLatest)
+        #expect(!model.canLoadNewerPage)
         model.reportConversationViewport(atTail: false, visibleRowID: "msg:old")
         #expect(model.viewportIntent == .history("old"))
         snapshot.hasMoreAfter = false

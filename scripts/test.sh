@@ -60,20 +60,30 @@ if [ -n "${CI:-}" ] || [ "${WN_TEST_INDEX_STORE:-0}" != "1" ]; then
 fi
 
 # Content-addressed compiler caching. Cache keys hash compiler inputs, not file
-# mtimes, so a fresh clone or worktree still replays cached objects; prefix
-# mapping keeps keys independent of the checkout path.
+# mtimes, so a fresh clone or worktree still replays cached objects; SDK and
+# project prefix mapping keep keys independent of both the checkout path and
+# DerivedData location. Keep CI's cache limit at 2 GB (uploaded to GitHub
+# Actions cache) and default local runs to 8 GB so full Debug + test builds do
+# not evict their own objects before the next worktree reads them.
 if [ -n "${WN_TEST_COMPILATION_CACHE:-}" ]; then
   mkdir -p "$WN_TEST_COMPILATION_CACHE"
+  default_cas_limit=8000000000
+  if [ -n "${CI:-}" ]; then
+    default_cas_limit=2000000000
+  fi
   build_settings+=(
     COMPILATION_CACHE_ENABLE_CACHING=YES
     COMPILATION_CACHE_CAS_PATH="$WN_TEST_COMPILATION_CACHE"
     COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES
-    COMPILATION_CACHE_LIMIT_SIZE="${WN_TEST_COMPILATION_CACHE_LIMIT:-2000000000}"
+    COMPILATION_CACHE_LIMIT_SIZE="${WN_TEST_COMPILATION_CACHE_LIMIT:-$default_cas_limit}"
     SWIFT_ENABLE_COMPILE_CACHE=YES
     CLANG_ENABLE_COMPILE_CACHE=YES
     SWIFT_ENABLE_EXPLICIT_MODULES=YES
     CLANG_ENABLE_EXPLICIT_MODULES=YES
     SWIFT_ENABLE_PREFIX_MAPPING=YES
+    SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES
+    CLANG_ENABLE_PREFIX_MAPPING=YES
+    CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES
   )
 fi
 
