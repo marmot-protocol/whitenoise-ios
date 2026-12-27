@@ -86,46 +86,44 @@ struct LocalizationCatalogTests {
     }
 
     @Test func permissionDescriptionsMatchBuiltAppAndCoverEveryLanguage() throws {
-        let catalog = try readCatalog("whitenoise-ios/InfoPlist.xcstrings")
-        let strings = try #require(catalog["strings"] as? [String: Any])
         let info = try #require(Bundle.main.infoDictionary)
         let usageKeys = info.keys.filter { $0.hasPrefix("NS") && $0.hasSuffix("UsageDescription") }
         #expect(usageKeys.contains("NSPhotoLibraryAddUsageDescription"))
         #expect(usageKeys.contains("NSLocationWhenInUseUsageDescription"))
+
+        let englishStrings = try compiledInfoPlistStrings(for: "en")
+        let localizedStringsByLocale = try Dictionary(
+            uniqueKeysWithValues: expectedLocales.map { locale in
+                (locale, try compiledInfoPlistStrings(for: locale))
+            }
+        )
+
         for key in usageKeys {
             let purpose = try #require(info[key] as? String)
-            #expect(try localizedValue(key, locale: "en", in: strings) == purpose)
+            #expect(englishStrings[key] == purpose)
             for locale in expectedLocales {
-                #expect(!(try localizedValue(key, locale: locale, in: strings)).isEmpty)
-                #expect(try localizedState(key, locale: locale, in: strings) == "translated")
+                let localized = try #require(
+                    localizedStringsByLocale[locale]?[key],
+                    "Missing \(locale) InfoPlist.strings entry for \(key)"
+                )
+                #expect(!localized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                #expect(localized != purpose)
             }
         }
     }
 
-    private func readCatalog(_ relativePath: String) throws -> [String: Any] {
-        let testFile = URL(fileURLWithPath: #filePath)
-        let repoRoot = testFile
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let url = repoRoot.appendingPathComponent(relativePath)
-        let data = try Data(contentsOf: url)
-        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    }
-
-    private func localizedValue(_ key: String, locale: String, in strings: [String: Any]) throws -> String {
-        try stringUnit(key, locale: locale, in: strings, field: "value")
-    }
-
-    private func localizedState(_ key: String, locale: String, in strings: [String: Any]) throws -> String {
-        try stringUnit(key, locale: locale, in: strings, field: "state")
-    }
-
-    private func stringUnit(_ key: String, locale: String, in strings: [String: Any], field: String) throws -> String {
-        let entry = try #require(strings[key] as? [String: Any], "Missing localization key: \(key)")
-        let localizations = try #require(entry["localizations"] as? [String: Any], "Missing localizations for \(key)")
-        let localeEntry = try #require(localizations[locale] as? [String: Any], "Missing \(locale) localization for \(key)")
-        let stringUnit = try #require(localeEntry["stringUnit"] as? [String: Any], "Missing string unit for \(key) in \(locale)")
-        return try #require(stringUnit[field] as? String, "Missing \(field) for \(key) in \(locale)")
+    private func compiledInfoPlistStrings(for locale: String) throws -> [String: String] {
+        let lprojURL = try #require(
+            Bundle.main.url(forResource: locale, withExtension: "lproj"),
+            "Missing \(locale).lproj in app bundle"
+        )
+        let stringsURL = lprojURL.appendingPathComponent("InfoPlist.strings")
+        let data = try Data(contentsOf: stringsURL)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        return try #require(
+            plist as? [String: String],
+            "Invalid InfoPlist.strings for \(locale)"
+        )
     }
 }
 
