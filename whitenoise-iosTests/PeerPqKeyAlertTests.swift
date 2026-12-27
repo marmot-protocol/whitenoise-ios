@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Peer PQ Key Alerts & ReInit")
 struct PeerPqKeyAlertTests {
-    @Test func filtersAlertsByPeerAndGroupIncludingKeyPackageAlertsForMembers() {
+    @Test func filtersAlertsByPeerAndKeepsKeyPackageAlertsOutOfConversations() {
         let alice = hex("aa")
         let bob = hex("bb")
         let groupA = hex("11")
@@ -19,6 +19,15 @@ struct PeerPqKeyAlertTests {
             leafIndex: nil,
             source: .keyPackage,
             firstSeenAt: 1_700_000_000
+        )
+        let malformedKpAlertWithGroup = PeerPqKeyAlertFfi(
+            accountIdHex: alice,
+            observedPqKeyHashHex: nil,
+            pinnedPqKeyHashHex: hex("44"),
+            groupIdHex: groupA,
+            leafIndex: nil,
+            source: .keyPackage,
+            firstSeenAt: 1_700_000_005
         )
         let welcomeAlert = PeerPqKeyAlertFfi(
             accountIdHex: bob,
@@ -38,18 +47,43 @@ struct PeerPqKeyAlertTests {
             source: .commit,
             firstSeenAt: 1_700_000_020
         )
-        let all = [kpAlert, welcomeAlert, commitAlert]
+        let malformedCommitWithBlankGroup = PeerPqKeyAlertFfi(
+            accountIdHex: bob,
+            observedPqKeyHashHex: hex("77"),
+            pinnedPqKeyHashHex: hex("55"),
+            groupIdHex: "   ",
+            leafIndex: 3,
+            source: .commit,
+            firstSeenAt: 1_700_000_030
+        )
+        let all = [kpAlert, malformedKpAlertWithGroup, welcomeAlert, commitAlert, malformedCommitWithBlankGroup]
 
-        #expect(PeerPqKeyAlertPresentation.alerts(in: all, forPeerAccountIdHex: alice.uppercased()).count == 2)
-        #expect(PeerPqKeyAlertPresentation.alerts(in: all, forPeerAccountIdHex: bob).count == 1)
+        // Contact profiles still show every alert for that peer, including invite-only .keyPackage alerts.
+        let aliceProfileAlerts = PeerPqKeyAlertPresentation.alerts(in: all, forPeerAccountIdHex: alice.uppercased())
+        #expect(aliceProfileAlerts == [kpAlert, malformedKpAlertWithGroup, commitAlert])
+        let bobProfileAlerts = PeerPqKeyAlertPresentation.alerts(in: all, forPeerAccountIdHex: bob)
+        #expect(bobProfileAlerts == [welcomeAlert, malformedCommitWithBlankGroup])
+        #expect(PeerPqKeyAlertPresentation.alerts(in: all, forPeerAccountIdHex: "  ").isEmpty)
 
-        // Group A sees Bob's Welcome alert plus Alice's KeyPackage alert when Alice is a member.
+        // Group A sees only Bob's Welcome alert — never Alice's .keyPackage alerts or Group B's Commit alert.
         let groupAAlerts = PeerPqKeyAlertPresentation.alerts(
             in: all,
-            forGroupIdHex: groupA,
-            memberAccountIds: [alice]
+            forGroupIdHex: " \(groupA.uppercased()) "
         )
-        #expect(groupAAlerts.count == 2)
+        #expect(groupAAlerts == [welcomeAlert])
+
+        // Group B sees only Alice's Commit alert for Group B.
+        let groupBAlerts = PeerPqKeyAlertPresentation.alerts(
+            in: all,
+            forGroupIdHex: groupB
+        )
+        #expect(groupBAlerts == [commitAlert])
+
+        // An unrelated direct chat or group sees no alerts at all, even when a contact has a .keyPackage alert.
+        #expect(PeerPqKeyAlertPresentation.alerts(in: all, forGroupIdHex: hex("99")).isEmpty)
+        // Blank/whitespace group IDs never match malformed blank-group alerts.
+        #expect(PeerPqKeyAlertPresentation.alerts(in: all, forGroupIdHex: "").isEmpty)
+        #expect(PeerPqKeyAlertPresentation.alerts(in: all, forGroupIdHex: "   ").isEmpty)
 
         #expect(PeerPqKeyAlertPresentation.message(for: welcomeAlert, peerName: "Bob")
             .localizedCaseInsensitiveContains("invitation"))
@@ -57,6 +91,52 @@ struct PeerPqKeyAlertTests {
             != PeerPqKeyAlertPresentation.confirmActionTitle(for: kpAlert))
         #expect(PeerPqKeyAlertPresentation.shortKeyFingerprint(kpAlert.observedPqKeyHashHex) != nil)
         #expect(PeerPqKeyAlertPresentation.shortKeyFingerprint(nil) == nil)
+    }
+
+    @Test func securityAlertStringsTranslateInNonEnglishLocales() {
+        let nonEnglishLocales = ["de", "es", "fi", "fr", "it", "pt", "ru", "tr", "zh-Hans", "zh-Hant"]
+        let plainKeys = [
+            "Confirm New Key",
+            "Confirm Without Key",
+            "This invitation is paused until you confirm.",
+            "Inviting this contact is paused until you confirm.",
+            "Couldn’t update key alert",
+            "Security Alert",
+            "Security key needs confirmation",
+            "Confirm this contact’s security key change before accepting this invitation.",
+        ]
+        let formattedKeys = [
+            "%@’s security key changed",
+            "Only confirm if you verified with %@ that their security key changed.",
+            "Observed key: %@",
+        ]
+
+        for localeID in nonEnglishLocales {
+            let locale = Locale(identifier: localeID)
+            for key in plainKeys {
+                let localized = L10n.formatted(
+                    String.LocalizationValue(key),
+                    arguments: [],
+                    locale: locale
+                )
+                #expect(!localized.isEmpty, "Expected non-empty \(localeID) translation for \(key)")
+                #expect(localized != key, "Expected \(localeID) translation to differ from English for \(key)")
+            }
+            for key in formattedKeys {
+                let english = L10n.formatted(
+                    String.LocalizationValue(key),
+                    arguments: ["Alice"],
+                    locale: Locale(identifier: "en")
+                )
+                let localized = L10n.formatted(
+                    String.LocalizationValue(key),
+                    arguments: ["Alice"],
+                    locale: locale
+                )
+                #expect(localized.contains("Alice"), "Expected placeholder in \(localeID) translation for \(key)")
+                #expect(localized != english, "Expected \(localeID) translation to differ from English for \(key)")
+            }
+        }
     }
 
     @Test func groupReinitializedSystemEventRendersUpgradeNotice() {
