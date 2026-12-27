@@ -191,6 +191,56 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    // Runs the runtime end of a completed erase on this test's root only:
+    // `eraseAppData()` also clears the shared temporary directory, which holds
+    // the roots of tests running alongside.
+    @Test func completedEraseKeepsWelcomeWithoutRuntimeUntilTheUserContinues() async throws {
+        let rebuildCount = Mutex(0)
+        let factory: RuntimeLifecycle.RuntimeClientFactory = { rootPath, relayUrls, cursorPersistence, telemetryConfig in
+            rebuildCount.withLock { $0 += 1 }
+            return try await RuntimeLifecycle.defaultRuntimeClientFactory(
+                rootPath: rootPath,
+                relayUrls: relayUrls,
+                cursorPersistence: cursorPersistence,
+                telemetryConfig: telemetryConfig
+            )
+        }
+        let initialClient = try ownedTestClient()
+        let rootPath = initialClient.rootPath
+        let appState = try ownedAppState(
+            client: initialClient,
+            notifications: deniedNotifications(),
+            accountDefaults: accountDefaults,
+            runtimeClientFactory: factory,
+            runtimeLaunchGate: .reading(rootPath: rootPath)
+        )
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        _ = try await appState.createIdentity()
+        #expect(appState.phase == .ready)
+
+        await appState.runtimeLifecycle.prepareForAppErasure()
+        try await appState.runtimeLifecycle.closeForAppErasure()
+        try AppDataErasure.eraseClosedRuntime(at: URL(fileURLWithPath: rootPath, isDirectory: true))
+        appState.setPhase(.onboarding)
+        appState.runtimeLifecycle.deferRuntimeUntilWelcomeExitAfterErasure()
+        await appState.runtimeLifecycle.finishAppErasureRuntimeTransition()
+
+        // A runtime started on the erased root would write it again, so the
+        // next launch would open before Welcome.
+        #expect(appState.phase == .onboarding)
+        #expect(appState.client == nil)
+        #expect(!appState.phaseOwnsLiveRuntime)
+        #expect(rebuildCount.withLock { $0 } == 0)
+        #expect(!RuntimeLaunchGate.holdsData(contentsOf: URL(fileURLWithPath: rootPath, isDirectory: true)))
+
+        #expect(await appState.openRuntimeForWelcomeExit())
+        #expect(rebuildCount.withLock { $0 } == 1)
+        #expect(appState.runtimeEventsGeneration != nil)
+
+        await stopReadyRuntime(appState)
+    }
+
     @Test(.sharedAvatarCacheAccess) func eraseAppDataWhenBackgroundedKeepsSQLCipherClosedAndRecoversOnForeground() async throws {
         let rebuildCount = Mutex(0)
         let factory: RuntimeLifecycle.RuntimeClientFactory = { rootPath, relayUrls, cursorPersistence, telemetryConfig in
@@ -5409,7 +5459,8 @@ struct AppStateBootstrapTests {
         mediaCachesDirectory: URL? = nil,
         readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
-        nativePushRestoreOperations: NativePushRestoreOperations = .live
+        nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        runtimeLaunchGate: RuntimeLaunchGate = .opensAtLaunch
     ) throws -> AppState {
         try TestRuntimeScope.own(AppState.test(
             client: client,
@@ -5430,7 +5481,8 @@ struct AppStateBootstrapTests {
             mediaCachesDirectory: mediaCachesDirectory,
             readMediaRemovals: readMediaRemovals,
             accountRefreshReads: accountRefreshReads,
-            nativePushRestoreOperations: nativePushRestoreOperations
+            nativePushRestoreOperations: nativePushRestoreOperations,
+            runtimeLaunchGate: runtimeLaunchGate
         ))
     }
 

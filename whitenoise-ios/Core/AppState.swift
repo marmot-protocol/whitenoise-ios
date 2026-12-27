@@ -175,9 +175,21 @@ final class AppState {
     /// a live runtime exactly like `.ready` does — the suspend/resume machinery
     /// must treat them the same. Maintenance that needs an active account
     /// (notification subscription, push registration) stays gated on `.ready`.
+    /// The exception is a launch with an empty root: its Welcome owns no runtime
+    /// until the user leaves it (`RuntimeLifecycle.runtimeDeferredUntilWelcomeExit`).
     /// Read by `RuntimeLifecycle` through its back-reference.
     var phaseOwnsLiveRuntime: Bool {
-        phase == .ready || phase == .onboarding
+        (phase == .ready || phase == .onboarding) && !runtimeLifecycle.runtimeDeferredUntilWelcomeExit
+    }
+
+    /// Opens the runtime when the user leaves Welcome for Sign In or Sign Up.
+    /// Returns whether it is ready for them. When it is not, either the phase
+    /// has moved to the startup failure screen, or leaving the app cut the
+    /// open off: the runtime then opens on return and the next tap continues.
+    @MainActor
+    func openRuntimeForWelcomeExit() async -> Bool {
+        await runtimeLifecycle.openRuntimeForWelcomeExit()
+        return phaseOwnsLiveRuntime && isCurrentClientStarted
     }
 
     /// Mutator used by `RuntimeLifecycle` (which owns bootstrap/resume) to drive
@@ -634,7 +646,8 @@ final class AppState {
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
         retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
-        nativePushRestoreOperations: NativePushRestoreOperations = .live
+        nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        runtimeLaunchGate: RuntimeLaunchGate = .production
     ) {
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
@@ -654,7 +667,8 @@ final class AppState {
             retrySleeper: runtimeRetrySleeper,
             constructionRetryPolicy: runtimeConstructionRetryPolicy,
             mutationDrainSleeper: mutationDrainSleeper,
-            hostPerformanceRecorder: hostPerformanceRecorder
+            hostPerformanceRecorder: hostPerformanceRecorder,
+            runtimeLaunchGate: runtimeLaunchGate
         )
         self.accountStore = AccountStore(defaults: accountDefaults)
         self.notifications = notifications
@@ -1498,6 +1512,7 @@ final class AppState {
             erasureState.complete()
             appDataErasureGeneration += 1
             phase = .onboarding
+            runtimeLifecycle.deferRuntimeUntilWelcomeExitAfterErasure()
             await finishErasureRuntimeTransition()
         } catch {
             await finishErasureRuntimeTransition()

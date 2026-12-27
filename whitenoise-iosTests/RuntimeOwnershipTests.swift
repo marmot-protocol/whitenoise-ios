@@ -146,6 +146,162 @@ struct RuntimeOwnershipTests {
         }
     }
 
+    /// A launch whose root holds no data, so the network choice is still open.
+    private func emptyRootLaunch(_ factory: ScriptedRuntimeFactory) -> AppState {
+        AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { rootPath, relayUrls, cursorPersistence, telemetryConfig in
+                try await factory.make(
+                    rootPath: rootPath,
+                    relayUrls: relayUrls,
+                    cursorPersistence: cursorPersistence,
+                    telemetryConfig: telemetryConfig
+                )
+            },
+            runtimeLaunchGate: RuntimeLaunchGate { false }
+        )
+    }
+
+    @Test func emptyRootLaunchShowsWelcomeWithoutOpeningRuntime() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+        // Looking up the proxy address in another app must not open one either.
+        await appState.startRuntimeSuspension().value
+        await appState.startForegroundActivation().value
+
+        #expect(appState.phase == .onboarding)
+        #expect(appState.client == nil)
+        #expect(!appState.phaseOwnsLiveRuntime)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 0)
+    }
+
+    @Test func leavingWelcomeOpensTheDeferredRuntimeOnce() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        let deferred = await factory.snapshot()
+        #expect(deferred.attempts == 0)
+        #expect(!appState.phaseOwnsLiveRuntime)
+        let generationOnWelcome = appState.runtimeGeneration
+
+        // A second tap joins the open already under way.
+        async let first = appState.openRuntimeForWelcomeExit()
+        async let second = appState.openRuntimeForWelcomeExit()
+        let (firstReady, secondReady) = await (first, second)
+
+        #expect(firstReady)
+        #expect(secondReady)
+        #expect(appState.phase == .onboarding)
+        #expect(appState.phaseOwnsLiveRuntime)
+        #expect(appState.isCurrentClientStarted)
+        // RootView keys MDK's event subscription on the generation.
+        #expect(appState.runtimeGeneration > generationOnWelcome)
+        #expect(appState.runtimeEventsGeneration != nil)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 1)
+        #expect(snapshot.maximumInFlight == 1)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    @Test func welcomeExitCutOffByLeavingTheAppOpensOnReturn() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        appState.runtimeLifecycle.afterForegroundRuntimeCreatedForTesting = { @MainActor in
+            appState.runtimeLifecycle.afterForegroundRuntimeCreatedForTesting = nil
+            _ = appState.startRuntimeSuspension()
+        }
+
+        #expect(!(await appState.openRuntimeForWelcomeExit()))
+        await appState.startRuntimeSuspension().value
+        #expect(appState.phase == .onboarding)
+        #expect(appState.client == nil)
+
+        await appState.startForegroundActivation().value
+        #expect(appState.isCurrentClientStarted)
+        #expect(await appState.openRuntimeForWelcomeExit())
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 2)
+        #expect(snapshot.maximumInFlight == 1)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    @Test func failedWelcomeExitRetriesBackToDeferredWelcome() async throws {
+        let factory = ScriptedRuntimeFactory(failures: [.NetworkPolicyUnavailable(details: "unreadable")])
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+
+        #expect(!(await appState.openRuntimeForWelcomeExit()))
+        guard case .failed = appState.phase else {
+            Issue.record("Expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.client == nil)
+
+        // Retry on the failure screen: the root still holds no data.
+        await appState.bootstrap()
+        #expect(appState.phase == .onboarding)
+        #expect(!appState.phaseOwnsLiveRuntime)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 1)
+    }
+
+    @Test func pendingErasureRecoveryOpensItsRuntimeAtLaunch() async throws {
+        let erasureSuite = "RuntimeOwnershipErasure.\(UUID().uuidString)"
+        let erasureDefaults = try #require(UserDefaults(suiteName: erasureSuite))
+        defer { erasureDefaults.removePersistentDomain(forName: erasureSuite) }
+        AppDataErasureState(defaults: erasureDefaults).begin()
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            erasureDefaults: erasureDefaults,
+            runtimeClientFactory: { rootPath, relayUrls, cursorPersistence, telemetryConfig in
+                try await factory.make(
+                    rootPath: rootPath,
+                    relayUrls: relayUrls,
+                    cursorPersistence: cursorPersistence,
+                    telemetryConfig: telemetryConfig
+                )
+            },
+            runtimeLaunchGate: RuntimeLaunchGate { false }
+        )
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        // Recovery removes the remaining profiles through MDK.
+        #expect(appState.phaseOwnsLiveRuntime)
+        #expect(appState.client != nil)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 1)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    @Test func coldLaunchNotificationActionOpensNoRuntimeOnEmptyRoot() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+
+        await #expect(throws: NotificationActionError.runtimeUnavailable) {
+            _ = try await appState.runtimeLifecycle.startRuntimeForNotificationAction()
+        }
+
+        #expect(appState.phase == .bootstrapping)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 0)
+    }
+
     @Test func inactiveLaunchBootstrapsWithoutTreatingInactiveAsCancellation() async throws {
         let factory = ScriptedRuntimeFactory(busyFailures: 0)
         let appState = AppState.test(

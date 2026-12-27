@@ -32,6 +32,9 @@ struct WelcomeView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var sheetRoute: SheetRoute?
+    /// The route whose runtime is opening; Welcome holds none until the user
+    /// continues from a first launch.
+    @State private var openingRoute: SheetRoute?
     @State private var showSignIn = false
     @State private var showSignUp = false
     @State private var selectedSheetDetent = PresentationDetent.large
@@ -182,9 +185,11 @@ struct WelcomeView: View {
                     .accessibilityIdentifier("welcome.terms")
             }
             actionLayout {
-                WNButton(title: "Sign In", emphasis: .secondary) { open(.signIn) }
+                WNButton(title: "Sign In", emphasis: .secondary, isLoading: openingRoute == .signIn) { open(.signIn) }
+                    .disabled(openingRoute == .signUp)
                     .accessibilityIdentifier("welcome.sign-in")
-                WNButton(title: "Sign Up") { open(.signUp) }
+                WNButton(title: "Sign Up", isLoading: openingRoute == .signUp) { open(.signUp) }
+                    .disabled(openingRoute == .signIn)
                     .accessibilityIdentifier("welcome.sign-up")
             }
         }
@@ -192,6 +197,21 @@ struct WelcomeView: View {
     }
 
     private func open(_ route: SheetRoute) {
+        guard openingRoute == nil else { return }
+        openingRoute = route
+        Task {
+            let isReady = await appState.openRuntimeForWelcomeExit()
+            openingRoute = nil
+            // Otherwise the failure screen replaced Welcome, or leaving the
+            // app cut the open off and another tap continues.
+            guard isReady else { return }
+            present(route)
+        }
+    }
+
+    private func present(_ route: SheetRoute) {
+        // Recorded once the tap goes through, so the agreement stays in view
+        // while the runtime opens.
         if showsTermsAgreement {
             hasAcceptedTerms = true
         }

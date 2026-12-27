@@ -103,6 +103,10 @@ from bootstrap must clear foreground/suspension gates and increment runtime
 generation just like foreground resume.
 If bootstrap fails after creating or starting a runtime, release that partial
 runtime before showing the failure screen so Retry rebuilds a fresh runtime.
+A launch whose Marmot root holds no data (`RuntimeLaunchGate`), and a
+completed Erase App Data, show Welcome without a runtime: opening one fixes
+MDK's network policy for the whole process. Nothing may construct a runtime
+or call MDK before `openRuntimeForWelcomeExit()`.
 
 Background task identifiers used during runtime suspension must be owned and
 ended on the MainActor; UIKit expiration and completion paths should share an

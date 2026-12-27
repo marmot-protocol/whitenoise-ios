@@ -3,13 +3,26 @@ import ObjectiveC
 import UserNotifications
 @testable import whitenoise_ios
 
+extension RuntimeLaunchGate {
+    /// Opens at launch whatever the App Group root holds, so tests build their
+    /// runtime through `runtimeClientFactory` as before.
+    nonisolated static let opensAtLaunch = RuntimeLaunchGate { true }
+
+    /// Reads a test's own root, as `production` reads the App Group root.
+    nonisolated static func reading(rootPath: String) -> RuntimeLaunchGate {
+        RuntimeLaunchGate { holdsData(contentsOf: URL(fileURLWithPath: rootPath, isDirectory: true)) }
+    }
+}
+
 extension AppState {
     /// Test instance with isolated host state. Unless a test passes its own:
     /// - account and preference defaults share one uniquely named suite, and
     ///   erasure recovery gets a second one;
     /// - conversation and sign-up drafts live in temporary directories;
     /// - notifications go through `AppNotifications.test()` instead of `.shared`;
-    /// - attachment policy uses one fresh bridge across runtime rebuilds.
+    /// - attachment policy uses one fresh bridge across runtime rebuilds;
+    /// - launch always opens a runtime (`RuntimeLaunchGate.opensAtLaunch`)
+    ///   rather than reading the App Group root to decide.
     /// The suites and directories are removed when the state is released.
     ///
     /// Not isolated:
@@ -50,7 +63,8 @@ extension AppState {
         mediaCachesDirectory: URL? = nil,
         readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
-        nativePushRestoreOperations: NativePushRestoreOperations = .live
+        nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        runtimeLaunchGate: RuntimeLaunchGate = .opensAtLaunch
     ) -> AppState {
         let resources = AppStateTestResources()
         let isolatedDefaults = accountDefaults ?? resources.makeDefaults("AppStateTest")
@@ -82,7 +96,8 @@ extension AppState {
             retentionSweeper: MessageRetentionSweeper(
                 sleep: retentionSweepSleep, cachesDirectory: mediaCachesDirectory, readMediaRemovals: readMediaRemovals),
             accountRefreshReads: accountRefreshReads,
-            nativePushRestoreOperations: nativePushRestoreOperations
+            nativePushRestoreOperations: nativePushRestoreOperations,
+            runtimeLaunchGate: runtimeLaunchGate
         )
         objc_setAssociatedObject(state, &AppStateTestResources.key, resources, .OBJC_ASSOCIATION_RETAIN)
         return state
