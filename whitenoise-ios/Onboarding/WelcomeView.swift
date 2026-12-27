@@ -200,11 +200,11 @@ struct WelcomeView: View {
         guard openingRoute == nil else { return }
         openingRoute = route
         Task {
-            let isReady = await appState.openRuntimeForWelcomeExit()
+            let outcome = await appState.openRuntimeForWelcomeExit()
             openingRoute = nil
-            // Otherwise the failure screen replaced Welcome, or leaving the
-            // app cut the open off and another tap continues.
-            guard isReady else { return }
+            // Otherwise the failure screen replaced Welcome, leaving the app
+            // cut the open off, or the proxy setting keeps setup from starting.
+            guard outcome == .ready else { return }
             present(route)
         }
     }

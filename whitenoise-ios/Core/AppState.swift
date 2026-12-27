@@ -182,15 +182,8 @@ final class AppState {
         (phase == .ready || phase == .onboarding) && !runtimeLifecycle.runtimeDeferredUntilWelcomeExit
     }
 
-    /// Opens the runtime when the user leaves Welcome for Sign In or Sign Up.
-    /// Returns whether it is ready for them. When it is not, either the phase
-    /// has moved to the startup failure screen, or leaving the app cut the
-    /// open off: the runtime then opens on return and the next tap continues.
-    @MainActor
-    func openRuntimeForWelcomeExit() async -> Bool {
-        await runtimeLifecycle.openRuntimeForWelcomeExit()
-        return phaseOwnsLiveRuntime && isCurrentClientStarted
-    }
+    /// The device-wide proxy setting (`AppState+NetworkPolicy.swift`).
+    let networkSettings: NetworkSettingsStore
 
     /// Mutator used by `RuntimeLifecycle` (which owns bootstrap/resume) to drive
     /// the router; `phase` stays `private(set)` so feature code can't write it.
@@ -647,8 +640,10 @@ final class AppState {
         retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live,
-        runtimeLaunchGate: RuntimeLaunchGate = .production
+        runtimeLaunchGate: RuntimeLaunchGate = .production,
+        networkSettings: NetworkSettingsStore? = nil
     ) {
+        self.networkSettings = networkSettings ?? NetworkSettingsStore()
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
         self.nativePushRestoreOperations = nativePushRestoreOperations

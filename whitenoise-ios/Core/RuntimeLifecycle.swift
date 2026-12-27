@@ -431,6 +431,11 @@ final class RuntimeLifecycle {
         return client
     }
 
+    /// The root runtimes open, created and kept out of backups if missing.
+    func marmotRootPath() throws -> String {
+        try runtimeRootPath ?? AppContainerConfig.productionMarmotRoot().path
+    }
+
     /// Build a fresh runtime from the captured on-disk root and relay set. Used
     /// to restore the runtime after a background suspension released it.
     private func makeRuntime(
@@ -438,7 +443,7 @@ final class RuntimeLifecycle {
         retryOnTransientReadiness: Bool,
         stillOwnsWork: () -> Bool
     ) async throws -> MarmotClient {
-        let rootPath = try runtimeRootPath ?? AppContainerConfig.productionMarmotRoot().path
+        let rootPath = try marmotRootPath()
         let relayUrls = runtimeRelayUrls
         let telemetryConfig = TelemetryBuildConfig.current()
         let startedAt = ContinuousClock.now
@@ -729,7 +734,9 @@ final class RuntimeLifecycle {
             // bumps `runtimeGeneration` for everything keyed on it.
             runtimeSuspendedForBackground = true
         }
-        guard client == nil, phaseOwnsLiveRuntime else { return }
+        // The caller awaited the network-policy save first. If the app left
+        // the foreground meanwhile, the next activation opens the runtime.
+        guard client == nil, phaseOwnsLiveRuntime, isAppSceneActive, !backgroundSuspensionRequested else { return }
         await startForegroundActivation().value
         if let client {
             appState?.flushHostWindowInit(to: client)

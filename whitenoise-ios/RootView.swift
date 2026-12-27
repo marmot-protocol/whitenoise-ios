@@ -64,6 +64,8 @@ struct RootView: View {
                 appState.restoreSignUpPresentation
                     && appState.phaseOwnsLiveRuntime
                     && !appState.blocksAccountWork
+                    // Setup waits until the route in use is the saved one.
+                    && !appState.networkSettings.restartPending
             },
             set: { presented in
                 appState.restoreSignUpPresentation = presented

@@ -105,8 +105,12 @@ If bootstrap fails after creating or starting a runtime, release that partial
 runtime before showing the failure screen so Retry rebuilds a fresh runtime.
 A launch whose Marmot root holds no data (`RuntimeLaunchGate`), and a
 completed Erase App Data, show Welcome without a runtime: opening one fixes
-MDK's network policy for the whole process. Nothing may construct a runtime
-or call MDK before `openRuntimeForWelcomeExit()`.
+MDK's network policy for the whole process. Until `openRuntimeForWelcomeExit()`
+has saved the proxy choice, nothing may construct a runtime or call an MDK
+function that installs a network policy or makes requests under it; the
+proxy screen's own save (`NetworkSettingsStore`), `checkNetworkPolicy`,
+`networkStatus` and the deployment constants are the exceptions. Account
+setup never starts while `networkSettings.restartPending` is set.
 
 Background task identifiers used during runtime suspension must be owned and
 ended on the MainActor; UIKit expiration and completion paths should share an

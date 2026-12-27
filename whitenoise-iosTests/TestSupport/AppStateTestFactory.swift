@@ -1,6 +1,7 @@
 import Foundation
 import ObjectiveC
 import UserNotifications
+import MarmotKit
 @testable import whitenoise_ios
 
 extension RuntimeLaunchGate {
@@ -14,6 +15,26 @@ extension RuntimeLaunchGate {
     }
 }
 
+extension NetworkPolicyCalls {
+    /// Saves nothing and reports nothing saved, as on an empty root, so no
+    /// test reaches MDK's process-wide network policy by default.
+    nonisolated static let inert = NetworkPolicyCalls(
+        savedOnRoot: { _ in nil },
+        savedOnClient: { _ in nil },
+        saveOnRoot: { _, _ in .installed },
+        saveOnClient: { _, _ in .installed },
+        live: { nil },
+        check: { _ in .off }
+    )
+}
+
+extension NetworkSettingsStore {
+    @MainActor
+    static func test(calls: NetworkPolicyCalls = .inert) -> NetworkSettingsStore {
+        NetworkSettingsStore(calls: calls, backgroundAssertion: { _ in {} })
+    }
+}
+
 extension AppState {
     /// Test instance with isolated host state. Unless a test passes its own:
     /// - account and preference defaults share one uniquely named suite, and
@@ -22,7 +43,8 @@ extension AppState {
     /// - notifications go through `AppNotifications.test()` instead of `.shared`;
     /// - attachment policy uses one fresh bridge across runtime rebuilds;
     /// - launch always opens a runtime (`RuntimeLaunchGate.opensAtLaunch`)
-    ///   rather than reading the App Group root to decide.
+    ///   rather than reading the App Group root to decide;
+    /// - network-policy calls are `NetworkPolicyCalls.inert`.
     /// The suites and directories are removed when the state is released.
     ///
     /// Not isolated:
@@ -64,7 +86,8 @@ extension AppState {
         readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live,
-        runtimeLaunchGate: RuntimeLaunchGate = .opensAtLaunch
+        runtimeLaunchGate: RuntimeLaunchGate = .opensAtLaunch,
+        networkSettings: NetworkSettingsStore? = nil
     ) -> AppState {
         let resources = AppStateTestResources()
         let isolatedDefaults = accountDefaults ?? resources.makeDefaults("AppStateTest")
@@ -97,7 +120,8 @@ extension AppState {
                 sleep: retentionSweepSleep, cachesDirectory: mediaCachesDirectory, readMediaRemovals: readMediaRemovals),
             accountRefreshReads: accountRefreshReads,
             nativePushRestoreOperations: nativePushRestoreOperations,
-            runtimeLaunchGate: runtimeLaunchGate
+            runtimeLaunchGate: runtimeLaunchGate,
+            networkSettings: networkSettings ?? .test()
         )
         objc_setAssociatedObject(state, &AppStateTestResources.key, resources, .OBJC_ASSOCIATION_RETAIN)
         return state

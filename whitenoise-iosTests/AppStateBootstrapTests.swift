@@ -234,7 +234,7 @@ struct AppStateBootstrapTests {
         #expect(rebuildCount.withLock { $0 } == 0)
         #expect(!RuntimeLaunchGate.holdsData(contentsOf: URL(fileURLWithPath: rootPath, isDirectory: true)))
 
-        #expect(await appState.openRuntimeForWelcomeExit())
+        #expect(await appState.openRuntimeForWelcomeExit() == .ready)
         #expect(rebuildCount.withLock { $0 } == 1)
         #expect(appState.runtimeEventsGeneration != nil)
 
