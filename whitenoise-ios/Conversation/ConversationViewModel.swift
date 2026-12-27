@@ -2499,6 +2499,12 @@ final class ConversationViewModel {
                 limit: 100))
     }
 
+    /// Not while the chat follows the newest message: MDK brings it without a page, which would make the chat stay at a
+    /// row instead. The reader's place comes last, so that a chat with nothing newer to load does not observe it.
+    var canLoadNewerPage: Bool {
+        hasMoreAfter && !isLoadingNewer && !isAwaitingPageCompletion && viewportIntent != .followingLatest
+    }
+
     func loadNewerTimelinePage() async {
         guard !isLocallyReset, !isAwaitingPageCompletion, hasMoreAfter, !isLoadingNewer, windowSubscription != nil else { return }
         isLoadingNewer = true

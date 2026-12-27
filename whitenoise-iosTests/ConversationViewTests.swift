@@ -121,13 +121,25 @@ struct ConversationViewTests {
         }
     }
 
-    /// What the reader sends from far back, or nothing and presses the arrow. A user goes out from the + menu, where the
-    /// chat starts to follow before it has a bubble.
-    enum Sent: CaseIterable { case nothing, text, user }
+    /// A chat in a real runtime that no relay answers.
+    private struct Chat {
+        let client: MarmotClient
+        let state: AppState
+        let account: String
+        let id: String
 
-    /// A page that the chat asks for on its way to the newest message, or once there, makes it stay at a row instead.
-    @Test(.marmotRuntimeConcurrencyLimit, arguments: Sent.allCases)
-    func theChatFollowsTheNewestMessageAgain(afterSending sent: Sent) async throws {
+        func send(_ text: String) async throws -> String {
+            try await ComposerMarmotCalls.live.sendText(state, account, id, text, text).messageIdHex
+        }
+    }
+
+    /// Messages of the same second have no set order.
+    private func waitForTheNextSecond() async throws {
+        let second = Int(Date().timeIntervalSince1970)
+        try await eventually { Int(Date().timeIntervalSince1970) > second }
+    }
+
+    private func withChat(_ body: (Chat) async throws -> Void) async throws {
         try await withTestClient { client in
             let state = AppState.test(client: client)
             state.setPhase(.ready)
@@ -139,36 +151,61 @@ struct ConversationViewTests {
             ).account
             state.accountStore.accounts = [account]
             state.activeAccountRef = account.label
-            let chat = try await client.createGroupWithOptionsDetailed(
+            let id = try await client.createGroupWithOptionsDetailed(
                 accountRef: account.label, name: "Newest", memberRefs: [],
                 options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
             ).requireCreated().groupIdHex
-            func send(_ text: String) async throws -> String {
-                try await ComposerMarmotCalls.live.sendText(state, account.label, chat, text, text).messageIdHex
-            }
-            /// Messages of the same second have no set order.
-            func waitForTheNextSecond() async throws {
-                let second = Int(Date().timeIntervalSince1970)
-                try await eventually { Int(Date().timeIntervalSince1970) > second }
-            }
-            let oldest = try await send("oldest")
+            try await body(Chat(client: client, state: state, account: account.label, id: id))
+        }
+    }
+
+    /// SwiftUI keeps the list at its end only from exactly there. A scroll of the chat can leave it up to a point above,
+    /// which depends on how the heights of the messages add up.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: 30..<33)
+    func theLastMessageStaysAboveTheComposerWhenAnEditMakesItLonger(after messages: Int) async throws {
+        try await withChat { chat in
+            for index in 0..<messages { _ = try await chat.send("message \(index)") }
             try await waitForTheNextSecond()
-            for index in 0..<110 { _ = try await send("message \(index)") }
+            let last = try await chat.send("last")
+            let chats = OpenedChats()
+            let screen = host(ChatStack(chats: chats, state: chat.state), state: chat.state)
+            try await withHostedWindow(screen, frame: CGRect(x: 0, y: 0, width: 400, height: 850)) { window in
+                chats.path = [chat.id]
+                try await eventually { isAtTheEnd(with: "last", in: window) }
+                let longer = "edited" + String(repeating: " word", count: 60)
+                _ = try await chat.client.editMessage(accountRef: chat.account, groupIdHex: chat.id, targetMessageId: last,
+                                                      content: longer)
+                try await eventually { isAtTheEnd(with: longer, in: window) }
+            }
+        }
+    }
+
+    /// What the reader sends from far back, or nothing and presses the arrow. A user goes out from the + menu, where the
+    /// chat starts to follow before it has a bubble.
+    enum Sent: CaseIterable { case nothing, text, user }
+
+    /// A page that the chat asks for on its way to the newest message, or once there, makes it stay at a row instead.
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: Sent.allCases)
+    func theChatFollowsTheNewestMessageAgain(afterSending sent: Sent) async throws {
+        try await withChat { chat in
+            let oldest = try await chat.send("oldest")
+            try await waitForTheNextSecond()
+            for index in 0..<110 { _ = try await chat.send("message \(index)") }
             try await waitForTheNextSecond()
             if sent == .user {
                 // With tall messages last, iOS 27 still counts their first row as visible once the list is at its end.
-                for index in 0..<10 { _ = try await send("tall \(index)" + String(repeating: "\nline", count: 10)) }
+                for index in 0..<10 { _ = try await chat.send("tall \(index)" + String(repeating: "\nline", count: 10)) }
                 try await waitForTheNextSecond()
             }
-            _ = try await send("newest")
+            _ = try await chat.send("newest")
 
             // In a tall window, the newest message is close enough to the older edge of its page to ask for another one.
             // After a send, a low one shows the fault more often.
             let size = CGSize(width: 400, height: sent == .nothing ? 1_300 : 850)
             let chats = OpenedChats()
-            let screen = host(ChatStack(chats: chats, state: state, target: oldest), state: state)
+            let screen = host(ChatStack(chats: chats, state: chat.state, target: oldest), state: chat.state)
             try await withHostedWindow(screen, frame: CGRect(origin: .zero, size: size)) { window in
-                chats.path = [chat]
+                chats.path = [chat.id]
                 try await eventually { shows(L10n.string("Scroll down"), in: window) }
                 var last = "newest"
                 switch sent {
@@ -188,7 +225,7 @@ struct ConversationViewTests {
                 try await eventually { shows("newest", in: window) && isAtTheEnd(with: last, in: window) }
                 // One or two could come in before a page of older messages lands.
                 for index in 0..<6 {
-                    _ = try await send("new \(index)")
+                    _ = try await chat.send("new \(index)")
                     try await eventually { isAtTheEnd(with: "new \(index)", in: window) }
                 }
 
