@@ -67,8 +67,8 @@ lint-changed BASE="origin/develop":
         [[ -n "$f" && -f "$f" ]] && files+=("$f")
     done < <(
         {
-            git diff --name-only --diff-filter=ACMRT "$base_ref"
-            git ls-files --others --exclude-standard
+            git -c core.quotePath=false diff --name-only --diff-filter=ACMRT "$base_ref"
+            git -c core.quotePath=false ls-files --others --exclude-standard
         } | grep '\.swift$' | sort -u
     )
     if [[ ${#files[@]} -eq 0 ]]; then

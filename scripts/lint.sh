@@ -64,7 +64,7 @@ swiftlint_args=(
     --strict
 )
 if [[ $# -gt 0 ]]; then
-    swiftlint_args+=("$@")
+    swiftlint_args+=(--force-exclude "$@")
 fi
 swiftlint "${swiftlint_args[@]}" >"$tmpdir/swiftlint.log" 2>&1 &
 pid_lint=$!

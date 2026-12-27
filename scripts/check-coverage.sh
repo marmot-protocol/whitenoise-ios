@@ -165,7 +165,7 @@ def main(argv: list[str]) -> int:
         print(coverage_str)
         return 0
 
-    if coverage_val >= min_coverage:
+    if float(coverage_str) >= min_coverage:
         print_success(f"✅ Coverage: {coverage_str}%")
         return 0
 
