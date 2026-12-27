@@ -24,10 +24,6 @@ REQUIRED_SWIFTLINT_VERSION="0.65.1"   # bump in lockstep with .github/actions/st
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# ── string catalogs ──────────────────────────────────────────────────
-echo "==> localization catalogs"
-python3 "$ROOT_DIR/scripts/check-localization-catalog.py"
-
 # ── precheck: swiftlint installed ────────────────────────────────────
 if ! command -v swiftlint >/dev/null 2>&1; then
     echo "error: swiftlint not on PATH." >&2
@@ -53,10 +49,36 @@ if [[ "${CI:-false}" == "true" ]]; then
     REPORTER="github-actions-logging"
 fi
 
-# ── run ──────────────────────────────────────────────────────────────
-echo "==> swiftlint $ACTUAL_VERSION (reporter=$REPORTER, strict)"
-swiftlint lint \
-    --config "$ROOT_DIR/.swiftlint.yml" \
-    --reporter "$REPORTER" \
-    --quiet \
+# ── run localization catalogs and swiftlint concurrently ─────────────
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+
+python3 "$ROOT_DIR/scripts/check-localization-catalog.py" >"$tmpdir/l10n.log" 2>&1 &
+pid_l10n=$!
+
+swiftlint_args=(
+    lint
+    --config "$ROOT_DIR/.swiftlint.yml"
+    --reporter "$REPORTER"
+    --quiet
     --strict
+)
+if [[ $# -gt 0 ]]; then
+    swiftlint_args+=(--force-exclude "$@")
+fi
+swiftlint "${swiftlint_args[@]}" >"$tmpdir/swiftlint.log" 2>&1 &
+pid_lint=$!
+
+status=0
+echo "==> localization catalogs"
+if ! wait "$pid_l10n"; then
+    status=1
+fi
+cat "$tmpdir/l10n.log"
+
+echo "==> swiftlint $ACTUAL_VERSION (reporter=$REPORTER, strict)"
+if ! wait "$pid_lint"; then
+    status=1
+fi
+cat "$tmpdir/swiftlint.log"
+exit "$status"
