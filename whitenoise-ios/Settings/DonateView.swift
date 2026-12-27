@@ -91,6 +91,11 @@ struct DonateView: View {
                 ProgressView("Loading…")
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
             }
+        case .refused(let refusal):
+            Section {
+                Text(verbatim: UserFacingError.message(for: refusal))
+                    .foregroundStyle(.secondary)
+            }
         case .failed:
             Section {
                 VStack(alignment: .leading, spacing: 8) {
@@ -298,9 +303,11 @@ struct DonateView: View {
                 DonationApplePayButton(type: .setUp, action: model.openPaymentSetup)
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .accessibilityIdentifier("donate.apple-pay-setup")
-            case .unavailable:
+            case .unavailable, .unavailableWithProxy:
                 Button {} label: {
-                    Text("Apple Pay unavailable")
+                    Text(model.availability == .unavailableWithProxy
+                         ? "Apple Pay isn’t available while White Noise uses a proxy."
+                         : "Apple Pay unavailable")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

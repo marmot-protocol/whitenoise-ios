@@ -90,13 +90,30 @@ final class ApplePayDonationCoordinator: NSObject, DonationPaymentCoordinating, 
     private var continuation: CheckedContinuation<DonationPaymentSuccess, Error>?
     private var isConfigured = false
 
-    init(config: DonationBuildConfig, client: any DonationClient, accessStore: (any DonationAccessStoring)? = nil) {
+    /// Stripe's Apple Pay client makes its own connections, so Apple Pay runs
+    /// only on a direct route.
+    private let route: @Sendable () -> HostNetworkRoute.Decision
+
+    init(
+        config: DonationBuildConfig,
+        client: any DonationClient,
+        accessStore: (any DonationAccessStoring)? = nil,
+        route: @escaping @Sendable () -> HostNetworkRoute.Decision = { HostNetworkRoute.current(for: .donations) }
+    ) {
         self.config = config
         self.client = client
         self.accessStore = accessStore
+        self.route = route
     }
 
     func prepare() async throws {
+        switch route() {
+        case .direct: break
+        // Before any route exists, nothing may go out; preparing again works later.
+        case .refuse(.noRouteYet): throw HostNetworkRoute.RouteError.noRouteYet
+        // Under a proxy Apple Pay stays off (`availability`); nothing to fetch.
+        case .proxy, .refuse(.unavailableWithThisProxy): return
+        }
         guard !isConfigured else { return }
         let runtimeConfig = try await client.configuration()
         try Task.checkCancellation()
@@ -108,6 +125,11 @@ final class ApplePayDonationCoordinator: NSObject, DonationPaymentCoordinating, 
     }
 
     func availability(for draft: DonationDraft) -> DonationApplePayAvailability {
+        switch route() {
+        case .direct: break
+        case .refuse(.noRouteYet): return .notConfigured
+        case .proxy, .refuse(.unavailableWithThisProxy): return .unavailableWithProxy
+        }
         guard isConfigured else { return .notConfigured }
         guard PKPaymentAuthorizationController.canMakePayments() else { return .unavailable }
         let request = DonationPaymentRequestFactory.make(draft: draft, config: config)

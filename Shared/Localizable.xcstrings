@@ -326,6 +326,71 @@
         }
       }
     },
+    "Apple Pay isn’t available while White Noise uses a proxy." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pay ist nicht verfügbar, solange White Noise einen Proxy verwendet."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pay no está disponible mientras White Noise use un proxy."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pay ei ole käytettävissä, kun White Noise käyttää välityspalvelinta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pay n’est pas disponible tant que White Noise utilise un proxy."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pay non è disponibile finché White Noise usa un proxy."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Apple Pay não está disponível enquanto o White Noise usa um proxy."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Pay недоступен, пока White Noise использует прокси."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise bir proxy kullandığı sürece Apple Pay kullanılamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 使用代理时，Apple Pay 不可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 使用代理時，Apple Pay 無法使用。"
+          }
+        }
+      }
+    },
     "Asks check.torproject.org through the proxy. This network’s DNS looks up that name first." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3005,6 +3070,136 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上已沒有保護已儲存代理登入憑證的金鑰，因此無法儲存登入憑證。請在不使用登入憑證的情況下儲存，或使用「清除 App 資料」重新開始。"
+          }
+        }
+      }
+    },
+    "This isn’t available until White Noise connects." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das ist erst verfügbar, wenn White Noise verbunden ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esto no estará disponible hasta que White Noise se conecte."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämä on käytettävissä vasta, kun White Noise on muodostanut yhteyden."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ceci ne sera disponible qu’une fois White Noise connecté."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non sarà disponibile finché White Noise non si connette."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isso só fica disponível quando o White Noise se conectar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это станет доступно, когда White Noise подключится."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu, White Noise bağlanana kadar kullanılamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 连接后才能使用此功能。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 連線後才能使用此功能。"
+          }
+        }
+      }
+    },
+    "This isn’t available while White Noise uses a proxy with a login." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das ist nicht verfügbar, solange White Noise einen Proxy mit Zugangsdaten verwendet."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esto no está disponible mientras White Noise use un proxy con credenciales."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämä ei ole käytettävissä, kun White Noise käyttää välityspalvelinta, jossa on kirjautumistiedot."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ceci n’est pas disponible tant que White Noise utilise un proxy avec identifiants."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non è disponibile finché White Noise usa un proxy con credenziali."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isso não está disponível enquanto o White Noise usa um proxy com credenciais."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это недоступно, пока White Noise использует прокси с учётными данными."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise kimlik bilgileri olan bir proxy kullandığı sürece bu kullanılamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 使用带登录凭据的代理时，此功能不可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 使用帶登入憑證的代理時，此功能無法使用。"
           }
         }
       }

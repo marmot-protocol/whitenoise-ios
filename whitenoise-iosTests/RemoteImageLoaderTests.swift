@@ -275,7 +275,8 @@ struct RemoteImageLoaderTests {
                 let result = try await PinnedHTTPSFetcher.fetch(
                     URLRequest(url: url), maximumResponseBytes: 1024,
                     resolver: fixture.resolve, slots: slots,
-                    attempt: { _, _, _, _, _ in
+                    route: { .direct },
+                    attempt: { _, _, _, _, _, _ in
                         connections.withLock { $0 += 1 }
                         throw URLError(.cannotConnectToHost)
                     }

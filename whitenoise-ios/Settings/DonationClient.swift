@@ -204,11 +204,19 @@ extension URLSession: DonationDataLoading {}
 
 nonisolated final class URLSessionDonationClient: DonationClient {
     private let baseURL: URL
-    private let loader: any DonationDataLoading
+    /// `nil` in production: each request gets a session routed by the proxy
+    /// setting in use (`HostNetworkRoute`).
+    private let loader: (any DonationDataLoading)?
+    private let route: @Sendable () -> HostNetworkRoute.Decision
 
-    init(baseURL: URL, loader: any DonationDataLoading = URLSessionDonationClient.ephemeralSession()) {
+    init(
+        baseURL: URL,
+        loader: (any DonationDataLoading)? = nil,
+        route: @escaping @Sendable () -> HostNetworkRoute.Decision = { HostNetworkRoute.current(for: .donations) }
+    ) {
         self.baseURL = baseURL
         self.loader = loader
+        self.route = route
     }
 
     func configuration() async throws -> DonationRuntimeConfig {
@@ -344,7 +352,9 @@ nonisolated final class URLSessionDonationClient: DonationClient {
 
     private func loadWithOneTransientRetry(_ request: URLRequest) async throws -> (Data, URLResponse) {
         do {
-            return try await loader.data(for: request)
+            return try await load(request)
+        } catch let refusal as HostNetworkRoute.RouteError {
+            throw refusal
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
@@ -352,7 +362,7 @@ nonisolated final class URLSessionDonationClient: DonationClient {
         } catch let error as URLError where Self.isTransient(error) {
             try Task.checkCancellation()
             do {
-                return try await loader.data(for: request)
+                return try await load(request)
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
@@ -375,8 +385,16 @@ nonisolated final class URLSessionDonationClient: DonationClient {
         }
     }
 
-    private static func ephemeralSession() -> URLSession {
+    private func load(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        if let loader { return try await loader.data(for: request) }
+        let session = try Self.ephemeralSession(route: route())
+        defer { session.finishTasksAndInvalidate() }
+        return try await session.data(for: request)
+    }
+
+    private static func ephemeralSession(route: HostNetworkRoute.Decision) throws -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
+        try HostNetworkRoute.apply(route, to: configuration)
         configuration.requestCachePolicy = .useProtocolCachePolicy
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false

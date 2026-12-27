@@ -47,6 +47,11 @@ struct UserFacingError: Equatable {
         if let mediaMessage = mediaMessage(for: error) { return mediaMessage }
         if let stickerMessage = stickerMessage(for: error) { return stickerMessage }
         if let emojiSetMessage = emojiSetMessage(for: error) { return emojiSetMessage }
+        if let refusal = error as? HostNetworkRoute.RouteError {
+            return refusal == .unavailableWithThisProxy
+                ? L10n.string("This isn’t available while White Noise uses a proxy with a login.")
+                : L10n.string("This isn’t available until White Noise connects.")
+        }
         if NetworkPolicyFailure.startupNeedsRestart(error) {
             return L10n.string("Close and reopen White Noise to use the saved setting.")
         }

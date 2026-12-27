@@ -3,6 +3,17 @@ import Testing
 @testable import whitenoise_ios
 
 struct DonationClientTests {
+    @Test func aProxyThatRefusesTheAppsRequestsSendsNothing() async {
+        let client = URLSessionDonationClient(
+            baseURL: URL(string: "https://payments.example")!,
+            route: { .refuse(.unavailableWithThisProxy) }
+        )
+
+        await #expect(throws: HostNetworkRoute.RouteError.unavailableWithThisProxy) {
+            _ = try await client.configuration()
+        }
+    }
+
     @Test func configurationGetsRuntimeStripeSettings() async throws {
         let loader = DonationLoaderStub(outcomes: [
             .success(httpResponse(

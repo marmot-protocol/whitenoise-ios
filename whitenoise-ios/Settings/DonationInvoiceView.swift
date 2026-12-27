@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import WebKit
 
@@ -10,10 +11,14 @@ struct DonationInvoiceView: View {
     @State private var requestID = UUID()
     @State private var webLoading = true
     @State private var webFailed = false
+    /// The route the invoice page and its sharing follow.
+    private let route: HostNetworkRoute.Decision
 
     init(payment: DonationPayment, loadReceipt: @escaping (String) async throws -> DonationReceiptResponse,
-         loadDocument: @escaping (String) async throws -> DonationReceiptResponse) {
+         loadDocument: @escaping (String) async throws -> DonationReceiptResponse,
+         route: HostNetworkRoute.Decision = HostNetworkRoute.current(for: .donations)) {
         self.payment = payment
+        self.route = route
         self.loadReceipt = loadReceipt
         self.loadDocument = loadDocument
         _model = State(initialValue: DonationInvoiceModel(payment: payment))
@@ -42,11 +47,21 @@ struct DonationInvoiceView: View {
         }
     }
 
+    @ViewBuilder
     private func invoiceShareLink(_ url: URL) -> some View {
-        ShareLink(item: url) {
-            Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+        // A shared URL makes the share sheet load the page's preview itself,
+        // outside the proxy; under one, share the address as text.
+        if route == .direct {
+            ShareLink(item: url) {
+                Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+            }
+            .wnIconButtonChrome(chrome: .container)
+        } else {
+            ShareLink(item: url.absoluteString) {
+                Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+            }
+            .wnIconButtonChrome(chrome: .container)
         }
-        .wnIconButtonChrome(chrome: .container)
     }
 
     @ViewBuilder
@@ -56,8 +71,14 @@ struct DonationInvoiceView: View {
 
     @ViewBuilder
     private var remoteInvoiceContent: some View {
-        if let invoiceURL, !webFailed {
-            DonationInvoiceWebView(url: invoiceURL, loading: $webLoading, failed: $webFailed)
+        if case .refuse(let refusal) = route {
+            ContentUnavailableView {
+                Label("Invoice unavailable", systemImage: "doc.text")
+            } description: {
+                Text(verbatim: UserFacingError.message(for: refusal))
+            }
+        } else if let invoiceURL, !webFailed {
+            DonationInvoiceWebView(url: invoiceURL, route: route, loading: $webLoading, failed: $webFailed)
                 .id(requestID)
                 .overlay {
                     if webLoading { ProgressView("Loading…") }
@@ -89,6 +110,7 @@ struct DonationInvoiceView: View {
 
 private struct DonationInvoiceWebView: UIViewRepresentable {
     let url: URL
+    let route: HostNetworkRoute.Decision
     @Binding var loading: Bool
     @Binding var failed: Bool
 
@@ -96,10 +118,28 @@ private struct DonationInvoiceWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        let store = WKWebsiteDataStore.nonPersistent()
+        // The invoice page and everything it loads follow the proxy setting
+        // like every other request the app makes, or don't load at all.
+        let proxy = try? HostNetworkRoute.proxy(for: route)
+        if let proxy {
+            store.proxyConfigurations = [proxy.configuration]
+        }
+        configuration.websiteDataStore = store
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
-        view.load(URLRequest(url: url))
+        view.uiDelegate = context.coordinator
+        // Link previews and their menu load pages in Safari's own networking,
+        // outside this data store and its proxy.
+        view.allowsLinkPreview = false
+        if case .refuse = route {
+            DispatchQueue.main.async {
+                loading = false
+                failed = true
+            }
+        } else {
+            view.load(URLRequest(url: url))
+        }
         return view
     }
 
@@ -109,12 +149,22 @@ private struct DonationInvoiceWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
         uiView.stopLoading()
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: DonationInvoiceWebView
         init(parent: DonationInvoiceWebView) { self.parent = parent }
+
+        /// No link menu: its actions would load pages outside the proxy.
+        func webView(
+            _ webView: WKWebView,
+            contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+            completionHandler: @escaping (UIContextMenuConfiguration?) -> Void
+        ) {
+            completionHandler(nil)
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

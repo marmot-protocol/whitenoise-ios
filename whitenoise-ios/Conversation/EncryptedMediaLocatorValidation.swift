@@ -26,6 +26,20 @@ nonisolated enum EncryptedMediaLocatorValidation {
         return !fetchable.isEmpty && fetchable.allSatisfy { validatedURL(for: $0) != nil }
     }
 
+    /// The check before a native download: every host must resolve to public
+    /// addresses. Through Tor MDK sends the hostname to Tor, so a local lookup
+    /// would only tell this network's DNS which media servers are about to be
+    /// used; the static checks stay.
+    static func isSafeToDownload(
+        _ locators: [MediaLocatorFfi],
+        namesResolveThroughTor: Bool,
+        resolver: HostResolutionGuard.Resolver = HostResolutionGuard.systemResolver
+    ) -> Bool {
+        namesResolveThroughTor
+            ? isStaticallySafe(locators)
+            : resolvesOnlyToPublicAddresses(locators, resolver: resolver)
+    }
+
     /// Resolve every fetchable host immediately before native download. Empty
     /// resolution fails closed because the target cannot be proven public.
     static func resolvesOnlyToPublicAddresses(

@@ -163,6 +163,7 @@ final class ConversationMediaDownloader {
     private let openAttachmentHandoff: OpenAttachmentHandoff
     private let acquireAttachmentPlaybackFile: AcquireAttachmentPlaybackFile
     private let locatorResolver: HostResolutionGuard.Resolver
+    private let namesResolveThroughTor: @Sendable () -> Bool
     private(set) var verifiedKindByPlaintextHash: [String: AttachmentKindFfi] = [:]
     var onVerifiedKind: (@MainActor (String, AttachmentKindFfi) -> Void)?
 
@@ -192,6 +193,7 @@ final class ConversationMediaDownloader {
     init(
         cache: ConversationMediaCacheAccessing? = nil,
         locatorResolver: @escaping HostResolutionGuard.Resolver = HostResolutionGuard.systemResolver,
+        namesResolveThroughTor: @escaping @Sendable () -> Bool = { HostNetworkRoute.resolvesNamesThroughTor() },
         downloadMedia: @escaping DownloadMedia = { client, accountRef, groupIdHex, messageIdHex, reference in
             try await client.downloadMedia(
                 accountRef: accountRef,
@@ -231,6 +233,7 @@ final class ConversationMediaDownloader {
     ) {
         self.cache = cache ?? DefaultConversationMediaCache()
         self.locatorResolver = locatorResolver
+        self.namesResolveThroughTor = namesResolveThroughTor
         self.downloadMedia = downloadMedia
         self.fetchAttachment = fetchAttachment
         self.openAttachmentHandoff = openAttachmentHandoff
@@ -382,9 +385,11 @@ final class ConversationMediaDownloader {
                     throw MediaDataError.missingAccount
                 }
                 let locatorResolver = self.locatorResolver
+                let throughTor = self.namesResolveThroughTor()
                 let locatorResolutionIsSafe = await Task.detached(priority: .utility) {
-                    EncryptedMediaLocatorValidation.resolvesOnlyToPublicAddresses(
+                    EncryptedMediaLocatorValidation.isSafeToDownload(
                         reference.locators,
+                        namesResolveThroughTor: throughTor,
                         resolver: locatorResolver
                     )
                 }.value
