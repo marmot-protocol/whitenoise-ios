@@ -85,6 +85,36 @@ struct LinkPreviewTests {
         #expect(parse(#"<head><meta property="og:title" content="   "></head>"#) == nil)
     }
 
+    @Test func readsTagsThatAreWrittenCarelessly() throws {
+        let unquoted = try #require(parse("<META NAME = description\nCONTENT=Short>"))
+        #expect(unquoted.summary == "Short")
+
+        let crowded = try #require(parse(#"<meta property="og:title"content="a < b">"#))
+        #expect(crowded.title == "a < b")
+
+        let valueless = try #require(parse(#"<meta property="og:title" content= ><title>Document</title>"#))
+        #expect(valueless.title == "Document")
+
+        let unclosed = try #require(parse("""
+        <meta name="description" content="No end quote>
+        <meta name="twitter:description" content="Next">
+        <meta charset="utf-8"
+        <title>Document</title>
+        """))
+        #expect(unclosed.summary == "Next")
+        #expect(unclosed.title == "Document")
+    }
+
+    @Test func readsAnyPageInTimeThatFitsItsSize() {
+        func filled(with part: String) -> String { String(repeating: part, count: 32 * 1024 / part.utf8.count) }
+        // Looking ahead from every tag or letter of these pages takes seconds, not milliseconds.
+        for html in [filled(with: "<meta "), filled(with: "<title "), "<meta \(filled(with: "a"))>"] {
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            #expect(parse(html) == nil)
+            #expect(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start < 500_000_000, "\(html.prefix(12))")
+        }
+    }
+
     @Test func boundsAndSanitizesTheTitle() throws {
         let long = String(repeating: "a", count: 1_000)
         let metadata = try #require(parse(#"<head><meta property="og:title" content="\u{202E}\#(long)"></head>"#))

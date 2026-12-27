@@ -69,19 +69,23 @@ nonisolated enum TimelinePaginationReach {
     /// Viewport heights of loaded rows left before the edge.
     static let viewports: CGFloat = 3
 
-    static func isWithinReach(distanceToEdge: CGFloat, viewportHeight: CGFloat) -> Bool {
+    static func isWithinReach(
+        distanceToEdge: CGFloat, viewportHeight: CGFloat, viewports: CGFloat = TimelinePaginationReach.viewports
+    ) -> Bool {
         guard distanceToEdge.isFinite, viewportHeight.isFinite, viewportHeight > 0 else { return false }
-        return distanceToEdge < viewportHeight * viewports
+        return distanceToEdge <= viewportHeight * viewports
     }
 }
 
 /// Requests a page while its edge is still a few screens away, so the rows land
-/// before the reader runs into the end of what is loaded. The edge's own
-/// `TimelinePaginationVisibility` stays as the request of last resort.
+/// before the reader runs into the end of what is loaded. The request of last
+/// resort stays separate: this one with `viewports: 0`, or the edge's own
+/// `TimelinePaginationVisibility`.
 struct TimelinePaginationApproach: ViewModifier {
     enum Edge { case older, newer }
 
     let edge: Edge
+    var viewports = TimelinePaginationReach.viewports
     let isEnabled: Bool
     var retryToken: Int = 0
     let requestPage: () -> Void
@@ -90,6 +94,7 @@ struct TimelinePaginationApproach: ViewModifier {
 
     func body(content: Content) -> some View {
         let edge = edge
+        let viewports = viewports
         content
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 let distance = switch edge {
@@ -97,7 +102,7 @@ struct TimelinePaginationApproach: ViewModifier {
                 case .newer: geometry.contentSize.height - geometry.visibleRect.maxY
                 }
                 return TimelinePaginationReach.isWithinReach(
-                    distanceToEdge: distance, viewportHeight: geometry.containerSize.height)
+                    distanceToEdge: distance, viewportHeight: geometry.containerSize.height, viewports: viewports)
             } action: { _, isNear in
                 if state.visibilityChanged(to: isNear, isEnabled: isEnabled) { requestPage() }
             }

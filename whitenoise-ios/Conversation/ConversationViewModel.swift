@@ -329,7 +329,7 @@ final class ConversationViewModel {
     @ObservationIgnored private(set) var loadedOrderKeys: ClosedRange<TimelineHistoryOrderKey>?
     @ObservationIgnored var windowWillChange: ((ConversationWindowSnapshotFfi) -> Void)?
     /// Runs once an installed window's rows are in the timeline, before they render.
-    @ObservationIgnored var windowDidChange: (() -> Void)?
+    @ObservationIgnored var windowDidChange: ((ConversationWindowSnapshotFfi) -> Void)?
     private(set) var windowIdentities: [String: ConversationIdentityFfi] = [:]
     private(set) var windowReactions: [String: ConversationReactionsFfi] = [:]
     private(set) var windowMentionsViewer: Set<String> = []
@@ -352,6 +352,24 @@ final class ConversationViewModel {
             return try await self.reactionEmojiArtwork(emoji: emoji, reactionMessageIdHex: reactionMessageIdHex)
         }
     )
+    struct CustomEmojiCatalogRevision: Equatable {
+        let timelineCustomEmojiRevision: Int
+        let reactionArtworkCount: Int
+        let installedEmojiRevision: Int
+        let installedEmojiScope: LibraryScope?
+    }
+
+    var customEmojiCatalogRevision: CustomEmojiCatalogRevision {
+        CustomEmojiCatalogRevision(
+            timelineCustomEmojiRevision: timelineStore.customEmojiCatalogRevision,
+            reactionArtworkCount: reactionArtwork.count,
+            installedEmojiRevision: appState?.emojiSetLibrary.installedRevision ?? 0,
+            installedEmojiScope: appState?.emojiSetLibrary.images.currentScope
+        )
+    }
+
+    var emojiSetImages: EmojiSetImageStore? { appState?.emojiSetLibrary.images }
+
     /// Resolved `:shortcode:` reaction artwork, by reaction event id, for
     /// `reactionArtworkScope`. Feeds the custom emoji catalog.
     private(set) var reactionArtwork: [String: CustomEmojiReactionArtwork] = [:]
@@ -2214,7 +2232,7 @@ final class ConversationViewModel {
         if error != navigationFailure {
             error = navigationFailure
         }
-        windowDidChange?()
+        windowDidChange?(snapshot)
     }
 
     func displayID(for messageID: String) -> String { timelineStore.displayID(for: messageID) }
@@ -2499,6 +2517,12 @@ final class ConversationViewModel {
                 limit: 100))
     }
 
+    /// Not while the chat follows the newest message: MDK brings it without a page, which would make the chat stay at a
+    /// row instead. The reader's place comes last, so that a chat with nothing newer to load does not observe it.
+    var canLoadNewerPage: Bool {
+        hasMoreAfter && !isLoadingNewer && !isAwaitingPageCompletion && viewportIntent != .followingLatest
+    }
+
     func loadNewerTimelinePage() async {
         guard !isLocallyReset, !isAwaitingPageCompletion, hasMoreAfter, !isLoadingNewer, windowSubscription != nil else { return }
         isLoadingNewer = true
@@ -2632,9 +2656,13 @@ final class ConversationViewModel {
             var previewURL: URL?
             var contactIDs: [String] = []
             if !media.isEmpty, !context.showsDebugStyle || MessageSemantics.debugStyle(for: record).isUserVisibleBubble {
-                for attachment in media where attachment.rejectionKind == nil && (attachment.kind == .document || attachment.kind == .unsupported) {
-                    labels.append(attachment.fileName)
-                    if DocumentPreviewFormat(for: attachment) == .contact { contactIDs.append(attachment.id) }
+                for attachment in media where attachment.rejectionKind == nil {
+                    labels.append(contentsOf: AttachmentSearchMetadata.searchableLabels(for: attachment))
+                    if (attachment.kind == .document || attachment.kind == .unsupported),
+                       DocumentPreviewFormat(for: attachment) == .contact
+                    {
+                        contactIDs.append(attachment.id)
+                    }
                 }
             }
             if let activity {
@@ -2654,6 +2682,29 @@ final class ConversationViewModel {
                 let blocks = markdownDisplayBlocks(for: item)
                 text = blocks.map { $0.flatMap(\.textFields).joined(separator: "\n") }
                     ?? (media.isEmpty || !record.plaintext.isEmpty ? ContentSanitizer.messageBody(displayBody(of: record)) : "")
+                var seenLinks = Set<String>()
+                for target in MessageLinkTarget.targets(in: blocks, includeImageLinks: false) {
+                    let scheme = target.url.scheme?.lowercased()
+                    guard scheme == "http" || scheme == "https" else { continue }
+                    let destination = target.url.absoluteString
+                    if seenLinks.insert(destination.lowercased()).inserted {
+                        labels.append(destination)
+                    }
+                }
+                if blocks == nil {
+                    let scanRecord = SharedMediaLibraryPresentation.LinkScanRecord(
+                        messageIdHex: record.messageIdHex,
+                        kind: record.kind,
+                        content: displayBody(of: record),
+                        timelineAt: record.recordedAt,
+                        isLinkEligible: true
+                    )
+                    for link in SharedMediaLibraryPresentation.linkItems(from: [scanRecord]) {
+                        if seenLinks.insert(link.urlString.lowercased()).inserted {
+                            labels.append(link.urlString)
+                        }
+                    }
+                }
                 if media.isEmpty, !context.showsDebugStyle, context.showsLinkPreviews {
                     previewURL = LinkPreviewMetadata.previewURL(in: blocks)
                 }

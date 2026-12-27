@@ -236,9 +236,6 @@ private struct LongChatScrollHarness: View {
                     VStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 4) {
                             Color.clear.frame(height: 28)
-                                .modifier(TimelinePaginationVisibility(isEnabled: didFinishInitialPositioning) {
-                                    onOlderPageRequested()
-                                })
                             ForEach(fixture.rows) { row in
                                 MessageBubble(
                                     record: row.record(revealsDeferredContent: model.revealsDeferredContent),
@@ -264,6 +261,9 @@ private struct LongChatScrollHarness: View {
                     .padding(.top, 8)
                     .frame(minHeight: max(0, outer.size.height), alignment: .bottom)
                 }
+                .modifier(TimelinePaginationApproach(edge: .older, viewports: 0, isEnabled: didFinishInitialPositioning) {
+                    onOlderPageRequested()
+                })
                 .defaultScrollAnchor(usesNativeSizeAnchor ? .bottom : .top, for: .initialOffset)
                 .defaultScrollAnchor(TimelineBottomScrollCoordinator.sizeChangeAnchor(
                     didFinishInitialPositioning: didFinishInitialPositioning && usesNativeSizeAnchor,

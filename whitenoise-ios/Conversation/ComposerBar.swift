@@ -287,6 +287,8 @@ struct ComposerBar: View {
     var onCreatePoll: () -> Void = {}
     /// The conversation holds custom emoji this person can send.
     var customEmojiAvailable = false
+    var customEmojiCatalogRevision: ConversationViewModel.CustomEmojiCatalogRevision?
+    var resolveCustomEmojiSendables: () -> [CustomEmojiSendable] = { [] }
     var onCustomEmoji: () -> Void = {}
     var stickersAvailable = false
     var onStickers: () -> Void = {}
@@ -331,6 +333,16 @@ struct ComposerBar: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.customEmojiStore) private var customEmojiStore
+    @Environment(\.emojiSetImages) private var emojiSetImages
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @State private var loadedChatEmojiImages: [CustomEmojiImageKey: UIImage] = [:]
+    @State private var loadedInstalledEmojiImages: [InstalledComposerEmojiKey: UIImage] = [:]
+    @State private var cachedCustomEmojiSendables: [CustomEmojiSendable] = []
+    @State private var cachedChatScope: CustomEmojiScope?
+    @State private var cachedSetScope: LibraryScope?
+    @State private var cachedSendablesRevision: ConversationViewModel.CustomEmojiCatalogRevision?
     @ScaledMetric(relativeTo: .body)
     private var fieldFontSize = BottomInputChromeLayout.fieldFontSize
 
@@ -686,6 +698,7 @@ struct ComposerBar: View {
                     isFocused: $isTextInputFocused,
                     fontSize: fieldFontSize,
                     focusRequest: focusRequest &* 1_000 &+ localFocusRequest,
+                    customEmojiImages: resolvedComposerCustomEmojiImages,
                     onPasteImage: onPasteImage,
                     onPasteFiles: onPasteFiles,
                     onSelectionChange: onSelectionChange,
@@ -694,6 +707,9 @@ struct ComposerBar: View {
                     dictation: dictationGesture,
                     blocksEditing: dictationActive
                 )
+                .task(id: composerCustomEmojiTaskID) {
+                    await loadComposerCustomEmojiImages()
+                }
             }
             .padding(.leading, BottomInputChromeLayout.fieldLeadingPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -990,6 +1006,151 @@ struct ComposerBar: View {
 
     private var showsMic: Bool {
         voiceMessagesEnabled && ((!hasSendableContent && !isSending) || voiceRecordingActive)
+    }
+
+    private struct InstalledComposerEmojiKey: Hashable {
+        let scope: LibraryScope
+        let source: EmojiSetImageStore.Source
+        let pixelSize: Int
+    }
+
+    private struct ComposerCustomEmojiTaskID: Equatable {
+        let chatScope: CustomEmojiScope?
+        let setScope: LibraryScope?
+        let colonCount: Int
+        let usedShortcodes: [CustomEmojiShortcode]
+        let catalogRevision: ConversationViewModel.CustomEmojiCatalogRevision?
+        let pixelSize: Int
+        let policyRevision: String
+    }
+
+    private var composerCustomEmojiPixelSize: Int {
+        let side = CustomEmojiTextAttachment.side(for: UIFont.systemFont(ofSize: fieldFontSize))
+        return CustomEmojiInlineMetrics.pixelSize(pointSize: side, scale: displayScale)
+    }
+
+    private var composerCustomEmojiUsed: [CustomEmojiSendable] {
+        guard customEmojiAvailable, CustomEmojiText.containsShortcodeCandidate(in: draft) else { return [] }
+        let isCacheValid = cachedChatScope == customEmojiStore?.currentScope
+            && cachedSetScope == emojiSetImages?.currentScope
+            && cachedSendablesRevision == customEmojiCatalogRevision
+            && !cachedCustomEmojiSendables.isEmpty
+        let sendables = isCacheValid
+            ? cachedCustomEmojiSendables
+            : CustomEmojiBuiltins.all.map(CustomEmojiSendable.init(builtin:))
+        return CustomEmojiSendCatalog.used(in: draft, sendables: sendables)
+    }
+
+    private var composerCustomEmojiTaskID: ComposerCustomEmojiTaskID {
+        let policyRevision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(
+            allowingAutomaticLoads: allowsAutomaticMediaLoads
+        )
+        let hasShortcodeCandidate = customEmojiAvailable && CustomEmojiText.containsShortcodeCandidate(in: draft)
+        let colonCount = hasShortcodeCandidate
+            ? draft.utf8.reduce(0) { $0 + ($1 == 0x3A ? 1 : 0) }
+            : 0
+        return ComposerCustomEmojiTaskID(
+            chatScope: customEmojiStore?.currentScope,
+            setScope: emojiSetImages?.currentScope,
+            colonCount: colonCount,
+            usedShortcodes: composerCustomEmojiUsed.map(\.shortcode),
+            catalogRevision: customEmojiCatalogRevision,
+            pixelSize: composerCustomEmojiPixelSize,
+            policyRevision: policyRevision
+        )
+    }
+
+    private var resolvedComposerCustomEmojiImages: [CustomEmojiShortcode: UIImage] {
+        let used = composerCustomEmojiUsed
+        guard !used.isEmpty else { return [:] }
+        let pixelSize = composerCustomEmojiPixelSize
+        let chatScope = customEmojiStore?.currentScope
+        let setScope = emojiSetImages?.currentScope
+        var result: [CustomEmojiShortcode: UIImage] = [:]
+        for item in used {
+            switch item.artwork {
+            case .builtin(let builtin):
+                if let image = CustomEmojiBuiltinImages.image(
+                    for: builtin.shortcode,
+                    pixelSize: pixelSize,
+                    scale: displayScale
+                ) {
+                    result[item.shortcode] = image
+                }
+            case .chat(_, let source):
+                guard let chatScope else { continue }
+                let key = CustomEmojiImageKey(scope: chatScope, itemID: source.id, pixelSize: pixelSize)
+                if let image = loadedChatEmojiImages[key] {
+                    result[item.shortcode] = image
+                }
+            case .installed:
+                guard let setScope, let source = item.installedEmojiSetSource else { continue }
+                let key = InstalledComposerEmojiKey(scope: setScope, source: source, pixelSize: pixelSize)
+                if let image = loadedInstalledEmojiImages[key] ?? emojiSetImages?.cachedImageIfSynced(source, pixelSize: pixelSize) {
+                    result[item.shortcode] = image
+                }
+            }
+        }
+        return result
+    }
+
+    private func loadComposerCustomEmojiImages() async {
+        let chatScope = customEmojiStore?.currentScope
+        let setScope = emojiSetImages?.currentScope
+        loadedChatEmojiImages = loadedChatEmojiImages.filter { $0.key.scope == chatScope }
+        loadedInstalledEmojiImages = loadedInstalledEmojiImages.filter { $0.key.scope == setScope }
+        if cachedChatScope != chatScope
+            || cachedSetScope != setScope
+            || cachedSendablesRevision != customEmojiCatalogRevision {
+            cachedCustomEmojiSendables = []
+            cachedChatScope = chatScope
+            cachedSetScope = setScope
+            cachedSendablesRevision = customEmojiCatalogRevision
+        }
+
+        guard customEmojiAvailable, CustomEmojiText.containsShortcodeCandidate(in: draft) else { return }
+        if cachedCustomEmojiSendables.isEmpty {
+            cachedCustomEmojiSendables = resolveCustomEmojiSendables()
+            cachedChatScope = chatScope
+            cachedSetScope = setScope
+            cachedSendablesRevision = customEmojiCatalogRevision
+        }
+
+        let used = composerCustomEmojiUsed
+        guard !used.isEmpty else { return }
+        let pixelSize = composerCustomEmojiPixelSize
+        let policyRevision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(
+            allowingAutomaticLoads: allowsAutomaticMediaLoads
+        )
+
+        for item in used {
+            guard !Task.isCancelled else { return }
+            switch item.artwork {
+            case .builtin:
+                continue
+            case .chat(_, let source):
+                guard let store = customEmojiStore, let chatScope else { continue }
+                let key = CustomEmojiImageKey(scope: chatScope, itemID: source.id, pixelSize: pixelSize)
+                guard loadedChatEmojiImages[key] == nil else { continue }
+                if let loaded = await store.inlineImage(
+                    for: source,
+                    pixelSize: pixelSize,
+                    scale: displayScale,
+                    policyRevision: policyRevision
+                ), !Task.isCancelled, loaded.key.scope == store.currentScope {
+                    loadedChatEmojiImages[loaded.key] = loaded.image
+                }
+            case .installed:
+                guard let emojiSetImages, let setScope, let source = item.installedEmojiSetSource else { continue }
+                let key = InstalledComposerEmojiKey(scope: setScope, source: source, pixelSize: pixelSize)
+                guard loadedInstalledEmojiImages[key] == nil else { continue }
+                if let image = await emojiSetImages.image(for: source, pixelSize: pixelSize, scale: displayScale),
+                   !Task.isCancelled,
+                   emojiSetImages.currentScope == setScope {
+                    loadedInstalledEmojiImages[key] = image
+                }
+            }
+        }
     }
 
     private var voiceGesture: some Gesture {

@@ -49,8 +49,8 @@ nonisolated struct LinkPreviewMetadata: Codable, Equatable, Sendable {
 
     private static func metaProperties(in head: String) -> [String: String] {
         var properties: [String: String] = [:]
-        for tag in head.matches(of: /<meta\b[^>]*>/.ignoresCase()) {
-            let attributes = attributes(in: String(tag.output))
+        for tag in tags("meta", in: head) {
+            let attributes = attributes(in: tag)
             guard let key = (attributes["property"] ?? attributes["name"])?.lowercased(),
                   let content = attributes["content"],
                   properties[key] == nil
@@ -60,20 +60,60 @@ nonisolated struct LinkPreviewMetadata: Codable, Equatable, Sendable {
         return properties
     }
 
-    private static func attributes(in tag: String) -> [String: String] {
+    private static func attributes(in tag: Substring.UnicodeScalarView) -> [String: String] {
+        let endsWord = { (scalar: Unicode.Scalar) in
+            scalar.properties.isWhitespace || scalar == "\"" || scalar == "'"
+        }
         var attributes: [String: String] = [:]
-        let pattern = /([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/
-        for match in tag.matches(of: pattern) {
-            let name = match.output.1.lowercased()
-            let value = match.output.2 ?? match.output.3 ?? match.output.4 ?? ""
-            if attributes[name] == nil { attributes[name] = String(value) }
+        var rest = tag
+        while !rest.isEmpty {
+            let name = rest.prefix { !endsWord($0) && $0 != "=" }
+            rest = rest[name.endIndex...].drop(while: endsWord)
+            guard rest.first == "=" else { continue }
+            rest = rest.dropFirst().drop(while: \.properties.isWhitespace)
+            let value: Substring.UnicodeScalarView
+            if let quote = rest.first, quote == "\"" || quote == "'" {
+                rest = rest.dropFirst()
+                guard let end = rest.firstIndex(of: quote) else { continue }
+                value = rest[..<end]
+                rest = rest[end...].dropFirst()
+            } else {
+                value = rest.prefix { !endsWord($0) }
+                guard !value.isEmpty else { break }
+                rest = rest[value.endIndex...]
+            }
+            let key = Substring(name).lowercased()
+            if attributes[key] == nil { attributes[key] = String(value) }
         }
         return attributes
     }
 
     private static func documentTitle(in head: String) -> String? {
-        guard let match = head.firstMatch(of: /<title\b[^>]*>([^<]*)<\/title\s*>/.ignoresCase()) else { return nil }
-        return String(match.output.1)
+        for tag in tags("title", in: head) {
+            let text = head.unicodeScalars[tag.endIndex...].dropFirst().prefix { $0 != "<" }
+            if tagName(head.unicodeScalars[text.endIndex...].dropFirst()) == "/title" { return String(text) }
+        }
+        return nil
+    }
+
+    /// What stands between the `<` and the `>` of each such tag. This and `attributes(in:)` only move
+    /// forward, so the time grows with an untrusted page's size and no faster. A pattern would look
+    /// for the `>` again from every `<`, and for the `=` from every letter.
+    private static func tags(_ name: String, in head: String) -> [Substring.UnicodeScalarView] {
+        var tags: [Substring.UnicodeScalarView] = []
+        var rest = head.unicodeScalars[...]
+        while let open = rest.firstIndex(of: "<") {
+            rest = rest[open...].dropFirst()
+            guard tagName(rest) == name else { continue }
+            guard let close = rest.firstIndex(of: ">") else { break }
+            tags.append(rest[..<close])
+            rest = rest[close...].dropFirst()
+        }
+        return tags
+    }
+
+    private static func tagName(_ tag: Substring.UnicodeScalarView) -> String {
+        Substring(tag.prefix { !$0.properties.isWhitespace && $0 != "<" && $0 != ">" }).lowercased()
     }
 
     private static func resolvedImageURL(_ raw: String, baseURL: URL) -> URL? {

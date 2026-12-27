@@ -9,7 +9,7 @@ enum AppLockGracePeriod: Int, CaseIterable {
     case fiveMinutes = 300
     case fifteenMinutes = 900
 
-    var seconds: TimeInterval { TimeInterval(rawValue) }
+    var duration: Duration { .seconds(rawValue) }
 
     var displayName: String {
         switch self {
@@ -33,12 +33,12 @@ enum AppLockGracePeriod: Int, CaseIterable {
 enum AppLockPolicy {
     static func shouldLockOnForeground(
         enabled: Bool,
-        backgroundedAt: Date?,
+        backgroundedAt: ContinuousClock.Instant?,
         gracePeriod: AppLockGracePeriod,
-        now: Date
+        now: ContinuousClock.Instant
     ) -> Bool {
         guard enabled, let backgroundedAt else { return false }
-        return now.timeIntervalSince(backgroundedAt) >= gracePeriod.seconds
+        return backgroundedAt.duration(to: now) >= gracePeriod.duration
     }
 
     static func shouldShowPrivacyCover(enabled: Bool, sceneActive: Bool) -> Bool {
@@ -91,12 +91,13 @@ final class AppLockController {
 
     private var isSceneActive = true
     /// Set when the app last entered the background; the grace window is
-    /// measured from here. Memory-only on purpose: a cold launch with the
-    /// lock enabled always starts locked.
-    private var backgroundedAt: Date?
+    /// measured from here. Not a `Date`: that follows the phone's clock, which
+    /// anyone can change in Settings. Memory-only on purpose: a cold launch
+    /// with the lock enabled always starts locked.
+    private var backgroundedAt: ContinuousClock.Instant?
 
     private let defaults: UserDefaults
-    private let now: () -> Date
+    private let now: () -> ContinuousClock.Instant
     private let authenticate: () async -> Bool
     private let capabilityAvailable: () -> Bool
 
@@ -105,7 +106,7 @@ final class AppLockController {
 
     init(
         defaults: UserDefaults = .standard,
-        now: @escaping () -> Date = Date.init,
+        now: @escaping () -> ContinuousClock.Instant = { .now },
         authenticate: @escaping () async -> Bool = AppLockController.systemAuthenticate,
         capabilityAvailable: @escaping () -> Bool = { AppLockCapability.current().available }
     ) {
@@ -141,7 +142,7 @@ final class AppLockController {
 
     func setGracePeriod(_ period: AppLockGracePeriod) async {
         guard period != gracePeriod, !isAuthenticating else { return }
-        if period.seconds > gracePeriod.seconds, capabilityAvailable() {
+        if period.duration > gracePeriod.duration, capabilityAvailable() {
             guard await runAuthentication() else { return }
         }
         gracePeriod = period
