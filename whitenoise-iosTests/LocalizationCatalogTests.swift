@@ -86,7 +86,7 @@ struct LocalizationCatalogTests {
     }
 
     @Test func permissionDescriptionsMatchBuiltAppAndCoverEveryLanguage() throws {
-        let catalog = try readCatalog("whitenoise-ios/InfoPlist.xcstrings")
+        let catalog = try readPermissionCatalog()
         let strings = try #require(catalog["strings"] as? [String: Any])
         let info = try #require(Bundle.main.infoDictionary)
         let usageKeys = info.keys.filter { $0.hasPrefix("NS") && $0.hasSuffix("UsageDescription") }
@@ -102,12 +102,12 @@ struct LocalizationCatalogTests {
         }
     }
 
-    private func readCatalog(_ relativePath: String) throws -> [String: Any] {
-        let testFile = URL(fileURLWithPath: #filePath)
-        let repoRoot = testFile
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let url = repoRoot.appendingPathComponent(relativePath)
+    private func readPermissionCatalog() throws -> [String: Any] {
+        let testBundle = Bundle(for: L10nBundleCacheProbe.self)
+        let url = try #require(
+            testBundle.url(forResource: "PermissionCatalog", withExtension: "json"),
+            "Missing raw InfoPlist.xcstrings in the test bundle"
+        )
         let data = try Data(contentsOf: url)
         return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }

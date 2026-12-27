@@ -184,6 +184,7 @@
 				1FF76DF92FBE3C9C00DCDFA7 /* Sources */,
 				1FF76DFA2FBE3C9C00DCDFA7 /* Frameworks */,
 				1FF76DFB2FBE3C9C00DCDFA7 /* Resources */,
+				54D76F7243B047CAA95E5183 /* Copy permission catalog for tests */,
 			);
 			buildRules = (
 			);
@@ -303,6 +304,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		54D76F7243B047CAA95E5183 /* Copy permission catalog for tests */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/whitenoise-ios/InfoPlist.xcstrings",
+			);
+			name = "Copy permission catalog for tests";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/PermissionCatalog.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/cp \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		1FF76DEA2FBE3C9A00DCDFA7 /* Sources */ = {
