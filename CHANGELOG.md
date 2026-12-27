@@ -13,6 +13,33 @@ Format:
 
 ## Unreleased
 
+## 2026.12.28
+
+### Added
+
+- Browse files and media across all chats, with paginated Shared Media links and improved attachment and link search.
+- Per-account relay health diagnostics, NIP-11 relay capability warnings, snoozable warnings, and one-tap relay list repair in Settings.
+- Inline custom emoji previews in the message composer.
+- Send text messages while a photo or attachment is still uploading.
+- Highlight and copy `ws://` and `wss://` relay links in chat messages.
+- Official badge for White Noise and White Noise Support accounts.
+
+### Changed
+
+- Upgraded MarmotKit to Stable `0.25.0` (from `0.24.0`), adding NIP-11 relay capability checks and repair, per-chat notification mode support, warmer publish relay connections, media upload retries, faster conversation loading and local audit storage, and improved push gossip resilience.
+- Improved scrolling, message rendering, and conversation reopening responsiveness by reusing bubble measurements, Markdown projections, cached link previews, shared avatar/emoji reads, and single-message timeline updates, and skipping full resume work after brief interruptions.
+- Allowed deleting solo groups directly from Group Info, added confirmation before removing a sticker pack, and clarified that offline recipients can miss disappearing messages.
+- Tightened Lockdown Mode and media safety by removing HEIC/HEIF from automatic decoding and skipping in-process PDF previews under Lockdown Mode.
+
+### Fixed
+
+- Kept the timeline anchored on the newest message when chats are slow or after sending from the `+` menu, preserved scroll position while reloading messages, and loaded older history reliably when recent messages are hidden or MDK is busy.
+- Improved push notification reliability across reconnects, reversible sign-out, onboarding defaults, inactive scenes, and extension database contention.
+- Kept in-progress voice recordings safe when iOS interrupts or cancels a touch, and preserved unsent notification replies, in-flight sends across reconnects, and draft attachments by ID.
+- Kept message delivery status aligned with MDK, surfaced unrecoverable chat repair prompts, and showed send and retry errors in populated chats.
+- Fixed avatar and group picture loading across Forward, Groups in Common, New Chat, and two-person groups, plus tap-to-load reveal for policy-held avatars.
+- Removed decrypted media when messages or chats are deleted, cleared all local state when removing a profile, timed App Lock with a continuous clock, and fixed filled button contrast in dark mode and code block copy visibility.
+
 ## 2026.12.18
 
 ### Added
