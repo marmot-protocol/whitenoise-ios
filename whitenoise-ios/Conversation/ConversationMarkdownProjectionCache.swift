@@ -140,7 +140,12 @@ final class ConversationMarkdownProjectionCache {
     }
 
     @discardableResult
-    func rebuild(for items: [TimelineItem], onlyRowsWithMentions: Bool, resolver: @escaping MarkdownMentionResolver) -> Bool {
+    func rebuild(
+        for items: [TimelineItem],
+        onlyRowsWithMentions: Bool,
+        resolver: @escaping MarkdownMentionResolver,
+        onRowChanged: ((TimelineItem) -> Void)? = nil
+    ) -> Bool {
         var changed = false
         let shouldPrune = !onlyRowsWithMentions && !projectionKeysByRowId.isEmpty
         var activeMessageRowIds = Set<String>()
@@ -151,11 +156,15 @@ final class ConversationMarkdownProjectionCache {
                projectionsByRowId[item.id]?.mentionedAccountIds.isEmpty != false {
                 continue
             }
-            changed = update(
+            let rowChanged = update(
                 for: item,
                 force: onlyRowsWithMentions,
                 resolver: resolver
-            ) || changed
+            )
+            if rowChanged {
+                onRowChanged?(item)
+                changed = true
+            }
         }
         if shouldPrune {
             for rowId in Array(projectionKeysByRowId.keys) where !activeMessageRowIds.contains(rowId) {

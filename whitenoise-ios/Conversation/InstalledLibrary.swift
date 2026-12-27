@@ -16,6 +16,7 @@ class InstalledLibrary<Contents> {
     private(set) var contents: Contents
     private(set) var installedCoordinates: Set<String> = []
     private(set) var hasLoadedInstalled = false
+    private(set) var installedRevision = 0
     private(set) var isSyncing = false
 
     @ObservationIgnored private let empty: Contents
@@ -73,6 +74,7 @@ class InstalledLibrary<Contents> {
         contents = read
         installedCoordinates = Set(coordinates(read))
         hasLoadedInstalled = true
+        installedRevision &+= 1
     }
 
     /// Refreshes discovery and what is installed from relays, once per account
@@ -118,6 +120,7 @@ class InstalledLibrary<Contents> {
             contents = empty
             installedCoordinates = []
             hasLoadedInstalled = false
+            installedRevision &+= 1
             needsReload = false
             loadingInstalled?.cancel()
             loadingInstalled = nil

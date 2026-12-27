@@ -352,6 +352,24 @@ final class ConversationViewModel {
             return try await self.reactionEmojiArtwork(emoji: emoji, reactionMessageIdHex: reactionMessageIdHex)
         }
     )
+    struct CustomEmojiCatalogRevision: Equatable {
+        let timelineCustomEmojiRevision: Int
+        let reactionArtworkCount: Int
+        let installedEmojiRevision: Int
+        let installedEmojiScope: LibraryScope?
+    }
+
+    var customEmojiCatalogRevision: CustomEmojiCatalogRevision {
+        CustomEmojiCatalogRevision(
+            timelineCustomEmojiRevision: timelineStore.customEmojiCatalogRevision,
+            reactionArtworkCount: reactionArtwork.count,
+            installedEmojiRevision: appState?.emojiSetLibrary.installedRevision ?? 0,
+            installedEmojiScope: appState?.emojiSetLibrary.images.currentScope
+        )
+    }
+
+    var emojiSetImages: EmojiSetImageStore? { appState?.emojiSetLibrary.images }
+
     /// Resolved `:shortcode:` reaction artwork, by reaction event id, for
     /// `reactionArtworkScope`. Feeds the custom emoji catalog.
     private(set) var reactionArtwork: [String: CustomEmojiReactionArtwork] = [:]
