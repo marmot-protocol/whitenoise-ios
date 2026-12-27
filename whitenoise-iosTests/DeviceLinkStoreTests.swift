@@ -362,6 +362,68 @@ struct DeviceLinkStoreTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
+    func newDeviceEmojiMismatchCountsAsRefusalWhileOrdinaryCancelDoesNot() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+
+            // 1. Ordinary new-device cancel ("Cancel Linking") stays a benign retry.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
+            await store.refresh(using: f.appState)
+            f.cancelLink = { _, _ in
+                deviceLinkSnapshot(newDevice: .ended(reason: .cancelled))
+            }
+            try await store.cancelLink(using: f.appState)
+
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-cancel", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "after-cancel")
+            )
+
+            // 2. New-device emoji mismatch ("They Don't Match") counts as a refusal for that profile.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
+            await store.refresh(using: f.appState)
+            try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-mismatch", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            // 3. Stays isolated from secondary profile.
+            f.appState.activeAccountRef = f.secondary.label
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-waiting", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "sec-waiting")
+            )
+
+            // 4. Even if MDK reports no_link_in_progress (timed out while reading the emoji),
+            //    reporting mismatch still records the refusal, and erasure clears it.
+            store.resetForErasure()
+            f.appState.activeAccountRef = f.primary.label
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
+            await store.refresh(using: f.appState)
+            f.cancelLink = { _, _ in throw MarmotKitError.Refused(code: "no_link_in_progress") }
+            await #expect(throws: MarmotKitError.self) {
+                try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+            }
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-expired-mismatch", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            store.resetForErasure()
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "after-expired-mismatch")
+            )
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
     func inactiveProfileRefusalsContributeToRepeatedRequestWarningWhileRetriesDoNot() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)

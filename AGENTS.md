@@ -388,10 +388,13 @@ limited, needs an update, too many devices, competing requests—which explains 
 and offers only Not Now to decline it). An already-opened approval sheet stays
 open until MDK clears its request or the user dismisses it, never advancing
 automatically to another request; Link waits 1 second after confirmation emoji
-appear before enabling. Repeated unanswered or declined requests within a 1-hour
-window escalate a waiting Chats banner to the repeated-request warning
-(`DeviceLinkRepeatedRequestTracker` is an in-memory UI heuristic cleared on
-relaunch, not durable MDK security state). Link to Another Device stays offered on a device that already has a
+appear before enabling. At least one explicitly refused link request (Not Now,
+emoji mismatch, or rejected sign-in) within a 1-hour window plus another
+distinct refused or currently waiting request escalates a waiting Chats banner
+to the repeated-request warning; timed-out, cancelled, and answered-elsewhere
+retries keep the normal link-request banner (`DeviceLinkRepeatedRequestTracker`
+is an in-memory UI heuristic cleared on relaunch, not durable MDK security
+state). Link to Another Device stays offered on a device that already has a
 device list; linking it there moves it. Devices → Moving This Device shows each of MDK's
 `moves` and, for old devices it recognizes (`questionSuppressed`), says to link them from
 that device, with Dismiss (`dismissDeviceGroupMoveSibling`). While a link this device

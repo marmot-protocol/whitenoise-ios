@@ -152,7 +152,7 @@ struct NewDeviceLinkView: View {
                 WNButton(title: "They Don’t Match", emphasis: .secondary) {
                     run {
                         reportedMismatch = true
-                        try await store.cancelLink(using: appState)
+                        try await store.reportNewDeviceEmojiMismatch(using: appState)
                     }
                 }
             case .linked:

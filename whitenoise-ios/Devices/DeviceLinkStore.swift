@@ -689,8 +689,36 @@ final class DeviceLinkStore {
 
     func cancelLink(using appState: AppState) async throws {
         try await mutateSnapshot(using: appState) { marmot, account in
-            try await marmot.cancelDeviceLink(accountRef: account)
+            try await self.calls.cancelLink(marmot, account)
         }
+    }
+
+    /// New device: user reported that the emoji didn't match.
+    /// Cancels the link via MDK and records an explicit refusal for this profile
+    /// so a subsequent request within the rolling window escalates to the
+    /// repeated-request warning, while ordinary cancellations via `cancelLink`
+    /// remain benign retries.
+    func reportNewDeviceEmojiMismatch(using appState: AppState) async throws {
+        let scope = try actionScope(using: appState)
+        let erasureGeneration = self.erasureGeneration
+        func recordMismatchRefusal() {
+            guard self.erasureGeneration == erasureGeneration, !appState.blocksAccountWork else { return }
+            updateRepeatedRequestTracker(for: scope.accountIdHex) { tracker in
+                tracker.recordRefused(promptID: "new-device-mismatch:\(UUID().uuidString)")
+            }
+        }
+        let next: DeviceLinkSnapshotFfi
+        do {
+            next = try await mutate(in: scope, using: appState) { marmot, account in
+                try await self.calls.cancelLink(marmot, account)
+            }
+        } catch where DeviceGroupRefusal(error: error)?.reason == "no_link_in_progress" {
+            recordMismatchRefusal()
+            throw error
+        }
+        recordMismatchRefusal()
+        guard stillIn(scope, using: appState) else { return }
+        apply(next)
     }
 
     /// Existing device: Link device. MDK's commit is the approval.

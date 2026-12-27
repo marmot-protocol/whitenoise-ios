@@ -1018,10 +1018,14 @@ Developer Tools setting.
       first profile from B. A does **not** auto-present a modal alert; A shows a
       Chats banner naming the profile and lists the request under Devices →
       Other Profiles. Tapping Review switches profiles and shows the emoji.
-- [ ] Repeated link requests: trigger two distinct link requests for the same
-      profile within an hour without approving the first. While a request is
-      still waiting, the Chats banner escalates to the repeated-request warning;
-      once no waiting request remains, the banner clears.
+- [ ] Repeated link requests: let a link request time out, cancel on the new
+      device, or be answered on another linked device, then trigger another
+      request for the same profile; the Chats banner stays on the normal
+      link-request prompt. Explicitly refuse a request (Not Now, They Don't
+      Match, or refusing an unrecognized sign-in) and trigger another distinct
+      request within an hour; while a request is still waiting, the Chats banner
+      escalates to the repeated-request warning, and once no waiting request
+      remains, the banner clears.
 - [ ] Names: approving a first link asks for this device's name too; afterwards
       no device reads "Unnamed device" on either side. Device Linked on the new
       device offers Name This iPhone; Save renames it on every device.
