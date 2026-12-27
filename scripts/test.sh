@@ -16,14 +16,26 @@ xcodebuild_args=(
   -skipMacroValidation
 )
 
-# Opt-in cache locations. Unset locally so developers keep sharing Xcode's
-# DerivedData with the IDE; CI points them at gitignored build/ subdirectories
-# it can restore between runs.
+# Opt-in cache locations. CI points DerivedData and SourcePackages at gitignored
+# build/ subdirectories it can restore between runs. Local runs default to a
+# shared SwiftPM package cache and content-addressed compilation cache under
+# ~/Library/Caches/whitenoise-ios so fresh git worktrees skip re-downloading
+# MarmotKitFFI / Stripe and replay cached compile outputs (set
+# WN_TEST_LOCAL_CACHE=0 to disable).
 if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
   xcodebuild_args+=(-derivedDataPath "$WN_TEST_DERIVED_DATA")
 fi
 if [ -n "${WN_TEST_SOURCE_PACKAGES:-}" ]; then
   xcodebuild_args+=(-clonedSourcePackagesDirPath "$WN_TEST_SOURCE_PACKAGES")
+fi
+if [ -z "${CI:-}" ] && [ "${WN_TEST_LOCAL_CACHE:-1}" != "0" ]; then
+  local_cache_root="${XDG_CACHE_HOME:-$HOME/Library/Caches}/whitenoise-ios"
+  package_cache="${WN_TEST_PACKAGE_CACHE:-$local_cache_root/SwiftPMCache}"
+  mkdir -p "$package_cache"
+  xcodebuild_args+=(-packageCachePath "$package_cache")
+  if [ -z "${WN_TEST_COMPILATION_CACHE:-}" ]; then
+    WN_TEST_COMPILATION_CACHE="$local_cache_root/CompilationCache"
+  fi
 fi
 
 build_settings=(
@@ -41,16 +53,17 @@ build_settings=(
 # the app group from the simulated entitlements, which carry no team prefix, so
 # manual ad-hoc signing works on a CI runner with no signing identity.
 
-# Nothing indexes a CI checkout, so skip index-while-building there. Local runs
-# keep writing the index store the IDE reads.
-if [ -n "${CI:-}" ]; then
+# CLI test runs do not feed Xcode's IDE index, so skip index-while-building by
+# default (set WN_TEST_INDEX_STORE=1 to keep writing the index store locally).
+if [ -n "${CI:-}" ] || [ "${WN_TEST_INDEX_STORE:-0}" != "1" ]; then
   build_settings+=(COMPILER_INDEX_STORE_ENABLE=NO)
 fi
 
 # Content-addressed compiler caching. Cache keys hash compiler inputs, not file
-# mtimes, so a fresh clone still replays cached objects; prefix mapping keeps
-# keys independent of the checkout path.
+# mtimes, so a fresh clone or worktree still replays cached objects; prefix
+# mapping keeps keys independent of the checkout path.
 if [ -n "${WN_TEST_COMPILATION_CACHE:-}" ]; then
+  mkdir -p "$WN_TEST_COMPILATION_CACHE"
   build_settings+=(
     COMPILATION_CACHE_ENABLE_CACHING=YES
     COMPILATION_CACHE_CAS_PATH="$WN_TEST_COMPILATION_CACHE"
@@ -109,6 +122,74 @@ case "$DESTINATION" in
   *) udid="" ;;
 esac
 
+# Locate the Staging simulator .xctestrun directory for this checkout so
+# `test-without-building` skips reopening the Xcode project and re-resolving
+# the SwiftPM package graph.
+find_products_dir() {
+  if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
+    printf '%s\n' "$WN_TEST_DERIVED_DATA/Build/Products"
+    return 0
+  fi
+  python3 - "$PWD/whitenoise-ios.xcodeproj" <<'PY'
+import glob, os, plistlib, sys
+target = os.path.realpath(sys.argv[1])
+best = None
+for info in glob.glob(os.path.expanduser("~/Library/Developer/Xcode/DerivedData/whitenoise-ios-*/info.plist")):
+    try:
+        ws = plistlib.load(open(info, "rb")).get("WorkspacePath", "")
+    except Exception:
+        continue
+    if os.path.realpath(ws) == target:
+        products = os.path.join(os.path.dirname(info), "Build", "Products")
+        if os.path.isdir(products):
+            mtime = os.path.getmtime(products)
+            if best is None or mtime > best[0]:
+                best = (mtime, products)
+if best:
+    print(best[1])
+PY
+}
+
+find_staging_xctestrun() {
+  local products_dir="$1"
+  if [ -z "$products_dir" ] || [ ! -d "$products_dir" ]; then
+    return 0
+  fi
+  python3 - "$products_dir" <<'PY'
+import glob, os, sys
+pattern = os.path.join(sys.argv[1], "Whitenoise (Staging)_iphonesimulator*.xctestrun")
+matches = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+if matches:
+    print(matches[0])
+PY
+}
+
+# Local runtime-test tuning (CI sets its own env in ios-ci.yml):
+# - Disable noisy OS activity/CFPrefs logging (~53K lines / 18+ MB per full run)
+#   unless explicitly overridden.
+# - Without the simulator syscall interposer, cap local runtime gate concurrency
+#   at 2 permits (WN_TEST_GATE_CORES=8) because higher concurrency thrashes
+#   SQLCipher's mlock/munlock VM lock on macOS. When the interposer is active
+#   and attached, raise the default to 8 permits (WN_TEST_GATE_CORES=32).
+user_gate_cores="${TEST_RUNNER_WN_TEST_GATE_CORES:-}"
+fast_syscalls="${WN_TEST_FAST_SYSCALLS:-$([ -z "${CI:-}" ] && echo 1 || echo 0)}"
+if [ -z "${CI:-}" ]; then
+  export TEST_RUNNER_OS_ACTIVITY_MODE="${TEST_RUNNER_OS_ACTIVITY_MODE:-disable}"
+  export TEST_RUNNER_WN_TEST_GATE_CORES="${user_gate_cores:-8}"
+fi
+
+# When skipping the build, verify a Staging .xctestrun exists BEFORE booting the
+# simulator so a missing build fails immediately instead of waiting on a boot.
+pre_products_dir="$(find_products_dir || true)"
+resolved_xctestrun=""
+if [ "${WN_TEST_SKIP_BUILD:-0}" = "1" ]; then
+  resolved_xctestrun="$(find_staging_xctestrun "$pre_products_dir" || true)"
+  if [ -z "$resolved_xctestrun" ]; then
+    echo "error: WN_TEST_SKIP_BUILD=1 requested but no Staging .xctestrun found — run a build first." >&2
+    exit 1
+  fi
+fi
+
 if [ -n "$udid" ] && [ -z "${CI:-}" ]; then
   xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 &
   boot_pid=$!
@@ -123,11 +204,18 @@ boot_simulator() {
   fi
 }
 
-if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
-  rm -f "$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun
+if [ "${WN_TEST_SKIP_BUILD:-0}" != "1" ]; then
+  # Clear prior Staging .xctestrun files before building so a stale artifact
+  # (e.g. from an older SDK or if Xcode writes to a custom DerivedData path)
+  # can never be selected instead of the freshly built binary.
+  if [ -n "$pre_products_dir" ] && [ -d "$pre_products_dir" ]; then
+    rm -f "$pre_products_dir"/Whitenoise\ \(Staging\)_iphonesimulator*.xctestrun
+  fi
+  if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
+    rm -f "$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun
+  fi
+  phase "build-for-testing" run build-for-testing "${xcodebuild_args[@]}" "${build_settings[@]}"
 fi
-
-phase "build-for-testing" run build-for-testing "${xcodebuild_args[@]}" "${build_settings[@]}"
 
 if [ -n "$boot_pid" ]; then
   wait "$boot_pid" || true
@@ -135,16 +223,33 @@ elif [ -n "$udid" ]; then
   phase "simulator-boot" boot_simulator
 fi
 
-# When derived data is isolated, run the freshly generated .xctestrun directly
-# so `test-without-building` skips reopening the project and re-resolving the
-# SwiftPM package graph while the newly booted simulator is still settling.
+cleanup_files=()
+cleanup() {
+  if [ "${#cleanup_files[@]}" -eq 0 ]; then
+    return 0
+  fi
+  for f in "${cleanup_files[@]}"; do
+    rm -f "$f"
+  done
+}
+trap cleanup EXIT
+
 xctestrun_args=()
-if [ -n "${WN_TEST_DERIVED_DATA:-}" ]; then
-  shopt -s nullglob
-  xctestruns=("$WN_TEST_DERIVED_DATA"/Build/Products/*.xctestrun)
-  shopt -u nullglob
-  if [ "${#xctestruns[@]}" -eq 1 ]; then
-    xctestrun_args=(-xctestrun "${xctestruns[0]}" -destination "$DESTINATION")
+if [ -z "$resolved_xctestrun" ]; then
+  post_products_dir="$(find_products_dir || true)"
+  resolved_xctestrun="$(find_staging_xctestrun "$post_products_dir" || true)"
+fi
+if [ -n "$resolved_xctestrun" ]; then
+  if [ "$fast_syscalls" = "1" ]; then
+    patched_xctestrun="$(dirname "$resolved_xctestrun")/.wn-fasttest-$$.xctestrun"
+    cleanup_files+=("$patched_xctestrun")
+    python3 scripts/patch-xctestrun-fasttest.py "$resolved_xctestrun" "$patched_xctestrun"
+    xctestrun_args=(-xctestrun "$patched_xctestrun" -destination "$DESTINATION")
+    if [ -z "$user_gate_cores" ]; then
+      export TEST_RUNNER_WN_TEST_GATE_CORES="32"
+    fi
+  else
+    xctestrun_args=(-xctestrun "$resolved_xctestrun" -destination "$DESTINATION")
   fi
 fi
 
@@ -170,7 +275,7 @@ fi
 
 if [ "$has_only_testing" = true ]; then
   test_log="$(mktemp)"
-  trap 'rm -f "$test_log"' EXIT
+  cleanup_files+=("$test_log")
   phase "test-without-building" run_logged "$test_log" "${test_cmd[@]}"
   if ! grep -Eq 'Executed [1-9][0-9]* tests?|Test run with [1-9][0-9]* tests?' "$test_log"; then
     echo "error: filter matched 0 tests — check suite/function names (Swift Testing functions need trailing '()')." >&2

@@ -26,11 +26,25 @@ check-marmotkit:
     @./scripts/ci/check-marmotkit-channel.sh
 
 # Fast static checks (mirrors CI's lightweight develop PR lane).
+# Runs the four independent checks concurrently and prints each buffered log in order.
 checks:
-    @./scripts/lint.sh
-    @python3 scripts/check-marmotkit-bindings.py
-    @./scripts/ci/check-marmotkit-channel.sh
-    @python3 -m unittest discover -s scripts/tests
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmpdir="$(mktemp -d)"
+    trap 'rm -rf "$tmpdir"' EXIT
+    names=(lint marmotkit-bindings marmotkit-channel script-tests)
+    ./scripts/lint.sh >"$tmpdir/lint.log" 2>&1 & pids[0]=$!
+    python3 scripts/check-marmotkit-bindings.py >"$tmpdir/marmotkit-bindings.log" 2>&1 & pids[1]=$!
+    ./scripts/ci/check-marmotkit-channel.sh >"$tmpdir/marmotkit-channel.log" 2>&1 & pids[2]=$!
+    python3 -m unittest discover -s scripts/tests >"$tmpdir/script-tests.log" 2>&1 & pids[3]=$!
+    status=0
+    for i in "${!names[@]}"; do
+        if ! wait "${pids[$i]}"; then
+            status=1
+        fi
+        cat "$tmpdir/${names[$i]}.log"
+    done
+    exit "$status"
 
 # Lint Swift files and localization catalogs
 lint:
@@ -59,9 +73,19 @@ test-only +TARGETS:
     done
     ./scripts/test.sh "${args[@]}"
 
+# Re-run targeted test suite(s) without rebuilding (reuses the latest Staging .xctestrun).
+[positional-arguments]
+test-rerun +TARGETS:
+    @WN_TEST_SKIP_BUILD=1 just test-only "$@"
+
 # Run the full unit test suite (Staging scheme).
 test:
     @./scripts/test.sh
+
+# Run the full unit test suite sharded across multiple local simulators.
+# Override shard count with WN_TEST_SHARDS=N (default 4) or --shards N.
+test-parallel *args:
+    @python3 scripts/test-sharded.py {{args}}
 
 # Remove local build output: build/ and this project's DerivedData
 clean:

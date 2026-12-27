@@ -43,14 +43,14 @@ func withHostedWindow<T>(
     return try await body(window)
 }
 
-/// Presses the element with this label once the window shows it.
+/// Presses the element with this label once the window shows it and it is enabled.
 @MainActor
 func press(_ label: String, in window: UIWindow, sourceLocation: SourceLocation = #_sourceLocation) async throws {
     var element: NSObject?
     try await eventually(sourceLocation: sourceLocation) {
         window.layoutIfNeeded()
         element = accessibilityElement(labeled: label, in: window)
-        return element != nil
+        return element?.accessibilityTraits.contains(.notEnabled) == false
     }
     #expect(element?.accessibilityActivate() == true, sourceLocation: sourceLocation)
 }

@@ -58,4 +58,5 @@ echo "==> swiftlint $ACTUAL_VERSION (reporter=$REPORTER, strict)"
 swiftlint lint \
     --config "$ROOT_DIR/.swiftlint.yml" \
     --reporter "$REPORTER" \
+    --quiet \
     --strict

@@ -329,7 +329,7 @@ final class ConversationViewModel {
     @ObservationIgnored private(set) var loadedOrderKeys: ClosedRange<TimelineHistoryOrderKey>?
     @ObservationIgnored var windowWillChange: ((ConversationWindowSnapshotFfi) -> Void)?
     /// Runs once an installed window's rows are in the timeline, before they render.
-    @ObservationIgnored var windowDidChange: (() -> Void)?
+    @ObservationIgnored var windowDidChange: ((ConversationWindowSnapshotFfi) -> Void)?
     private(set) var windowIdentities: [String: ConversationIdentityFfi] = [:]
     private(set) var windowReactions: [String: ConversationReactionsFfi] = [:]
     private(set) var windowMentionsViewer: Set<String> = []
@@ -2214,7 +2214,7 @@ final class ConversationViewModel {
         if error != navigationFailure {
             error = navigationFailure
         }
-        windowDidChange?()
+        windowDidChange?(snapshot)
     }
 
     func displayID(for messageID: String) -> String { timelineStore.displayID(for: messageID) }

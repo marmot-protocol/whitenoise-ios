@@ -891,7 +891,8 @@ struct ConversationView: View {
     @State private var messageNavigationTask: Task<Void, Never>?
     @State private var messageNavigationGeneration = 0
     @State private var timelineNavigations = 0
-    /// A jump to a row that was not laid out, in flight until the row appears.
+    /// A jump to a row that was not laid out, in flight until the row appears, or
+    /// to the end of the timeline, in flight until it is there.
     @State private var timelineJumpAwaitingRow: TimelineJumpAwaitingRow?
     @State private var visibleChatRoute: VisibleChatRoute?
     @ScaledMetric(relativeTo: .caption2) private var headerTimerIconSize: CGFloat = 9
@@ -1539,24 +1540,44 @@ struct ConversationView: View {
                 }
                 viewModel?.openingMessageId = initialTargetMessageIdHex == initialUnreadMessageIdHex ? nil : initialTargetMessageIdHex
                 let viewport = conversationViewport
-                viewModel?.windowWillChange = { [weak model = viewModel] snapshot in
+                // The view model keeps this closure. If it used any other property of the screen, it would keep the
+                // whole screen, which keeps the view model, and a closed chat would never be freed.
+                viewModel?.windowWillChange = { [
+                    weak model = viewModel,
+                    isInitialTimelinePositionSettled = $isInitialTimelinePositionSettled,
+                    isAtTimelineBottom = $isAtTimelineBottom,
+                    userMovedAwayFromTimelineBottom = $userMovedAwayFromTimelineBottom,
+                    pendingBottomScrollRequest = $pendingBottomScrollRequest,
+                    pendingBottomScrollTask = $pendingBottomScrollTask
+                ] snapshot in
                     guard let model, TimelineInitialTargetScrollPolicy.restoresPlaceAcrossWindowReplacement(
                         isFollowingLatest: model.viewportIntent == .followingLatest,
-                        didFinishPositioning: isInitialTimelinePositionSettled
+                        didFinishPositioning: isInitialTimelinePositionSettled.wrappedValue
                     ) else {
                         viewport.cancelRestoration()
                         return
                     }
                     // A page replacement must not inherit the previous page's bottom.
-                    isAtTimelineBottom = false
-                    userMovedAwayFromTimelineBottom = true
-                    cancelPendingBottomScroll()
+                    isAtTimelineBottom.wrappedValue = false
+                    userMovedAwayFromTimelineBottom.wrappedValue = true
+                    pendingBottomScrollTask.wrappedValue?.cancel()
+                    pendingBottomScrollTask.wrappedValue = nil
+                    pendingBottomScrollRequest.wrappedValue = nil
                     viewport.prepare(for: snapshot, displayID: { model.displayID(for: $0) },
                                      lazyRowIDs: model.conversationWindow?.messages.map {
                                          model.displayID(for: $0.timeline.messageIdHex)
                                      } ?? [])
                 }
-                viewModel?.windowDidChange = { viewport.followPendingRow() }
+                viewModel?.windowDidChange = { viewport.followPendingRow(in: $0.revision.sequence) }
+                viewport.didShowRows = { [
+                    weak model = viewModel, visibility = timelineVisibility,
+                    isInitialTimelinePositionSettled = $isInitialTimelinePositionSettled
+                ] rowIDs in
+                    guard let model, isInitialTimelinePositionSettled.wrappedValue else { return }
+                    // A row that the list has dropped can keep its frame a little longer.
+                    let visible = rowIDs.intersection(visibility.visibleRowKeys)
+                    model.markVisibleMessagesRead(model.records(forRowFrameKeys: visible))
+                }
                 reconcileDraftMediaUploads()
                 await viewModel?.start()
             }
@@ -2419,6 +2440,7 @@ struct ConversationView: View {
                                 cancelPendingBottomScroll()
                                 finishTimelineJump()
                             }
+                            if oldPhase == .animating { finishTimelineJump(reaching: Self.timelineBottomID) }
                             if phase == .idle {
                                 viewModel.reportConversationViewport(atTail: isMeasuredConversationTail(viewModel),
                                     visibleRowID: conversationViewport.visibleAnchor())
@@ -2445,12 +2467,16 @@ struct ConversationView: View {
                                     contentHeight: geometry.contentSize.height,
                                     visibleBottomY: geometry.visibleRect.maxY,
                                     bottomContentInset: geometry.contentInsets.bottom
-                                )
+                                ),
+                                isRestoringPlace: conversationViewport.isRestoringPlace
                             )
                         } action: { _, measurement in
                             measuredTimelineTail = measurement
                             let atTail = isMeasuredConversationTail(viewModel)
-                            if atTail { settleInitialTimelinePositionIfTargetVisible(viewModel: viewModel) }
+                            if atTail {
+                                settleInitialTimelinePositionIfTargetVisible(viewModel: viewModel)
+                                finishTimelineJump(reaching: Self.timelineBottomID)
+                            }
                             isAtTimelineBottom = atTail
                             if atTail, isInitialTimelinePositionSettled {
                                 viewModel.markConversationReadThroughTail()
@@ -2492,9 +2518,10 @@ struct ConversationView: View {
                                 maintainInitialTimelinePosition(viewModel: viewModel)
                             }
                         }
+                        // Not while the chat follows the newest message: a page makes it stay at a row instead.
                         .modifier(TimelinePaginationApproach(
                             edge: .older,
-                            isEnabled: canRequestOlderTimelinePage(viewModel: viewModel),
+                            isEnabled: canRequestOlderTimelinePage(viewModel: viewModel) && userMovedAwayFromTimelineBottom,
                             retryToken: viewModel.paginationRetryToken
                         ) {
                             requestTimelinePage(.older, viewModel: viewModel)
@@ -3432,6 +3459,7 @@ struct ConversationView: View {
         // coalescer as automatic follow-ups so it doesn't stack in the current
         // SwiftUI transaction (#44, #161).
         cancelPendingBottomScroll()
+        beginTimelineJumpToBottom()
         Task {
             guard await viewModel?.returnConversationToLatest() == true else { return }
             scheduleScrollToBottom(proxy: proxy, animated: true, reason: .buttonTap,
@@ -3709,9 +3737,8 @@ struct ConversationView: View {
         let visibleRowKeys = timelineVisibility.visibleRowKeys
         guard !visibleRowKeys.isEmpty else { return }
         viewModel.timelineStore.recordVisibleRows(visibleRowKeys)
-        viewModel.markVisibleMessagesRead(
-            viewModel.records(forRowFrameKeys: visibleRowKeys)
-        )
+        // `didShowRows` marks those that are on screen by their own frames, too.
+        conversationViewport.reportRowsOnScreen()
     }
 
     /// Tells the pinned date which day the topmost visible row belongs to.
@@ -3937,6 +3964,7 @@ struct ConversationView: View {
     private func followLatest() {
         isAtTimelineBottom = true
         userMovedAwayFromTimelineBottom = false
+        if viewModel?.isFollowingConversationLatest == false { beginTimelineJumpToBottom() }
         viewModel?.followConversationLatest()
         composerSendBottomScrollRequest &+= 1
     }
@@ -4163,6 +4191,13 @@ struct ConversationView: View {
         conversationViewport.endProgrammaticScroll(token)
     }
 
+    /// A page requested on the way to the newest message would make the chat stay at a row instead.
+    private func beginTimelineJumpToBottom() {
+        finishTimelineJump()
+        timelineJumpAwaitingRow = TimelineJumpAwaitingRow(itemID: Self.timelineBottomID, rowID: Self.timelineBottomID,
+            anchor: .bottom, token: beginTimelineNavigation())
+    }
+
     /// Ends the jump once its row appears, or, with no row, when the reader
     /// scrolls or another jump takes over before it does.
     private func finishTimelineJump(reaching rowID: String? = nil) {
@@ -4175,7 +4210,7 @@ struct ConversationView: View {
     /// rows it was aimed at. Aims again once they render, or ends the jump if
     /// its row is gone.
     private func reaimTimelineJump(proxy: ScrollViewProxy, viewModel: ConversationViewModel) {
-        guard let jump = timelineJumpAwaitingRow else { return }
+        guard let jump = timelineJumpAwaitingRow, jump.rowID != Self.timelineBottomID else { return }
         guard viewModel.timeline.contains(where: { $0.id == jump.rowID }) else {
             finishTimelineJump()
             return
