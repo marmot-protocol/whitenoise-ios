@@ -199,11 +199,27 @@ nonisolated struct NotificationMentionNameRead: Sendable {
     }
 }
 
+/// Confirms a previously deleted conversation still exists in MDK before
+/// presenting a notification update, so updates buffered before local deletion
+/// cannot resurrect alerts while a genuinely recreated chat still notifies.
+nonisolated struct NotificationConversationExistenceRead: Sendable {
+    var exists: @MainActor (MarmotClient, NotificationUpdateFfi) async -> Bool
+
+    static let live = NotificationConversationExistenceRead { client, update in
+        guard let rows = try? await client.chatList(
+            accountRef: update.accountRef,
+            includeArchived: true
+        ) else { return false }
+        return rows.contains { $0.groupIdHex.caseInsensitiveCompare(update.groupIdHex) == .orderedSame }
+    }
+}
+
 @MainActor
 @Observable
 final class NotificationCoordinator {
     @ObservationIgnored private let catchUpCalls: NotificationCatchUpCalls
     @ObservationIgnored private let mentionNameRead: NotificationMentionNameRead
+    @ObservationIgnored private let conversationExistenceRead: NotificationConversationExistenceRead
     @ObservationIgnored private let notificationDriver = NotificationDriver()
     @ObservationIgnored private var nativePushRegistrationTask: Task<Void, Never>?
     @ObservationIgnored private var connectivityCatchUpTask: Task<Void, Never>?
@@ -214,10 +230,12 @@ final class NotificationCoordinator {
     private var nativePushRegistrationFailureToastPresented = false
     init(
         catchUpCalls: NotificationCatchUpCalls = .live,
-        mentionNameRead: NotificationMentionNameRead = .live
+        mentionNameRead: NotificationMentionNameRead = .live,
+        conversationExistenceRead: NotificationConversationExistenceRead = .live
     ) {
         self.catchUpCalls = catchUpCalls
         self.mentionNameRead = mentionNameRead
+        self.conversationExistenceRead = conversationExistenceRead
     }
 
     private static let notificationSubscriptionInitialRetryDelayNanoseconds: UInt64 = 1_000_000_000
@@ -288,6 +306,10 @@ final class NotificationCoordinator {
                 accountRef: update.accountRef,
                 groupIdHex: update.groupIdHex
             )
+        }
+        if cleanupGeneration > 0 {
+            let exists = await conversationExistsForPresentation(update: update, host: host)
+            guard exists else { return }
         }
         let localNotificationsEnabled = await localNotificationsEnabledForPresentation(
             accountRef: update.accountRef,
@@ -438,6 +460,17 @@ final class NotificationCoordinator {
               let client = host.client
         else { return [:] }
         return await mentionNameRead.read(client, update)
+    }
+
+    private func conversationExistsForPresentation(
+        update: NotificationUpdateFfi,
+        host: NotificationCoordinatorHost
+    ) async -> Bool {
+        guard !Task.isCancelled,
+              host.canUseLiveRuntime,
+              let client = host.client
+        else { return false }
+        return await conversationExistenceRead.exists(client, update)
     }
 
     func notificationSettings(

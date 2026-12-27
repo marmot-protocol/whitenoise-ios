@@ -244,7 +244,8 @@ nonisolated enum NotificationPresentationPolicy {
             summaries.append(summaryPresentation(
                 after: base,
                 overflowCount: aggregate.count,
-                containsMention: aggregate.containsMention
+                containsMention: aggregate.containsMention,
+                isAggregateOverflowSummary: true
             ))
         }
         return summaries
@@ -259,7 +260,8 @@ nonisolated enum NotificationPresentationPolicy {
     static func summaryPresentation(
         after base: LocalNotificationPresentation,
         overflowCount: Int,
-        containsMention: Bool
+        containsMention: Bool,
+        isAggregateOverflowSummary: Bool = false
     ) -> LocalNotificationPresentation {
         let route = LocalNotificationRoute(
             accountRef: base.route.accountRef,
@@ -267,6 +269,14 @@ nonisolated enum NotificationPresentationPolicy {
             notificationKey: "\(base.route.notificationKey):+\(overflowCount)-more",
             messageIdHex: nil
         )
+        var extraUserInfo: [String: String] = [
+            LocalNotificationProjection.isMentionKey: containsMention ? "1" : "0",
+            LocalNotificationProjection.accountIdHexKey:
+                base.userInfo[LocalNotificationProjection.accountIdHexKey] ?? "",
+        ]
+        if isAggregateOverflowSummary {
+            extraUserInfo[LocalNotificationProjection.aggregateOverflowSummaryKey] = "1"
+        }
 
         return LocalNotificationPresentation(
             identifier: route.notificationKey,
@@ -276,11 +286,7 @@ nonisolated enum NotificationPresentationPolicy {
             route: route,
             timestamp: base.timestamp,
             userInfo: LocalNotificationProjection.userInfo(for: route).merging(
-                [
-                    LocalNotificationProjection.isMentionKey: containsMention ? "1" : "0",
-                    LocalNotificationProjection.accountIdHexKey:
-                        base.userInfo[LocalNotificationProjection.accountIdHexKey] ?? "",
-                ],
+                extraUserInfo,
                 uniquingKeysWith: { _, new in new }
             )
         )

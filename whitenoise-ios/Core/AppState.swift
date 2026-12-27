@@ -537,6 +537,9 @@ final class AppState {
     let avatarManualReveals = AvatarManualRevealStore()
     /// Profiles whose notifications must not appear any more: unlinked by
     /// another device, or removed from this one.
+    typealias GroupLocalDeleter = @MainActor (_ client: MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> Bool
+
+    @ObservationIgnored private let groupLocalDeleter: GroupLocalDeleter
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
@@ -629,20 +632,26 @@ final class AppState {
         },
         notificationCatchUpCalls: NotificationCatchUpCalls = .live,
         notificationMentionNameRead: NotificationMentionNameRead = .live,
+        notificationConversationExistenceRead: NotificationConversationExistenceRead = .live,
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
         retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
-        nativePushRestoreOperations: NativePushRestoreOperations = .live
+        nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        groupLocalDeleter: @escaping GroupLocalDeleter = { client, accountRef, groupIdHex in
+            try await client.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
+        }
     ) {
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
         self.nativePushRestoreOperations = nativePushRestoreOperations
+        self.groupLocalDeleter = groupLocalDeleter
         self.retentionSweeper = retentionSweeper ?? MessageRetentionSweeper()
         self.notificationCoordinator = NotificationCoordinator(
             catchUpCalls: notificationCatchUpCalls,
-            mentionNameRead: notificationMentionNameRead
+            mentionNameRead: notificationMentionNameRead,
+            conversationExistenceRead: notificationConversationExistenceRead
         )
         self.runtimeLifecycle = RuntimeLifecycle(
             client: client,
@@ -1245,17 +1254,11 @@ final class AppState {
     @discardableResult
     func deleteGroupLocal(
         accountRef: String,
-        groupIdHex: String,
-        deleteOperation: (@MainActor (_ accountRef: String, _ groupIdHex: String) async throws -> Bool)? = nil
+        groupIdHex: String
     ) async throws -> Bool {
+        let client = try currentMarmotClient()
         let accountIdHex = accounts.first(where: { $0.label == accountRef })?.accountIdHex
-        let deleted: Bool
-        if let deleteOperation {
-            deleted = try await deleteOperation(accountRef, groupIdHex)
-        } else {
-            let client = try currentMarmotClient()
-            deleted = try await client.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
-        }
+        let deleted = try await groupLocalDeleter(client, accountRef, groupIdHex)
         await notifications.removeNotifications(
             forGroupIdHex: groupIdHex,
             accountRef: accountRef,

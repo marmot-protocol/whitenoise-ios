@@ -859,7 +859,195 @@ struct AppNotificationsRefreshTests {
         #expect(removedPending.withLock { $0.count } == pendingBeforeFresh)
     }
 
-    @Test func bulkAndAsyncAppStateDeleteGroupLocalClearsOnlySucceededChatsEvenAcrossProfileSwitch() async throws {
+    @Test func conversationCleanupPreservesAggregateOverflowSummaryWhileRemovingSingleChatOverflowSummary() {
+        let totalGroups = NotificationPresentationPolicy.maxOverflowSummaries + 2
+        let overflowUpdates = (0..<totalGroups).map { index in
+            Self.messageUpdate(
+                "msg-\(index)",
+                accountRef: "account-a",
+                accountIdHex: "owner-a",
+                groupIdHex: String(format: "%064x", index + 1)
+            )
+        }
+        let presentations = NotificationPresentationPolicy.overflowSummaryPresentations(from: overflowUpdates)
+        #expect(presentations.count == NotificationPresentationPolicy.maxOverflowSummaries)
+
+        let descriptors = presentations.map { presentation in
+            let request = UNNotificationRequest(
+                identifier: presentation.identifier,
+                content: NotificationContentDecorator.makeContent(for: presentation),
+                trigger: nil
+            )
+            return DeliveredNotificationDescriptor(request: request)
+        }
+
+        // Deleting the first single-conversation overflow bucket removes its summary.
+        let firstSingle = presentations[0]
+        #expect(!descriptors[0].isAggregateOverflowSummary)
+        let removedForSingle = ConversationNotificationCleanupPolicy.identifiersToRemove(
+            from: descriptors,
+            accountIdHex: "owner-a",
+            accountRef: "account-a",
+            groupIdHex: firstSingle.route.groupIdHex
+        )
+        #expect(removedForSingle == [firstSingle.identifier])
+
+        // Deleting the first folded chat in the tail aggregate must NOT remove the aggregate summary.
+        let aggregate = presentations[presentations.count - 1]
+        #expect(descriptors[descriptors.count - 1].isAggregateOverflowSummary)
+        let removedForFoldedChat = ConversationNotificationCleanupPolicy.identifiersToRemove(
+            from: descriptors,
+            accountIdHex: "owner-a",
+            accountRef: "account-a",
+            groupIdHex: aggregate.route.groupIdHex
+        )
+        #expect(removedForFoldedChat.isEmpty)
+    }
+
+    @Test func deletionSweepPreservesNewGenerationNotificationsFromRecreatedChat() async throws {
+        let sweepReadingPending = TestLatch()
+        let allowSweepToRead = TestLatch()
+        defer { allowSweepToRead.signal() }
+        let clock = Mutex<TimeInterval>(10)
+        let pendingRequests = Mutex<[String: UNNotificationRequest]>([:])
+        let deliveredRequests = Mutex<[String: UNNotificationRequest]>([:])
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: {
+                sweepReadingPending.signal()
+                try? await allowSweepToRead.wait()
+                return pendingRequests.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            deliveredNotificationDescriptorsProvider: {
+                deliveredRequests.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            pendingNotificationRequestsRemover: { ids in
+                removedPending.withLock { $0.append(contentsOf: ids) }
+                pendingRequests.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+                deliveredRequests.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            notificationRequestScheduler: { request in
+                pendingRequests.withLock { $0[request.identifier] = request }
+            },
+            notificationClock: { clock.withLock { $0 } }
+        )
+
+        // 1. Pre-deletion notification is delivered before cleanup starts.
+        await notifications.present(
+            update: Self.messageUpdate("m-before", accountRef: "account-a", accountIdHex: "owner-a")
+        )
+        let preDeleteRequest = try #require(pendingRequests.withLock { $0.values.first })
+        let preDeleteID = preDeleteRequest.identifier
+        deliveredRequests.withLock { $0[preDeleteID] = preDeleteRequest }
+
+        // 2. Start deletion sweep; it advances cleanup generation, cancels the pre-delete batch,
+        //    and pauses before reading pending/delivered snapshots.
+        let cleanupTask = Task {
+            await notifications.removeNotifications(
+                forGroupIdHex: "group-a",
+                accountRef: "account-a",
+                accountIdHex: "owner-a"
+            )
+        }
+        try await sweepReadingPending.wait()
+        removedPending.withLock { $0.removeAll() }
+
+        // 3. A fresh delivery recreates the local chat in the SAME batch bucket (reusing the identifier
+        //    in pending while delivered still holds the gen-0 request) plus a distinct non-batched alert.
+        await notifications.present(
+            update: Self.messageUpdate("m-recreated-same-id", accountRef: "account-a", accountIdHex: "owner-a")
+        )
+        let recreatedInvite = NotificationUpdateFfi(
+            notificationKey: "invite-recreated",
+            conversationKey: "chat",
+            trigger: .groupInvite,
+            accountRef: "account-a",
+            accountIdHex: "owner-a",
+            groupIdHex: "group-a",
+            groupName: "Group",
+            isDm: false,
+            isMention: false,
+            messageIdHex: nil,
+            sender: NotificationUserFfi(accountIdHex: "sender", displayName: "Alice", pictureUrl: nil),
+            receiver: NotificationUserFfi(accountIdHex: "owner-a", displayName: "Me", pictureUrl: nil),
+            previewText: nil,
+            reactionEmoji: nil,
+            reactedToPreview: nil,
+            timestampMs: 2,
+            isFromSelf: false
+        )
+        await notifications.present(update: recreatedInvite)
+        let recreatedNewID = try #require(
+            pendingRequests.withLock { store in store.keys.first(where: { $0 != preDeleteID }) }
+        )
+
+        // 4. Sweep resumes: the gen-0 delivered request is removed, while both gen-1 pending requests survive.
+        allowSweepToRead.signal()
+        await cleanupTask.value
+        #expect(removedDelivered.withLock { $0 } == [preDeleteID])
+        #expect(removedPending.withLock { $0 }.isEmpty)
+        let survivingPending = Set(pendingRequests.withLock { Array($0.keys) })
+        #expect(survivingPending == Set([preDeleteID, recreatedNewID]))
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func bufferedPreDeleteCoordinatorUpdatesAreDroppedWhileRecreatedChatsStillNotify() async throws {
+        try await withTestClient { client in
+            let scheduled = Mutex<[String]>([])
+            let conversationExists = Mutex<Bool>(false)
+            let notifications = AppNotifications(
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: { [] },
+                notificationRequestScheduler: { request in
+                    scheduled.withLock { $0.append(request.identifier) }
+                }
+            )
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                notificationConversationExistenceRead: NotificationConversationExistenceRead { _, _ in
+                    conversationExists.withLock { $0 }
+                }
+            )
+            notifications.configure(appState: appState)
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+
+            // Mark the chat as locally deleted.
+            await notifications.removeNotifications(
+                forGroupIdHex: "group-a",
+                accountRef: "account-a",
+                accountIdHex: "owner-a"
+            )
+
+            // A buffered pre-delete update arrives after cleanup while the chat is still absent in MDK: dropped.
+            await appState.notificationCoordinator.presentRuntimeNotificationUpdate(
+                Self.messageUpdate("m-buffered", accountRef: "account-a", accountIdHex: "owner-a"),
+                host: appState
+            )
+            #expect(scheduled.withLock { $0 }.isEmpty)
+
+            // Once the chat is genuinely recreated in MDK, fresh updates notify again.
+            conversationExists.withLock { $0 = true }
+            await appState.notificationCoordinator.presentRuntimeNotificationUpdate(
+                Self.messageUpdate("m-recreated", accountRef: "account-a", accountIdHex: "owner-a"),
+                host: appState
+            )
+            #expect(scheduled.withLock { $0 }.count == 1)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func bulkAndAsyncAppStateDeleteGroupLocalClearsOnlySucceededChatsEvenAcrossProfileSwitch() async throws {
         let profileA = AccountSummaryFfi(
             label: "account-a",
             accountIdHex: String(repeating: "aa", count: 32),
@@ -896,41 +1084,65 @@ struct AppNotificationsRefreshTests {
             pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
             deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } }
         )
-        let appState = AppState.test(notifications: notifications)
-        notifications.configure(appState: appState)
-        appState.accountStore.accounts = [profileA, profileB]
-        appState.activeAccountRef = profileA.label
 
         struct DeleteFailure: Error {}
 
-        // Bulk delete of group-1 (succeeds) and group-2 (fails): only group-1 is cleared.
-        let unfinished = await ChatListSelection.runInTurn(
-            ["group-1", "group-2"],
-            isCurrent: { appState.activeAccountRef == profileA.label }
-        ) { groupIdHex in
-            do {
-                _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: groupIdHex) { _, id in
-                    if id == "group-2" { throw DeleteFailure() }
+        // Without a live runtime, deleteGroupLocal fails its runtime guard without clearing notifications.
+        let offlineState = AppState.test(
+            client: nil,
+            notifications: notifications,
+            groupLocalDeleter: { _, _, _ in true }
+        )
+        notifications.configure(appState: offlineState)
+        offlineState.accountStore.accounts = [profileA, profileB]
+        offlineState.activeAccountRef = profileA.label
+        await #expect(throws: Error.self) {
+            _ = try await offlineState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: "group-1")
+        }
+        #expect(removedPending.withLock { $0 }.isEmpty)
+        #expect(removedDelivered.withLock { $0 }.isEmpty)
+
+        try await withTestClient { client in
+            var shouldFailGroup2 = true
+            var switchOnDelete: (@MainActor () -> Void)?
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                groupLocalDeleter: { _, _, id in
+                    if id == "group-2", shouldFailGroup2 { throw DeleteFailure() }
+                    switchOnDelete?()
                     return true
                 }
-                return true
-            } catch {
-                return false
-            }
-        }
-        #expect(unfinished == ["group-2"])
-        #expect(Set(removedPending.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
-        #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
+            )
+            notifications.configure(appState: appState)
+            appState.accountStore.accounts = [profileA, profileB]
+            appState.activeAccountRef = profileA.label
 
-        // Switching to profile B while profile A's group-2 delete is in flight still clears profile A's group-2 only.
-        removedPending.withLock { $0.removeAll() }
-        removedDelivered.withLock { $0.removeAll() }
-        _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: "group-2") { _, _ in
-            appState.activeAccountRef = profileB.label
-            return true
+            // Bulk delete of group-1 (succeeds) and group-2 (fails): only group-1 is cleared.
+            let unfinished = await ChatListSelection.runInTurn(
+                ["group-1", "group-2"],
+                isCurrent: { appState.activeAccountRef == profileA.label }
+            ) { groupIdHex in
+                do {
+                    _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: groupIdHex)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            #expect(unfinished == ["group-2"])
+            #expect(Set(removedPending.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
+            #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
+
+            // Switching to profile B while profile A's group-2 delete is in flight still clears profile A's group-2 only.
+            removedPending.withLock { $0.removeAll() }
+            removedDelivered.withLock { $0.removeAll() }
+            shouldFailGroup2 = false
+            switchOnDelete = { appState.activeAccountRef = profileB.label }
+            _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: "group-2")
+            #expect(Set(removedPending.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
+            #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
         }
-        #expect(Set(removedPending.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
-        #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
     }
 
     private static func messageUpdate(

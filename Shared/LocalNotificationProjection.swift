@@ -59,6 +59,8 @@ nonisolated enum LocalNotificationProjection {
     static let isMentionKey = "dm_is_mention"
     static let accountIdHexKey = "dm_account_id_hex"
     static let deliveryDispositionKey = "dm_delivery_disposition"
+    static let aggregateOverflowSummaryKey = "dm_is_aggregate_overflow_summary"
+    static let conversationCleanupGenerationKey = "dm_conversation_cleanup_generation"
     static let quietDisposition = "quiet"
     static let fallbackDisposition = "fallback"
     static let actionFailureDisposition = "action_failure"
@@ -209,6 +211,15 @@ nonisolated enum LocalNotificationProjection {
 
     static func isActionFailure(from userInfo: [AnyHashable: Any]) -> Bool {
         stringValue(userInfo[deliveryDispositionKey]) == actionFailureDisposition
+    }
+
+    static func isAggregateOverflowSummary(from userInfo: [AnyHashable: Any]) -> Bool {
+        stringValue(userInfo[aggregateOverflowSummaryKey]) == "1"
+    }
+
+    static func conversationCleanupGeneration(from userInfo: [AnyHashable: Any]) -> UInt64? {
+        guard let raw = stringValue(userInfo[conversationCleanupGenerationKey]) else { return nil }
+        return UInt64(raw)
     }
 
     static func route(from userInfo: [AnyHashable: Any]) -> LocalNotificationRoute? {
