@@ -220,41 +220,71 @@ nonisolated enum DeviceLinkPromptPolicy {
     }
 }
 
-/// Tracks unanswered or declined link requests in an in-memory rolling window
-/// so repeated prompts escalate to a single warning banner while a request is
-/// waiting. This is a UI heuristic cleared on relaunch, not durable MDK
-/// security state; durable prompt history belongs in MDK.
+/// Tracks explicitly refused link requests in an in-memory rolling window so
+/// repeated prompts escalate to a single warning banner only after the user
+/// refused at least one request within the past hour and another distinct
+/// refused or currently waiting request is present. Timed-out, cancelled, and
+/// answered-elsewhere retries are not counted. This is a UI heuristic cleared
+/// on relaunch, not durable MDK security state; durable prompt history belongs
+/// in MDK.
 nonisolated struct DeviceLinkRepeatedRequestTracker: Equatable, Sendable {
     static let windowSeconds: TimeInterval = 3_600
     static let warningThreshold = 2
 
-    private(set) var seenRequests: [String: Date] = [:]
+    private(set) var refusedRequests: [String: Date] = [:]
     private(set) var approvedRequests: Set<String> = []
 
-    mutating func record(promptIDs: [String], at now: Date = .now) {
-        let currentIDs = Set(promptIDs)
-        prune(before: now.addingTimeInterval(-Self.windowSeconds), keeping: currentIDs)
+    /// End reasons that represent an explicit user refusal (emoji mismatch or
+    /// rejected sign-in). Timeouts, cancellations, and requests answered by
+    /// another linked device are ordinary retries and never count as refusals.
+    static func isRefusal(_ reason: DeviceLinkEndReasonFfi) -> Bool {
+        switch reason {
+        case .codesDiffer, .rejected:
+            true
+        case .cancelled, .cancelledElsewhere, .timedOut, .answeredElsewhere,
+             .verificationFailed, .cannotLink, .updateOtherDevice, .linkFailed:
+            false
+        }
+    }
+
+    mutating func recordRefused(promptID: String, at now: Date = .now) {
+        recordRefused(promptIDs: [promptID], at: now)
+    }
+
+    mutating func recordRefused(promptIDs: [String], at now: Date = .now) {
+        let incoming = Set(promptIDs)
+        prune(before: now.addingTimeInterval(-Self.windowSeconds), keeping: incoming)
         for promptID in promptIDs
-        where seenRequests[promptID] == nil && !approvedRequests.contains(promptID) {
-            seenRequests[promptID] = now
+        where !promptID.isEmpty && refusedRequests[promptID] == nil && !approvedRequests.contains(promptID) {
+            refusedRequests[promptID] = now
         }
     }
 
     /// Approved requests are expected user-initiated links, not suspicious
-    /// unanswered/declined attempts, so remove them from the tracker and ignore
-    /// stale snapshots that still list them.
+    /// attempts, so remove them from the tracker and ignore stale snapshots
+    /// that still list them.
     mutating func recordApproved(promptID: String) {
         approvedRequests.insert(promptID)
-        seenRequests.removeValue(forKey: promptID)
+        refusedRequests.removeValue(forKey: promptID)
     }
 
-    func hasRepeatedRequests(at now: Date = .now) -> Bool {
+    /// True when at least one request was explicitly refused within the past
+    /// hour and at least two distinct requests exist across recent refusals
+    /// and currently waiting prompts.
+    func hasRepeatedRequests(waitingPromptIDs: [String] = [], at now: Date = .now) -> Bool {
         let cutoff = now.addingTimeInterval(-Self.windowSeconds)
-        return seenRequests.values.count(where: { $0 >= cutoff }) >= Self.warningThreshold
+        let recentRefused = Set(
+            refusedRequests.compactMap { promptID, recordedAt in
+                recordedAt >= cutoff && !approvedRequests.contains(promptID) ? promptID : nil
+            }
+        )
+        guard !recentRefused.isEmpty else { return false }
+        let activeWaiting = Set(waitingPromptIDs.filter { !$0.isEmpty && !approvedRequests.contains($0) })
+        return recentRefused.union(activeWaiting).count >= Self.warningThreshold
     }
 
     private mutating func prune(before cutoff: Date, keeping activeIDs: Set<String>) {
-        seenRequests = seenRequests.filter { $0.value >= cutoff || activeIDs.contains($0.key) }
+        refusedRequests = refusedRequests.filter { $0.value >= cutoff || activeIDs.contains($0.key) }
     }
 }
 

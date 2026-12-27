@@ -105,6 +105,7 @@ final class DeviceLinkStore {
     /// Per-account rolling repeated-request trackers keyed by `accountIdHex`
     /// so switching profiles neither leaks nor wipes another account's window.
     private var repeatedRequestsByAccount: [String: DeviceLinkRepeatedRequestTracker] = [:]
+    @ObservationIgnored private var erasureGeneration: UInt64 = 0
     private var scope: Scope?
     @ObservationIgnored private var tickets: [Part: UUID] = [:]
     private var postLinkNoticeDismissalRevision = 0
@@ -188,11 +189,16 @@ final class DeviceLinkStore {
         } else {
             showsPostLinkNotice = false
         }
+        let waitingPromptIDs = pendingPrompts
+            .filter { DeviceLinkPromptPresentation.canDecline($0.state) }
+            .map(\.promptId)
         return DeviceAttentionBanner.select(
             compromiseWarningCount: compromiseWarning.count,
             pendingPromptIDs: pendingPrompts.map(\.promptId),
             presentedPromptID: presentedPromptID,
-            hasRepeatedLinkRequests: currentRepeatedRequestTracker().hasRepeatedRequests(),
+            hasRepeatedLinkRequests: currentRepeatedRequestTracker().hasRepeatedRequests(
+                waitingPromptIDs: waitingPromptIDs
+            ),
             newDeviceStep: newDeviceStep,
             newDeviceFlowVisible: sheet == .linkThisDevice,
             otherProfileRequest: otherProfileRequest(using: appState),
@@ -509,9 +515,13 @@ final class DeviceLinkStore {
     }
 
     private func recordPrompts(_ prompts: [DeviceLinkPromptFfi], for accountIdHex: String) {
-        let waitingIDs = prompts
-            .filter { DeviceLinkPromptPresentation.canDecline($0.state) }
-            .map(\.promptId)
+        let refusedIDs = prompts.compactMap { prompt -> String? in
+            if case .ended(let reason) = prompt.state,
+               DeviceLinkRepeatedRequestTracker.isRefusal(reason) {
+                return prompt.promptId
+            }
+            return nil
+        }
         let approvedIDs = prompts.compactMap { prompt -> String? in
             switch prompt.state {
             case .linking, .linked, .addedElsewhere:
@@ -520,10 +530,10 @@ final class DeviceLinkStore {
                 return nil
             }
         }
-        guard !waitingIDs.isEmpty || !approvedIDs.isEmpty else { return }
+        guard !refusedIDs.isEmpty || !approvedIDs.isEmpty else { return }
         updateRepeatedRequestTracker(for: accountIdHex) { tracker in
-            if !waitingIDs.isEmpty {
-                tracker.record(promptIDs: waitingIDs)
+            if !refusedIDs.isEmpty {
+                tracker.recordRefused(promptIDs: refusedIDs)
             }
             for promptID in approvedIDs {
                 tracker.recordApproved(promptID: promptID)
@@ -583,6 +593,7 @@ final class DeviceLinkStore {
     /// Full reset for app-data erasure, clearing cross-profile prompts, unlinked
     /// reminders, and setup-launch offers in addition to active-account state.
     func resetForErasure() {
+        erasureGeneration &+= 1
         repeatedRequestsByAccount = [:]
         clear()
         otherProfilePrompts = [:]
@@ -731,9 +742,31 @@ final class DeviceLinkStore {
     /// Existing device: Not now.
     func decline(promptID: String, using appState: AppState) async throws {
         guard !isSuppressed(promptID: promptID) else { return }
-        try await mutateSnapshot(using: appState) { marmot, account in
+        let scope = try actionScope(using: appState)
+        let erasureGeneration = self.erasureGeneration
+        let next = try await mutate(in: scope, using: appState) { marmot, account in
             try await self.calls.decline(marmot, account, promptID)
         }
+        if self.erasureGeneration == erasureGeneration, !appState.blocksAccountWork {
+            updateRepeatedRequestTracker(for: scope.accountIdHex) { tracker in
+                tracker.recordRefused(promptID: promptID)
+            }
+        }
+        guard stillIn(scope, using: appState) else { return }
+        apply(next)
+    }
+
+    /// Existing device: user reported that the emoji didn't match.
+    /// Records the refusal even if the prompt ended before `decline` ran,
+    /// while still asking MDK to close the prompt when active.
+    func reportEmojiMismatch(promptID: String, using appState: AppState) async {
+        guard !isSuppressed(promptID: promptID) else { return }
+        if let scope = try? actionScope(using: appState), !appState.blocksAccountWork {
+            updateRepeatedRequestTracker(for: scope.accountIdHex) { tracker in
+                tracker.recordRefused(promptID: promptID)
+            }
+        }
+        try? await decline(promptID: promptID, using: appState)
     }
 
     /// Sign-in refusal reasons from `answerSignIn(..., .reject)` that should
@@ -759,6 +792,7 @@ final class DeviceLinkStore {
     ) async throws {
         guard !isSuppressed(promptID: promptID) else { return }
         let scope = try actionScope(using: appState)
+        let erasureGeneration = self.erasureGeneration
         let promptSlotID = prompt(promptID)?.slotIdHex.flatMap {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
         }
@@ -787,6 +821,11 @@ final class DeviceLinkStore {
                 }
             }
             // Discard completion feedback if the user switched accounts or erased data.
+            if self.erasureGeneration == erasureGeneration, !appState.blocksAccountWork {
+                updateRepeatedRequestTracker(for: scope.accountIdHex) { tracker in
+                    tracker.recordRefused(promptID: promptID)
+                }
+            }
             guard sameAccount(scope, using: appState) else { return }
             let wasPresentingSheet = (sheet != nil)
             pendingLinkStoppedAlert = true
